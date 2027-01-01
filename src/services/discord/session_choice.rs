@@ -12,6 +12,7 @@ use crate::services::chat::watch::activity::choice_window::{
     trust_window_text,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state_for};
+use chrono::{DateTime, SubsecRound, Utc};
 use poise::serenity_prelude::{
     self as serenity_prelude, ActionRowComponent, ApplicationId, ComponentInteraction,
     ComponentInteractionDataKind as Kind, Context, GuildId, Http, Message, ModalInteraction, User,
@@ -23,12 +24,14 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::button_cards::app::{Input, Press as AppPress, Refused};
 use super::http::{
     dispatch_channel_card, dispatch_channel_edit_as, dispatch_channel_files, is_archived_thread,
 };
 use super::shared_state::TurnIo;
 use super::{Data, Error, SharedData, formatting::text_reply, pg_wakeup};
 use crate::config::session_hosts::local_node;
+use crate::db::chat_cards::app::AppCard;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
 use crate::db::projects::runs::active_project_thread;
@@ -54,7 +57,9 @@ const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
 const WRITTEN: char = 'w';
+const WRITTEN_UNITS: usize = 4000;
 const WRITE: &str = "직접 쓰기";
+const FIELD: &str = "answer";
 const CHOICE: &str = "session_choice";
 const CONFIRM_WITHIN: Duration = Duration::from_secs(5);
 const CONFIRM_EVERY: Duration = Duration::from_millis(200);
@@ -75,6 +80,21 @@ enum State {
     Clicked,
     Sending,
     Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Ended {
+    Answered,
+    Unknown,
+    Withdrawn,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Home {
+    parent: u64,
+    agent: String,
+    created_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +129,8 @@ struct Prompt {
     nonblocking: bool,
     title: String,
     text: String,
+    #[serde(default)]
+    whole: Option<String>,
     note: Option<String>,
     file: Option<String>,
     waiting: Option<String>,
@@ -204,6 +226,31 @@ struct Card {
     upload: Option<u64>,
     result: Option<String>,
     prompt: Prompt,
+    #[serde(default)]
+    home: Option<Home>,
+    #[serde(default)]
+    tool_question: bool,
+    #[serde(default)]
+    answer_request: Option<String>,
+    #[serde(default)]
+    answered_by: Option<String>,
+    #[serde(default)]
+    ended: Option<Ended>,
+}
+
+fn tool_question(window: &ChoiceWindow, prompt: &Prompt) -> bool {
+    let question = match &window.question {
+        Some(asked) => {
+            matches!(asked.request.2, ChoiceRequest::Question { .. }) && !window.reads_screen()
+        }
+        None => prompt.request.is_some(),
+    };
+    question
+        && !window.first_screen
+        && window
+            .record
+            .as_ref()
+            .is_none_or(|record| record.kind != Some(BlockedKind::Permission))
 }
 
 fn collapsed(text: &str) -> String {
@@ -555,11 +602,10 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             if multiple && record.is_some() || incomplete {
                 prompt.choices.clear();
             }
-            prompt.text = format!(
-                "{}\n{}{instruction}",
-                preview(&shown, 2400),
-                changes.summary()
-            );
+            let end = format!("\n{}{instruction}", changes.summary());
+            let cut = preview(&shown, 2400);
+            prompt.whole = (cut != shown).then(|| format!("{shown}{end}"));
+            prompt.text = format!("{cut}{end}");
         }
     }
     Some(prompt)
@@ -604,16 +650,22 @@ impl SharedData {
 }
 
 impl Card {
-    fn select(&mut self, index: usize, user: u64, selected: Vec<String>) {
+    fn select(&mut self, index: usize, user: u64, selected: Vec<String>, app: Option<&str>) {
         self.selected = selected;
+        self.answer_request = app.map(str::to_owned);
+        self.answered_by = Some(if app.is_some() { "app" } else { "discord" }.into());
         self.state = State::Clicked;
         self.picked = Some((index, user));
         self.result = Some("답을 전달하는 중이에요.".into());
         self.revision += 1;
     }
 
+    fn reopen(&mut self) {
+        (self.state, self.picked, self.answered_by) = (State::Open, None, None);
+    }
+
     fn refused(&mut self, live: bool) {
-        (self.state, self.picked) = (State::Open, None);
+        self.reopen();
         self.revision += 1;
         self.permission_window = None;
         let what = if live {
@@ -674,18 +726,91 @@ impl Card {
         Ok(self.channel == channel.get()
             && self.bot == access.shared.token_hash
             && self.guild.is_some()
-            && self.guild == guild(access, channel, &self.provider, Some(user)).await?)
+            && self.guild
+                == place(access, channel, &self.provider, Some(user))
+                    .await?
+                    .map(|place| place.guild))
     }
 
-    fn body(&self) -> Result<Value, Error> {
+    fn token(&self) -> String {
+        format!("{}-{}", self.nonce, self.message)
+    }
+
+    fn answer_name(&self, at: usize) -> Option<String> {
+        Some(match self.prompt.choices.get(at)? {
+            Answer::Option(_, label) => self.prompt.name(label).to_owned(),
+            Answer::Select(_) => {
+                let names = self.selected.iter().map(|label| self.prompt.name(label));
+                names.collect::<Vec<_>>().join(", ")
+            }
+            Answer::Write => self.selected.concat(),
+            Answer::AllowOnce => "이번 한 번 허용".into(),
+            Answer::Deny => "거절".into(),
+            Answer::Trust => "신뢰".into(),
+        })
+    }
+
+    fn app_home(&self) -> Option<&Home> {
+        self.home.as_ref().filter(|_| self.tool_question)
+    }
+
+    fn app_card(&self) -> Option<AppCard> {
+        let home = self.app_home()?;
+        let state = match (self.state, self.ended) {
+            (State::Open, _) if self.prompt.choices.is_empty() => "view",
+            (State::Open, _) => "open",
+            (State::Clicked | State::Sending, _) => "sending",
+            (State::Closed, Some(Ended::Answered)) => "answered",
+            (State::Closed, Some(Ended::Unknown)) => "unknown",
+            (State::Closed, Some(Ended::Withdrawn) | None) => "withdrawn",
+        };
+        let answer = self.picked.and_then(|(at, _)| self.answer_name(at));
+        Some(AppCard {
+            card_token: self.token(),
+            agent_id: home.agent.clone(),
+            provider: self.provider.clone(),
+            parent: home.parent as i64,
+            mark: format!("{}-{state}", self.revision),
+            channel_id: self.channel as i64,
+            card_message_id: self.message as i64,
+            kind: if state == "view" { "view" } else { "card" }.into(),
+            question: None,
+            snapshot: self.surface(Screen::App),
+            original_snapshot: None,
+            revision: self.revision as i64,
+            state: state.into(),
+            refused: self.result.clone().filter(|_| state == "open"),
+            answered_by: self.answered_by.clone(),
+            answer: answer.map(|name| QuestionText.render(&name, &mut CardChanges::default())),
+            answer_request: self.answer_request.clone(),
+            answerable_until: None,
+            created_at: home.created_at,
+            after_turn_id: None,
+            tool_question: true,
+        })
+    }
+
+    fn surface(&self, screen: Screen) -> Value {
+        let app = screen == Screen::App;
         let text = |id: &str, text: &str| json!({"id":id,"component":"Text","text":text});
+        let named = |label: &str| {
+            let label = self.prompt.name(label);
+            if app {
+                QuestionText.render(label, &mut CardChanges::default())
+            } else {
+                QuestionText.short(label).0
+            }
+        };
         let mut children = vec![json!("text")];
-        let mut body = self.prompt.text.clone();
+        let whole = self.prompt.whole.as_ref().filter(|_| app);
+        let mut body = whole.unwrap_or(&self.prompt.text).clone();
         if self.prompt.file.is_some() {
             body.push_str("\n명령 앞부분만 보여요. 전체 명령은 첨부 파일에서 확인해 주세요.");
         }
         let mut nodes = vec![text("text", &body)];
-        let line = if self.message == 0 && !self.prompt.choices.is_empty() {
+        let line = if app {
+            self.prompt.note.as_deref()
+        } else if self.message == 0 && !self.prompt.choices.is_empty() {
             Some("카드를 저장하고 있어요. 버튼이 켜지지 않으면 터미널에서 답해 주세요.")
         } else {
             self.result.as_deref().or(self.prompt.note.as_deref())
@@ -702,16 +827,22 @@ impl Card {
                     Answer::Trust => ("신뢰".to_owned(), "success"),
                     Answer::AllowOnce => ("이번 한 번 허용".to_owned(), "success"),
                     Answer::Deny => ("거절".to_owned(), "danger"),
+                    Answer::Write if app => {
+                        let id = format!("{WRITTEN}{index}");
+                        children.push(json!(id));
+                        nodes.push(
+                            json!({"id":id,"component":"Modal","title":WRITE,"label":WRITE,
+                            "fields":[{"id":FIELD,"label":"답","multiline":true}]}),
+                        );
+                        continue;
+                    }
                     Answer::Write => (WRITE.to_owned(), "secondary"),
                     Answer::Select(labels) => {
                         let mut options = Vec::new();
                         for (i, label) in labels.iter().enumerate() {
-                            let title = format!(
-                                "{}. {}",
-                                i + 1,
-                                QuestionText.short(self.prompt.name(label)).0
-                            );
-                            let label: String = title.chars().take(45).collect();
+                            let title = format!("{}. {}", i + 1, named(label));
+                            let shown = if app { usize::MAX } else { 45 };
+                            let label: String = title.chars().take(shown).collect();
                             options.push(json!({"value":i.to_string(),"label":label}));
                         }
                         nodes.push(
@@ -722,11 +853,12 @@ impl Card {
                         continue;
                     }
                     Answer::Option(number, label) => {
-                        let label = format!(
-                            "{number}. {}",
-                            QuestionText.short(self.prompt.name(label)).0
-                        );
-                        let end = byte_index_at_discord_message_units(&label, 80);
+                        let label = format!("{number}. {}", named(label));
+                        let end = if app {
+                            label.len()
+                        } else {
+                            byte_index_at_discord_message_units(&label, 80)
+                        };
                         (label[..end].to_owned(), "primary")
                     }
                 };
@@ -748,8 +880,12 @@ impl Card {
         nodes.push(
             json!({"id":"root","component":"Card","title":self.prompt.title,"children":children}),
         );
-        let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
-            "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes,"dataModel":{"selected":[]}}}))?;
+        json!({"version":"1.0","createSurface":{
+            "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes,"dataModel":{"selected":[]}}})
+    }
+
+    fn body(&self) -> Result<Value, Error> {
+        let surface = Surface::publication(&self.surface(Screen::Discord))?;
         let opened = self.opened.simple();
         let id = |index: &str| format!("{PREFIX}{}:{opened}:{}:{index}", self.nonce, self.revision);
         let closed = self.message == 0 || self.state != State::Open;
@@ -851,6 +987,25 @@ impl Card {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Discord,
+    App,
+}
+
+enum Reply {
+    Button,
+    Picked(Vec<String>),
+    Written(String),
+}
+
+struct Ask<'a> {
+    channel: ChannelId,
+    user: u64,
+    revision: u64,
+    part: &'a str,
+}
+
 #[derive(Clone)]
 struct Row {
     raw: String,
@@ -888,6 +1043,67 @@ impl Row {
         Ok(done)
     }
 
+    async fn admit(&self, access: &Access, ask: Ask<'_>) -> Result<usize, Refused> {
+        let card = &self.card;
+        if card.channel != ask.channel.get() {
+            return Err(Refused::Unknown);
+        }
+        if card.state != State::Open {
+            return Err(Refused::Ended);
+        }
+        if card.revision != ask.revision {
+            return Err(Refused::Changed);
+        }
+        let written = ask.part.strip_prefix(WRITTEN);
+        let index = written.unwrap_or(ask.part).parse::<usize>();
+        let index = index.map_err(|_| Refused::Invalid)?;
+        let choice = card.prompt.choices.get(index).ok_or(Refused::Invalid)?;
+        if (*choice == Answer::Write) != written.is_some() {
+            return Err(Refused::Invalid);
+        }
+        match card.authorized(access, ask.channel, ask.user).await? {
+            true => Ok(index),
+            false => Err(Refused::Unknown),
+        }
+    }
+
+    async fn take(
+        &mut self,
+        pool: &PgPool,
+        (index, user): (usize, u64),
+        reply: Reply,
+        app: Option<&str>,
+    ) -> Result<bool, Refused> {
+        let selected = match (&self.card.prompt.choices[index], reply) {
+            (Answer::Select(options), Reply::Picked(values)) if !values.is_empty() => {
+                let mut labels = Vec::new();
+                for value in values {
+                    let option = options
+                        .iter()
+                        .enumerate()
+                        .find(|(at, _)| at.to_string() == value);
+                    let label = option.ok_or(Refused::Invalid)?.1;
+                    if labels.contains(label) {
+                        return Err(Refused::Invalid);
+                    }
+                    labels.push(label.clone());
+                }
+                labels
+            }
+            (Answer::Write, Reply::Written(text))
+                if !text.trim().is_empty() && text.encode_utf16().count() <= WRITTEN_UNITS =>
+            {
+                vec![text]
+            }
+            (Answer::Select(_) | Answer::Write, _) => return Err(Refused::Invalid),
+            (_, Reply::Button) => Vec::new(),
+            _ => return Err(Refused::Invalid),
+        };
+        Ok(self
+            .change(pool, |card| card.select(index, user, selected, app))
+            .await?)
+    }
+
     async fn settle(
         &mut self,
         pool: &PgPool,
@@ -923,6 +1139,10 @@ impl Row {
                 Err(error) => return Err(error.into()),
             }
         }
+        if card.state == State::Closed && !retain && card.app_home().is_some() {
+            let token = card.token();
+            return Ok(shared_config::end_choice(pool, &card.nonce, &self.raw, &token).await?);
+        }
         if card.state == State::Closed && !retain {
             return Ok(shared_config::change_choice(pool, &card.nonce, &self.raw, None).await?);
         }
@@ -933,12 +1153,18 @@ impl Row {
     }
 }
 
-async fn guild(
+struct Place {
+    guild: u64,
+    parent: u64,
+    agent: String,
+}
+
+async fn place(
     access: &Access,
     channel: ChannelId,
     provider: &str,
     user: Option<u64>,
-) -> Result<Option<u64>, Error> {
+) -> Result<Option<Place>, Error> {
     use super::settings::bot_settings_allow_channel;
     use crate::domain::channel::ChannelKind;
     let Some(info) = access
@@ -965,15 +1191,19 @@ async fn guild(
     let Some(config) = crate::config::runtime_config_optional() else {
         return Ok(None);
     };
-    let binding = |id| find_channel_binding(&config, id, None);
+    let binding = |id| Some((id, find_channel_binding(&config, id, None)?));
     let bound = binding(channel).or_else(|| parent.and_then(binding));
-    Ok(bound.and_then(|(agent, name, config)| {
+    Ok(bound.and_then(|(id, (agent, name, config))| {
         (binding_provider(agent, name, config)? == settings.provider
             && settings
                 .agent
                 .as_deref()
                 .is_none_or(|id| id.is_empty() || id.eq_ignore_ascii_case(&agent.id)))
-        .then_some(info.guild_id)
+        .then(|| Place {
+            guild: info.guild_id,
+            parent: id.get(),
+            agent: agent.id.clone(),
+        })
     }))
 }
 
@@ -1009,12 +1239,8 @@ async fn pressed(
     let ["sc", nonce, opened, revision, index] = fields.as_slice() else {
         return Ok(None);
     };
-    let written = index.strip_prefix(WRITTEN);
-    let (Ok(opened), Ok(revision), Ok(index)) = (
-        opened.parse::<Uuid>(),
-        revision.parse::<u64>(),
-        written.unwrap_or(index).parse::<usize>(),
-    ) else {
+    let written = index.starts_with(WRITTEN);
+    let (Ok(opened), Ok(revision)) = (opened.parse::<Uuid>(), revision.parse::<u64>()) else {
         return Ok(None);
     };
     if i.user.bot
@@ -1031,29 +1257,75 @@ async fn pressed(
         return Ok(None);
     };
     let card = &row.card;
-    let same_revision = if written.is_some() {
+    let same_revision = if written {
         revision <= card.revision
     } else {
-        card.revision == revision && card.shown == revision
+        card.shown == revision
     };
-    let current = card.state == State::Open
-        && card.opened == opened
+    let current = card.opened == opened
         && same_revision
         && card.guild == i.guild.map(|id| id.get())
         && card.message == i.message.id.get()
-        && card.provider == provider.as_str()
-        && card
-            .prompt
-            .choices
-            .get(index)
-            .is_some_and(|choice| (*choice == Answer::Write) == written.is_some());
-    let channel = super::ids::channel_id(i.channel);
-    let allowed = current
-        && card
-            .authorized(access, channel, i.user.id.get())
-            .await
-            .unwrap_or(false);
-    Ok(allowed.then_some((row, index)))
+        && card.provider == provider.as_str();
+    if !current {
+        return Ok(None);
+    }
+    let ask = Ask {
+        channel: super::ids::channel_id(i.channel),
+        user: i.user.id.get(),
+        revision: if written { card.revision } else { revision },
+        part: index,
+    };
+    let admitted = row.admit(access, ask).await.ok();
+    Ok(admitted.map(|index| (row, index)))
+}
+
+fn taken(answer: Result<bool, Refused>) -> Result<bool, Error> {
+    match answer {
+        Err(Refused::Unavailable(error)) => Err(error),
+        answer => Ok(answer.unwrap_or(false)),
+    }
+}
+
+pub(super) async fn app_cards(pool: &PgPool) -> Result<Vec<AppCard>, Error> {
+    let rows = shared_config::app_choices(pool).await?;
+    let cards = rows
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<Card>(raw).ok());
+    Ok(cards.filter_map(|card| card.app_card()).collect())
+}
+
+pub(super) async fn app_answer(
+    pool: &PgPool,
+    shared: &Arc<SharedData>,
+    owner: u64,
+    press: AppPress<'_>,
+) -> Result<bool, Refused> {
+    let access = shared
+        .choice_access()
+        .ok_or_else(|| Refused::Unavailable("discord client unavailable".into()))?;
+    let (nonce, _) = press.card.rsplit_once('-').ok_or(Refused::Unknown)?;
+    let row = Row::load(pool, nonce).await?;
+    let mut row = row
+        .filter(|row| row.card.token() == press.card)
+        .ok_or(Refused::Ended)?;
+    let ask = Ask {
+        channel: ChannelId::new(press.channel),
+        user: owner,
+        revision: u64::try_from(press.revision).map_err(|_| Refused::Changed)?,
+        part: press.component,
+    };
+    let index = row.admit(&access, ask).await?;
+    let reply = match press.input {
+        Input::Button => Reply::Button,
+        Input::Choice { values } => Reply::Picked(values),
+        Input::Form { mut values } => match values.remove(FIELD) {
+            Some(Value::String(text)) if values.is_empty() => Reply::Written(text),
+            _ => return Err(Refused::Invalid),
+        },
+    };
+    row.take(pool, (index, owner), reply, Some(press.request))
+        .await
 }
 
 pub(super) async fn click(
@@ -1079,30 +1351,12 @@ pub(super) async fn click(
             return Ok(false);
         }
     }
-    let selected = match (&card.prompt.choices[index], &i.data.kind) {
-        (Answer::Select(options), Kind::StringSelect { values }) if !values.is_empty() => {
-            let mut labels = Vec::new();
-            for value in values {
-                let Some((_, label)) = options
-                    .iter()
-                    .enumerate()
-                    .find(|(i, _)| i.to_string() == *value)
-                else {
-                    return Ok(false);
-                };
-                if labels.contains(label) {
-                    return Ok(false);
-                }
-                labels.push(label.clone());
-            }
-            labels
-        }
-        (Answer::Select(_) | Answer::Write, _) => return Ok(false),
-        (_, Kind::Button) => Vec::new(),
+    let reply = match &i.data.kind {
+        Kind::Button => Reply::Button,
+        Kind::StringSelect { values } => Reply::Picked(values.clone()),
         _ => return Ok(false),
     };
-    row.change(pool, |card| card.select(index, i.user.id.get(), selected))
-        .await
+    taken(row.take(pool, (index, i.user.id.get()), reply, None).await)
 }
 
 pub(super) async fn component(
@@ -1165,8 +1419,8 @@ async fn write_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Valu
     let found = pressed(pool, &access, i.into(), &data.provider).await?;
     Ok(found.map(|_| {
         json!({"type":9,"data":{"custom_id":i.data.custom_id,"title":WRITE,"components":[
-            {"type":1,"components":[{"type":4,"custom_id":"answer","label":"답","style":2,
-                "required":true,"max_length":4000,"placeholder":"적은 답은 채널 카드에도 보여요"}]}]}})
+            {"type":1,"components":[{"type":4,"custom_id":FIELD,"label":"답","style":2,
+                "required":true,"max_length":WRITTEN_UNITS,"placeholder":"적은 답은 채널 카드에도 보여요"}]}]}})
     }))
 }
 
@@ -1205,8 +1459,7 @@ pub(super) async fn write(
         .find_map(|part| match part {
             ActionRowComponent::InputText(input) => input.value.clone(),
             _ => None,
-        })
-        .filter(|text| !text.trim().is_empty());
+        });
     let press = Press {
         id: &m.data.custom_id,
         user: &m.user,
@@ -1219,8 +1472,8 @@ pub(super) async fn write(
     else {
         return Ok(false);
     };
-    row.change(pool, |card| card.select(index, m.user.id.get(), vec![text]))
-        .await
+    let person = (index, m.user.id.get());
+    taken(row.take(pool, person, Reply::Written(text), None).await)
 }
 
 #[derive(Debug)]
@@ -1269,24 +1522,15 @@ fn send<W: FnOnce()>(
         return Sent::Changed;
     };
     let Some(record) = &window.record else {
-        let (label, name) = match choice {
-            Answer::Option(_, label) => (json!(label), card.prompt.name(label).to_owned()),
-            Answer::Select(_) => (
-                json!(card.selected),
-                card.selected
-                    .iter()
-                    .map(|v| card.prompt.name(v))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-            Answer::Write => {
-                let text = card.selected.concat();
-                (json!({"written":text}), text)
-            }
-            Answer::AllowOnce => (json!("allow"), "이번 한 번 허용".into()),
-            Answer::Deny => (json!("deny"), "거절".into()),
+        let label = match choice {
+            Answer::Option(_, label) => json!(label),
+            Answer::Select(_) => json!(card.selected),
+            Answer::Write => json!({"written":card.selected.concat()}),
+            Answer::AllowOnce => json!("allow"),
+            Answer::Deny => json!("deny"),
             Answer::Trust => return Sent::Changed,
         };
+        let name = card.answer_name(at).unwrap_or_default();
         let Some(execution) =
             owner().filter(|run| run.execution_nonce == window.nonce && run.owner == window.owner)
         else {
@@ -1617,7 +1861,9 @@ impl Worker {
                     && turn.execution == w.opened
                     && turn.question.as_ref() == Some(&q.request)
                     && let Some(access) = self.shared.choice_access()
-                    && guild(&access, self.channel.into(), self.provider.as_str(), None).await?
+                    && place(&access, self.channel.into(), self.provider.as_str(), None)
+                        .await?
+                        .map(|place| place.guild)
                         == row.card.guild
                 {
                     turn.permission_shown();
@@ -1649,7 +1895,7 @@ impl Worker {
             && !covered
             && let Some(access) = self.shared.choice_access()
             && let Some(server) =
-                guild(&access, self.channel.into(), self.provider.as_str(), None).await?
+                place(&access, self.channel.into(), self.provider.as_str(), None).await?
         {
             self.post(&http, window, prompt, server).await?;
             return Ok(Some(Duration::ZERO));
@@ -1765,8 +2011,7 @@ impl Worker {
                 (card.boot, card.opened) = (self.boot, window.opened);
                 card.prompt = prompt;
                 if card.state == State::Sending || card.state == State::Clicked && card.recorded() {
-                    card.state = State::Open;
-                    card.picked = None;
+                    card.reopen();
                     card.result =
                         Some("답을 보냈는지 확인하지 못했어요. 다시 선택해 주세요.".into());
                 }
@@ -1782,13 +2027,22 @@ impl Worker {
         http: &Http,
         window: ChoiceWindow,
         prompt: Prompt,
-        server: u64,
+        server: Place,
     ) -> Result<(), Error> {
         let channel = ChannelId::new(self.channel);
         if self.seen().await.flatten().as_ref() != Some(&window) {
             return Ok(());
         }
         let mut card = Card {
+            tool_question: tool_question(&window, &prompt),
+            home: Some(Home {
+                parent: server.parent,
+                agent: server.agent,
+                created_at: Utc::now().trunc_subsecs(6),
+            }),
+            answer_request: None,
+            answered_by: None,
+            ended: None,
             boot: self.boot,
             node: local_node(),
             provider: self.provider.as_str().into(),
@@ -1796,7 +2050,7 @@ impl Worker {
             nonce: window.nonce,
             opened: window.opened,
             permission_window: None,
-            guild: Some(server),
+            guild: Some(server.guild),
             channel: self.channel,
             message: 0,
             state: State::Open,
@@ -1830,7 +2084,7 @@ impl Worker {
             None => dispatch_channel_card(http, channel, &card.body()?).await?,
         };
         if message.channel_id.get() != self.channel
-            || message.guild_id.is_some_and(|id| id.get() != server)
+            || message.guild_id.is_some_and(|id| id.get() != server.guild)
         {
             return Err("Discord card destination changed".into());
         }
@@ -1900,7 +2154,12 @@ impl Worker {
                 let abandoned = ended
                     && row.card.picked.is_none()
                     && (row.card.hook().is_some() || recorded || !seen);
-                self.finish(row, why.to_owned(), seen, abandoned).await?;
+                let ended = match row.card.state {
+                    State::Sending => Ended::Unknown,
+                    _ => Ended::Withdrawn,
+                };
+                let result = (why.to_owned(), ended);
+                self.finish(row, result, seen, abandoned).await?;
             }
             return Ok(RETRY);
         };
@@ -1911,6 +2170,7 @@ impl Worker {
             {
                 let prompt = prompt.clone();
                 row.change(&self.pool, |card| {
+                    card.tool_question = tool_question(window, &prompt);
                     (card.prompt, card.result) = (prompt, None);
                     card.revision += 1;
                 })
@@ -1921,8 +2181,8 @@ impl Worker {
             State::Clicked if row.card.shown < row.card.revision => Ok(Duration::ZERO),
             State::Clicked => self.answer(row, window).await,
             State::Sending => {
-                self.finish(row, DELIVERY_UNKNOWN.into(), true, false)
-                    .await?;
+                let result = (DELIVERY_UNKNOWN.into(), Ended::Unknown);
+                self.finish(row, result, true, false).await?;
                 Ok(RETRY)
             }
             State::Open | State::Closed => Ok(idle),
@@ -1932,7 +2192,7 @@ impl Worker {
     async fn finish(
         &mut self,
         row: &mut Row,
-        result: String,
+        (result, ended): (String, Ended),
         over: bool,
         abandoned: bool,
     ) -> Result<(), Error> {
@@ -1944,7 +2204,7 @@ impl Worker {
         }
         let closed = row
             .change(&self.pool, |card| {
-                card.state = State::Closed;
+                (card.state, card.ended) = (State::Closed, Some(ended));
                 if card.prompt.missing_start {
                     card.prompt.title = "Claude 시작 대기 종료".into();
                     card.prompt.waiting = None;
@@ -2031,6 +2291,11 @@ impl Worker {
             format!("<@{user}>")
         };
         let released = matches!(sent, Sent::Delivered { released: true });
+        let ended = match &sent {
+            Sent::Confirmed(_) | Sent::Delivered { released: true } => Ended::Answered,
+            Sent::Changed | Sent::Elsewhere => Ended::Withdrawn,
+            _ => Ended::Unknown,
+        };
         let result = match sent {
             Sent::Busy => return Ok(CONFIRM_EVERY),
             Sent::Unread => return Ok(RETRY),
@@ -2063,7 +2328,7 @@ impl Worker {
         } else {
             result
         };
-        self.finish(row, result, true, false).await?;
+        self.finish(row, (result, ended), true, false).await?;
         Ok(RETRY)
     }
 
@@ -2274,11 +2539,16 @@ pub(super) mod tests {
             upload: None,
             result: None,
             prompt: describe(&window, false).unwrap(),
+            home: None,
+            tool_question: true,
+            answer_request: None,
+            answered_by: None,
+            ended: None,
         };
         let rendered = card.body().unwrap().to_string();
         assert!(rendered.contains(r#""label":"2. Blue""#), "{rendered}");
         assert!(!rendered.contains("The agent has a question.") && !rendered.contains("1. 1"));
-        card.select(1, 77, vec![]);
+        card.select(1, 77, vec![], None);
         let sending = card.body().unwrap().to_string();
         assert!(sending.contains("전달하는 중") && !sending.contains("접수"));
         let sent = send(

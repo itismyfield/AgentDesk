@@ -52,6 +52,19 @@ impl From<SurfaceError> for Refused {
     }
 }
 
+async fn questions(pool: &PgPool) -> Result<Vec<AppCard>, Refused> {
+    #[cfg(unix)]
+    let mut cards = crate::services::chat::session_choice::app_cards(pool).await?;
+    #[cfg(not(unix))]
+    let mut cards: Vec<AppCard> = Vec::new();
+    cards.retain(|card| held(card.parent, &card.agent_id, &card.provider));
+    Ok(cards)
+}
+
+fn newest_first(a: (DateTime<Utc>, &str), b: (DateTime<Utc>, &str)) -> std::cmp::Ordering {
+    b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1))
+}
+
 fn held(parent: i64, agent: &str, provider: &str) -> bool {
     binding(ChannelId::new(parent as u64))
         .is_some_and(|(a, p)| a == agent && p.as_str() == provider)
@@ -63,7 +76,16 @@ pub async fn sync(
     after: Option<&Cursor>,
 ) -> Result<(Vec<Listed>, Vec<AppCard>, bool), Refused> {
     let shown = |card: &Listed| held(card.parent, &card.agent_id, &card.provider);
-    let listed = app::newest(pool, after, shown).await?;
+    let mut questions = questions(pool).await?;
+    let mut listed = app::newest(pool, after, shown).await?;
+    listed.extend(questions.iter().map(AppCard::listed).filter(|card| {
+        after.is_none_or(|(at, token)| {
+            newest_first((*at, token), (card.created_at, &card.card_token)).is_lt()
+        })
+    }));
+    listed
+        .sort_by(|a, b| newest_first((a.created_at, &a.card_token), (b.created_at, &b.card_token)));
+    listed.truncate(LIST_LIMIT + 1);
     let mut changed: Vec<_> = listed
         .iter()
         .take(LIST_LIMIT)
@@ -74,14 +96,40 @@ pub async fn sync(
     changed.truncate(PAGE);
     let mut cards = app::read(pool, &changed).await?;
     cards.retain(|card| held(card.parent, &card.agent_id, &card.provider));
+    questions.retain(|card| changed.contains(&card.card_token.as_str()));
+    cards.extend(questions);
+    cards
+        .sort_by(|a, b| newest_first((a.created_at, &a.card_token), (b.created_at, &b.card_token)));
     Ok((listed, cards, more))
 }
 
 pub async fn read(pool: &PgPool, token: &str) -> Result<AppCard, Refused> {
     let found = app::read(pool, &[token]).await?.pop();
-    found
-        .filter(|card| held(card.parent, &card.agent_id, &card.provider))
+    if let Some(card) = found {
+        return Some(card)
+            .filter(|card| held(card.parent, &card.agent_id, &card.provider))
+            .ok_or(Refused::Unknown);
+    }
+    let mut questions = questions(pool).await?.into_iter();
+    questions
+        .find(|card| card.card_token == token)
         .ok_or(Refused::Unknown)
+}
+
+async fn runtime(registry: Option<&HealthRegistry>, parent: i64) -> Option<Arc<SharedData>> {
+    let parent = ChannelId::new(parent as u64);
+    let (_, provider) = binding(parent)?;
+    registry?
+        .shared_for_provider_on_channel(&provider, parent)
+        .await
+}
+
+async fn settled(pool: &PgPool, press: (&str, &str), won: bool) -> Result<AppCard, Refused> {
+    let now = read(pool, press.0).await?;
+    match won || now.answer_request.as_deref() == Some(press.1) {
+        true => Ok(now),
+        false => Err(Refused::Changed),
+    }
 }
 
 pub async fn chart(pool: &PgPool, token: &str, index: usize) -> Result<Vec<u8>, Refused> {
@@ -111,6 +159,16 @@ pub async fn press(
         "view" | "withdrawn" | "answered" => return Err(Refused::Ended),
         "open" if row.revision == press.revision => {}
         _ => return Err(Refused::Changed),
+    }
+    #[cfg(unix)]
+    if row.tool_question {
+        let shared = runtime(registry, row.parent)
+            .await
+            .ok_or_else(|| Refused::Unavailable("discord client unavailable".into()))?;
+        let taken = (press.card, press.request);
+        let won =
+            crate::services::chat::session_choice::app_answer(pool, &shared, owner, press).await?;
+        return settled(pool, taken, won).await;
     }
     let mut surface = Surface::publication(&row.snapshot)?;
     let index = surface.index_of(press.component).ok_or(Refused::Invalid)?;
@@ -164,11 +222,7 @@ pub async fn press(
     };
     let won = commit(pool, trigger, &row.provider, card, origin, action).await?;
     if won.is_some()
-        && let Some(registry) = registry
-        && let Some((_, provider)) = binding(ChannelId::new(row.parent as u64))
-        && let Some(shared) = registry
-            .shared_for_provider_on_channel(&provider, ChannelId::new(row.parent as u64))
-            .await
+        && let Some(shared) = runtime(registry, row.parent).await
     {
         let (pool, token) = (pool.clone(), token.to_owned());
         let http = bot_http::bot(&shared.http);
@@ -182,9 +236,5 @@ pub async fn press(
             }
         });
     }
-    let now = read(pool, token).await?;
-    match won.is_some() || now.answer_request.as_deref() == Some(press.request) {
-        true => Ok(now),
-        false => Err(Refused::Changed),
-    }
+    settled(pool, (token, press.request), won.is_some()).await
 }
