@@ -348,6 +348,12 @@ impl Case {
             ask.options
                 .push(option("wait", "기다리기", "정한 시각을 기다려요."));
         }
+        if review["split"].is_string()
+            && let Some(ask) = &mut run.input.ask
+        {
+            let detail = "실패한 일감은 취소하고 남은 완료 기준을 새 일감으로 나눠요.";
+            ask.options = vec![option("go", "다시 나누기", detail), stop()];
+        }
         run.evidence = json!({"waiting_condition":true,"hold_review":review});
         Ok(())
     }
