@@ -702,6 +702,9 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
         relay.run(child).await?;
         record.state = HostedState::Bound;
         record.source_ref.initial_source = launch.cancel_source();
+        if cfg!(target_os = "linux") {
+            record.expected.as_mut().unwrap().root.pid = 1;
+        }
         crate::services::chat::agy_delivery::record_custody_scan(root, [channel.get()]);
     }
     let id = uuid::Uuid::new_v4().to_string();
