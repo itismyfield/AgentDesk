@@ -97,6 +97,13 @@ pub(crate) async fn read_mode(
     if *provider == ProviderKind::Antigravity {
         return Ok(());
     }
+    read_switch_mode(pool, channel).await
+}
+
+pub(crate) async fn read_switch_mode(
+    pool: &sqlx::PgPool,
+    channel: u64,
+) -> Result<(), execution::ReadError> {
     #[cfg(windows)]
     use crate::services::chat::runtime_store::channel_prefs::restore_direct_mode as restore_mode;
     #[cfg(unix)]

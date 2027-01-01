@@ -989,14 +989,6 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
         "진행 중"
     );
     assert!(waker.edits.lock().unwrap()[0].2["done"].is_null());
-    sqlx::query(
-        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
-        WHERE entity_type='delegation_target' AND entity_id=$1",
-    )
-    .bind(&origin)
-    .execute(&pool)
-    .await
-    .unwrap();
     assert!(waker.wakes.lock().unwrap().is_empty());
 
     let events = json!([
@@ -1156,7 +1148,9 @@ async fn delegation_retries_the_same_unconfirmed_result_without_another_post_pg(
     let pool = db.connect_and_migrate().await;
     seed_agent(&pool, "requester", Some("7000001"), None).await;
     seed_agent(&pool, "worker-a", Some("7340901"), None).await;
-    let origin = delegated(&pool, &DelegationTerms::default()).await;
+    let mut terms = DelegationTerms::default();
+    terms.set_request("Report the final answer", None);
+    let origin = delegated(&pool, &terms).await;
     let turn = "discord:7340901:562";
     let card = DelegationOrigin::parse(&origin).unwrap();
     keep_accept_card(&pool, &card, json!({"id":"561"}))
@@ -1167,18 +1161,21 @@ async fn delegation_retries_the_same_unconfirmed_result_without_another_post_pg(
     progress(&pool, inputs, 7340901, "", false, Some(564)).await;
     wake_overdue_delegations(&pool, Some(&busy)).await.unwrap();
     assert!(busy.edits.lock().unwrap().is_empty());
-    let events =
-        json!([{"kind":"result","status":"success","content":"final answer for requester"}]);
-    sqlx::query(
-        "INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json)
+    let complete = async |turn: &str, origin: &str| {
+        let events =
+            json!([{"kind":"result","status":"success","content":"final answer for requester"}]);
+        sqlx::query(
+            "INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json)
                  VALUES ($1,'7340901','antigravity',$2)",
-    )
-    .bind(turn)
-    .bind(events)
-    .execute(&pool)
-    .await
-    .unwrap();
-    end_turn(&pool, turn, &[&origin], TerminalOutcome::Completed).await;
+        )
+        .bind(turn)
+        .bind(events)
+        .execute(&pool)
+        .await
+        .unwrap();
+        end_turn(&pool, turn, &[origin], TerminalOutcome::Completed).await;
+    };
+    complete(turn, &origin).await;
     wake_overdue_delegations(&pool, Some(&busy)).await.unwrap();
     let edits = busy.edits.into_inner().unwrap();
     assert_eq!(edits.len(), 1);
@@ -1188,7 +1185,7 @@ async fn delegation_retries_the_same_unconfirmed_result_without_another_post_pg(
         .await
         .unwrap();
     let ids = busy.ids.into_inner().unwrap();
-    assert_eq!(ids.len(), 1);
+    assert_eq!(ids, [wake_key(&origin)]);
     assert_eq!(ids, *restored.ids.lock().unwrap());
     let confirmation = TurnReceipt {
         turn_id: "discord:7000001:563",
@@ -1214,6 +1211,35 @@ async fn delegation_retries_the_same_unconfirmed_result_without_another_post_pg(
             .contains("final answer for requester")
     );
     assert_no_separate_post(&pool, &origin).await;
+    let second = delegated(&pool, &terms).await;
+    complete("discord:7340901:565", &second).await;
+    let receiver = FakeWaker::default();
+    wake_overdue_delegations(&pool, Some(&receiver))
+        .await
+        .unwrap();
+    let received = receiver.ids.lock().unwrap().clone();
+    assert_eq!(received, [wake_key(&second)]);
+    assert_ne!(received, ids);
+    record_turn_receipt(
+        &pool,
+        &TurnReceipt {
+            turn_id: "discord:7000001:566",
+            consumed_origin_ids: &received,
+            confirmed_at: chrono::Utc::now(),
+            ..confirmation
+        },
+    )
+    .await
+    .unwrap();
+    wake_overdue_delegations(&pool, Some(&receiver))
+        .await
+        .unwrap();
+    assert_eq!(receiver.ids.into_inner().unwrap(), received);
+    assert!(
+        receiver.wakes.into_inner().unwrap()[0]
+            .2
+            .contains("final answer for requester")
+    );
     pool.close().await;
     db.drop().await;
 }
