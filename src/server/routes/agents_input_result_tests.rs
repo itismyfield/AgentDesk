@@ -1041,17 +1041,34 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
     registry
         .register_worker("claude".into(), shared.clone())
         .await;
+    let store = crate::services::routines::RoutineStore::new_with_timezone_and_checkpoint_limit(
+        Arc::new(pool.clone()),
+        "UTC",
+        4096,
+    );
+    for id in [channel, taken, thread] {
+        sqlx::query(
+            "WITH made AS (INSERT INTO routines (id, script_ref, name, status, in_flight_run_id)
+                           VALUES ($1, 'input.js', 'input', 'enabled', $1))
+             INSERT INTO routine_runs (id, routine_id, status, action, lease_expires_at)
+             VALUES ($1, $1, 'running', 'agent', NOW() + INTERVAL '1 hour')",
+        )
+        .bind(id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        claim_kinded(&shared, id, ActiveTurnKind::UserOrAgent).await;
+    }
     let start = async |room: u64, channel: u64| {
         if room == channel {
             map_channel(&shared, ChannelId::new(channel), "ask-cc").await;
         }
-        let _busy = claim_kinded(&shared, channel, ActiveTurnKind::UserOrAgent).await;
         let target = registry
             .input_target("claude", room, room != channel)
             .await
             .unwrap();
         let request = RoutineTurnStartRequest {
-            admission: RoutineInputClaim::new(|| Box::pin(async { Ok(true) })),
+            admission: RoutineInputClaim::routine(store.clone(), channel.to_string()),
             provider: "claude".into(),
             interrupt_policy: None,
             parent_channel_id: room,
@@ -1090,6 +1107,13 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
             .map(|permit| permit.executor.clone())
     };
     assert_eq!(executor().as_deref(), Some("mac-b"));
+
+    store.stop_routine(&taken.to_string()).await.unwrap();
+    assert!(start(taken, taken).await.is_err());
+    assert!(
+        owners(taken).await.is_empty(),
+        "a stopped run takes nothing"
+    );
 
     let mut tx = pool.begin().await.unwrap();
     let identity = OwnerIdentity::new("claude", &taken.to_string());

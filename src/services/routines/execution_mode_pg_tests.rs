@@ -856,6 +856,9 @@ async fn input_discord_at(
             return None;
         }
         if path == format!("/api/v10/channels/{parent}/threads") {
+            if let Some((0, status)) = failure {
+                return Some((status, json!({"message": "test Discord refused", "code": 50013})));
+            }
             let id = first_thread + threads.fetch_add(1, Ordering::SeqCst) as u64;
             return Some((
                 200,
@@ -2920,19 +2923,23 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
         let thread = mode == RoutineExecutionMode::Thread;
         let (id, due) = attach_start_retry(&store(&pool), &script, mode, None).await;
         let mock = input_discord(None).await;
-        let bot = InputBotHttp::new(mock.http.clone());
+        let bot = Arc::new(InputBotHttp::new(mock.http.clone()));
         bot.reject_start.store(true, Ordering::SeqCst);
         let mut waits = Vec::new();
         for attempt in 0..6 {
             let restarted = db.connect_and_migrate().await;
             let current = store(&restarted);
-            let logger = crate::services::chat::status::routine_ports::build_routine_discord_logger(
+            let logger = crate::services::routines::RoutineDiscordLogger::new(
                 Arc::new(restarted.clone()),
-                None,
+                Some(bot.clone()),
             );
-            let (claimed, _) = run_due_tick(&current, &loader, Some(&bot), Some(&logger), 1, pause)
-                .await
-                .unwrap();
+            let tick = async || {
+                run_due_tick(&current, &loader, Some(&*bot), Some(&logger), 1, pause)
+                    .await
+                    .unwrap()
+                    .0
+            };
+            let claimed = tick().await;
             assert_eq!(claimed, usize::from(attempt < 4), "attempt {attempt}");
             if claimed == 0 {
                 restarted.close().await;
@@ -2947,10 +2954,11 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
                 last[0].result_json.as_ref().unwrap()["reason"],
                 "test turn start refused"
             );
-            let (again, _) = run_due_tick(&current, &loader, Some(&bot), Some(&logger), 1, pause)
-                .await
-                .unwrap();
-            assert_eq!(again, 0, "a failed start is not claimed again at once");
+            assert_eq!(
+                tick().await,
+                0,
+                "a failed start is not claimed again at once"
+            );
             let notices = attention_notices(&restarted, &id).await;
             assert_eq!(notices.len(), usize::from(attempt == 3), "{notices:?}");
             waits.push(start_retry_wait(&restarted, &id).await);
@@ -2966,6 +2974,13 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
             .count();
         assert_eq!(opened, usize::from(thread));
         let room = if thread { FIRST_THREAD } else { PARENT };
+        let target: String =
+            sqlx::query_scalar("SELECT target FROM message_outbox WHERE session_key LIKE $1")
+                .bind(format!("routine:{id}:%"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(target, format!("channel:{room}"));
         assert_eq!(posted_messages(&mock, room).len(), 1);
         for start in bot.starts.lock().unwrap().iter() {
             assert_eq!(start.channel_id, room);
@@ -2996,6 +3011,28 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn refused_thread_creation_is_not_retried_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), "brief");
+    for (status, wait) in [(403, None), (503, Some(30))] {
+        let thread = RoutineExecutionMode::Thread;
+        let (id, _) = attach_start_retry(&store(&pool), &script, thread, None).await;
+        let mock = input_discord(Some((0, status))).await;
+        let bot = InputBotHttp::new(mock.http.clone());
+        run_due_tick(&store(&pool), &loader, Some(&bot), None, 1, false)
+            .await
+            .unwrap();
+        assert_eq!(start_retry_wait(&pool, &id).await, wait, "{status}");
+        assert!(bot.starts.lock().unwrap().is_empty());
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn second_start_answers_once_and_recurring_failure_waits_for_the_regular_time_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -3007,7 +3044,11 @@ async fn second_start_answers_once_and_recurring_failure_waits_for_the_regular_t
         Arc::new(pool.clone()),
         None,
     );
-    for schedule in [None, Some("@every 1h")] {
+    for (schedule, pause) in [
+        (None, false),
+        (Some("@every 1h"), false),
+        (Some("@every 1h"), true),
+    ] {
         for mode in [RoutineExecutionMode::Channel, RoutineExecutionMode::Thread] {
             let room = if mode == RoutineExecutionMode::Thread {
                 FIRST_THREAD
@@ -3018,7 +3059,7 @@ async fn second_start_answers_once_and_recurring_failure_waits_for_the_regular_t
             let mock = input_discord(None).await;
             let bot = InputBotHttp::new(mock.http.clone());
             let tick = async || {
-                run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, false)
+                run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, pause)
                     .await
                     .unwrap()
                     .1
