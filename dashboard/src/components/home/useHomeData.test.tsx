@@ -91,6 +91,35 @@ describe("home data", () => {
     await act(async () => root.unmount());
   });
 
+  it.each([["A", ["A"], "B"], ["B", ["A", "B"], "A"]])("when %s ends after rereads of %j, shows %s until the agent rests", async (ended, reads, left) => {
+    vi.useFakeTimers();
+    vi.mocked(request).mockClear().mockImplementation(async () => ({ status: "working", session_key: "A" }));
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(<Probe ids={["a"]} />));
+      const tool = { name: "Bash", started_at: "2027-01-02T00:00:05Z" };
+      await act(async () => {
+        emit("agent", "a", { working: true, session: { key: "B", active: true } });
+        emit("turn", "tb", { agent_id: "a", channel_id: "2", session_key: "B", running: true, tool });
+        emit("turn", "ta", { agent_id: "a", channel_id: "1", session_key: "A", running: true, tool });
+      });
+      for (const session_key of reads) {
+        vi.mocked(request).mockImplementation(async () => ({ status: "working", session_key }));
+        await act(async () => emit("agent", "a", { working: true }));
+        await act(async () => { vi.advanceTimersByTime(30_000); });
+      }
+      expect(request).toHaveBeenCalledTimes(1 + reads.length);
+      await act(async () => emit("agent", "a", { working: true, session: { key: ended, active: false } }));
+      expect(latest.get("a")).toMatchObject({ status: "working", session_key: left, live_tool: tool });
+      vi.mocked(request).mockImplementation(async () => ({ status: "idle", session_key: "A" }));
+      await act(async () => { vi.advanceTimersByTime(30_000); });
+      expect(latest.get("a")).toMatchObject({ status: "idle", live_tool: undefined });
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the newer turn when an older read of the same agent answers last", async () => {
     const answers: Array<(turn: unknown) => void> = [];
     vi.mocked(request).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));

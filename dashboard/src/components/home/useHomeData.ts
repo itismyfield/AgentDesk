@@ -212,6 +212,7 @@ interface HeardTool {
   turnId: string;
   tool: RunningTool;
   at: number;
+  reread?: boolean;
 }
 
 export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
@@ -225,7 +226,10 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
   const tools = useRef(new Map<string, HeardTool>());
   const heard = useRef(0);
   const withTool = useRef((id: string, turn: HomeTurn): HomeTurn => {
-    if (turn.session_key && turn.status !== "idle") return { ...turn, live_tool: tools.current.get(turn.session_key)?.tool };
+    if (turn.session_key && turn.status !== "idle") {
+      const own = tools.current.get(turn.session_key);
+      return { ...turn, live_tool: own?.reread ? turn.live_tool : own?.tool };
+    }
     const [latest] = [...tools.current].filter(([, { agentId }]) => agentId === id).sort(([, a], [, b]) => b.at - a.at);
     if (!latest) return { ...turn, live_tool: undefined };
     return { status: "working", started_at: null, updated_at: null, provider: null, current_tool_line: null, session_key: latest[0], live_tool: latest[1].tool };
@@ -241,8 +245,11 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
     void loadAgentTurns(targets).then((answer) => {
       const fresh = targets.filter((id, index) => generation.current.get(id) === sent[index]);
       if (!alive.current || fresh.length === 0) return;
-      for (const [session, { agentId, at }] of tools.current) {
-        if (answer.has(agentId) && fresh.includes(agentId) && at <= heardBefore) tools.current.delete(session);
+      for (const [session, known] of tools.current) {
+        const turn = fresh.includes(known.agentId) ? answer.get(known.agentId) : undefined;
+        if (!turn || known.at > heardBefore) continue;
+        if (turn.status === "idle") tools.current.delete(session);
+        else if (turn.session_key === session) known.reread = true;
       }
       setTurns((previous) => {
         const merged = new Map([...previous].filter(([id]) => !fresh.includes(id)));
