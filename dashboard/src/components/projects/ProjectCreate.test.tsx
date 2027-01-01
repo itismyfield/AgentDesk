@@ -24,10 +24,11 @@ const made = projectFixture({ id: fields.id, name: fields.name, workspace_id: "l
 const writes: unknown[] = [];
 let projects: Project[];
 let savedDefinition: Definition | undefined;
+let generated: Definition;
 let hasVerificationTool: boolean;
 const previewCalls: unknown[] = [];
 const choice = (value: string, label = value) => ({ value, label, description: "" });
-const candidates = ["owner", "tester"].flatMap(agent => ["claude", "codex"].map(provider => ({
+const candidates = ["owner", "tester", "agent-tester"].flatMap(agent => ["claude", "codex"].map(provider => ({
   ...choice(`${agent}/${provider}//`, provider), provider, by: { agent, provider },
 })));
 function draftOptions(definition: Definition) {
@@ -69,6 +70,7 @@ beforeEach(async () => {
   writes.length = 0;
   previewCalls.length = 0;
   savedDefinition = undefined;
+  generated = { ...pipeline, roles: {} };
   hasVerificationTool = true;
   projects = [projectFixture({ id: "other", name: "다른 공간" })];
   const workspace = { project_count: 0, nodes: [], tools: ["write"] };
@@ -80,8 +82,7 @@ beforeEach(async () => {
     if (path === "/api/projects/pipeline/draft") {
       const body = JSON.parse(String(init.body));
       previewCalls.push(body);
-      const definition = { ...pipeline, roles: {} };
-      return Response.json({ definition, options: draftOptions(definition), revision: null });
+      return Response.json({ definition: generated, options: draftOptions(generated), revision: null });
     }
     if (path === "/api/projects/pipeline/options") {
       const body = JSON.parse(String(init.body));
@@ -281,7 +282,7 @@ it("always leaves one assignee in a stage that no longer follows its role", asyn
   expect(byLabel("담당 후보 1 삭제")).not.toBeNull();
   await pick("에이전트", "tester");
   expect(byLabel("담당 후보 1 삭제")).toBeNull();
-  await pick("모델 추가", "codex · 기본 모델tester");
+  await pick("모델 추가", "codex · 기본 모델tester · agent-tester");
   await click(byLabel("담당 후보 1 삭제"));
   expect(byLabel("담당 후보 1 삭제")).toBeNull();
   await click(button("역할 기본값으로"));
@@ -289,12 +290,21 @@ it("always leaves one assignee in a stage that no longer follows its role", asyn
 });
 
 it("adds another agent as a second candidate of a new draft", async () => {
+  const owner = { agent: "owner", provider: "claude" };
+  const deep = { agent: "tester", provider: "codex", model: "deep", effort: "high" };
+  const run = { agent: "maker", brief: "" };
+  const hard = { id: "hard", name: "어려운 일", run: { ...run, candidates: [{ ...deep, level: "top", rework: false }] }, outputs: { doc: "data" } };
+  generated = { pipeline: "docs", roles: { maker: [owner] }, stages: [hard, { id: "easy", name: "쉬운 일", run, outputs: { doc: "data" } }] };
   await openDraft();
-  await pick("", "PABCD 예제 복제");
-  await click(stage("d"));
-  await pick("에이전트", "owner");
-  await pick("모델 추가", "codex · 기본 모델tester");
-  expect(stage("d")?.textContent).toContain("ownertester");
+  await click(button("초안 만들기"));
+  await settle();
+  await click(stage("easy"));
+  await pick("모델 추가", "codex · deep · hightester");
+  expect(stage("easy")?.textContent).toContain("ownertester");
+  await click(button("저장"));
+  await settle();
+  expect(savedDefinition?.roles?.maker).toEqual([owner, deep]);
+  expect(savedDefinition?.stages[0]).toEqual(hard);
 });
 
 it("generates a read-only project draft, restores the prior input on discard, and saves only on confirmation", async () => {
