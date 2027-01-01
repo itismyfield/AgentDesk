@@ -7,6 +7,7 @@ pub mod recovery_ports;
 mod saved_cards;
 mod translate;
 
+pub(in crate::services::chat) use live::running_transcript;
 pub use live::{LatePort, LiveReplay, LiveTransport, hash_echo};
 
 mod producer;

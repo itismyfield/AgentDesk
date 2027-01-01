@@ -538,3 +538,271 @@ async fn mobile_device_revoked_from_any_side_stays_out_of_both_roads_after_resta
     );
     rig.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_device_request_covers_its_query_and_is_looked_up_and_limited_first_pg() {
+    let rig = Rig::new().await;
+    let (app, _) = rig.servers(false);
+    rig.start_bot();
+    let (phone, stranger) = (Phone::new(), Phone::new());
+    assert_eq!(
+        refused(&stranger.ask(&app, "GET", DEVICE).await),
+        (401, "device_unknown")
+    );
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM mobile_request_proofs")
+            .await,
+        0
+    );
+
+    phone.connect(&rig, &app).await;
+    let asked = format!("{DEVICE}?a=1&b=2");
+    let own = phone.ask(&app, "GET", &asked).await;
+    assert_eq!(own.status, 200, "{}", own.body);
+    assert_eq!(own.body["features"]["signed_query"], true);
+    for path in [
+        "",
+        "?",
+        "?a=1",
+        "?b=2&a=1",
+        "?a=1&b=3",
+        "?a=1&b=2&c=3",
+        "?a=1&b=%32",
+    ] {
+        let proof = phone.key.proof("GET", &asked, "");
+        let path = format!("{DEVICE}{path}");
+        let changed = signed(&app, ("GET", &path), &proof, "", &[]).await;
+        assert_eq!(refused(&changed), (401, "invalid_proof"), "{path}");
+    }
+
+    let mut limited = phone.ask(&app, "GET", DEVICE).await;
+    for _ in 0..240 {
+        if limited.status == 429 {
+            break;
+        }
+        limited = phone.ask(&app, "GET", DEVICE).await;
+    }
+    assert_eq!(refused(&limited), (429, "device_rate_limited"));
+    assert!(limited.headers.contains_key("retry-after"));
+    rig.close().await;
+}
+
+const READS: [(&str, &str); 6] = [
+    ("GET", "/api/agents?last_talk=1"),
+    ("GET", "/api/agents/asker/turn"),
+    (
+        "GET",
+        "/api/agents/asker/transcripts?limit=1&events=summary",
+    ),
+    ("GET", "/api/agents/asker/transcripts/phone-turn"),
+    ("GET", "/api/agents/asker/transcripts/live"),
+    ("POST", "/api/auth/ws-ticket"),
+];
+
+const UNLISTED: [(&str, &str); 15] = [
+    ("GET", "/"),
+    ("GET", "/index.html"),
+    ("GET", "/api/missing"),
+    ("GET", "/api/settings"),
+    ("GET", "/api/agents/asker"),
+    ("GET", "/api/agents/"),
+    ("GET", "/api//agents"),
+    ("GET", "/api/%61gents"),
+    ("GET", "/api/agents/../agents"),
+    ("HEAD", "/api/agents"),
+    ("POST", "/api/agents"),
+    ("POST", "/ws"),
+    ("POST", "/hooks/claude/Stop"),
+    ("POST", "/api/agents/asker/turn/deliver"),
+    ("GET", "/api/mobile/v2/device"),
+];
+
+impl Rig {
+    fn listeners(&self, token: Option<&str>, access: &str) -> (Router, Router) {
+        let mut config = crate::config::Config::default();
+        config.server.auth_token = token.map(str::to_string);
+        config.discord.owner_id = Some(OWNER);
+        config.mobile = serde_json::from_value(json!({
+            "public_origin": ORIGIN, "link_required": true, "listen_port": 8792, "access": access,
+        }))
+        .unwrap();
+        crate::config::validate_config(&config).unwrap();
+        let events = crate::eventbus::new_broadcast();
+        let pool = self.pool.clone();
+        let (usual, devices) =
+            crate::server::routes::listeners_with_pg(config.clone(), events.clone(), pool.clone());
+        config.mobile.listen_port = None;
+        let unset = crate::server::routes::listeners_with_pg(config, events, pool);
+        assert!(unset.1.is_none());
+        (usual, devices.unwrap())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_port_opens_seven_addresses_and_only_to_a_connected_signature_pg() {
+    let rig = Rig::new().await;
+    let (app, server) = rig.servers(false);
+    rig.start_bot();
+    let (phone, stranger) = (Phone::new(), Phone::new());
+    phone.connect(&rig, &app).await;
+    let cookie = rig.login(&server).await;
+    rig.sql(
+        "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, user_message)
+         VALUES ('phone-turn', '42', 'asker', 'hello')",
+    )
+    .await;
+
+    for token in [None, Some("dashboard-fixture")] {
+        let (usual, port) = rig.listeners(token, "read");
+        let (_, closed) = rig.listeners(token, "none");
+        for (method, path) in READS.into_iter().chain(UNLISTED) {
+            for app in [&port, &closed] {
+                for extra in [
+                    &[][..],
+                    &[("host", "localhost"), ("origin", "https://localhost")][..],
+                ] {
+                    let bare = signed(app, (method, path), "", "", extra).await;
+                    assert_eq!(bare.status, 401, "{token:?} {method} {path}");
+                }
+                for held in [
+                    ("authorization", "Bearer dashboard-fixture"),
+                    ("cookie", cookie.as_str()),
+                    ("x-agent-id", "asker"),
+                ] {
+                    let other = signed(app, (method, path), "", "", &[held]).await;
+                    assert_eq!(other.status, 403, "{token:?} {method} {path} {held:?}");
+                }
+            }
+        }
+        for (method, path) in READS {
+            let read = phone.ask(&port, method, path).await;
+            assert_eq!(read.status, 200, "{method} {path}: {}", read.body);
+            assert_eq!(read.headers["cache-control"], "private, no-store");
+            assert_eq!(
+                refused(&phone.ask(&closed, method, path).await),
+                (403, "device_route_not_allowed")
+            );
+            assert_eq!(
+                refused(&stranger.ask(&port, method, path).await),
+                (401, "device_unknown")
+            );
+        }
+        for (method, path) in UNLISTED {
+            let unlisted = phone.ask(&port, method, path).await;
+            assert_eq!(unlisted.status, 403, "{method} {path}");
+        }
+
+        let agents = READS[0].1;
+        let proof = phone.key.proof("GET", agents, "");
+        let forwarded = [("x-agentdesk-forwarded-by", "other")];
+        let forwarded = signed(&port, ("GET", agents), &proof, "", &forwarded).await;
+        assert_eq!(refused(&forwarded), (403, "device_route_not_allowed"));
+        let proof = phone.key.proof("GET", agents, "");
+        for (method, path, body, reason) in [
+            ("GET", "/api/agents?last_talk=0", "", "invalid_proof"),
+            ("GET", "/api/agents", "", "invalid_proof"),
+            ("POST", agents, "", "invalid_proof"),
+            ("GET", agents, "{}", "body_mismatch"),
+        ] {
+            let changed = signed(&port, (method, path), &proof, body, &[]).await;
+            assert_eq!(refused(&changed), (401, reason), "{method} {path} {body}");
+        }
+        assert_eq!(
+            signed(&port, ("GET", agents), &proof, "", &[]).await.status,
+            200
+        );
+        let (_, other_server) = rig.listeners(token, "read");
+        for app in [&port, &other_server] {
+            let again = signed(app, ("GET", agents), &proof, "", &[]).await;
+            assert_eq!(refused(&again), (401, "proof_reused"));
+        }
+
+        let host = [("host", "localhost")];
+        let usual_proof = phone.key.proof("GET", agents, "");
+        let unsigned = signed(&usual, ("GET", agents), &usual_proof, "", &host).await;
+        let expected = if token.is_some() { 401 } else { 200 };
+        assert_eq!(
+            unsigned.status, expected,
+            "the usual port ignores a signature"
+        );
+        let dashboard = http(&usual, ("GET", agents), &cookie, Value::Null).await;
+        assert_eq!(dashboard.status, 200);
+        let session = http(&usual, ("GET", "/api/user-session"), &cookie, Value::Null).await;
+        assert_eq!(session.body["authenticated"], true);
+    }
+
+    let (_, port) = rig.listeners(None, "read");
+    for (ended, reason) in [
+        (
+            "UPDATE mobile_devices SET expires_at = NOW()",
+            "device_expired",
+        ),
+        (
+            "UPDATE mobile_devices SET revoked_at = NOW()",
+            "device_revoked",
+        ),
+    ] {
+        rig.sql(ended).await;
+        for (method, path) in READS {
+            assert_eq!(
+                refused(&phone.ask(&port, method, path).await),
+                (401, reason),
+                "{method} {path}"
+            );
+        }
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_ticket_keeps_its_limits_on_either_port_pg() {
+    use futures::StreamExt;
+    use tokio_tungstenite::{connect_async, tungstenite::Error};
+
+    let rig = Rig::new().await;
+    let (app, _) = rig.servers(false);
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(&rig, &app).await;
+    let (usual, port) = rig.listeners(None, "read");
+    let mut urls = Vec::new();
+    for app in [&port, &usual] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        urls.push(format!("ws://{}/ws", listener.local_addr().unwrap()));
+        let app = app.clone();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    }
+    let ticket = async || {
+        let issued = phone.ask(&port, "POST", "/api/auth/ws-ticket").await;
+        issued.body["ticket"].as_str().unwrap().to_string()
+    };
+    let status = async |url: &str| match connect_async(url).await {
+        Ok((socket, _)) => Ok(socket),
+        Err(Error::Http(refused)) => Err(refused.status().as_u16()),
+        Err(error) => panic!("{error}"),
+    };
+    assert_eq!(status(&urls[0]).await.err(), Some(401));
+    assert!(status(&urls[1]).await.is_ok());
+    let origin = "http://localhost";
+    let browser = [("host", "localhost"), ("origin", origin)];
+    let browser = signed(&usual, ("POST", "/api/auth/ws-ticket"), "", "", &browser).await;
+    let browser = browser.body["ticket"].as_str().unwrap();
+    let browser = status(&format!("{}?ticket={browser}", urls[0])).await;
+    assert_eq!(browser.err(), Some(401));
+
+    let mut open = Vec::new();
+    for url in [&urls[0], &urls[1], &urls[0], &urls[1]] {
+        let url = format!("{url}?ticket={}", ticket().await);
+        open.push(status(&url).await.unwrap());
+        assert_eq!(status(&url).await.err(), Some(401));
+    }
+    for url in &urls {
+        let url = format!("{url}?ticket={}", ticket().await);
+        assert_eq!(status(&url).await.err(), Some(429));
+    }
+    for socket in &mut open {
+        let first = socket.next().await.unwrap().unwrap();
+        assert!(first.to_text().unwrap().contains("connected"));
+    }
+    rig.close().await;
+}

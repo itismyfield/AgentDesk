@@ -27,7 +27,7 @@ fn guarded_app_with_config(root: &Path, mut config: crate::config::Config) -> Ro
         health_registry: None,
         cluster_instance_id: None,
     };
-    router(state, &dashboard, true)
+    router(state, &dashboard, true).0
 }
 
 fn browser_request(

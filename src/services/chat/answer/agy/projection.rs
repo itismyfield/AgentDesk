@@ -381,7 +381,11 @@ impl Projection for AgyProjection {
             provider,
             session_key: session_key.as_deref(),
             started_at: Some(&started),
-            consumed_origin_ids: inputs,
+            consumed_origin_ids: &crate::db::turns::recorded_origins(
+                &turn,
+                inputs,
+                source.is_some_and(|source| source.person_wrote),
+            ),
             outcome,
             confirmed_at,
         };

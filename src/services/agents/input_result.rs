@@ -531,10 +531,11 @@ pub async fn imessage_answer(
     .await
     .ok()??;
     let events = transcript_events(pool, &r, &row.agent_id).await.ok()?;
+    let human = crate::db::turns::human_origin(&r.turn_id);
     let own = r.channel_id == row.channel_id
         && Some(&r.turn_id) == row.admitted_turn_id.as_ref()
         && r.provider.as_deref() == data["target"]["provider"].as_str()
-        && r.consumed_origin_ids.iter().all(|v| v == &row.origin_id)
+        && (r.consumed_origin_ids.iter()).all(|v| *v == row.origin_id || *v == human)
         && events
             .as_ref()
             .ok()
