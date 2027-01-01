@@ -75,17 +75,12 @@ struct Known {
     after: Option<String>,
 }
 
-pub(in crate::server::routes) async fn sync(
-    State(mobile): State<Mobile>,
-    request: Request,
-) -> AppResult<Response> {
-    let caller = caller(&mobile, request).await?;
-    caller.device().await?;
-    let asked: Known = serde_json::from_slice(&caller.body)
+pub(in crate::server::routes) async fn sync(phone: Phone) -> AppResult<Response> {
+    let asked: Known = serde_json::from_slice(&phone.body)
         .map_err(|_| invalid_request("the body does not match the card list request"))?;
     let scope = json!("mobile-card-list");
     let after = cursor_position::<Cursor>(&scope, asked.after.as_deref())?;
-    let (mut listed, cards, more) = app::sync(&caller.pool, &asked.known, after.as_ref())
+    let (mut listed, cards, more) = app::sync(&phone.pool, &asked.known, after.as_ref())
         .await
         .map_err(refused)?;
     let next_after = next_cursor(&mut listed, LIST_LIMIT, &scope, |row| {
@@ -112,7 +107,7 @@ struct Answer {
 pub(in crate::server::routes) async fn press(
     State(mobile): State<Mobile>,
     Path(card): Path<String>,
-    request: Request,
+    phone: Result<Phone<PRESS_BODY_LIMIT>, Response>,
 ) -> AppResult<Response> {
     if !mobile.config.cards {
         return Err(refusal(
@@ -122,14 +117,16 @@ pub(in crate::server::routes) async fn press(
             "answering cards from the app is turned off",
         ));
     }
-    let caller = caller_with_limit(&mobile, request, PRESS_BODY_LIMIT).await?;
-    let device = caller.device().await?;
+    let phone = match phone {
+        Ok(phone) => phone,
+        Err(refused) => return Ok(refused),
+    };
     let unreadable = || invalid_request("the body does not match a card answer");
-    let answer: Answer = serde_json::from_slice(&caller.body).map_err(|_| unreadable())?;
+    let answer: Answer = serde_json::from_slice(&phone.body).map_err(|_| unreadable())?;
     let same = Sha256::new()
-        .chain_update(device.device_id)
+        .chain_update(phone.device.device_id)
         .chain_update(&card)
-        .chain_update(&caller.body);
+        .chain_update(&phone.body);
     let request = format!("{:x}", same.finalize());
     let press = Press {
         card: &card,
@@ -139,26 +136,18 @@ pub(in crate::server::routes) async fn press(
         component: &answer.component_id,
         input: answer.input,
     };
-    let card = app::press(
-        &caller.pool,
-        mobile.registry.as_deref(),
-        caller.owner,
-        press,
-    )
-    .await
-    .map_err(refused)?;
+    let card = app::press(&phone.pool, mobile.registry.as_deref(), phone.owner, press)
+        .await
+        .map_err(refused)?;
     Ok(Json(json!({"card": view(card)})).into_response())
 }
 
 pub(in crate::server::routes) async fn asset(
-    State(mobile): State<Mobile>,
     Path((card, index)): Path<(String, usize)>,
-    request: Request,
+    phone: Phone,
 ) -> AppResult<Response> {
-    let caller = caller(&mobile, request).await?;
-    caller.empty_body()?;
-    caller.device().await?;
-    let png = app::chart(&caller.pool, &card, index)
+    empty_body(&phone.body)?;
+    let png = app::chart(&phone.pool, &card, index)
         .await
         .map_err(refused)?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png).into_response())

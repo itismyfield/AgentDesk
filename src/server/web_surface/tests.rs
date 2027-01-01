@@ -30,7 +30,7 @@ fn app_with_peer_filter(dashboard_enabled: bool, root: &Path, mode: PeerFilterMo
         health_registry: None,
         cluster_instance_id: None,
     };
-    router(state, &root.join("dashboard"), true)
+    router(state, &root.join("dashboard"), true).0
 }
 
 fn request(method: Method, path: &str, peer: &str) -> Request<Body> {

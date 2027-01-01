@@ -160,7 +160,7 @@ seconds with content comparison, independently of native filesystem notification
 | `tui_o.tool_cards.default_thinking` | live | `src/services/tui_o/store/tool_card_switch.rs` policy (current()) |
 | `tui_o.turn` | restart | `src/services/chat/finish/retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
 | `tui_o.alert_channel_id` | restart | `src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot) |
-| `mobile` | restart | `src/server/routes/mobile.rs` caller, relay_key and card answers (AppState.config Arc built in server::run) |
+| `mobile` | restart | `src/server/routes/mobile.rs` caller, relay_key and card answers, `src/server/routes/mod.rs` device_router, `src/server/mod.rs` run (listen_port bind) (AppState.config Arc built in server::run) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/chat/answer/agy/translate.rs` configured_endpoint (current()) |
 | `session_idle.close_minutes` | live | `src/config.rs` session_idle (each terminal sweep and structured relay retirement request) |

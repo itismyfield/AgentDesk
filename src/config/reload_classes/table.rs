@@ -142,7 +142,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("tui_o.tool_cards.default_thinking", Live, "`src/services/tui_o/store/tool_card_switch.rs` policy (current())"),
     row("tui_o.turn", Restart, "`src/services/chat/finish/retirement.rs` confirm_at_boot (turn_mode CONFIRMED set)"),
     row("tui_o.alert_channel_id", Restart, "`src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot)"),
-    row("mobile", Restart, "`src/server/routes/mobile.rs` caller, relay_key and card answers (AppState.config Arc built in server::run)"),
+    row("mobile", Restart, "`src/server/routes/mobile.rs` caller, relay_key and card answers, `src/server/routes/mod.rs` device_router, `src/server/mod.rs` run (listen_port bind) (AppState.config Arc built in server::run)"),
     row("agy_acp.enabled", Restart, "`src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots)"),
     row("agy_acp.thinking_translate_endpoint", Live, "`src/services/chat/answer/agy/translate.rs` configured_endpoint (current())"),
     row("session_idle.close_minutes", Live, "`src/config.rs` session_idle (each terminal sweep and structured relay retirement request)"),
