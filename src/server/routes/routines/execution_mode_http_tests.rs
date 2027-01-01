@@ -223,7 +223,7 @@ impl PromptInputProbe {
 }
 
 impl RoutineBotHttpPort for PromptInputProbe {
-    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+    fn resolve<'a>(&'a self, _: &'a str, _: u64) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async {
             Ok(crate::services::chat::routine_delivery::routine_http_target(self.http.clone()))
         })
@@ -2448,7 +2448,7 @@ mod placement {
         .await
         .unwrap();
         let gateway =
-            crate::services::chat::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
+            adk_discord::connect::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
         let store = super::super::helpers::routine_store(&state).unwrap();
         let app = conditional_router(state.clone());
         let peer = "100.64.0.1:1";
@@ -2561,7 +2561,7 @@ mod placement {
         )
         .await;
         let gateway =
-            crate::services::chat::routine_gateway_for_test(&f.pool, &owner.token_hash).await;
+            adk_discord::connect::routine_gateway_for_test(&f.pool, &owner.token_hash).await;
         let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
             Arc::new(f.pool.clone()),
             "Asia/Seoul",

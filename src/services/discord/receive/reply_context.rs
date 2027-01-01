@@ -31,7 +31,7 @@ pub(in crate::services::chat) async fn build_reply_context(
     message_context(ref_msg, &preceding)
 }
 
-pub(in crate::services::chat) fn thread_starter(
+pub fn thread_starter(
     cache: &RuntimeHttpCache,
     (parent, thread, message): (ChannelId, ChannelId, MessageId),
 ) -> PortFuture<'_, Option<String>> {

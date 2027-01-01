@@ -49,6 +49,7 @@ pub(in crate::services::chat) mod provider_dispatch;
 pub use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
+pub use provider_dispatch::owner_input::drive as runtime_owner_drive;
 #[path = "start/intake_turn/agy_recorded.rs"]
 mod agy_recorded;
 pub use agy_recorded::agy_recorded_input_readiness;

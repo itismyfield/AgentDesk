@@ -18,7 +18,7 @@ from . import structure_public, structure_ratchet
 SCHEMA_VERSION = 1
 ITEMS = {"fn", "struct", "enum", "union", "trait", "type", "const", "static"}
 SDK_PACKAGES = {"serenity", "poise"}
-SDK_MANIFESTS = {"Cargo.toml", "crates/adk-chat/Cargo.toml"}
+SDK_MANIFESTS = {"Cargo.toml", "crates/adk-chat/Cargo.toml", "crates/adk-discord/Cargo.toml"}
 EXTERNAL_ROOTS = {"std", "core", "alloc", "Self", "Vec", "String", "Box", "Option", "Result"}
 
 

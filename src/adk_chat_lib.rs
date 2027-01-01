@@ -163,6 +163,11 @@ pub mod services {
         pub mod button_cards;
         #[path = "../discord/catch_up.rs"]
         mod catch_up;
+        #[cfg(any(test, feature = "test-support"))]
+        pub use catch_up::classification_order_tests::injected_catch_up_tests::{
+            history_sweep_for_tests, live_intervention_for_tests,
+        };
+        pub use catch_up::{boot_catch_up, catch_up_missed_messages};
         #[path = "../discord/decision_forums.rs"]
         pub mod decision_forums;
         #[path = "../discord/delegation_card.rs"]
@@ -187,6 +192,8 @@ pub mod services {
         #[cfg(unix)]
         #[path = "../discord/session_choice.rs"]
         mod session_choice;
+        #[cfg(unix)]
+        pub use session_choice::spawn as spawn_session_choice;
         #[cfg(all(test, unix))]
         #[path = "session/locator_fixture_test_support.rs"]
         mod session_locator_fixture_test_support;
@@ -194,6 +201,7 @@ pub mod services {
         pub mod session_notice_delivery;
         #[path = "../discord/sidecar_interaction.rs"]
         mod sidecar_interaction;
+        pub use sidecar_interaction::is_sidecar_custom_id;
         #[cfg(unix)]
         #[path = "../discord/subagent_card.rs"]
         pub mod subagent_card;
@@ -241,8 +249,6 @@ pub mod services {
             DEFERRED_RESTART_POLL_INTERVAL, RESTART_REPORT_FLUSH_INTERVAL, UPLOAD_CLEANUP_INTERVAL,
             UPLOAD_MAX_AGE, mark_reconcile_complete,
         };
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        pub use connect::routine_gateway_for_test;
         #[cfg(any(test, feature = "test-support"))]
         use formatting::Context;
         #[cfg(any(test, feature = "test-support"))]
@@ -323,8 +329,6 @@ pub mod services {
         pub mod bot_settings_state;
         #[path = "actions/audit.rs"]
         pub mod command_audit;
-        #[path = "../discord/connect.rs"]
-        pub mod connect;
         pub mod decisions;
         #[cfg(any(test, feature = "test-support"))]
         #[path = "../discord/test_fixtures/shared_data.rs"]
@@ -394,6 +398,8 @@ pub mod services {
         pub mod mailbox_probe;
         #[path = "stop/mailbox.rs"]
         pub mod mailbox_stop;
+        #[path = "../discord/messenger.rs"]
+        pub mod messenger;
         #[path = "status/metrics.rs"]
         pub mod metrics;
         pub mod models;

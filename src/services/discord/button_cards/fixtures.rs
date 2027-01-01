@@ -183,7 +183,10 @@ pub async fn choose(
     press.message.channel_id = channel.into();
     press.message.author.bot = true;
     press.user.id = user.into();
-    let (pool, access) = (shared.pg_pool.as_ref().unwrap(), shared.choice_access());
+    let (pool, access) = (
+        shared.pg_pool.as_ref().unwrap(),
+        shared.choice_access(crate::domain::ids::ChannelId::new(channel)),
+    );
     let taken =
         crate::services::chat::session_choice::click(pool, access, &press, &shared.provider);
     taken.await.unwrap()
@@ -829,7 +832,9 @@ mod desk {
             .unwrap();
             session_choice::click(
                 self.rig.pool(),
-                self.rig.shared.choice_access(),
+                self.rig
+                    .shared
+                    .choice_access(crate::services::chat::ids::channel_id(click.channel_id)),
                 &click,
                 &self.rig.shared.provider,
             )

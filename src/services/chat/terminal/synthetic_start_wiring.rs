@@ -181,7 +181,8 @@ async fn notify_sender(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
 ) -> Option<NoticeSender> {
-    let sender = (shared.runtime_ports.provider_sender)(shared, &prompt.provider, channel_id);
+    let sender =
+        (shared.messenger(channel_id).provider_sender)(shared, &prompt.provider, channel_id);
     match sender
         .await
         .unwrap_or_else(|| Err("health registry unavailable".into()))
