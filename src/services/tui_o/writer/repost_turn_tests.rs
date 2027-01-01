@@ -205,7 +205,7 @@ impl BoundedTransport for Io {
     }
 }
 
-async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
+async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent {
     let row = load(pool, key).await.unwrap().unwrap();
     let spent = attempts(pool, key).await.unwrap();
     let scope = EvidenceScope::of(&row, &spent, &run_scope()).unwrap();

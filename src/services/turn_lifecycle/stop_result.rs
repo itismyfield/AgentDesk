@@ -24,17 +24,3 @@ impl TurnLifecycleStopResult {
         }
     }
 }
-
-pub(super) fn native_preserved(
-    lifecycle_path: &'static str,
-    queue_depth: usize,
-    mailbox_foreground_free: bool,
-    observed: Option<String>,
-) -> TurnLifecycleStopResult {
-    TurnLifecycleStopResult {
-        lifecycle_path,
-        queue_depth: Some(queue_depth),
-        mailbox_foreground_free: Some(mailbox_foreground_free),
-        ..kept_by_host_guard(observed)
-    }
-}
