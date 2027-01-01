@@ -783,10 +783,165 @@ async fn a_restart_never_starts_the_same_run_twice_pg() {
     world.called("land-fix", 1).await;
     world.lift("land-fix.hold");
     assert_eq!(world.steps("code", "fix").await, PASSED);
-    let calls = world.called("land-fix", 2).await;
-    let resumed: Vec<_> = calls.iter().map(|by| &by["runs"][0]["resume"]).collect();
-    assert_eq!(resumed, [false, true]);
+    world.called("land-fix", 1).await;
     world.close(server).await;
+}
+
+async fn tool_ended(log: &std::path::Path) {
+    let freed = async || {
+        let log = std::fs::File::open(log).unwrap();
+        log.try_lock().map_err(|error| error.to_string())
+    };
+    poll_within(freed, WAIT_CAP, "the end of the tool")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_tool_that_outlives_its_server_answers_once_pg() {
+    let world = World::open().await;
+    let runs = world.runner().dir.clone();
+    world.project("code", headless()).await;
+    for (case, times, outcome, recalled) in [
+        ("running", 1, "passed", None),
+        ("finished", 1, "passed", None),
+        ("cut", 2, "passed", Some("못 읽음")),
+        ("silent", 2, "passed", Some("results가 없습니다")),
+        ("huge", 2, "errored", Some("못 읽음")),
+        ("late", 1, "errored", None),
+        ("polled", 2, "passed", None),
+        ("cancelled", 1, "cancelled", None),
+    ] {
+        let (land, hold) = (format!("land-{case}"), format!("land-{case}.hold"));
+        let landing = async || {
+            let path = format!("/projects/code/items/{case}");
+            let mut runs = world.runs(&world.site.get(&path).await["item"]).await;
+            runs.retain(|run| run["stage_id"] == "land");
+            assert_eq!(runs.len(), 1, "{case}");
+            runs.remove(0)
+        };
+        let mut server = world.serve(SOON);
+        if case == "polled" {
+            let later = json!({"status": "pending", "check_after_s": 3600, "handle": "merging"});
+            world.answers(&land, &later);
+        } else {
+            world.flag(&hold);
+        }
+        if case == "huge" {
+            let main = "a".repeat(5 * 1024 * 1024);
+            world.answers(&land, &json!({"status": "ok", "outputs": {"main": main}}));
+        }
+        world.add("code", case, "초안").await;
+        world.called(&land, 1).await;
+        let id = landing().await["id"].as_str().unwrap().to_owned();
+        let path = format!("/project-runs/{id}");
+        if case == "polled" {
+            let waits = |run: &Value| !run["check_after"].is_null();
+            let run = world.until(&path, "run", waits).await;
+            drop(server);
+            world.flag(&hold);
+            world.lift(&format!("{land}.answer"));
+            let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
+            world.sql(due, &run).await;
+            server = world.serve(SOON);
+            world.called(&land, 2).await;
+        }
+        drop(server);
+        if case == "running" {
+            server = world.serve(SOON);
+            world.add("code", "probe", "초안").await;
+            assert_eq!(world.steps("code", "probe").await, PASSED);
+            world.called(&land, 1).await;
+            world.lift(&hold);
+        } else if case == "cancelled" {
+            server = world.serve(SOON);
+            let cancel = json!({"action": "cancel", "reason": "취소"});
+            let actions = format!("/projects/code/items/{case}/actions");
+            world.site.done("POST", &actions, cancel).await;
+            let marked = |run: &Value| run["evidence"]["cancel"] == true;
+            world.until(&path, "run", marked).await;
+            world.lift(&hold);
+        } else {
+            world.lift(&hold);
+            tool_ended(&runs.join(format!("{id}.log"))).await;
+            let answer = runs.join(format!("{id}.out"));
+            match case {
+                "cut" => {
+                    let answer = std::fs::File::options().write(true).open(answer).unwrap();
+                    let size = answer.metadata().unwrap().len();
+                    answer.set_len(size - 1).unwrap();
+                }
+                "silent" => std::fs::write(answer, "[]").unwrap(),
+                "late" => {
+                    let early = "UPDATE stage_runs SET evidence = jsonb_set(evidence,
+                         '{tool_called_at}', to_jsonb(NOW() - INTERVAL '11 minutes')) WHERE id = $1";
+                    world.sql(early, &landing().await).await;
+                }
+                _ => {}
+            }
+            server = world.serve(SOON);
+        }
+        let run = world
+            .until(&path, "run", |run| run["outcome"].is_string())
+            .await;
+        assert_eq!(run["outcome"], outcome, "{case}: {run}");
+        let why = run["evidence"]["error"].as_str().unwrap_or_default();
+        assert_eq!(why.contains("10분 안에"), case == "late", "{case}: {why}");
+        if outcome == "passed" {
+            assert_eq!(world.steps("code", case).await, PASSED);
+        }
+        let calls = world.called(&land, times).await;
+        let resumed: Vec<_> = calls.iter().map(|by| &by["runs"][0]["resume"]).collect();
+        assert_eq!(resumed, [&json!(false), &json!(true)][..times], "{case}");
+        let noted = run["evidence"]["recalled"].as_str();
+        assert_eq!(noted.is_some(), recalled.is_some(), "{case}: {run}");
+        let noted = noted.unwrap_or_default();
+        assert!(
+            noted.contains(recalled.unwrap_or_default()),
+            "{case}: {noted}"
+        );
+        drop(server);
+    }
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn a_batch_that_outlives_its_server_answers_each_item_once_pg() {
+    let world = World::open().await;
+    let together = |body: &mut Value| body["pipeline"]["stages"][2]["run"]["tool"] = json!("ship");
+    for (case, received) in [("whole", false), ("partly", true)] {
+        let server = world.serve(SOON);
+        world.shaped(case, headless(), together).await;
+        let ids = ["first", "second"].map(|id| format!("{case}-{id}"));
+        let hold = format!("ship-{}.hold", ids[0]);
+        world.flag(&hold);
+        for id in &ids {
+            world.add(case, id, "초안").await;
+        }
+        world.called(&format!("ship-{}", ids[0]), 1).await;
+        drop(server);
+        let path = format!("/projects/{case}/items/{}", ids[1]);
+        let run = world
+            .runs(&world.site.get(&path).await["item"])
+            .await
+            .pop()
+            .unwrap();
+        world.lift(&hold);
+        let batch = run["batch_id"].as_str().unwrap();
+        tool_ended(&world.runner().dir.join(format!("{batch}.log"))).await;
+        if received {
+            let taken =
+                "UPDATE stage_runs SET evidence = evidence - 'tool_called_at' WHERE id = $1";
+            world.sql(taken, &run).await;
+        }
+        let server = world.serve(SOON);
+        for (id, times) in ids.iter().zip([1, 1 + usize::from(received)]) {
+            assert_eq!(world.steps(case, id).await, PASSED);
+            world.called(&format!("ship-{id}"), times).await;
+        }
+        drop(server);
+    }
+    world.site.close().await;
 }
 
 fn claude() -> Value {
@@ -3050,7 +3205,7 @@ async fn a_run_on_a_lost_node_waits_for_it_while_others_go_on_pg() {
     world.node = "there";
     let back = world.serve(SOON);
     assert_eq!(world.steps("code", "fix").await, PASSED);
-    world.called("land-fix", 2).await;
+    world.called("land-fix", 1).await;
     world.close(back).await;
 }
 
