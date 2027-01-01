@@ -484,9 +484,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/chat/queue/input_owner/ingress.rs`
 - `src/services/chat/session/previous.rs`
 - `src/services/chat/session/terminate.rs`
+- `src/services/chat/stop/codex_stop_delivery.rs`
 - `src/services/chat/watch/activity.rs`
 - `src/services/claude/hosted_turn/handoff.rs`
-- `src/services/discord/button_cards.rs`
 - `src/services/discord/session_choice.rs`
 - `src/services/discord/subagent_card.rs`
 - `src/services/onboarding/mod.rs`

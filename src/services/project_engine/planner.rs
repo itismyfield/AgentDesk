@@ -8,7 +8,7 @@ use futures::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::tool::{Runner, TOOL_MISSING, pause_restricted};
+use super::tool::{Runner, pause_restricted};
 use super::triage::Held;
 use super::{ACTOR, Engine, agent, cancel, decision, end, work};
 use crate::config::{Config, WorkspaceConfig};
@@ -338,25 +338,12 @@ impl Room {
         self.online.iter().filter(listed)
     }
 
-    fn held_by_load(&self, config: &Config, open: &Open, run: &Run, homes: &[String]) -> bool {
-        if run.state != State::Reserved || run.node_id.is_some() {
-            return false;
-        }
-        let strained = |node: &String| self.strained.contains(node);
-        if run.agent().is_some() {
-            return self.slots.roomiest(homes).is_none() && homes.iter().any(strained);
-        }
-        let Some(workspace) = open.workspace() else {
-            return false;
-        };
-        let restricted = pause_restricted(run, Some(workspace));
-        let paused = &config.projects.paused_build_nodes;
-        let mut able = self
-            .eligible(workspace)
-            .filter(|node| !(restricted && paused.contains(*node)))
-            .filter(|node| !run.evidence[TOOL_MISSING][node.as_str()].is_string())
-            .peekable();
-        able.peek().is_some() && able.all(strained)
+    fn held_by_load(&self, run: &Run, homes: &[String]) -> bool {
+        run.state == State::Reserved
+            && run.node_id.is_none()
+            && run.agent().is_some()
+            && self.slots.roomiest(homes).is_none()
+            && homes.iter().any(|node| self.strained.contains(node))
     }
 
     fn add(&mut self, config: &Config, open: &Open, reserved: impl IntoIterator<Item = Run>) {
@@ -1217,7 +1204,7 @@ impl Engine {
         let held = Held {
             full,
             resting: room.resting.contains(&run.id),
-            strained: !cancelling && room.held_by_load(config, open, run, &homes),
+            strained: !cancelling && room.held_by_load(run, &homes),
         };
         if self.watch(config, open, run, offline, &held).await? || held.strained {
             return Ok(());

@@ -22,7 +22,6 @@ use crate::domain::pipeline::{
     Executor, Kind, Outcome, Run, Stage, State, TOOL_CALLED_AT, TOOL_INTENT,
 };
 use crate::runtime_layout::remove_file_if_present;
-use crate::services::cluster::{machine_resources::strained, node_registry::list_worker_nodes};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
@@ -130,8 +129,6 @@ impl Runner {
         let mut cancelled = BTreeSet::new();
         let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
         let callable = runs::callable(&self.pool, &self.node).await?;
-        let unclaimed = callable.iter().any(|(run, _)| run.node_id.is_none());
-        let strained = unclaimed && self.strained(config).await?;
         let adapters = cloud::adapters(config, &self.node);
         for (run, workspace) in callable {
             if let Some(name) = run.cloud() {
@@ -176,8 +173,7 @@ impl Runner {
                     tracing::warn!(run = %run.id, %error, "missing project tool not noted");
                 }
             }
-            let held = rests || strained && !ours && run.evidence["cancel"] != true;
-            if stopped || !(ours || here) || halted(&run) || held || !called.insert(lock) {
+            if stopped || !(ours || here) || halted(&run) || rests || !called.insert(lock) {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
@@ -211,13 +207,6 @@ impl Runner {
                 .await?,
             calls,
         ))
-    }
-
-    async fn strained(&self, config: &Config) -> Result<bool> {
-        let nodes = list_worker_nodes(&self.pool, config.cluster.lease_ttl_secs).await;
-        let nodes = nodes.map_err(anyhow::Error::msg)?;
-        let mine = |node: &&Value| node["instance_id"] == self.node && node["status"] == "online";
-        Ok(nodes.iter().find(mine).is_some_and(strained))
     }
 
     async fn note_missing(&self, config: &Config, run: &Run, file: Option<PathBuf>) -> Result<()> {
