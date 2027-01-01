@@ -283,8 +283,10 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect([...container.querySelectorAll('[role="combobox"][aria-label^="모델"]')].map(el => [el.getAttribute("aria-label"), el.textContent]))
     .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b · high"], ["모델 · small", "agy · c"]]);
   expect(combo("에이전트").textContent).toContain("build");
-  expect(await pick("모델 · 기본", "Codex · e")).toEqual(["Claude · a", "Codex · b · high", "agy · c", "Codex · e · low"]);
-  expect(combo("모델 · 기본").textContent).toBe("Codex · e · low");
+  expect(await pick("모델 · 기본", "Codex · d")).toEqual(["Claude · abuild", "Codex · b · highbuild", "agy · cbuild", "Codex · e · lowbuild", "Codex · dspare"]);
+  expect(combo("모델 · 기본 · spare").textContent).toBe("Codex · d");
+  expect(combo("에이전트").textContent).toContain("여러 에이전트");
+  expect(card("implement").textContent).toContain("buildspare");
   await fill("표시 이름", "만들기");
   await fill("지시문", "바꾸고 확인해요");
   await click(card("review"));
@@ -301,7 +303,7 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   const [make, check] = stages();
   const [top, , small] = roles.writer;
   expect(calls.find(c => c.method === "PUT")?.body.expected_revision).toBe(3);
-  expect(savedDefinition()).toEqual({ release_after: "implement", roles: { writer: [top, models[3].by, small] }, stages: [
+  expect(savedDefinition()).toEqual({ release_after: "implement", roles: { writer: [top, models.at(-1)!.by, small] }, stages: [
     { ...make, name: "만들기", resource: "tablet", run: { agent: "writer", brief: "바꾸고 확인해요" } },
     { ...check, pass: [{ measure: "errors", op: "<=", value: 2 }] },
   ] });
@@ -318,7 +320,7 @@ it("gives one stage its own agent without moving the others that share its role"
   server.stages = [make, { ...check, run: { agent: "writer", brief: "살펴봐요" }, pass: undefined }];
   await openGraph();
   await click(card("review"));
-  expect(container.textContent).toContain("에이전트를 바꾸면 이 단계만 바뀌어요. 모델을 바꾸면 같은 역할의 다른 단계 1개에도 적용돼요.");
+  expect(container.textContent).toContain("에이전트를 바꾸면 이 단계만 바뀌어요. 모델을 바꾸면 그 에이전트까지 같은 역할의 다른 단계 1개에도 적용돼요.");
   expect(await pick("에이전트", "spare")).toEqual(["build", "spare"]);
   expect(card("review").textContent).toContain("spare");
   expect(card("implement").textContent).not.toContain("spare");
@@ -329,7 +331,7 @@ it("gives one stage its own agent without moving the others that share its role"
   expect(card("review").textContent).not.toContain("spare");
   expect(button("저장").disabled).toBe(true);
   await pick("에이전트", "spare");
-  await pick("모델 · small", "b · high");
+  expect((await pick("모델 · small", "b · high"))[0]).toBe("Codex · dspare");
   await click(button("저장"));
   await settle();
   const spare = { agent: "spare", provider: "codex", model: "d" };

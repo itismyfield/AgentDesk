@@ -288,6 +288,15 @@ it("always leaves one assignee in a stage that no longer follows its role", asyn
   expect(stage("d")?.textContent).toContain("owner");
 });
 
+it("adds another agent as a second candidate of a new draft", async () => {
+  await openDraft();
+  await pick("", "PABCD 예제 복제");
+  await click(stage("d"));
+  await pick("에이전트", "owner");
+  await pick("모델 추가", "codex · 기본 모델tester");
+  expect(stage("d")?.textContent).toContain("ownertester");
+});
+
 it("generates a read-only project draft, restores the prior input on discard, and saves only on confirmation", async () => {
   await openDraft();
   await act(async () => fill("pipeline", JSON.stringify(pipeline)));
