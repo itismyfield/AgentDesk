@@ -709,7 +709,7 @@ fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
 
 #[test]
 fn mode_switch_after_retirement_pg() {
-    use crate::services::chat::runtime_store::channel_prefs::{change_surface, settle_move};
+    use crate::services::chat::runtime_store::channel_prefs::settle_move;
     use crate::services::session_host::{
         surface_policy::mode, terminal_choice::Mode, terminal_switch::restore_mode,
     };
@@ -783,9 +783,6 @@ fn mode_switch_after_retirement_pg() {
                 sqlx::query("INSERT INTO sessions (session_key, provider, status, parent_session_id)
                         SELECT 'live-child', provider, 'turn_active', id FROM sessions WHERE session_key=$1")
                         .bind(&node.key).execute(pool).await.unwrap();
-                change_surface(pool, CHANNEL, |s| s.mode = Some(Mode::Stream))
-                    .await
-                    .unwrap();
             }
             "replay" => {
                 let held = crate::db::replay_disposition::tests::receipt_on(
@@ -845,7 +842,8 @@ fn mode_switch_after_retirement_pg() {
         .unwrap();
         assert_eq!(state.2.as_deref(), dispatch);
         assert_eq!(state.3, receipt);
-        let next = mode(&provider, CHANNEL).unwrap();
+        assert_eq!(mode(&provider, CHANNEL), Ok(Mode::Stream), "{told:?}");
+        assert_eq!(told.last().unwrap(), "공식 통신 방식으로 바꿨어요.");
         if blocked {
             assert_ne!(state.0, "disconnected");
             if case == "child" {
@@ -857,32 +855,17 @@ fn mode_switch_after_retirement_pg() {
                 .await
                 .unwrap();
                 assert!(live);
-                assert_eq!(next, Mode::Stream);
             }
-            assert_eq!(
-                told,
-                [format!(
-                    "기존 세션은 끝났고 다음 글은 {}에서 이어 가요.",
-                    next.label()
-                )]
-            );
         } else {
             assert_eq!((state.0.as_str(), state.1), ("disconnected", 0), "{told:?}");
-            assert_eq!(next, Mode::Stream);
             assert_eq!(selectors(&node).await.1.as_deref(), Some(SELECTOR));
-            assert_eq!(told.last().unwrap(), "공식 통신 방식으로 바꿨어요.");
         }
         node.finish().await;
     };
     let logs = crate::logging::tests::capture_logs_with_default_filter(|| runtime.block_on(run));
-    let outcome = match case.as_str() {
-        "child" => "mode_cleanup_failed_next_stream",
-        "dispatch" | "replay" => "mode_cleanup_failed_next_tui",
-        _ => "answered",
-    };
     assert!(
         logs.lines()
-            .any(|line| line.contains("discord_restart_triggered") && line.contains(outcome)),
+            .any(|line| line.contains("discord_restart_triggered") && line.contains("answered")),
         "{logs}"
     );
 }
