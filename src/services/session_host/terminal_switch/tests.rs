@@ -812,7 +812,12 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         let waiting = interrupted(&rig.pool, &provider).await.unwrap();
         let (_, wanted, asked) = &waiting[0];
         assert_eq!((*wanted, asked.new), (Mode::Tui, true), "{provider:?}");
+        let back = choose_next(&rig.pool, channel, 3, (Mode::Tui, true));
+        back.await.unwrap();
         end_asked_move(&rig.pool, channel, asked).await.unwrap();
+        assert_eq!(terminal_moves(&rig.pool).await.unwrap().len(), 1);
+        assert_eq!(restart(&rig).await, (None, Mode::Tui), "{provider:?}");
+        assert_eq!(saved_mode(channel), Some(Mode::Tui), "{provider:?}");
         assert!(terminal_moves(&rig.pool).await.unwrap().is_empty());
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(sessions(&rig), [vec![(true, 2)], vec![]], "{provider:?}");
@@ -860,6 +865,13 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         assert_eq!(mode(&provider, thread), Ok(Mode::Tui));
         let opened = [vec![(false, 2), (false, 0), (true, 1)], vec![]];
         assert_eq!(sessions(&rig), opened, "{provider:?}");
+
+        drop(self::moving(&rig, "rex").await);
+        let refused = choose_next(&rig.pool, channel, 4, (Mode::Stream, false));
+        refused.await.unwrap();
+        let (_, moved) = terminal_moves(&rig.pool).await.unwrap().remove(0);
+        assert_eq!(moved.unwrap().mode, None, "{provider:?}");
+        end_terminal_move(&rig.pool, channel, None).await.unwrap();
     }
 }
 
