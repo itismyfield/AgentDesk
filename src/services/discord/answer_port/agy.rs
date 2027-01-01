@@ -100,6 +100,18 @@ impl Transport for GatewayPort {
         self.answer_event(channel, start_ms, posted);
     }
 
+    fn recorded_turn_posted(&self, channel: u64, refusal: Option<&str>) {
+        use crate::services::agy_acp::dialect::Dialect;
+        if self
+            .owner
+            .as_ref()
+            .and_then(|scope| Dialect::named(&scope.provider))
+            .is_some_and(Dialect::reports_classifier_refusal)
+        {
+            self.claude_turn_posted(channel, refusal);
+        }
+    }
+
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         use crate::services::tui_o::{alarm::AlarmRouter, channel_policy::tui_o_of};
         let scope = self.owner.as_ref()?;
