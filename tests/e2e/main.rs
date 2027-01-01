@@ -1650,80 +1650,231 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(status, reqwest::StatusCode::OK, "{body}");
         }
 
-        pub(crate) async fn agy_phone_input_with_channel_owner() {
-            let mut t = Self::start_for(
-                "antigravity",
-                "default-node",
-                json!({
-                    "chat13246":{"answer":"chat-ok13246"}, "phone13246":{"answer":"phone-ok13246"},
-                    "talk13246":{"answer":"talk-ok13246"}, "pocket13246":{"answer":"pocket-ok13246"}
-                }),
+        pub(crate) async fn agy_origins_with_channel_owner() {
+            let channel_markers = [
+                "chat13246",
+                "phone13246",
+                "imessage13246",
+                "card13246",
+                "handoff13246",
+                "last13246",
+            ];
+            let thread_markers = [
+                "talk13246",
+                "pocket13246",
+                "bubble13246",
+                "button13246",
+                "final13246",
+            ];
+            let markers = [&channel_markers[..], &thread_markers[..]].concat();
+            let steps: serde_json::Map<String, Value> = markers
+                .iter()
+                .map(|marker| (marker.to_string(), json!({"answer":format!("ok-{marker}")})))
+                .collect();
+            let mut t = Self::start_for("antigravity", "default-node", json!(steps)).await;
+            t.use_default_node().await;
+            t.channel = CHANNEL_ID;
+            let [chat, phone, imessage, card, handoff, last] = channel_markers;
+            t.origins_reach_owner_once(
+                [chat, phone, imessage, card, last],
+                Some(handoff),
+                ["channel-press", "channel-repress"],
             )
             .await;
-            t.use_default_node().await;
-            for (channel, chat, chat_answer, phone, phone_answer) in [
-                (
-                    CHANNEL_ID,
-                    "chat13246",
-                    "chat-ok13246",
-                    "phone13246",
-                    "phone-ok13246",
-                ),
-                (
-                    THREAD_ID,
-                    "talk13246",
-                    "talk-ok13246",
-                    "pocket13246",
-                    "pocket-ok13246",
-                ),
-            ] {
-                t.channel = channel;
-                let event = t.send(chat);
-                t.visible(chat_answer).await;
-                t.until("Discord turn released", || {
-                    t.agy_journal(&event)
-                        .is_some_and(|journal| journal["ended"] == "Complete")
-                })
+            t.channel = THREAD_ID;
+            t.origins_reach_owner_once(thread_markers, None, ["thread-press", "thread-repress"])
                 .await;
-                let (status, refused) = t.phone_input(USER_ID + 1, phone).await;
-                assert!(!status.is_success(), "{status} {refused}");
-                let (status, accepted) = t.phone_input(USER_ID, phone).await;
-                assert_eq!(status, reqwest::StatusCode::OK, "{accepted}");
-                t.until("phone input answered or refused", || {
-                    t.count(phone_answer) > 0 || t.custody_refusal().is_some()
-                })
-                .await;
-                assert_eq!(t.custody_refusal(), None);
-                let (status, replayed) = t.phone_input(USER_ID, phone).await;
-                assert_eq!(status, reqwest::StatusCode::OK, "{replayed}");
-                assert_eq!(replayed["turn_id"], accepted["turn_id"]);
-                assert_eq!(t.count(phone_answer), 1);
+            t.assert_inputs(&markers);
+        }
+
+        async fn origins_reach_owner_once(
+            &self,
+            [chat, phone, imessage, card, last]: [&str; 5],
+            handoff: Option<&str>,
+            [press, repress]: [&'static str; 2],
+        ) {
+            self.send(chat);
+            self.answered_once(chat, 1).await;
+            self.unauthorized_origins_refused().await;
+            for (source, text, turns) in [("phone", phone, 2), ("imessage", imessage, 3)] {
+                let body = self.human_input(source, USER_ID, text);
+                let (status, accepted) = self.deliver_turn(&body).await;
+                assert_eq!(status, reqwest::StatusCode::OK, "{source} {accepted}");
+                self.answered_once(text, turns).await;
+                let (status, replayed) = self.deliver_turn(&body).await;
+                assert_eq!(status, reqwest::StatusCode::OK, "{source} {replayed}");
+                assert!(accepted["turn_id"].is_string(), "{source} {accepted}");
+                assert_eq!(replayed["turn_id"], accepted["turn_id"], "{source}");
             }
-            t.assert_inputs(&["chat13246", "phone13246", "talk13246", "pocket13246"]);
+            let posted = self.post_button_card(card).await;
+            assert_eq!(self.press_card(press, &posted).await, "선택을 기록했어요.");
+            self.answered_once(card, 4).await;
+            assert_eq!(
+                self.press_card(repress, &posted).await,
+                "지금은 이 선택을 받을 수 없어요."
+            );
+            let mut turns = 4;
+            if let Some(text) = handoff {
+                turns += 1;
+                let id = self.approve_handoff(text).await;
+                self.approved_input(&id).await;
+                self.answered_once(text, turns).await;
+                self.approved_input(&id).await;
+            }
+            self.send(last);
+            self.answered_once(last, turns + 1).await;
+            for text in [chat, phone, imessage, card, last]
+                .into_iter()
+                .chain(handoff)
+            {
+                assert_eq!(self.count(&format!("ok-{text}")), 1, "{text}");
+            }
         }
 
-        fn custody_refusal(&self) -> Option<String> {
-            self.runtime_log()
-                .lines()
-                .find(|line| line.contains("agy iMessage custody changed before handoff"))
-                .map(str::to_owned)
+        async fn answered_once(&self, marker: &str, turns: usize) {
+            let answer = format!("ok-{marker}");
+            let refusal = || {
+                self.runtime_log()
+                    .lines()
+                    .find(|line| line.contains("agy iMessage custody changed before handoff"))
+                    .map(str::to_owned)
+            };
+            self.until(&format!("{marker} answered or refused"), || {
+                self.count(&answer) > 0 || refusal().is_some()
+            })
+            .await;
+            assert_eq!(refusal(), None, "{marker}");
+            self.until(&format!("{marker} turn released"), || {
+                self.completed_agy_turns() == turns
+            })
+            .await;
+            assert_eq!(self.count(&answer), 1, "{marker}");
         }
 
-        async fn phone_input(&self, author: u64, text: &str) -> (reqwest::StatusCode, Value) {
+        fn completed_agy_turns(&self) -> usize {
+            fs::read_dir(self.agy_delivery_dir())
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| fs::read(entry.unwrap().path()).ok())
+                .filter_map(|raw| serde_json::from_slice::<Value>(&raw).ok())
+                .filter(|journal| journal["ended"] == "Complete")
+                .count()
+        }
+
+        async fn unauthorized_origins_refused(&self) {
+            let mut pressless = self.human_input("a2ui_card", USER_ID, "refused-card13246");
+            pressless["origin_id"] = json!(format!("a2ui:{}:r1:0", "0".repeat(32)));
+            let mut unfinished = self.human_input("handoff", USER_ID, "refused-handoff13246");
+            unfinished["handoff_parent"] = json!(CHANNEL_ID);
+            for (body, error) in [
+                (
+                    self.human_input("phone", USER_ID + 1, "refused-phone13246"),
+                    "author_not_allowed",
+                ),
+                (
+                    self.human_input("imessage", USER_ID + 1, "refused-imessage13246"),
+                    "author_not_allowed",
+                ),
+                (pressless, "invalid_card_input"),
+                (unfinished, "invalid_handoff"),
+            ] {
+                let (status, refused) = self.deliver_turn(&body).await;
+                assert_eq!(status, reqwest::StatusCode::FORBIDDEN, "{body} {refused}");
+                assert!(refused.to_string().contains(error), "{body} {refused}");
+            }
+        }
+
+        fn human_input(&self, source: &str, author: u64, text: &str) -> Value {
+            json!({
+                "author_discord_user_id":author.to_string(),"source":source,
+                "origin_id":format!("{source}-{}-{text}", self.channel),
+                "channel_id":self.channel.to_string(),"provider":self.provider,"text":text
+            })
+        }
+
+        async fn post_api(&self, path: &str, body: &Value) -> reqwest::Response {
             let origin = self.health_url.strip_suffix("/api/health").unwrap();
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
-            let reply = client
-                .post(format!("{origin}/api/agents/scenario/turn/deliver"))
+            client
+                .post(format!("{origin}{path}"))
                 .header(reqwest::header::ORIGIN, origin)
-                .json(&json!({
-                    "author_discord_user_id":author.to_string(),"source":"imessage",
-                    "origin_id":format!("{text}-{author}"),"channel_id":self.channel.to_string(),
-                    "provider":self.provider,"text":text
-                }))
+                .json(body)
                 .send()
                 .await
-                .unwrap();
+                .unwrap()
+        }
+
+        async fn deliver_turn(&self, body: &Value) -> (reqwest::StatusCode, Value) {
+            let reply = self
+                .post_api("/api/agents/scenario/turn/deliver", body)
+                .await;
             (reply.status(), reply.json().await.unwrap())
+        }
+
+        async fn post_button_card(&self, event: &str) -> Value {
+            let card = json!({"version":"1.0","createSurface":{
+                "surfaceId":"owner-card","catalogId":"https://openui.com/catalogs/channels",
+                "components":[
+                    {"component":"Card","id":"root","children":["go"]},
+                    {"component":"Button","id":"go","child":"label","action":{"event":{"name":event}}},
+                    {"component":"Text","id":"label","text":"Continue"}
+                ]
+            }});
+            let body = json!({"channel_id":self.channel.to_string(),"card":card});
+            let reply = self.post_api("/api/discord/card", &body).await;
+            let (status, receipt) = (reply.status(), reply.text().await.unwrap());
+            assert_eq!(status, reqwest::StatusCode::OK, "{receipt}");
+            let channel = self.channel.to_string();
+            let history = self.mock.history.lock().unwrap();
+            let posted = history
+                .iter()
+                .rev()
+                .find(|m| m["channel_id"] == channel && Self::card_button(m).is_some());
+            posted.expect("posted button card").clone()
+        }
+
+        fn card_button(part: &Value) -> Option<&str> {
+            if let Some(id) = part["custom_id"]
+                .as_str()
+                .filter(|id| id.starts_with("a2c:"))
+            {
+                return Some(id);
+            }
+            part["components"]
+                .as_array()?
+                .iter()
+                .find_map(Self::card_button)
+        }
+
+        async fn press_card(&self, token: &'static str, card: &Value) -> String {
+            let data = json!({"component_type":2,"custom_id":Self::card_button(card).unwrap()});
+            self.press(token, card, data, None).await
+        }
+
+        async fn approve_handoff(&self, text: &str) -> String {
+            let id = format!("handoff:{}", "13246abc".repeat(8));
+            let mut body = self.human_input("handoff", USER_ID, text);
+            body["origin_id"] = json!(id);
+            body["handoff_parent"] = json!(CHANNEL_ID);
+            let pool = sqlx::PgPool::connect(&self.database.url).await.unwrap();
+            sqlx::query(
+                "INSERT INTO kv_meta(setting_name,scope_key,value) VALUES ('approved',$1,$2)",
+            )
+            .bind(&id)
+            .bind(json!(["scenario", body]).to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+            id
+        }
+
+        async fn approved_input(&self, id: &str) {
+            let reference = json!({"kind":"handoff","id":id});
+            let reply = self
+                .post_api("/api/internal/approved-input", &reference)
+                .await;
+            assert_eq!(reply.status(), reqwest::StatusCode::NO_CONTENT);
         }
 
         pub(crate) async fn default_node_new_thread() {
@@ -1912,7 +2063,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         fn interaction(&self, token: &'static str, original: Option<Value>) -> (u64, u64) {
             let bot = discord_mock::BOT_ID + u64::from(self.provider == "codex");
-            assert_eq!(self.channel, CHANNEL_ID);
             let interaction = self.mock.message_id();
             assert!(
                 self.mock
@@ -1941,24 +2091,34 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             card: &Value,
             data: Value,
         ) -> Value {
-            let (bot, id) = self.interaction(token, Some(card.clone()));
-            self.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
-                "id":id.to_string(),"application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),
-                "type":3,"channel_id":self.channel.to_string(),"data":data,
-                "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
-                "token":token,"version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":card
-            }})).unwrap();
-            self.until("picker update", || {
-                self.mock.slash.lock().unwrap()[token].reply.is_some()
-            })
-            .await;
+            self.press(token, card, data, Some(card.clone())).await;
             self.mock.slash.lock().unwrap()[token]
                 .original
                 .clone()
                 .unwrap()
         }
 
+        async fn press(
+            &self,
+            token: &'static str,
+            card: &Value,
+            data: Value,
+            original: Option<Value>,
+        ) -> String {
+            let (bot, id) = self.interaction(token, original);
+            self.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
+                "id":id.to_string(),"application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),
+                "type":3,"channel_id":self.channel.to_string(),"data":data,
+                "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
+                "token":token,"version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":card
+            }})).unwrap();
+            let reply = || self.mock.slash.lock().unwrap()[token].reply.clone();
+            self.until("component reply", || reply().is_some()).await;
+            reply().unwrap()
+        }
+
         pub(crate) async fn slash(&self, command: &str, token: &'static str) -> String {
+            assert_eq!(self.channel, CHANNEL_ID);
             let (bot, interaction) = self.interaction(token, None);
             let command_id = match command {
                 "stop" => 98021,
