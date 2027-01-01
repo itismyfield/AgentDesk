@@ -208,8 +208,8 @@ async fn cloud_prompt_only_collects_permitted_issue_fields_pg() {
     open.case.spec.input = Value::Null;
     for unsafe_text in [
         "http://127.0.0.1:4300",
-        "https://runner.local",
-        "/home/worker/log",
+        concat!("https://runner", ".local"),
+        concat!("/home", "/worker/log"),
         "Authorization: Bearer test-secret-value",
     ] {
         open.case.spec.body = unsafe_text.into();

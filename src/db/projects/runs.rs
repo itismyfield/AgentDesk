@@ -20,8 +20,8 @@ use super::{
 use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::WorkspaceConfig;
 use crate::domain::pipeline::{
-    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, NODE_STRAINED, Outcome, Plan,
-    Run, Stage, StageView, State, Tool, WaitReason as W,
+    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Kind, NODE_STRAINED, Outcome,
+    Plan, Run, Stage, StageView, State, Tool, WaitReason as W,
 };
 use crate::utils::github_links::pull_request;
 
@@ -1534,7 +1534,7 @@ pub async fn begin_cloud(
             .runs
             .iter_mut()
             .find(|run| run.id == claim.id)
-            .unwrap();
+            .ok_or_else(|| missing("run", claim.id))?;
         run.evidence["cloud_issue"] = json!(open.item.issue_number);
         run.evidence["cloud_item_id"] = json!(open.item.id);
         run.evidence["cloud_project"] = json!(open.project.id);
