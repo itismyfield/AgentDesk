@@ -116,15 +116,15 @@ const change = (topic: string, id: string, revision: number, hint: unknown = nul
   detail: { type: "dashboard_changed", payload: { topic, id, project_id: "p1", op: "updated", revision, hint } },
 })) as unknown as void);
 
-function Shell({ connected }: { connected: boolean }) {
+function Shell({ connected, language }: { connected: boolean; language: "ko" | "en" }) {
   useProjectLive();
   useOfflineRecheck(connected);
-  return <><ProjectsPage language="ko" wsConnected={connected} /><output>{useLocation().search}</output></>;
+  return <><ProjectsPage language={language} wsConnected={connected} /><output>{useLocation().search}</output></>;
 }
 
 let client: QueryClient;
-const show = (connected = true, entry = "/projects?id=p1") => act(async () => root.render(
-  <QueryClientProvider client={client}><MemoryRouter key={entry} initialEntries={[entry]}><Shell connected={connected} /></MemoryRouter></QueryClientProvider>,
+const show = (connected = true, entry = "/projects?id=p1", language: "ko" | "en" = "ko") => act(async () => root.render(
+  <QueryClientProvider client={client}><MemoryRouter key={entry} initialEntries={[entry]}><Shell connected={connected} language={language} /></MemoryRouter></QueryClientProvider>,
 ));
 
 beforeEach(async () => {
@@ -456,6 +456,25 @@ it("opens an earlier definition from the history without touching the current on
   expect(calls.every((call) => call.method === "GET")).toBe(true);
 });
 
+it.each([
+  ["en", ["To start", "구현", "Done"], "Starts when you turn on the project"],
+  ["ko", ["시작 전", "구현", "끝남"], "프로젝트를 켜면 시작해요"],
+] as const)("shows fixed board text in %s and leaves mixed or unknown text as sent (#13079)", async (language, names, planned) => {
+  const todo = (id: string, reason: string, text: string) => projectItemFixture({ id, status: "ready", board_stage: "$todo", pending: { reason, stage: null, text } });
+  const sent = [["needs", "앞선 일감을 기다려요 · #1"], ["new_reason", "새 이유예요"]];
+  server.items = [todo("planned", "planned", "프로젝트를 켜면 시작해요"), ...sent.map(([reason, text]) => todo(reason, reason, text)),
+    projectItemFixture({ id: "b" }), projectItemFixture({ id: "c", status: "done", board_stage: "$done" })];
+  await show(true, "/projects?id=p1", language);
+  await act(async () => client.invalidateQueries());
+  await settle();
+  expect(Object.keys(columns())).toEqual(names);
+  const why = (id: string) => container.querySelector(`[data-board-card="${id}"] span[title]`)?.textContent;
+  expect(["planned", ...sent.map(([reason]) => reason)].map(why)).toEqual([planned, ...sent.map(([, text]) => text)]);
+  await act(async () => container.querySelector<HTMLElement>('[data-board-card="planned"]')!.click());
+  await settle();
+  expect(document.querySelector('[data-testid="item-why"]')?.textContent).toBe(planned);
+});
+
 it("keeps the board usable when one task cannot be read", async () => {
   server.fails = "/items/a";
   await act(async () => container.querySelector<HTMLElement>('[data-board-card="a"]')!.click());
@@ -592,7 +611,7 @@ it("keeps the details folded and opens each with one press as headings and lists
 
 const mountTimeline = async (search: string) => {
   await act(async () => root.render(
-    <QueryClientProvider client={client}><MemoryRouter key={search} initialEntries={["/projects" + search]}><Shell connected /></MemoryRouter></QueryClientProvider>,
+    <QueryClientProvider client={client}><MemoryRouter key={search} initialEntries={["/projects" + search]}><Shell connected language="ko" /></MemoryRouter></QueryClientProvider>,
   ));
   await settle();
 };

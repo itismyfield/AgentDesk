@@ -5,7 +5,7 @@ import type { Agent } from "../../types";
 import { dayLabel, seoulDate, seoulTime } from "../../lib/seoulTime";
 import type { DotTone } from "../common/KitPrimitives";
 import { decisionPath } from "../decisions/decisionModel";
-import { DONE_STAGE } from "./projectQueries";
+import { DONE_STAGE, TODO_STAGE } from "./projectQueries";
 
 export type Tr = (ko: string, en: string) => string;
 export type ProjectView = "board" | "list" | "timeline" | "pipeline";
@@ -65,9 +65,57 @@ export const cardName = (item: ProjectItem | undefined, id: string) => (item ? i
 export const isFinished = (item: Pick<ProjectItem, "board_stage">) => item.board_stage === DONE_STAGE;
 export const personWait = ({ waiting }: Pick<ProjectItem, "waiting">) => (waiting?.reason === "agent_question" ? null : waiting);
 export const needsAttention = (item: Pick<ProjectItem, "waiting">) => Boolean(personWait(item));
-export function waitingLine(item: Pick<ProjectItem, "waiting" | "pending">) {
+const PENDING_TEXTS: Record<string, [ko: string, en: string]> = {
+  seat: ["시작할 자리가 나기를 기다려요", "Waiting for a slot to start"],
+  resource: ["자원을 쓰는 다른 일감이 끝나기를 기다려요", "Waiting for another item to release the resource"],
+  agent_runs_full: ["시작할 자리가 나기를 기다려요", "Waiting for a slot to start"],
+  node_strained: ["컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요", "Waiting for free memory or CPU on a computer"],
+  provider_login: ["다시 로그인해야 해요.\n이 단계를 실행할 컴퓨터에서 AI 계정에 로그인해 주세요.", "Sign in again.\nSign in to the AI account on the computer that runs this stage."],
+  provider_limited: ["AI 사용 한도가 풀리기를 기다려요", "Waiting for the AI usage limit to reset"],
+  provider_paused: ["AI 서비스가 멈춰 있어요. 서비스의 일시 정지 설정을 확인해 주세요", "The AI service is paused. Check its pause setting"],
+  judge_not_evaluated: ["판정자의 평가 기록이 부족해요. 현재 모델의 평가 표본을 확인하고 부족한 표본을 등록해 주세요", "The reviewer needs more evaluation records. Check the current model's samples and add the missing ones"],
+  only_makers_left: ["작업자와 다른 판정자를 추가해 주세요", "Add a reviewer other than the one who did the work"],
+  not_asked: ["평가 대상으로 지정한 에이전트를 기다려요", "Waiting for the agent chosen for evaluation"],
+  no_candidate: ["맡을 에이전트가 없어요. 이 단계의 후보와 역할 설정을 확인해 주세요", "No agent can take this. Check the candidates and roles for this stage"],
+  file_conflict: ["같은 파일을 고치는 일감이 끝나기를 기다려요", "Waiting for an item that edits the same files"],
+  repeat_reason: ["배포한 고침이 같은 완료 기준을 못 채웠어요. 앞 고침이 왜 못 막았는지 일감 input의 repeat_reason에 적어 주세요", "The deployed fix missed the same criterion. Explain why in repeat_reason of the item input"],
+  repeat_design: ["같은 완료 기준을 두 번 고쳐 배포했어요. 설계 단계를 다시 하고 다른 AI의 검토를 받아야 구현해요", "Two deployed fixes missed the same criterion. Redo the design and have another AI review it first"],
+  judging: ["다른 판정이 끝나기를 기다려요", "Waiting for another verdict"],
+  retry_after: ["오류가 나서 잠시 뒤 다시 해요", "Something went wrong. Retrying shortly"],
+  needs: ["앞선 일감을 기다려요", "Waiting for earlier items"],
+  budget: ["예산이 정해지기를 기다려요", "Waiting for a budget"],
+  hold_condition: ["보류 조건이 풀리기를 기다려요", "Waiting for the hold condition to clear"],
+  hold_impossible: ["보류 조건을 충족할 수 없어요. 조건을 바꾸거나 보류를 풀어 주세요", "The hold condition can't be met. Change it or release the hold"],
+  workspace_missing: ["작업 공간 설정이 없어요. 프로젝트의 작업 공간을 다시 연결해 주세요", "The workspace is missing. Reconnect the project's workspace"],
+  paused_build_nodes: ["빌드 컴퓨터를 멈춰 두었어요. 일시 정지 설정을 확인해 주세요", "The build computers are paused. Check the pause setting"],
+  no_node: ["실행을 확인할 수 없어요. 작업 컴퓨터의 연결과 허용 목록, 자원과 봇 채널 연결을 확인해 주세요", "Can't confirm the run. Check the computer's connection, allow list, resources and bot channel"],
+  repo_unmapped: ["저장소를 열 수 없어요. 저장소 연결과 경로를 확인해 주세요", "Can't open the repository. Check its connection and path"],
+  stuck: ["이어서 할 일을 찾지 못했어요. 남은 단계의 시작 조건을 확인해 주세요", "Found nothing to do next. Check the start conditions of the remaining stages"],
+  unposted: ["결정 요청이 세 번 이상 실패했어요. 담당자와 채널 연결을 확인하고 결정을 제출해 주세요", "The decision request failed three or more times. Check the assignee and channel, then submit the decision"],
+  user_reply: ["사용자의 답변을 기다려요", "Waiting for your reply"],
+  result: ["시험 결과를 기다려요", "Waiting for test results"],
+  deploy: ["배포를 기다려요", "Waiting for deployment"],
+  planned: ["프로젝트를 켜면 시작해요", "Starts when you turn on the project"],
+  stopped: ["프로젝트를 다시 켜면 이어서 해요", "Continues when you turn the project back on"],
+  review: ["담당 에이전트의 판단을 기다려요", "Waiting for the assigned agent's decision"],
+  unknown: ["실행이 살아 있는지 확인하지 못했어요", "Couldn't confirm the run is still alive"],
+  asking: ["이어서 할 차례를 기다려요", "Waiting for its turn to continue"],
+};
+
+export function pendingText({ reason, text }: NonNullable<ProjectItem["pending"]>, tr: Tr) {
+  const fixed = PENDING_TEXTS[reason];
+  return fixed?.[0] === text ? tr(...fixed) : text;
+}
+
+export function waitingLine(item: Pick<ProjectItem, "waiting" | "pending">, tr: Tr) {
   const waiting = personWait(item);
-  return waiting ? plainLine(waiting.text) : item.pending?.text;
+  return waiting ? plainLine(waiting.text) : item.pending && pendingText(item.pending, tr);
+}
+
+export function stageName(board: Project["board"], id: string, tr: Tr, fallback = id) {
+  if (id === TODO_STAGE) return tr("시작 전", "To start");
+  if (id === DONE_STAGE) return tr("끝남", "Done");
+  return board?.find((stage) => stage.id === id)?.name ?? fallback;
 }
 
 export const waitingPath = (project: string, item: ProjectItem) =>
@@ -148,7 +196,7 @@ export function nextStep({ project, item, detail, unread, isKo, tr }: {
       : detail.acceptance.length ? tr("우선순위를 정하면 시작해요", "Starts once it has a priority")
       : tr("완료 기준을 적으면 시작해요", "Starts once it has criteria");
   }
-  const name = (id: string) => project.board?.find((stage) => stage.id === id)?.name ?? id;
+  const name = (id: string) => stageName(project.board, id, tr);
   if (pending && pending.reason !== "result") return name(pending.stage ?? item.board_stage);
   if (!detail) return unread;
   const active = new Set(item.phases.map((phase) => phase.stage));

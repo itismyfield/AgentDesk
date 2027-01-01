@@ -6,7 +6,7 @@ import { readLocalStorageValue, removeLocalStorageValue, writeLocalStorageValue 
 import { cn, TONE_COLOR } from "../common/KitPrimitives";
 import { boardKey, projectKey, type Board } from "./projectQueries";
 import { connections, crosses, edgeKey, layout, place, readTies, retained, width, type Point, type Tie } from "./projectTies";
-import { cardName, itemNumber, itemState, type Tr } from "./projectView";
+import { cardName, itemNumber, itemState, stageName, type Tr } from "./projectView";
 
 type Props = {
   project: Project; board: Board; visible: Map<string, number>; selectedId: string | null;
@@ -113,7 +113,7 @@ function Dependencies(props: Props & { storage: string }) {
   const edges = connections(known, items);
   const shown = edges.filter(({ key, from, to }) => keys.has(key) && visible.has(from) && visible.has(to) && (!near || near === from || near === to));
   const onScreen = new Set(shown.map(({ key }) => key));
-  const groups = grouped ? new Map(project.board?.map(({ id, name }) => [id, name])) : null;
+  const groups = grouped ? new Map(project.board?.map(({ id }) => [id, stageName(project.board, id, tr)])) : null;
   const moving = drag?.tie;
   const displayed = plain ? [] : ties.map((tie) => drag?.tie?.id === tie.id ? { ...tie, ...drag.point } : tie);
   const graph = layout(shown, displayed, groups, visible);
