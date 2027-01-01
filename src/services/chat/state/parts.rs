@@ -21,7 +21,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::cards::{CardEnsureError, TaskCardEvent};
+use super::cards::{CardEnsureError, TaskCardEvent, receipt};
 use super::state::HealthRegistry;
 use crate::services::routines::discord_port::{OpenThread, RoutineInputTarget};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +187,12 @@ type DeliverCardPort = for<'a> fn(
     ChannelId,
     &'a TaskCardEvent,
 ) -> PortFuture<'a, Result<(), CardEnsureError>>;
+type DrawCardPort = for<'a> fn(
+    &'a RuntimeHttpCache,
+    &'a sqlx::PgPool,
+    &'a str,
+    &'a receipt::Card,
+) -> PortFuture<'a, Result<(), String>>;
 type ProviderSenderPort = for<'a> fn(
     &'a SharedData,
     &'a str,
@@ -230,7 +236,6 @@ pub struct RuntimePorts {
     pub start_observing: fn(),
     #[cfg(unix)]
     pub observe: fn(&Arc<SharedData>, ChannelId, &std::path::Path),
-    pub auto_continue: BotPort<(ChannelId, u64, u64, String), Option<()>>,
     pub messenger: fn(ChannelId) -> Messenger,
 }
 
@@ -244,6 +249,7 @@ pub enum ThreadOpen {
 pub struct Messenger {
     pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
     pub deliver_card: DeliverCardPort,
+    pub draw_card: DrawCardPort,
     pub provider_sender: ProviderSenderPort,
     pub outbound: OutboundPort,
     pub channel: fn(&RuntimeHttpCache, bool) -> Option<TurnIo>,

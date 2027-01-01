@@ -379,6 +379,40 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             self.assertIn(f"crates/{name}/Cargo.toml: Discord SDK {message}", output)
         self.assertEqual(output.count("Discord SDK `"), len(cases), output)
 
+    def test_phone_card_answer_reaching_discord_is_rejected(self) -> None:
+        routes = "src/server/routes"
+        rejected = {
+            f"{routes}/mobile/direct.rs": ("use crate::services::chat::button_cards::app;\n", "chat::button_cards"),
+            f"{routes}/mobile/grouped.rs": (
+                "use crate::services::chat::{\n    questions::Press,\n    session_choice::click,\n};\n",
+                "chat::session_choice",
+            ),
+            f"{routes}/agents_turn_deliver.rs": ("struct Body(adk_discord::connect::Input);\n", "adk_discord"),
+            f"{routes}/agents_turn_deliver/card.rs": (
+                "fn probe() { crate::services::discord::receive(); }\n",
+                "services::discord",
+            ),
+        }
+        reaching = "use crate::services::chat::button_cards::app;\n"
+        clean = {
+            f"{routes}/mobile/cards.rs": "use crate::services::chat::cards::receipt::app;\n",
+            f"{routes}/agents_turn_deliver/pg_tests.rs": reaching,
+            f"{routes}/health_api.rs": reaching,
+            "crates/adk-mobile/Cargo.toml": (
+                '[package]\nname = "adk-mobile"\nversion = "0.1.0"\n\n'
+                '[dependencies]\nadk-discord = { path = "../adk-discord" }\n'
+            ),
+            "crates/adk-mobile/src/lib.rs": "",
+        }
+        rc, output = self.run_boundary({**{name: text for name, (text, _) in rejected.items()}, **clean})
+        self.assertEqual(rc, 1, output)
+        self.assertIn(
+            "crates/adk-mobile/Cargo.toml: Discord SDK `adk-discord` declared in dependencies as `adk-discord`", output
+        )
+        for name, (_, path) in rejected.items():
+            self.assertIn(f"{name}: card answer route reaches Discord code: `{path}`", output)
+        self.assertEqual(output.count("card answer route reaches Discord code"), len(rejected), output)
+
     def test_raw_discord_http_outside_discord_crate_is_rejected(self) -> None:
         source = (
             "pub async fn probe() {\n"

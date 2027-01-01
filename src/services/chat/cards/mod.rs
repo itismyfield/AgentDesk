@@ -4,6 +4,7 @@ mod footer_only_marker;
 #[path = "../../discord/task_card.rs"]
 pub(super) mod gateway;
 mod inline_delivery;
+pub mod receipt;
 mod store;
 mod terminal_identity;
 mod transport;

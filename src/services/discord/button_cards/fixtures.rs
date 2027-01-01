@@ -1,5 +1,23 @@
 use super::*;
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::a2ui::OPENUI;
+
+pub(super) async fn resume(
+    pool: &PgPool,
+    http: Option<&Arc<Http>>,
+    token: &str,
+    cache: &RuntimeHttpCache,
+    ready: impl Fn(ChannelId) -> bool,
+) -> Result<bool, Error> {
+    use crate::services::chat::{messenger::DISCORD_MESSENGER, state::test_rest};
+    let delivery = receipt::deliver(pool, cache, |_| DISCORD_MESSENGER, token, ready);
+    let mut delivery = std::pin::pin!(delivery);
+    std::future::poll_fn(|cx| {
+        let _rest = http.map(|http| test_rest::install(http.clone()));
+        delivery.as_mut().poll(cx)
+    })
+    .await
+}
 
 pub(super) fn sample() -> Surface {
     Surface::publication(&json!({"version":"1.0","createSurface":{
@@ -42,16 +60,16 @@ pub async fn pending_continuation(pool: &PgPool, channel: u64, message: u64) -> 
 
     let token = continuation_token(message);
     let notice = render(Outcome::ModelUnavailable, Footer::default());
-    let trigger = Trigger {
-        id: "a2c:continue",
-        channel: ChannelId::new(channel),
-        message: message.into(),
+    let by = By::Auto {
         user: 200,
-        interaction: None,
-        automatic: Some((message - 1, token.clone(), notice.clone())),
+        input: message - 1,
+        session: token.clone(),
+        notice: notice.clone(),
     };
-    let accepted = accept(pool, trigger, "claude", None, bound).await.unwrap();
-    assert_eq!(accepted.as_deref(), Some(token.as_str()));
+    let accepted = receipt::accept_continuation(pool, channel.into(), message.into(), by)
+        .await
+        .unwrap();
+    assert!(matches!(accepted, Receipt::Recorded(own) if own == token));
     let card = pending_payload(pool, &token).await;
     assert_eq!(card["notice"], notice);
     assert_eq!(card["text"], "이어서 진행해 주세요.");
@@ -152,7 +170,7 @@ pub async fn press_button(http: &Arc<Http>, i: &ComponentInteraction, data: &Dat
 }
 
 pub fn answer_token(message: u64) -> String {
-    auto::token(message)
+    receipt::answer_token(message)
 }
 
 pub async fn discord_press(

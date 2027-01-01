@@ -1,5 +1,6 @@
 use super::super::local_api::answer_choice;
 use super::*;
+use crate::services::chat::cards::receipt::{ASK, ITEM, answer_token, question};
 use crate::services::chat::models::auto::{private, work};
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 pub(in crate::services::chat) use cards::advance_answer as advance;
@@ -11,13 +12,8 @@ use tokio::time::{Duration, Instant, timeout, timeout_at};
 static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?ms)^\s*>>> .*|^\s*>[^\n]*|```.*?(?:```|\z)|~~~.*?(?:~~~|\z)|`[^`\n]*`").unwrap()
 });
-static ASK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:[?？]|까요|나요|습니까|어느 쪽|(?:골라|선택해|정해)\s*주세요|번호로 알려)")
-        .unwrap()
-});
 static REQUEST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"시면|(?:해|알려)\s*주세요").unwrap());
-static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)[.)]\s+(.+)$").unwrap());
 
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+번").unwrap());
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+").unwrap());
@@ -84,16 +80,6 @@ fn mask(text: &str) -> String {
     MARKUP.replace_all(text, hide).into_owned()
 }
 
-pub(super) fn question(plain: &str) -> Option<&str> {
-    plain
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !ITEM.is_match(s))
-        .take(2)
-        .find(|s| ASK.is_match(s))
-}
-
 fn asks(text: &str) -> bool {
     ASK.is_match(text) || REQUEST.is_match(text)
 }
@@ -124,17 +110,6 @@ fn request(agent: &str, lines: &[&str]) -> Option<usize> {
         lines.by_ref().take(2).find(|(_, s)| ASK.is_match(s))
     };
     found.map(|(at, _)| at)
-}
-
-pub(super) fn quoted<'a>(
-    token: &str,
-    surface: &'a Surface,
-    text: Option<&'a str>,
-) -> Option<&'a str> {
-    let automatic = token.starts_with("a1157e12a1157e12");
-    let kept = surface.model()["question"].as_str();
-    kept.filter(|_| automatic)
-        .or_else(|| text.and_then(question))
 }
 
 type Item<'a> = (&'a str, Choice);
@@ -574,10 +549,6 @@ pub(super) async fn classify(
     }
 }
 
-pub(super) fn token(id: u64) -> String {
-    format!("a1157e12a1157e12{id:016x}")
-}
-
 pub(super) async fn free(
     scope: &Scope,
     channel: u64,
@@ -728,7 +699,7 @@ pub(in crate::services::chat) async fn attach(
             return Ok(());
         }
         let available = || free(&scope, channel, parent.get(), agent, start, through);
-        let token = token(message);
+        let token = answer_token(message);
         static OBSERVER: LazyLock<uuid::Uuid> = LazyLock::new(uuid::Uuid::new_v4);
         let mut pending = snapshot(&[], through);
         pending["createSurface"]["dataModel"]["observer"] = json!(*OBSERVER);
