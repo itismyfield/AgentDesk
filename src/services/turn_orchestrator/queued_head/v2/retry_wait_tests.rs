@@ -1,6 +1,6 @@
 use super::retry_wait::{RetryCause, RetryWait};
 use super::retry_wait_test_support::assert_original_and_ticket_kept;
-use super::source_admission::Custody;
+use super::source_admission::{Custody, TurnBind};
 use super::*;
 use serde_json::json;
 
@@ -49,65 +49,129 @@ fn wait(owner: &Owner) -> RetryWait {
     owner.snapshot.retry_wait().cloned().expect("a retry wait")
 }
 
-fn fail_setup(owner: &mut Owner, now: u64) -> bool {
+fn launchable(owner: &mut Owner) -> bool {
+    let front = owner.front();
+    front.is_some_and(|front| owner.grant_front(&front).unwrap())
+}
+
+fn fail_setup(owner: &mut Owner, now: u64) {
     let (front, number) = claim(owner);
     owner
         .retry_setup_claimed((&front, number), now, None)
-        .unwrap()
+        .unwrap();
+}
+
+fn deliver(owner: &mut Owner) -> Vec<u64> {
+    let (front, number) = claim(owner);
+    let followers = owner.followers();
+    owner
+        .hand_off_claimed((&front, number), followers.len())
+        .unwrap();
+    std::iter::once(&front.1)
+        .chain(&followers)
+        .map(|item| item.message_id)
+        .collect()
+}
+
+fn hold_after_failed_launches(owner: &mut Owner, id: u64) -> (usize, usize) {
+    admit(owner, id);
+    let (mut launches, mut told) = (0, 0);
+    for now in (0..300_000).step_by(1_000) {
+        owner.tick(now).unwrap();
+        if launchable(owner) {
+            launches += 1;
+            fail_setup(owner, now);
+        }
+        if let Some(notice) = owner.owed_setup_notice().unwrap() {
+            assert_eq!(notice["input"]["identity"]["primary"], id);
+            owner.setup_notice_sent(id).unwrap();
+            told += 1;
+        }
+    }
+    (launches, told)
 }
 
 #[test]
 fn an_unchanged_broken_launch_is_tried_a_few_times_told_once_and_resumed_only_by_a_change() {
     let dir = queue_dir();
     let mut owner = adopt(&dir);
-    admit(&mut owner, 10);
-    let (mut launches, mut told) = (0, 0);
-    for now in (0..300_000).step_by(1_000) {
-        owner.tick(now).unwrap();
-        if owner.front().is_some() {
-            launches += 1;
-            told += usize::from(fail_setup(&mut owner, now));
-        }
-    }
+    let (launches, told) = hold_after_failed_launches(&mut owner, 10);
     assert!((2..=5).contains(&launches), "launched {launches} times");
     assert_eq!(told, 1);
-    assert!(owner.front().is_none());
+    assert!(!launchable(&mut owner));
 
     drop(owner);
     let mut owner = adopt(&dir);
-    owner.boot_tick(300_000).unwrap();
-    assert_eq!(owner.front().unwrap().1.message_id, 10);
+    assert!(launchable(&mut owner));
     fail_setup(&mut owner, 300_000);
-    assert!(owner.front().is_none());
+    assert!(!launchable(&mut owner));
+
+    assert!(owner.resume_waiting().unwrap());
+    assert!(launchable(&mut owner));
+    fail_setup(&mut owner, 300_000);
+    assert!(!launchable(&mut owner));
 
     admit(&mut owner, 11);
-    for id in [10, 11] {
-        let (front, number) = claim(&mut owner);
-        assert_eq!(front.1.message_id, id);
-        owner.hand_off_claimed((&front, number), 0).unwrap();
+    let mut delivered = Vec::new();
+    while launchable(&mut owner) {
+        delivered.extend(deliver(&mut owner));
     }
-    assert!(owner.snapshot.items.is_empty());
+    assert_eq!(delivered, [10, 11]);
 }
 
 #[test]
-fn a_resend_takes_the_place_of_its_waiting_original() {
+fn a_login_needed_after_a_failed_launch_is_still_told() {
     let dir = queue_dir();
     let mut owner = adopt(&dir);
     admit(&mut owner, 10);
-    let mut now = 0;
-    while !fail_setup(&mut owner, now) {
-        now += 300_000;
-        owner.tick(now).unwrap();
-    }
-    let token = uuid::Uuid::from_u64_pair(1, 10).simple().to_string();
-    let context = json!({"origin":"headless","source":"a2ui_card",
-        "metadata":{"human_input":{"origin_id":format!("a2ui:{token}:r1:0")}}});
-    owner
-        .admit_with_context(&item(90), Ticket::new("resend").unwrap(), context)
-        .unwrap();
+    fail_setup(&mut owner, 0);
+    admit(&mut owner, 11);
+    assert!(launchable(&mut owner));
+    assert_eq!(owner.wait_for_login(10).unwrap(), Some(false));
+}
+
+#[test]
+fn a_resend_never_adds_a_second_run_of_its_waiting_original() {
+    let press = |owner: &mut Owner, kind: &str, (original, id): (u64, u64)| {
+        let token = crate::domain::human_input::resend_token(original);
+        let context = json!({"origin":"headless","source":"a2ui_card",
+            "metadata":{"human_input":{"origin_id":format!("{kind}:{token}:r1:0")}}});
+        for _ in 0..2 {
+            let ticket = Ticket::new(&format!("resend-{id}")).unwrap();
+            owner
+                .admit_with_context(&item(id), ticket, context.clone())
+                .unwrap();
+        }
+        let ticket = Ticket::new(&format!("resend-{id}")).unwrap();
+        let turn = owner.exact_turn(&ticket, &item(id)).unwrap();
+        assert_ne!(turn, TurnBind::Absent);
+    };
+    let dir = queue_dir();
+    let mut owner = adopt(&dir);
+    hold_after_failed_launches(&mut owner, 10);
+    press(&mut owner, "a2ui-retained", (10, 90));
+    assert_eq!(deliver(&mut owner), [90]);
+    assert!(owner.snapshot.items.is_empty());
+
+    let dir = queue_dir();
+    let mut owner = adopt(&dir);
+    hold_after_failed_launches(&mut owner, 10);
+    owner.resume_waiting().unwrap();
     let (front, number) = claim(&mut owner);
-    assert_eq!(front.1.message_id, 90);
+    press(&mut owner, "a2ui-retained", (10, 91));
     owner.hand_off_claimed((&front, number), 0).unwrap();
+    press(&mut owner, "a2ui-retained", (10, 92));
+    assert!(owner.snapshot.items.is_empty());
+
+    press(&mut owner, "a2ui", (10, 93));
+    assert_eq!(deliver(&mut owner), [93]);
+
+    admit(&mut owner, 20);
+    let (front, number) = claim(&mut owner);
+    admit(&mut owner, 21);
+    press(&mut owner, "a2ui-retained", (21, 94));
+    owner.hand_off_claimed((&front, number), 0).unwrap();
+    assert_eq!(deliver(&mut owner), [94]);
     assert!(owner.snapshot.items.is_empty());
 }
 
