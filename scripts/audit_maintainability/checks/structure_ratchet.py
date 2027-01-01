@@ -70,11 +70,27 @@ def _parameters(values, tokens, source, index):
     return values[index:]
 
 
-def observe_state(state, path, modules, tokens, source):
+def bare_provider_names(tokens, metadata, imports, used):
+    found = set()
+    for index, token in enumerate(tokens if imports else ()):
+        if token.kind != "ident" or token.value not in PROVIDER_VARIANTS or index in used:
+            continue
+        if [before.value for before in tokens[max(0, index - 2):index]] == [":", ":"]:
+            continue
+        owner, scope = metadata[index]
+        if any(owner == module and scope[:len(block)] == block and name in (token.value, "*")
+               for module, block, name in imports):
+            found.add(token.start)
+    return found
+
+
+def observe_state(state, path, modules, tokens, source, bare_names):
     for module in modules:
         state["modules"][module].add(path)
     values = [token.value for token in tokens]
     count_names = not any(path == area or path.startswith(area + "/") for area in PROVIDER_NAME_EXEMPTIONS)
+    if count_names:
+        state["provider-names"].update((path, start) for start in bare_names)
     for index, token in enumerate(tokens):
         if count_names and token.value == "ProviderKind" and token.kind == "ident":
             if (values[index + 1:index + 3] == [":", ":"] and index + 3 < len(tokens)
