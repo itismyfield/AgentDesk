@@ -681,6 +681,111 @@ async fn private_read_before_a_restart_never_posts_the_returned_image() {
 }
 
 #[tokio::test]
+async fn codex_private_image_stays_off_the_channel_through_variables_and_waits() {
+    use serde_json::json;
+
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let private = crate::runtime_layout::private_images_dir(root.path());
+    let public = private.with_file_name("private_images2");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::create_dir_all(&public).unwrap();
+    let (hidden, copy) = (private.join("shot.jpg"), public.join("shot.jpg"));
+    std::fs::write(&hidden, b"\xff\xd8\xff").unwrap();
+    std::fs::copy(&hidden, &copy).unwrap();
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let source = SourceId {
+        session_id: "session".into(),
+        path: "session.jsonl".into(),
+        dev: 1,
+        ino: 1,
+    };
+    let item = |payload| json!({"type":"response_item","payload":payload});
+    let exec = |id: &str, script: String| {
+        item(
+            json!({"type":"custom_tool_call","id":format!("item-{id}"),"call_id":id,
+            "name":"exec","input":script}),
+        )
+    };
+    let function = |id: &str, name: &str, arguments: serde_json::Value| {
+        item(
+            json!({"type":"function_call","id":format!("item-{id}"),"call_id":id,
+            "name":name,"arguments":arguments.to_string()}),
+        )
+    };
+    let wait = |id: &str, cell: &str| function(id, "wait", json!({"cell_id":cell}));
+    let output = |kind: &str, id: &str, status: &str, image: Option<(&str, &str)>| {
+        let mut parts = vec![json!({"type":"input_text",
+            "text":format!("{status}\nWall time 10.0 seconds\nOutput:\n")})];
+        parts.extend(image.map(|(mime, data)| {
+            json!({"type":"input_image","image_url":format!("data:{mime};base64,{data}")})
+        }));
+        item(json!({"type":kind,"call_id":id,"output":parts}))
+    };
+    let (script_end, wait_end) = ("custom_tool_call_output", "function_call_output");
+    let done = "Script completed";
+    let by_variable = |path: &std::path::Path| {
+        format!("const path = {path:?};\nimage(await tools.view_image({{path}}));")
+    };
+    let literal =
+        |path: &std::path::Path| format!("image(await tools.view_image({{path:{path:?}}}));");
+    let (slow, plain) = (
+        "Script running with cell ID 7",
+        "Script running with cell ID 8",
+    );
+    let mut offset = 0;
+    let rows = [
+        json!({"type":"turn_context","payload":{"cwd":public}}),
+        exec("variable", by_variable(&hidden)),
+        output(script_end, "variable", done, Some(JPEG)),
+        exec("slow", literal(&hidden)),
+        output(script_end, "slow", slow, None),
+        wait("slow-first", "7"),
+        output(wait_end, "slow-first", slow, None),
+        wait("slow-last", "7"),
+        output(wait_end, "slow-last", done, Some(JPEG)),
+        exec("public", by_variable(&copy)),
+        output(script_end, "public", done, Some(PNG)),
+        exec("plain", literal(&copy)),
+        output(script_end, "plain", plain, None),
+        wait("plain-last", "8"),
+        output(wait_end, "plain-last", done, Some(RESIZED)),
+        function("relative", "view_image", json!({"path":"shot.jpg"})),
+        output(wait_end, "relative", done, Some(PLOT)),
+    ]
+    .map(record)
+    .map(|mut row| {
+        row.start += offset;
+        row.end += offset;
+        offset = row.end;
+        row
+    });
+    for span in [&rows[..5], &rows[..], &rows[..]] {
+        let mut writer = harness.writer();
+        let mut deriver = super::super::actor::fresh_resume::configured_deriver(
+            CHANNEL,
+            ShadowProvider::Codex,
+            writer.store().ledger(),
+        );
+        deriver.enter_source(&source);
+        for row in span {
+            for item in derive_scoped_output(&mut deriver, &source, row) {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+        }
+        let attachments = harness.port.attachments.lock().unwrap();
+        let posted: Vec<_> = attachments.iter().map(|sent| sent.1.as_slice()).collect();
+        let png = b"\x89PNG\r\n\x1a\n";
+        let expected = [
+            &png[..],
+            b"\x89PNG\r\n\x1a\nresized",
+            b"\x89PNG\r\n\x1a\nnew",
+        ];
+        assert_eq!(posted, expected[..if span.len() == 5 { 0 } else { 3 }]);
+    }
+}
+
+#[tokio::test]
 async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     let harness = Harness::new();
     harness.gate.acquired();
