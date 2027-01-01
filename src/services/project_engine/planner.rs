@@ -275,8 +275,8 @@ impl Room {
             || self.capped.contains(&run.id)
             || run.state == State::Reserved
                 && run.agent().is_some()
-                && run.evidence["error"].is_string()
-                && run.evidence["error_at"].is_null()
+                && (run.evidence["error"].is_string() && run.evidence["error_at"].is_null()
+                    || run.evidence["worktree_dir_missing"].is_string())
     }
 
     fn cap(&mut self, opened: &[Open]) {
@@ -749,7 +749,7 @@ impl Engine {
         record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;
         let name = &project.name;
         let session = format!("project:{id}:done:{seq}");
-        let title = super::tell::shown_title(&title);
+        let title = super::work::shown_title(&title);
         let message = OutboxMessage {
             target: &format!("channel:{channel}"),
             content: &format!(
@@ -996,6 +996,7 @@ impl Engine {
             && ready(homes)
         {
             let next = room.slots.roomiest(homes).cloned();
+            let dir = next.as_deref().map(|node| agent::worktree_dir(open, node));
             let mut moved = false;
             super::mark(&self.pool, config, run, |r, _| {
                 if r.state == State::Reserved && r.node_id == run.node_id {
@@ -1007,8 +1008,13 @@ impl Engine {
                             "recheck_block",
                             "node_offline",
                             "waiting_node",
+                            "worktree_dir",
+                            "worktree_dir_missing",
                         ] {
                             fields.remove(field);
+                        }
+                        if let Some(dir) = &dir {
+                            fields.insert("worktree_dir".into(), json!(dir));
                         }
                     }
                     moved = true;
@@ -1078,6 +1084,20 @@ impl Engine {
             return Ok(());
         }
         let Some(by) = run.agent() else { return Ok(()) };
+        if let Some(node) = worker
+            && run.state == State::Reserved
+            && run.evidence["worktree_dir_missing"].is_string()
+        {
+            let dir = json!(agent::worktree_dir(open, node));
+            if run.evidence["worktree_dir"] != dir {
+                super::mark(&self.pool, config, run, |r, _| {
+                    if r.state == State::Reserved && r.node_id == run.node_id {
+                        r.evidence["worktree_dir"] = dir;
+                    }
+                })
+                .await?;
+            }
+        }
         if worker.is_some() && (run.started_at.is_none() || worker_handles(run)) {
             return Ok(());
         }
@@ -1088,10 +1108,12 @@ impl Engine {
             if !workspace.nodes.is_empty() {
                 let node = room.slots.roomiest(&homes);
                 if let Some(node) = node.filter(|node| !full && room.online.contains(*node)) {
+                    let dir = agent::worktree_dir(open, node);
                     let mut placed = false;
                     super::mark(&self.pool, config, run, |r, _| {
                         if r.state == State::Reserved && r.node_id.is_none() {
                             r.node_id = Some(node.clone());
+                            r.evidence["worktree_dir"] = json!(dir);
                             placed = true;
                         }
                     })

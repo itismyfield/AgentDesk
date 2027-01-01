@@ -55,6 +55,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 |-------------------------------------------|---------------------------------------------|-------------------------------------------------------------|-----------------------------------|----------|
 | `target/` (Cargo build outputs)           | 30 days since last access                   | `cargo sweep --time 30`                                      | `storage.target_sweep`            | Monthly  |
 | `~/.adk/release/worktrees/<id>/`          | While a live host pane or the channel's latest resumable session (30 days) uses it | `git worktree remove --force` + `rm -rf` on orphans           | `storage.worktree_orphan_sweep`   | Hourly   |
+| `<work folder>/<repo>/project-<item>…` (trees of project items, in `~/.adk/release/worktrees/` or the workspace's `worktree_dirs`) | Until the item is done or cancelled, its runs are settled and its sessions are closed; a tree with uncommitted changes or a commit on no remote ref stays and is told once in the owner channel | `git worktree remove` without force; the branch stays | `storage.worktree_orphan_sweep` | Hourly |
 | `artifacts/` files and PG `artifacts` rows of project runs | 14 days after the last upload, and only while no run or item input of a project that is not archived names the hash | Delete the row, then files without a row | `storage.project_files` | Daily |
 | `project-runs/*.log` (lock and stderr of a project tool call) | 14 days after the last call | Delete files older than the window | `storage.project_files` | Daily |
 | `logs/adk-hang-*.txt` (hang diagnostics)  | 14 days                                     | Delete files older than the window                           | `storage.hang_dump_cleanup`       | Weekly   |
@@ -96,8 +97,8 @@ and quoted context follow the destination channel and session retention rules.
 
 Server job implementations live under `src/services/maintenance/jobs/`; the production
 wrappers are registered by `src/server/maintenance`. `storage.target_sweep`,
-`storage.tmp_pipeline_sweep`, `storage.hang_dump_cleanup` and `storage.project_files` run on every node and keep
-one run record per host; `storage.worktree_orphan_sweep` and `storage.db_retention` run on the leader. Prompt-manifest
+`storage.worktree_orphan_sweep`, `storage.tmp_pipeline_sweep`, `storage.hang_dump_cleanup` and `storage.project_files`
+run on every node and keep one run record per host; `storage.db_retention` runs on the leader. Prompt-manifest
 retention lives in `src/db/prompt_manifests/retention.rs` (status API in
 `src/server/routes/prompt_manifest_retention.rs`).
 

@@ -16,14 +16,6 @@ use crate::services::routines::discord_port::RoutineInputClaim;
 
 const WAKE_LIMIT: Duration = Duration::from_secs(15);
 
-pub(super) fn shown_title(title: &str) -> String {
-    let masked = crate::utils::redact::redact_known_secrets(title);
-    crate::domain::tool_summary::safe_section(&masked)
-        .map(|title| work::short_title(&title.split_whitespace().collect::<Vec<_>>().join(" ")))
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| "제목 표시 생략".into())
-}
-
 fn line(project: &str, notice: &Notice) -> String {
     let stage = notice.stage.as_deref().unwrap_or("진행");
     let happened = match &*notice.what {
@@ -34,7 +26,7 @@ fn line(project: &str, notice: &Notice) -> String {
         "stalled" => format!("{stage} 단계에서 {IDLE_MINUTES}분 넘게 움직이지 않아요"),
         _ => format!("{stage} 단계에서 실패했어요"),
     };
-    let title = shown_title(&notice.title);
+    let title = work::shown_title(&notice.title);
     let place = notice.place.as_deref().unwrap_or("프로젝트 화면");
     format!("{project} 프로젝트의 ‘{title}’ 일감이 {happened}. 볼 곳: {place}")
 }

@@ -71,6 +71,7 @@ waits! {
     PausedBuildNodes, "paused_build_nodes", Action, "빌드 컴퓨터를 멈춰 두었어요. 일시 정지 설정을 확인해 주세요";
     NoNode, "no_node", Action, "실행을 확인할 수 없어요. 작업 컴퓨터의 연결과 허용 목록, 자원과 봇 채널 연결을 확인해 주세요";
     RepoUnmapped, "repo_unmapped", Action, "저장소를 열 수 없어요. 저장소 연결과 경로를 확인해 주세요";
+    WorkDisk, "work_disk", Event, "외장 디스크를 기다려요";
     Stuck, "stuck", Action, "이어서 할 일을 찾지 못했어요. 남은 단계의 시작 조건을 확인해 주세요";
     Unposted, "unposted", Action, "결정 요청이 세 번 이상 실패했어요. 담당자와 채널 연결을 확인하고 결정을 제출해 주세요";
 }
@@ -413,6 +414,7 @@ impl Case {
                 Reserved | Consumed | Started if evidence["node_offline"] == true => W::NoNode,
                 Reserved if evidence["paused_build"] == true => W::PausedBuildNodes,
                 Reserved | Consumed if repo_error => W::RepoUnmapped,
+                Reserved | Consumed if evidence["worktree_dir_missing"].is_string() => W::WorkDisk,
                 Reserved if run.waiting_resource().is_some() => W::Resource,
                 Reserved if evidence[NODE_STRAINED] == true => W::NodeStrained,
                 Consumed | Started if run.session_waits(self.now) => W::Resource,
