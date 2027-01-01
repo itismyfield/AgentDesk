@@ -2168,7 +2168,11 @@ mod rotation {
             return;
         }
         let mut f = Rotating::new(9_747_501, ProviderKind::Antigravity).await;
-        crate::server::routes::agents_input_result::tests::hold_recorded(f.channel, 77, "running");
+        crate::server::routes::agents_input_result::tests::hold_recorded(
+            f.channel,
+            77,
+            &["running".into()],
+        );
         let answer = f.ask("rotate-agy").await;
         assert_eq!(answer["status"], "queued", "{answer}");
         assert!(f.advance().await);
