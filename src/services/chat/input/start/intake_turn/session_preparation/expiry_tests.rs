@@ -989,6 +989,7 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     assert!(text.contains("48시간") && text.contains("/resume"));
     use crate::db::session_transcripts::{
         PersistSessionTranscript, idle_previous, pending_idle, persist_turn_db,
+        record_terminal_clear,
     };
     assert_eq!(idle_previous(&pool, row).await?.unwrap().session_id, id);
     for turn_id in ["first", "second"] {
@@ -1006,11 +1007,10 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
         };
         assert!(persist_turn_db(Some(&pool), turn).await?);
         assert!(!pending_idle(&pool, channel.get(), &key).await?);
-        assert_eq!(
-            idle_previous(&pool, row).await?.is_some(),
-            !scheduled && turn_id == "first"
-        );
+        assert_eq!(idle_previous(&pool, row).await?.unwrap().session_id, id);
     }
+    record_terminal_clear(&pool, channel.get(), chrono::Utc::now()).await?;
+    assert!(idle_previous(&pool, row).await?.is_none());
     pool.close().await;
     db.drop().await;
     Ok(())
