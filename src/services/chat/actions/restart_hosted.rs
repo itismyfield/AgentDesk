@@ -12,7 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::db::session_transcripts::{PreviousProviderSession, idle_previous};
 use crate::domain::host_observation::EffortResume;
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, SessionFile};
 use crate::services::chat::external_sessions::EXTERNAL_OWNED_NOTICE;
 use crate::services::chat::finish::active_supply::{interrupts_response, restart_ended};
 use crate::services::chat::queue::input_owner::restart_gate::{self, Gate};
@@ -394,7 +394,7 @@ async fn resume_inner(
     if !epoch.unchanged() {
         return Err(HostedResumeError::TransitionBusy);
     }
-    use crate::domain::provider::SessionFile::*;
+    use SessionFile::*;
     let agy = *provider == ProviderKind::Antigravity;
     let method = provider
         .session_feature(|f| f.resume)
@@ -407,14 +407,15 @@ async fn resume_inner(
     if target.dispatch.is_some() {
         return Err(HostedResumeError::ActiveTurn);
     }
-    let idle = if request.requested_id.is_none() && request.requested_cwd.is_none() {
+    let chosen = request.requested_id.is_some() || request.requested_cwd.is_some();
+    let idle = if chosen {
+        None
+    } else {
         idle_previous(&target.pool, request.row_id)
             .await
             .map_err(|error| HostedResumeError::Database(error.to_string()))?
-    } else {
-        None
     };
-    let recorded = idle.is_some()
+    let recorded = (chosen || idle.is_some())
         && target.record.is_recorded()
         && crate::services::session_host::surface_policy::uses_relay(provider, channel.get());
     let placed = match &request.placement {
@@ -587,6 +588,7 @@ async fn resume_recorded(
     let (record, picked) = (target.record.clone(), requested.map(str::to_owned));
     let wanted = request.requested_cwd.clone();
     let channel_folder = request.current_cwd.clone();
+    let candidate_cwds = request.candidate_cwds();
     let provider = request.provider.clone();
     let channel = request.channel.get();
     let (native, cwd, transcript, leaves_current) = tokio::task::spawn_blocking(move || {
@@ -607,6 +609,17 @@ async fn resume_recorded(
         }
         let recorded = agy_delivery::recorded_conversation(&record);
         let held = recorded.as_ref().map(|(native, _)| native.clone());
+        if provider
+            .session_feature(|f| f.resume)
+            .is_ok_and(|method| method != SessionFile::Conversations)
+        {
+            let id = picked
+                .or_else(|| held.clone())
+                .ok_or(HostedResumeError::NoPreviousSession)?;
+            let (cwd, path) = past_channel_conversation(&provider, channel, &id, &candidate_cwds)?;
+            let leaves_current = held.as_ref() != Some(&id);
+            return Ok((id, cwd, Some((path, false)), leaves_current));
+        }
         let folder = recorded
             .as_ref()
             .map(|(_, cwd)| cwd.clone())
@@ -656,6 +669,21 @@ async fn resume_recorded(
         .await
     {
         return Err(HostedResumeError::BackgroundSession(native));
+    }
+    if requested.is_some()
+        && crate::db::dispatched_sessions::belongs_to_another_channel_pg(
+            &target.pool,
+            request.row_id,
+            &request.provider,
+            request.channel.get(),
+            &native,
+        )
+        .await
+        .map_err(|error| HostedResumeError::Database(error.to_string()))?
+    {
+        return Err(HostedResumeError::TargetTranscriptMissing(format!(
+            "conversation {native} belongs to another channel"
+        )));
     }
     let retired;
     let execution = if leaves_current && target.live() {
@@ -710,6 +738,59 @@ async fn resume_recorded(
         native,
         auto_selected: requested.is_none(),
     })
+}
+
+fn past_channel_conversation(
+    provider: &ProviderKind,
+    channel: u64,
+    id: &str,
+    cwds: &[std::path::PathBuf],
+) -> Result<(String, std::path::PathBuf), HostedResumeError> {
+    use crate::services::chat::previous_provider_session::channel_transcript;
+    use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
+    use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
+    let missing = || {
+        HostedResumeError::TargetTranscriptMissing(format!(
+            "no {} conversation {id} in this channel's worktree",
+            provider.as_str()
+        ))
+    };
+    if cwds.is_empty() {
+        return Err(HostedResumeError::MissingCwd);
+    }
+    let rollouts = provider
+        .session_feature(|f| f.transcript)
+        .is_ok_and(|method| method == SessionFile::Rollouts);
+    let mut found = None;
+    for cwd in cwds {
+        let Some(cwd) = cwd.canonicalize().ok().filter(|cwd| cwd.is_dir()) else {
+            continue;
+        };
+        let Some(path) = channel_transcript(provider, channel, id, Some(&cwd)) else {
+            continue;
+        };
+        let here = !rollouts
+            || read_rollout_session_meta(&path)
+                .and_then(|meta| meta.cwd.canonicalize().ok())
+                .is_some_and(|recorded| recorded == cwd);
+        let cwd = cwd.into_os_string().into_string().map_err(|_| missing())?;
+        if !here || found.as_ref().is_some_and(|(known, _)| *known == cwd) {
+            continue;
+        }
+        if found.replace((cwd, path)).is_some() {
+            return Err(resume_refusal());
+        }
+    }
+    let (cwd, path) = found.ok_or_else(missing)?;
+    let (_, _, expired) = transcript_evidence::inspect(&path, std::time::SystemTime::now())
+        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
+        .ok_or_else(missing)?;
+    if expired {
+        return Err(HostedResumeError::TargetTranscriptMissing(
+            "세션 기록이 만료되었습니다.".into(),
+        ));
+    }
+    Ok((cwd, path))
 }
 
 fn past_agy_conversation(id: &str) -> Result<(String, String), HostedResumeError> {

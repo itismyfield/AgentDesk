@@ -421,6 +421,10 @@ impl Dialect {
             initialize["clientCapabilities"]["session"] = json!({"notices": {}});
         } else if self == Self::Codex {
             initialize["clientCapabilities"]["subagents"] = json!({});
+            initialize["clientCapabilities"]["_meta"] = json!({
+                "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}},
+                "terminal_output_delta": true,
+            });
         }
         initialize
     }
@@ -508,14 +512,24 @@ impl Dialect {
 
     pub(super) fn task(self, update: &Value) -> Option<(&str, bool)> {
         let open = match (self, update["sessionUpdate"].as_str()?) {
-            (Self::Claude, "async_task_spawned") => true,
-            (Self::Claude, "async_task_state_update") => !matches!(
+            (Self::Claude | Self::Codex, "async_task_spawned") => true,
+            (Self::Claude | Self::Codex, "async_task_state_update") => !matches!(
                 update["state"].as_str()?,
                 "completed" | "failed" | "stopped"
             ),
             _ => return None,
         };
         Some((update["asyncTaskId"].as_str()?, open))
+    }
+
+    pub(super) fn command_output(self, update: &Value) -> Option<&str> {
+        (self == Self::Codex)
+            .then(|| update["_meta"]["terminal_output_delta"]["data"].as_str())
+            .flatten()
+    }
+
+    pub(super) fn speaks_after_task(self) -> bool {
+        self != Self::Codex
     }
 
     pub(super) fn turn_task(self, update: &Value) -> Option<bool> {

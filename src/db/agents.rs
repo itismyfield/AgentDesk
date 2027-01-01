@@ -869,19 +869,28 @@ pub async fn background(pool: &PgPool, id: u64, p: &str) -> sqlx::Result<bool> {
 }
 
 pub async fn answering(pool: &PgPool, channel: u64, p: &str) -> sqlx::Result<bool> {
+    answering_beyond(pool, channel, p, &[]).await
+}
+
+pub async fn answering_beyond(
+    pool: &PgPool,
+    channel: u64,
+    p: &str,
+    answered: &[String],
+) -> sqlx::Result<bool> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     let done =
         crate::db::turns::input_recorded_sql("('discord:'||r.channel_id||':'||r.user_msg_id)");
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1
             AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$2 AND closed_at IS NULL
-            AND status IN ('working','turn_active'))
+            AND status IN ('working','turn_active') AND cardinality($3::text[])=0)
         OR EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
             WHERE d.provider=$1 AND d.channel_id=$2 AND d.routing_state IS DISTINCT FROM 'superseded'
             AND (d.status IN ({open}) OR d.routing_state='held')
             AND r.replay_disposition IN ('started_unclassified','registered_not_started')
-            AND r.replay_request_key LIKE 'discord:%' AND NOT {done})")))
-    .bind(p).bind(channel.to_string()).fetch_one(pool).await
+            AND r.replay_request_key LIKE 'discord:%' AND r.user_msg_id<>ALL($3) AND NOT {done})")))
+    .bind(p).bind(channel.to_string()).bind(answered).fetch_one(pool).await
 }
 
 pub async fn wake_switch_receiver(db: impl sqlx::PgExecutor<'_>, channel: u64) -> sqlx::Result<()> {

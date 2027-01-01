@@ -1,9 +1,10 @@
 #[path = "recorded_turn.rs"]
 mod recorded_turn;
 pub use recorded_turn::{
-    PromptFailure, RecordedObserver, RecordedRequest, Screen, ScreenHost, TYPING_CHANGED,
-    TurnDisplay, TurnProgress, last_model_options, prompt_on, prompt_recorded, recorded_channels,
-    recorded_logs, recorded_state, recorded_state_for, recorded_typing, recover_prompt,
+    BACKGROUND_CHANGED, PromptFailure, RecordedObserver, RecordedRequest, Screen, ScreenHost,
+    TYPING_CHANGED, TurnDisplay, TurnProgress, last_model_options, prompt_on, prompt_recorded,
+    recorded_channels, recorded_logs, recorded_state, recorded_state_for, recorded_typing,
+    recover_prompt,
 };
 
 use std::fs;

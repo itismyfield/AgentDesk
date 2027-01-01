@@ -85,16 +85,14 @@ async fn read_guild_channels(
     notify: Option<&str>,
     denied: &str,
 ) -> Result<(Vec<GuildChannelAccess>, bool), String> {
-    use serenity::{
-        ApplicationFlags as Flags, ChannelType, GuildChannel, GuildId, Http, Permissions,
-    };
+    use serenity::{ApplicationFlags as Flags, ChannelType, GuildChannel, GuildId, Permissions};
     let id = GuildId::new(id);
-    let http = Http::new(command);
+    let http = build_serenity_http(command);
     let guild = admitted(http.get_guild(id)).await.map_err(|_| denied)?;
     let channels = admitted(http.get_channels(id)).await.map_err(|_| denied)?;
     let mut members = Vec::new();
     for &token in tokens.iter().flatten() {
-        let http = Http::new(token);
+        let http = build_serenity_http(token);
         let bot = admitted(http.get_current_user())
             .await
             .map_err(|_| denied)?;

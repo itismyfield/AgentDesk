@@ -350,13 +350,16 @@ impl Activity {
                 .all(|(setup, _)| allow_setup_debt && *setup)
     }
 
-    fn resting(&self, now: Instant) -> bool {
-        self.tasks.is_empty()
-            && self.wakes_at.is_none_or(|wake| wake <= now)
-            && self
+    fn background(&self, now: Instant) -> bool {
+        !self.tasks.is_empty()
+            || self
                 .subagents
                 .values()
-                .all(|seen| now.saturating_duration_since(*seen) >= LONG_IDLE)
+                .any(|seen| now.saturating_duration_since(*seen) < LONG_IDLE)
+    }
+
+    fn resting(&self, now: Instant) -> bool {
+        !self.background(now) && self.wakes_at.is_none_or(|wake| wake <= now)
     }
 
     fn expired(&self, now: Instant) -> bool {
@@ -399,6 +402,24 @@ impl State {
         }
         ready
     }
+}
+
+pub(in crate::services::agy_acp) fn background(
+    relay: &Path,
+    mut prefix: Prefix,
+    end: u64,
+) -> io::Result<bool> {
+    if super::journal::exited(relay)? {
+        return Ok(false);
+    }
+    let mut activity = Activity::new(Instant::now());
+    while let Some(entry) = prefix.next_until(end)? {
+        if matches!(entry.record, Record::Seal | Record::Exit { .. }) {
+            return Ok(false);
+        }
+        activity.record(&entry.record, entry.span.start, Instant::now());
+    }
+    Ok(activity.background(Instant::now()))
 }
 
 pub fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {

@@ -9,9 +9,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use super::live::{CardChanges, LatePort, LiveReplay};
-use super::recovery::{finish_live_recorded, resumed_cards, unfinished};
+use super::recovery::{finish_live_recorded, pending_for, resumed_cards};
 use super::replay::{Error, Progress, Projection, TurnLease};
-use crate::services::agy_acp::relay::launch::{TurnProgress, recorded_logs, recorded_state_for};
+use crate::services::agy_acp::relay::launch::{
+    BACKGROUND_CHANGED, TurnProgress, recorded_logs, recorded_state_for,
+};
 use crate::services::agy_acp::relay::output::{RecordedPrompt, Segments};
 use crate::services::agy_acp::relay::{Controller, Header, LOG};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -31,6 +33,7 @@ type Shown = Option<(TurnKey, CardChanges)>;
 struct Activity {
     running: bool,
     posting: bool,
+    background: bool,
     progress: TurnProgress,
 }
 
@@ -68,6 +71,18 @@ pub fn has_running(channel: u64, p: &str) -> bool {
         let state = w.activity.borrow();
         state.running || state.posting
     })
+}
+
+pub fn holds_background(channel: u64, p: &str) -> bool {
+    has_running(channel, p)
+        || answer_left_background(channel, p)
+        || watches()
+            .get(&(channel, p.into()))
+            .is_some_and(|watch| watch.activity.borrow().background)
+}
+
+pub fn answer_left_background(channel: u64, p: &str) -> bool {
+    recorded_state_for(channel, p).is_some_and(|turn| turn.left_background())
 }
 
 pub(crate) fn progressing(channel: u64, provider: &str) -> bool {
@@ -196,6 +211,7 @@ fn seat(
     let (activity, progress) = watch::channel(Activity {
         running: false,
         posting: typed.is_none(),
+        background: false,
         progress: TurnProgress::default(),
     });
     let mut watches = watches();
@@ -277,6 +293,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
         let mut segments = open(&relay).await?;
         let mut observed_ms = None;
         let (mut held, mut shown, mut started, mut gone) = (None, None, None, false);
+        let mut worked = false;
         loop {
             if owner.borrow_and_update().epoch() != Some(self.epoch) {
                 return Ok(());
@@ -294,9 +311,11 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                 }
             }
             let (running, foreground) = (segments.current.is_some(), segments.foreground.clone());
+            let background = !gone && segments.holds_background();
             activity.send_modify(|state| {
                 state.running = running;
                 state.posting = true;
+                state.background = background;
                 state.progress.observe_output(
                     segments
                         .current
@@ -317,6 +336,10 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                 }
             };
             activity.send_modify(|state| state.posting = !posted);
+            worked |= running || background;
+            if posted && !running && !background && std::mem::take(&mut worked) {
+                BACKGROUND_CHANGED.send_replace(());
+            }
             if posted {
                 let replaced = started
                     .replace(foreground.clone())
@@ -367,7 +390,9 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
 
     fn leave(&self) -> bool {
         let mut watches = watches();
-        let settled = unfinished(&self.root, self.seat.channel).is_ok_and(|turns| turns.is_empty());
+        let (channel, provider) = &self.seat.key;
+        let settled =
+            pending_for(&self.root, *channel, provider, false).is_ok_and(|turns| turns.is_empty());
         if !settled {
             self.seat.release(&mut watches);
         }

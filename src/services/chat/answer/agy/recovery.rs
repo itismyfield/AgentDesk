@@ -71,12 +71,13 @@ pub fn idle_scan_complete(root: &Path) -> bool {
 }
 
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, false, || false)
+    let agy = crate::services::agy_acp::dialect::Dialect::Agy.id();
+    execution_complete(root, (channel, agy), execution, false, || false)
 }
 
 pub(super) fn execution_complete(
     root: &Path,
-    channel: u64,
+    (channel, provider): (u64, &str),
     execution: Uuid,
     setup_only: bool,
     unadmitted: impl FnOnce() -> bool,
@@ -84,7 +85,7 @@ pub(super) fn execution_complete(
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
-    let Ok(states) = survey(root, channel) else {
+    let Ok(states) = survey_for(root, channel, provider) else {
         return false;
     };
     let mut found = false;
