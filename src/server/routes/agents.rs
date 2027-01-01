@@ -657,7 +657,7 @@ async fn submit_handoff(
             }
         }
         let auto = to_agent_id.trim() == "auto";
-        let (name, secret) = crate::services::local_api::human_press();
+        let (name, secret) = crate::services::chat::local_api::human_press();
         let pressed = headers.get(name).is_some_and(|sent| sent == secret);
         let mut known_key = None;
         if auto {

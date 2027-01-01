@@ -1736,15 +1736,15 @@ fn message_menus_register_once_and_only_an_allowed_press_is_accepted_once_pg() {
             .unwrap()
         };
         let press_on = |label: &str, text: &str, embeds: Value| {
-            let mut original = discord_mock::history_message_json(7678004, text, false);
+            let mut original = discord_mock::history_message_json(940487400000904, text, false);
             original["author"]["id"] = json!("42");
             original["embeds"] = embeds;
             original["channel_id"] = json!(COMMAND_CHANNEL.to_string());
             event(
                 2,
                 json!({
-                    "id": "7678002", "name": label, "type": 3, "target_id": "7678004",
-                    "resolved": {"messages": {"7678004": original}}
+                    "id": "7678002", "name": label, "type": 3, "target_id": "940487400000904",
+                    "resolved": {"messages": {"940487400000904": original}}
                 }),
             )
         };
@@ -1836,7 +1836,7 @@ fn message_menus_register_once_and_only_an_allowed_press_is_accepted_once_pg() {
                     .unwrap();
                 (shown(), cards)
             };
-            steer("7678004").await;
+            steer("940487400000904").await;
             let (joined, cards) = resend().await;
             assert!(
                 joined.contains("대기 중이거나 답하는 중") && cards == 0,

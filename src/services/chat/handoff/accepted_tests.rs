@@ -474,7 +474,7 @@ async fn check_self_dispatch(task: &str) {
     let delegate = async |to: &str, origin: &str, channel: Option<u64>, check: Option<bool>| {
         let mut headers = axum::http::HeaderMap::new();
         if menu.load(Ordering::SeqCst) {
-            let (name, secret) = crate::services::local_api::human_press();
+            let (name, secret) = crate::services::chat::local_api::human_press();
             headers.insert(name, secret.parse().unwrap());
         }
         let broadcast_tx = crate::eventbus::new_broadcast();
