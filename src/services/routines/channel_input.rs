@@ -79,7 +79,7 @@ pub(super) async fn deliver(
             requested.unwrap_or(parent)
         };
         let origin_id = store
-            .input_origin(claimed, provider, parent, channel)
+            .input_origin(claimed, provider, parent, channel, checkpoint)
             .await?;
         let prompt = match source_message_url {
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),

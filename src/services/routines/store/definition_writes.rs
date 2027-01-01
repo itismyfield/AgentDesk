@@ -134,9 +134,12 @@ impl RoutineStore {
         if let (Some(hash), Some(runner)) = (hook_token_sha256, runner.as_mut()) {
             runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
         }
-        if let (Some(serde_json::Value::Object(fields)), Some(runner)) =
+        if let (Some(serde_json::Value::Object(mut fields)), Some(runner)) =
             (lifecycle.check_state, runner.as_mut())
         {
+            if let Some(seed) = fields.remove("initial_progress") {
+                new_routine.checkpoint = Some(seed);
+            }
             for (key, value) in fields {
                 runner["$adk"][key] = value;
             }

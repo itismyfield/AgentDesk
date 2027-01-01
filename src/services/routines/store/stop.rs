@@ -132,18 +132,18 @@ impl RoutineStore {
     }
 
     async fn admission_settled(&self, id: &str, stop: RoutineStop) -> Result<RoutineStop> {
-        let stopped: Option<(String, bool)> = sqlx::query_as(
-            "SELECT id, COALESCE(run_spec->>'one_shot' = 'true', FALSE) FROM routine_runs
+        let stopped: Option<(String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT id, COALESCE(run_spec->>'one_shot' = 'true', FALSE), run_spec->>'input_origin' FROM routine_runs
              WHERE routine_id = $1 AND result_json->>'reason' = 'stopped'
              ORDER BY started_at DESC LIMIT 1",
         )
         .bind(id)
         .fetch_optional(self.pool())
         .await?;
-        let Some((run, one_shot)) = stopped else {
+        let Some((run, one_shot, pinned)) = stopped else {
             return Ok(stop);
         };
-        let origin = routine_input_origin(id, &run, one_shot);
+        let origin = pinned.unwrap_or_else(|| routine_input_origin(id, &run, one_shot, None));
         let settled = async {
             let lock = PooledAdvisoryLock::acquire(self.pool(), INPUT_LOCK, &origin).await?;
             lock.unlock().await

@@ -2734,7 +2734,9 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
             },
         })
     };
-    let (watch_a, _) = register(watch("agent-a", "8540001")).await;
+    let (watch_a, _) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
+        .scope("", register(watch("agent-a", "8540001")))
+        .await;
     let (schedule_a, _) = register(json!({
         "agent_id": "agent-a", "one_shot": true, "execution_mode": "channel",
         "requester_channel_id": "8540001",
@@ -2745,7 +2747,9 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         "check_input": {"repo": "private-js-8540"},
     }))
     .await;
-    let (watch_b, _) = register(watch("agent-b", "8540002")).await;
+    let (watch_b, _) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
+        .scope("", register(watch("agent-b", "8540002")))
+        .await;
     let (unknown, _) = register(json!({"agent_id": "agent-a"})).await;
     let refused = json!({
         "script_ref": "daily.js", "agent_id": "agent-a", "requester_channel_id": "8540002",
@@ -3078,11 +3082,11 @@ async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_
         created["routine"]["id"].as_str().unwrap().to_string()
     };
     let routine = register(json!({})).await;
-    let watch = register(json!({
+    let watch = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST.scope("",register(json!({
         "script_ref": "builtin/watch-web", "execution_mode": "channel", "agent_id": "agent-a",
         "wake_on_check": true, "requester_channel_id": "8540001",
         "check_input": {"url": "https://example.com/", "expect": {"status": 200}},
-    }))
+    })))
     .await;
     let off = register(json!({})).await;
     let path = format!("/api/routines/{off}/pause");

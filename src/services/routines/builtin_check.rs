@@ -1,3 +1,5 @@
+mod build;
+
 use std::{net::IpAddr, path::PathBuf, process::Command};
 
 use anyhow::{Result, anyhow, bail, ensure};
@@ -8,17 +10,14 @@ use sha2::{Digest, Sha256};
 
 use super::{
     RoutineAction,
-    execution_mode::PROMPT,
-    trigger::{CHECK_OUTPUT_LIMIT, CHECK_TIMEOUT, WakeFailure, capture},
+    execution_mode::{BUILD, MAIL, PROMPT, WEB},
+    trigger::{CHECK_OUTPUT_LIMIT, CHECK_TIMEOUT, WakeFailure, capture, capture_error},
 };
 
-const WEB: &str = "builtin/watch-web";
 const WEB_LIMIT_MIB: usize = 2;
 pub(super) const WEB_PRIVATE: &str = "비공개 주소는 감시할 수 없어요.";
 pub(super) const WEB_OPEN_ERROR: &str = "웹 페이지를 열 수 없어요.";
-pub(super) const WEB_TIMEOUT: &str = "검사 시간이 초과됐어요.";
-const BUILD: &str = "builtin/watch-build";
-const MAIL: &str = "builtin/watch-mail";
+pub(super) use super::trigger::CHECK_TIMEOUT_MESSAGE as WEB_TIMEOUT;
 
 pub(super) fn recognizes(script: &str) -> bool {
     matches!(script, PROMPT | WEB | BUILD | MAIL)
@@ -72,13 +71,6 @@ enum Expect {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Build {
-    repo: String,
-    run_id: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Mail {
     from_contains: String,
     subject_contains: String,
@@ -117,35 +109,30 @@ pub async fn prepare(
     ensure!(!builtin || wake, "builtin watches require wake_on_check");
     let mut input = input.ok_or_else(|| anyhow!("check_input required"))?;
     ensure!(input.to_string().len() <= 2048, "check_input exceeds 2 KiB");
+    let mut seed = None;
     match script {
         WEB => return register_web(input, once, fetch_web).await.map(Some),
-        BUILD => {
-            let build: Build = serde_json::from_value(input.clone())?;
-            let mut parts = build.repo.split('/');
-            ensure!(
-                once && build.run_id > 0
-                    && parts.clone().count() == 2
-                    && parts.all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric())
-                        && part
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))),
-                "watch-build requires one_shot, owner/repo and positive run_id"
-            );
-        }
+        BUILD => seed = build::baseline(&input, once).await?,
         MAIL => {
             mail_command()?;
             let mail: Mail = serde_json::from_value(input.clone())?;
             ensure!(
-                once && !mail.from_contains.trim().is_empty()
-                    && !mail.subject_contains.trim().is_empty(),
-                "watch-mail requires one_shot and sender and subject filters"
+                !mail.from_contains.trim().is_empty() && !mail.subject_contains.trim().is_empty(),
+                "watch-mail requires sender and subject filters"
             );
             input["after"] = json!(mail.after.unwrap_or_else(chrono::Utc::now));
+            if !once {
+                seed = Some(json!({"seq":0,"mail":{"received_at":input["after"],"id":""}}));
+            }
         }
         _ => {}
     }
     ensure!(input.to_string().len() <= 2048, "check_input exceeds 2 KiB");
-    Ok(Some(json!({"check_input": input})))
+    let mut state = json!({"check_input":input});
+    if let Some(seed) = seed {
+        state["initial_progress"] = seed;
+    }
+    Ok(Some(state))
 }
 
 async fn register_web(
@@ -156,14 +143,24 @@ async fn register_web(
     let web: Web = serde_json::from_value(input.clone())?;
     let url = parse_url(&web.url)?;
     let mut state = json!({"check_input": input});
-    match web.expect {
-        Expect::Status(100..=599) => {}
-        Expect::Contains(text) if !text.is_empty() => {}
-        Expect::Changed(true) if once => {
-            let (_, digest) = read_web(fetch(url), &web.expect).await?;
-            state["baseline"] = json!(digest);
+    ensure!(
+        matches!(
+            &web.expect,
+            Expect::Status(100..=599) | Expect::Changed(true)
+        ) || matches!(&web.expect, Expect::Contains(text) if !text.is_empty()),
+        "invalid web condition"
+    );
+    if !once || matches!(web.expect, Expect::Changed(true)) {
+        let (status, content) = read_web(fetch(url), &web.expect).await?;
+        if once {
+            state["baseline"] = json!(content);
+        } else {
+            state["initial_progress"] = match web.expect {
+                Expect::Status(code) => json!({"seq":0,"matched":status == code}),
+                Expect::Contains(text) => json!({"seq":0,"matched":content.contains(&text)}),
+                Expect::Changed(_) => json!({"seq":0,"baseline":content}),
+            };
         }
-        _ => bail!("invalid expect or changed without one_shot"),
     }
     Ok(state)
 }
@@ -212,7 +209,14 @@ fn web_error(error: reqwest::Error) -> anyhow::Error {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+tokio::task_local! { pub static WATCH_PAGE_FOR_TEST: &'static str; }
+
 async fn fetch_web(mut url: Url) -> Result<Response> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(body) = WATCH_PAGE_FOR_TEST.try_with(|body| *body) {
+        return Ok(axum::http::Response::new(reqwest::Body::from(body)).into());
+    }
     for _ in 0..=5 {
         let host = url.host_str().ok_or_else(|| anyhow!(WEB_OPEN_ERROR))?;
         let target = (host.trim_matches(['[', ']']), url.port().unwrap_or(443));
@@ -279,85 +283,143 @@ async fn read_web(
     .map_err(|_| unresponsive(WEB_TIMEOUT))?
 }
 
-pub(super) async fn evaluate(script: &str, name: &str, state: Value) -> Result<RoutineAction> {
-    evaluate_with_fetch(script, name, state, fetch_web).await
+fn mail_cursor(cursor: &Value, bytes: &[u8]) -> Result<Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Cursor {
+        received_at: chrono::DateTime<chrono::Utc>,
+        id: String,
+    }
+    let valid = || anyhow!("invalid mail cursor");
+    let text = std::str::from_utf8(bytes).map_err(|_| valid())?;
+    ensure!(text.lines().count() == 1, "invalid mail cursor");
+    let next: Cursor = serde_json::from_str(text).map_err(|_| valid())?;
+    let prior: Cursor = serde_json::from_value(cursor.clone()).map_err(|_| valid())?;
+    ensure!(
+        !next.id.trim().is_empty()
+            && !next.id.chars().any(char::is_control)
+            && (next.received_at, &next.id) > (prior.received_at, &prior.id),
+        "invalid mail cursor"
+    );
+    Ok(json!({"mail":{"received_at":next.received_at,"id":next.id}}))
+}
+
+async fn mail_result(
+    input: &Value,
+    previous: &Value,
+    once: bool,
+) -> Result<(Option<String>, Option<Value>)> {
+    let cmd = Command::new(mail_command()?);
+    let mut query = input.clone();
+    let cursor = &previous["mail"];
+    if !once {
+        query["after"] = cursor["received_at"].clone();
+        query["after_id"] = cursor["id"].clone();
+        ensure!(
+            query["after"].is_string() && query["after_id"].is_string(),
+            "missing mail cursor"
+        );
+    }
+    let result = tokio::task::spawn_blocking(move || capture(cmd, Some(&query)))
+        .await?
+        .map_err(capture_error)?;
+    let progress = match result.status.code() {
+        Some(1) => return Ok((None, None)),
+        Some(0) if once => None,
+        Some(0) => {
+            ensure!(
+                !result.capture_incomplete && result.stdout.total <= CHECK_OUTPUT_LIMIT as u64,
+                "invalid mail cursor"
+            );
+            Some(mail_cursor(cursor, &result.stdout.bytes)?)
+        }
+        _ => bail!("mail check failed"),
+    };
+    Ok((
+        Some("Mail matched the sender, subject and time filters".into()),
+        progress,
+    ))
+}
+
+async fn web_result(
+    input: &Value,
+    state: &Value,
+    previous: &Value,
+    fetch: impl AsyncFnOnce(Url) -> Result<Response>,
+) -> Result<(Option<String>, Option<Value>)> {
+    let web: Web = serde_json::from_value(input.clone())?;
+    let url = parse_url(&web.url)?;
+    let origin = url.origin().ascii_serialization();
+    let (status, content) = read_web(fetch(url), &web.expect).await?;
+    let edge = |now: bool, label| match previous.get("matched").and_then(Value::as_bool) {
+        Some(before) => (
+            (!before && now).then_some(label),
+            (now != before).then(|| json!({"matched":now})),
+        ),
+        None => (now.then_some(label), None),
+    };
+    let (reason, progress) = match web.expect {
+        Expect::Status(code) => edge(status == code, "status matched"),
+        Expect::Contains(text) => edge(content.contains(&text), "text found"),
+        Expect::Changed(true) => {
+            let changed = previous
+                .get("baseline")
+                .or_else(|| state.get("baseline"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("missing web baseline"))?
+                != content;
+            (
+                changed.then_some("content changed"),
+                changed.then(|| json!({"baseline":content})),
+            )
+        }
+        _ => bail!("invalid web condition"),
+    };
+    Ok((
+        reason.map(|reason| format!("Web origin {origin} (HTTP {status}): {reason}")),
+        progress,
+    ))
+}
+
+pub(super) async fn evaluate(
+    script: &str,
+    name: &str,
+    state: Value,
+    previous: Option<&Value>,
+    seq: Option<u64>,
+) -> Result<RoutineAction> {
+    evaluate_with_fetch(script, name, state, previous, seq, fetch_web).await
 }
 
 async fn evaluate_with_fetch(
     script: &str,
     name: &str,
     state: Value,
+    previous: Option<&Value>,
+    seq: Option<u64>,
     fetch: impl AsyncFnOnce(Url) -> Result<Response>,
 ) -> Result<RoutineAction> {
     let input = &state["check_input"];
     if script == PROMPT {
         return RoutineAction::validate(json!({"action": "agent", "prompt": prompt_text(input)?}));
     }
-    let capture_error = |reason: &'static str| match reason {
-        "timeout" => anyhow!(unresponsive(WEB_TIMEOUT)),
-        _ => anyhow!(reason),
-    };
-    let mut checkpoint = None;
-    let matched = match script {
-        WEB => {
-            let web: Web = serde_json::from_value(input.clone())?;
-            let url = parse_url(&web.url)?;
-            let origin = url.origin().ascii_serialization();
-            let (status, content) = read_web(fetch(url), &web.expect).await?;
-            let condition = match web.expect {
-                Expect::Status(code) => (status == code).then_some("status matched"),
-                Expect::Contains(text) => content.contains(&text).then_some("text found"),
-                Expect::Changed(true) => {
-                    checkpoint = state["baseline"]
-                        .as_str()
-                        .filter(|s| *s != content)
-                        .map(|_| json!({"baseline": content}));
-                    checkpoint.as_ref().map(|_| "content changed")
-                }
-                _ => bail!("invalid web condition"),
-            };
-            condition.map(|reason| format!("Web origin {origin} (HTTP {status}): {reason}"))
-        }
-        BUILD => {
-            let Build { repo, run_id } = serde_json::from_value(input.clone())?;
-            let mut cmd = Command::new("gh");
-            cmd.args(["run", "view", &run_id.to_string(), "--repo", &repo]);
-            cmd.args(["--json", "status,conclusion"]);
-            let result = tokio::task::spawn_blocking(move || capture(cmd, None))
-                .await?
-                .map_err(capture_error)?;
-            ensure!(
-                result.status.success() && result.stdout.bytes.len() <= CHECK_OUTPUT_LIMIT,
-                "gh run view failed"
-            );
-            let run: Value = serde_json::from_slice(&result.stdout.bytes)?;
-            match run["status"].as_str() {
-                Some("completed") => {
-                    let conclusion = run["conclusion"]
-                        .as_str()
-                        .ok_or_else(|| anyhow!("missing conclusion"))?;
-                    Some(format!("Build {repo} run {run_id} completed: {conclusion}"))
-                }
-                Some(_) => None,
-                None => bail!("missing status"),
-            }
-        }
-        MAIL => {
-            let cmd = Command::new(mail_command()?);
-            let result =
-                tokio::task::spawn_blocking(move || capture(cmd, state.get("check_input")))
-                    .await?
-                    .map_err(capture_error)?;
-            match result.status.code() {
-                Some(0) => Some("Mail matched the sender, subject and time filters".into()),
-                Some(1) => None,
-                _ => bail!("mail check failed"),
-            }
-        }
+    let previous = previous.unwrap_or(&Value::Null);
+    let (matched, mut checkpoint) = match script {
+        WEB => web_result(input, &state, previous, fetch).await?,
+        BUILD => build::evaluate(input, previous, seq.is_none()).await?,
+        MAIL => mail_result(input, previous, seq.is_none()).await?,
         _ => bail!("unknown builtin watch"),
     };
+    if let Some(seq) = seq
+        && (matched.is_some() || checkpoint.is_some())
+    {
+        checkpoint.get_or_insert_with(|| json!({}))["seq"] =
+            json!(if matched.is_some() { seq } else { seq - 1 });
+    }
     let Some(detail) = matched else {
-        return RoutineAction::validate(json!({"action":"skip","reason":"check_not_met"}));
+        return RoutineAction::validate(
+            json!({"action":"skip","reason":"check_not_met","checkpoint":checkpoint}),
+        );
     };
     let prompt = format!("{name}\n{detail}");
     RoutineAction::validate(json!({"action":"agent","prompt":prompt,"checkpoint":checkpoint}))
@@ -404,11 +466,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state["baseline"], original);
-        let quiet = evaluate_with_fetch(WEB, "감시", state.clone(), page(200, bytes))
+        let quiet = evaluate_with_fetch(WEB, "감시", state.clone(), None, None, page(200, bytes))
             .await
             .unwrap();
         assert!(matches!(quiet, RoutineAction::Skip { .. }));
-        let alert = evaluate_with_fetch(WEB, "감시", state, page(200, "새 소식"))
+        let alert = evaluate_with_fetch(WEB, "감시", state, None, None, page(200, "새 소식"))
             .await
             .unwrap();
         let RoutineAction::Agent {
@@ -422,6 +484,52 @@ mod tests {
             checkpoint["baseline"],
             format!("{:x}", Sha256::digest("새 소식"))
         );
+
+        for (expect, initial_status, match_status) in [
+            (json!({"status":201}), 200, 201),
+            (json!({"contains":"yes"}), 200, 200),
+        ] {
+            let state = register_web(
+                json!({"url":"https://example.org","expect":expect}),
+                false,
+                page(initial_status, "no"),
+            )
+            .await
+            .unwrap();
+            let mut previous = state["initial_progress"].clone();
+            for (status, body, fires) in [
+                (match_status, "yes", true),
+                (match_status, "yes", false),
+                (initial_status, "no", false),
+                (match_status, "yes", true),
+            ] {
+                let seq = super::super::execution_mode::next_sequence(WEB, false, Some(&previous))
+                    .unwrap();
+                let result = evaluate_with_fetch(
+                    WEB,
+                    "감시",
+                    state.clone(),
+                    Some(&previous),
+                    seq,
+                    page(status, body),
+                )
+                .await
+                .unwrap();
+                assert_eq!(result.action_name() == "agent", fires);
+                match result {
+                    RoutineAction::Agent {
+                        checkpoint: Some(p),
+                        ..
+                    }
+                    | RoutineAction::Skip {
+                        checkpoint: Some(p),
+                        ..
+                    } => previous = p,
+                    _ => {}
+                }
+            }
+            assert_eq!(previous["seq"], 2);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -429,7 +537,7 @@ mod tests {
         let stalled =
             reqwest::Body::wrap_stream(futures::stream::pending::<std::io::Result<Vec<u8>>>());
         let state = json!({"check_input":{"url":"https://example.org/","expect":{"contains":"x"}}});
-        let error = evaluate_with_fetch(WEB, "감시", state, page(200, stalled))
+        let error = evaluate_with_fetch(WEB, "감시", state, None, None, page(200, stalled))
             .await
             .unwrap_err();
         assert!(
@@ -473,9 +581,10 @@ mod tests {
         first.extend_from_slice(b"private-");
         let body = chunks(first, b"text".to_vec());
         let oversized = chunks(b"private-text".to_vec(), vec![b'x'; 2 * 1024 * 1024]);
-        let rejected = evaluate_with_fetch(WEB, "감시", state.clone(), page(200, oversized)).await;
+        let rejected =
+            evaluate_with_fetch(WEB, "감시", state.clone(), None, None, page(200, oversized)).await;
         assert!(rejected.unwrap_err().to_string().contains("2 MiB"));
-        let action = evaluate_with_fetch(WEB, "요약해 알리기", state, page(200, body))
+        let action = evaluate_with_fetch(WEB, "요약해 알리기", state, None, None, page(200, body))
             .await
             .unwrap();
         let RoutineAction::Agent {
@@ -490,5 +599,40 @@ mod tests {
         assert!(detail.contains("https://example.org") && detail.contains("HTTP 200"));
         assert!(detail.contains("text found"));
         assert!(!detail.contains("private"));
+
+        let before = json!({"received_at":"2027-01-01T10:00:00Z","id":"first"});
+        let valid = br#"{"received_at":"2027-01-01T11:00:00+01:00","id":"second"}"#;
+        let after = mail_cursor(&before, valid).unwrap();
+        assert!(mail_cursor(&after["mail"], valid).is_err());
+        for invalid in [
+            b"".as_slice(),
+            br#"{"received_at":"2027-01-01T09:00:00Z","id":"second"}"#,
+            br#"{"received_at":"not a date","id":"private-mail-id"}"#,
+        ] {
+            let error = mail_cursor(&before, invalid).unwrap_err();
+            assert_eq!(error.to_string(), "invalid mail cursor");
+        }
+
+        let rows = |low: &str, attempt: u64, high: &str| {
+            serde_json::from_value::<Vec<build::Run>>(json!([
+                {"databaseId":9,"attempt":1,"status":"completed","conclusion":"success"},
+                {"databaseId":10,"attempt":attempt,"status":low,"conclusion":"success"},
+                {"databaseId":11,"attempt":1,"status":high,"conclusion":"failure"}
+            ]))
+            .unwrap()
+        };
+        let (saved, none) = build::progress(&rows("in_progress", 1, "queued"), None).unwrap();
+        assert!(none.is_none());
+        let (saved, next) =
+            build::progress(&rows("in_progress", 1, "completed"), Some(&saved)).unwrap();
+        assert_eq!(next, Some(2));
+        let (saved, next) =
+            build::progress(&rows("completed", 1, "completed"), Some(&saved)).unwrap();
+        assert_eq!(next, Some(1));
+        let (again, next) =
+            build::progress(&rows("completed", 1, "completed"), Some(&saved)).unwrap();
+        assert_eq!((again, next), (saved.clone(), None));
+        let (_, next) = build::progress(&rows("completed", 2, "completed"), Some(&saved)).unwrap();
+        assert_eq!(next, Some(1));
     }
 }

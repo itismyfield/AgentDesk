@@ -2355,6 +2355,128 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn recurring_web_changes_open_one_turn_each_across_restart_pg() {
+    use crate::services::routines::builtin_check::{WATCH_PAGE_FOR_TEST, prepare};
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let original = store(&pool);
+    let script = "builtin/watch-web";
+    let mut new = routine(script, "fresh", None);
+    new.schedule = Some("@every 5m".into());
+    let check_state = WATCH_PAGE_FOR_TEST
+        .scope(
+            "A",
+            prepare(
+                script,
+                Some(json!({"url":"https://watch.example/","expect":{"changed":true}})),
+                true,
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+    let id = original
+        .attach_routine_with_choice(
+            new,
+            Some(&ExecutionDefinition {
+                mode: RoutineExecutionMode::Channel,
+                runner: RunnerSpec::quickjs(script),
+            }),
+            3,
+            &Default::default(),
+            None,
+            crate::services::routines::store::RoutineLifecycle {
+                wake_on_check: true,
+                check_state,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let tick = async |current: &RoutineStore,
+                      page: &'static str,
+                      port: Option<&dyn RoutineBotHttpPort>| {
+        current
+            .patch_routine(
+                &id,
+                RoutinePatch {
+                    next_due_at: Some(Some(Utc::now() - Duration::seconds(1))),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let (count, outcomes) = WATCH_PAGE_FOR_TEST
+            .scope(page, run_due_tick(current, &loader, port, None, 1, false))
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        outcomes.into_iter().next().unwrap()
+    };
+    assert_eq!(tick(&original, "A", Some(&bot)).await.status, "skipped");
+    bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _=bot.accepted.notified()=>{}
+        _=tick(&original,"B",Some(&bot))=>panic!("expected interrupted delivery"),
+    }
+    let peer = db.connect_and_migrate().await;
+    let reopened = store(&peer);
+    sqlx::query("UPDATE routine_runs SET lease_expires_at=NOW()-interval '1 second' WHERE routine_id=$1 AND status='running'")
+        .bind(&id).execute(&peer).await.unwrap();
+    assert_eq!(
+        reopened.recover_stale_running_runs().await.unwrap().len(),
+        1
+    );
+    let uncertain = tick(&reopened, "A", None).await;
+    assert_eq!(
+        uncertain.result_json.unwrap()["reason"],
+        "delivery_unconfirmed"
+    );
+    let recovered = tick(&reopened, "A", Some(&bot)).await;
+    assert!(recovered.result_json.unwrap()["recovered_run"].is_string());
+    for (page, status) in [
+        ("A", "succeeded"),
+        ("A", "skipped"),
+        ("B", "succeeded"),
+        ("B", "skipped"),
+    ] {
+        assert_eq!(tick(&reopened, page, Some(&bot)).await.status, status);
+    }
+    let origins = bot
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.origin_id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        origins,
+        (1..=3)
+            .map(|seq| format!("routine:{id}:seq:{seq}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(posted_messages(&mock, PARENT).len(), 3);
+    assert!(
+        reopened
+            .get_routine(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .checkpoint
+            .is_some_and(|p| p["seq"] == 3)
+    );
+    peer.close().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn routine_display_edits_preserve_due_input_and_screen_wait_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
