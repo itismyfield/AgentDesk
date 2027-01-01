@@ -181,6 +181,10 @@ impl Transport {
     }
 
     async fn start() -> Self {
+        Self::start_for(discord_mock::BOT_ID).await
+    }
+
+    async fn start_for(bot: u64) -> Self {
         let (_, gateway_url, gateway) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -198,7 +202,16 @@ impl Transport {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
         let http = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let ctx = discord_mock::serenity_context(proxy, gateway_url).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway_url.clone()).await;
+        if bot != discord_mock::BOT_ID {
+            let mut ready: serenity::ReadyEvent = serde_json::from_value(json!({
+                "v": 10, "user": discord_mock::discord_user_json(bot, "queue-bot", true),
+                "guilds": [], "session_id": "queue-wake-e2e", "resume_gateway_url": gateway_url,
+                "shard": [0, 1], "application": {"id": bot.to_string(), "flags": 0}
+            }))
+            .unwrap();
+            ctx.cache.update(&mut ready);
+        }
         Self {
             ctx,
             calls,
@@ -1437,8 +1450,229 @@ fn live_inputs_keep_order_across_slow_rejected_and_cancelled_reads() {
     with_gateway(
         "live_inputs_keep_order_across_slow_rejected_and_cancelled_reads",
         &[branch],
-        |root, _, runtime| runtime.block_on(await_within(check(root), WAIT_CAP)),
+        |root, _, runtime| {
+            runtime.block_on(await_within(check(root), WAIT_CAP));
+            runtime.block_on(await_within(check_across_receivers(root, branch), WAIT_CAP));
+        },
     );
+}
+
+async fn check_across_receivers(root: &Path, branch: Branch) {
+    use crate::services::chat::{
+        DiscordBotSettings,
+        recovery::boot::{
+            shared_data::{ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data},
+            startup_doctor::ReconcileBarrier,
+        },
+    };
+    use tokio::sync::{Notify, Semaphore};
+    let channel = ChannelId::new(branch.channel());
+    let parent = ids::sdk_channel(channel);
+    let thread = serenity::ChannelId::new(channel.get() + 31);
+    let base = channel.get() + 100;
+    let message = |offset: u64| {
+        let mut msg = discord_mock::user_message(base + offset, "ordered live input");
+        msg.channel_id = parent;
+        msg.guild_id = Some(serenity::GuildId::new(96_326_000_999));
+        msg
+    };
+    let mut config = crate::config::runtime_config_optional().unwrap();
+    let agent_id = format!("c2b-live-{}", branch as u64);
+    config.discord.channel_ai_switch = vec![agent_id.clone()];
+    let switch = |provider: &ProviderKind| {
+        let mut config = config.clone();
+        let agent = config.agents.iter_mut().find(|a| a.id == agent_id).unwrap();
+        let mut binding = agent.channels.get("claude").unwrap().clone();
+        binding.provider = None;
+        agent.channels = crate::config::AgentChannels::new().with(provider.as_str(), binding);
+        agent.provider = provider.as_str().into();
+        crate::config_live_reload::install(config);
+    };
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let boot = ReconcileBarrier::inactive(registry.clone());
+    let counters = || ProcessLifecycleCounters::new(Arc::default(), Arc::default(), Arc::default());
+    let transport = Transport::start().await;
+    let other = Transport::start_for(discord_mock::BOT_ID + 1).await;
+    let runtime = async |provider: ProviderKind, transport: &Transport| {
+        let token = format!("fixture-runtime-{}", provider.as_str());
+        let settings = DiscordBotSettings {
+            provider: provider.clone(),
+            owner_user_id: Some(message(0).author.id.get()),
+            allow_all_users: true,
+            allowed_channel_ids: vec![channel.get()],
+            ..Default::default()
+        };
+        let shared = run_bot_build_shared_data(
+            settings,
+            &provider,
+            RuntimeServices::new(
+                Vec::new(),
+                crate::utils::discord::discord_token_hash(&token),
+                &boot,
+                None,
+            ),
+            counters(),
+            &[],
+        );
+        shared.receiver_gate.acquired();
+        shared.restart.reconcile_done.store(true, Ordering::Release);
+        assert!(
+            shared
+                .http
+                .gateway
+                .set(bot_http::connection(transport.ctx.clone()))
+                .is_ok()
+        );
+        shared.http.cached_bot_token.set(token.clone()).unwrap();
+        crate::services::chat::host_defer_gate::tests::map_channel(&shared, channel, "c2b-live-cc")
+            .await;
+        shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get_mut(&channel)
+            .unwrap()
+            .current_path = Some(root.join("workspace").display().to_string());
+        registry
+            .register(provider.as_str().into(), shared.clone())
+            .await;
+        transport.channels.lock().unwrap().insert(
+            thread.get(),
+            (
+                StatusCode::OK,
+                json!({
+                    "id": thread, "type": 11, "guild_id": message(0).guild_id,
+                    "parent_id": parent, "name": "switch-thread"
+                }),
+            ),
+        );
+        Data {
+            shared,
+            token,
+            provider,
+        }
+    };
+    switch(&ProviderKind::Claude);
+    let old = runtime(ProviderKind::Claude, &transport).await;
+    let new = runtime(ProviderKind::Codex, &other).await;
+    assert_ne!(
+        transport.ctx.cache.current_user().id,
+        other.ctx.cache.current_user().id
+    );
+
+    let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = delivered.clone();
+    let _probe = input::boot_probe::install_final_local_probe(move |submission| {
+        seen.borrow_mut().push((
+            submission.request.user_msg_id.get(),
+            submission.provider.clone(),
+        ));
+        Ok(input::IntakeExecution::Executed)
+    });
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Semaphore::new(0));
+    let pause = input::boot_probe::pause_boot_preflight_for_tests(entered.clone(), release.clone());
+    let mut earlier = Box::pin(transport.send(&old, message(0)));
+    tokio::select! {
+        () = entered.notified() => (),
+        () = &mut earlier => panic!("old receiver did not reach admitted input"),
+    }
+    other.send(&new, message(0)).await;
+    switch(&ProviderKind::Codex);
+    other.send(&new, message(0)).await;
+    transport.send(&old, message(1)).await;
+    let mut later = Box::pin(other.send(&new, message(1)));
+    let mut child = message(2);
+    child.channel_id = thread;
+    tokio::select! {
+        biased;
+        () = &mut later => panic!("new receiver overtook the admitted old receiver"),
+        () = async {
+            other.send(&new, child).await;
+            wait_started(&delivered, 1).await;
+        } => (),
+    }
+    assert_eq!(*delivered.borrow(), [(base + 2, ProviderKind::Codex)]);
+    release.add_permits(1);
+    tokio::join!(earlier, later);
+    drop(pause);
+    wait_started(&delivered, 3).await;
+    assert_eq!(
+        *delivered.borrow(),
+        [
+            (base + 2, ProviderKind::Codex),
+            (base, ProviderKind::Claude),
+            (base + 1, ProviderKind::Codex),
+        ]
+    );
+
+    transport.send(&old, message(3)).await;
+    switch(&ProviderKind::Claude);
+    tokio::join!(
+        transport.send(&old, message(3)),
+        other.send(&new, message(3))
+    );
+    wait_started(&delivered, 4).await;
+    assert_eq!(
+        delivered.borrow().last(),
+        Some(&(base + 3, ProviderKind::Codex))
+    );
+    tokio::join!(
+        other.send(&new, message(4)),
+        transport.send(&old, message(4))
+    );
+    wait_started(&delivered, 5).await;
+    assert_eq!(
+        delivered.borrow().last(),
+        Some(&(base + 4, ProviderKind::Claude))
+    );
+    assert_eq!(delivered.borrow().len(), 5);
+
+    let held = discord_mock::hang_channel_reads(parent.get(), 1);
+    let mut cancelled = Box::pin(transport.send(&old, message(5)));
+    tokio::select! {
+        () = held.1.entered.notified() => (),
+        () = &mut cancelled => panic!("old receiver did not reach channel lookup"),
+    }
+    switch(&ProviderKind::Codex);
+    let mut later = Box::pin(other.send(&new, message(6)));
+    let mut child = message(7);
+    child.channel_id = thread;
+    tokio::select! {
+        biased;
+        () = &mut later => panic!("new receiver overtook a stalled old channel read"),
+        () = async {
+            other.send(&new, child).await;
+            wait_started(&delivered, 6).await;
+        } => (),
+    }
+    assert_eq!(
+        delivered.borrow().last(),
+        Some(&(base + 7, ProviderKind::Codex))
+    );
+    drop(cancelled);
+    held.1.release.notify_one();
+    later.await;
+    wait_started(&delivered, 7).await;
+    assert_eq!(
+        delivered.borrow().last(),
+        Some(&(base + 6, ProviderKind::Codex))
+    );
+    assert_eq!(delivered.borrow().len(), 7);
+
+    let mut rejected = message(8);
+    rejected.author.id = other.ctx.cache.current_user().id;
+    other.send(&new, rejected.clone()).await;
+    switch(&ProviderKind::Claude);
+    transport.send(&old, rejected).await;
+    transport.send(&old, message(9)).await;
+    wait_started(&delivered, 8).await;
+    assert_eq!(
+        delivered.borrow().last(),
+        Some(&(base + 9, ProviderKind::Claude))
+    );
+    assert_eq!(delivered.borrow().len(), 8);
 }
 
 #[test]

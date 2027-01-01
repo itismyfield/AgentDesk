@@ -5,6 +5,91 @@ use super::window::accepts_row;
 use super::*;
 use std::collections::HashMap;
 
+impl Fact {
+    pub(super) fn closing(range: (u64, u64), disposition: Disposition) -> Self {
+        Self {
+            range,
+            row: None,
+            meta: false,
+            typed: false,
+            notification: false,
+            event: None,
+            boundaries: Box::new([Edge::Closed {
+                range,
+                disposition,
+                partial_refusal: None,
+            }]),
+            receipt: None,
+            absorbed_hashes: None,
+            interrupt: None,
+            stopped_from: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Generation {
+    pending: std::collections::HashSet<String>,
+    last: Option<u64>,
+}
+
+impl Generation {
+    pub(super) fn observe(
+        &mut self,
+        row: ClaudeRecord<'_>,
+        end: u64,
+        boundaries: &[Edge],
+    ) -> Option<u64> {
+        let previous = if boundaries.is_empty() {
+            None
+        } else {
+            self.pending.clear();
+            self.last.take()
+        };
+        if matches!(boundaries.last(), Some(Edge::Opened { .. })) {
+            self.last = Some(end);
+        }
+        match row.kind {
+            ClaudeKind::Assistant => {
+                self.last = (row.assistant_reply() && !row.blocks().is_empty()).then_some(end);
+                for block in row.blocks_of("tool_use") {
+                    if let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) {
+                        self.pending.insert(id.to_owned());
+                    } else {
+                        self.last = None;
+                    }
+                }
+            }
+            ClaudeKind::User => {
+                for block in row.blocks_of("tool_result") {
+                    if !block["tool_use_id"]
+                        .as_str()
+                        .is_some_and(|id| self.pending.remove(id))
+                    {
+                        self.last = None;
+                    }
+                }
+            }
+            ClaudeKind::Missing
+            | ClaudeKind::CompactBoundary
+            | ClaudeKind::Refusal
+            | ClaudeKind::Result => self.last = None,
+            _ => {}
+        }
+        previous.filter(|_| row.kind == ClaudeKind::User)
+    }
+}
+
+impl Projection {
+    pub(super) fn raw_closing(&self, raw: &terminal::RawWitness) -> Fact {
+        let mut fact = Fact::closing(raw.range(), self.closed_as(raw.aborted));
+        if raw.aborted {
+            fact.stopped_from = self.generation.last;
+        }
+        fact
+    }
+}
+
 #[derive(Default)]
 pub(super) struct BodyIndex {
     by_hash: HashMap<FrameHash, Vec<usize>>,
@@ -238,8 +323,19 @@ pub(super) fn reduce(
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
-                                results[i] =
-                                    Some(owned.close(registered[i], *range, disposition.clone()));
+                                let mut proof =
+                                    owned.close(registered[i], *range, disposition.clone());
+                                let joined = owned
+                                    .absorbed_range
+                                    .map_or(owned.range.0, |(at, _)| at.min(owned.range.0));
+                                proof.stopped_before_generation = partial_refusal.is_none()
+                                    && stopped_unread(
+                                        disposition,
+                                        registered[i],
+                                        joined,
+                                        record.stopped_from,
+                                    );
+                                results[i] = Some(proof);
                             }
                         }
                     }

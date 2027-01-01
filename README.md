@@ -56,7 +56,9 @@ Run the installer:
 
 Unset the variable afterward with `unset AGENTDESK_INSTALL_DATABASE_URL`.
 The installer starts a per-user service and opens the local dashboard once the
-server is ready. Continue at [Connect your bot](#connect-your-bot).
+server is ready. To use Claude Code or Codex,
+[install their connection programs](docs/native-installation.md#install-the-claude-and-codex-connection-programs)
+with Node.js 22 or later. Then continue at [Connect your bot](#connect-your-bot).
 
 ### Windows and Linux Native Runtime
 
@@ -85,6 +87,10 @@ Set the runtime root for that PowerShell session:
 ```powershell
 $env:AGENTDESK_ROOT_DIR = $PWD.Path
 ```
+
+**Claude Code or Codex, on either system:** from that directory,
+[install their connection programs](docs/native-installation.md#install-the-claude-and-codex-connection-programs).
+They need Node.js 22 or later.
 
 **After extraction, on either system:** follow
 [Start the dashboard from an archive](docs/native-installation.md#start-the-dashboard-from-an-archive)

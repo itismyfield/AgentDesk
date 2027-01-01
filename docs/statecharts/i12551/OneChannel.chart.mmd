@@ -26,6 +26,7 @@ stateDiagram-v2
         Running --> Recovering: 답 도중 기본 AI를 바꿔 재시작하면 이전 AI의 답부터 복구
         %% src/services/chat/queue/input_owner/ingress.rs:923, src/services/turn_orchestrator/queued_head/v2.rs:715
         Draining --> Draining: 이전 AI의 로그인 대기와 미전송 재시작 요청을 정리하고 대기 글을 순서대로 이관
+        Draining --> Draining: 기본 AI를 되돌리면 중간 AI 대기열에서 원래 AI로 이관한 뒤 새 입력 허용
         %% src/services/chat/queue/input_owner/ingress.rs:892, src/services/chat/queue/input_owner/ingress.rs:993, src/db/agents.rs:965
         Draining --> Idle: 이전 답이 끝났거나 이전 봇을 설정에서 뺐으면 수신 노드가 이관을 마치고 새 AI 대기열 깨우기
         %% src/db/agents.rs:1053, src/services/chat/input/start/intake_turn.rs:596
@@ -104,4 +105,16 @@ stateDiagram-v2
         Pending --> Saved: 명시적으로 비운 글까지 기록
         %% src/services/discord/catch_up/phase1_sweep.rs:128, src/services/discord/catch_up/phase2_sweep.rs:59
         Reading --> [*]: 채널 삭제가 확인되면 해당 채널의 표를 제거
+    }
+    state LiveIntake {
+        [*] --> Ordered: 서버의 모든 봇이 실제 채널과 원문 번호로 도착 등록
+        Ordered --> [*]: 담당이 아닌 복제본, 읽기 취소 또는 거절
+        Ordered --> Ordered: 읽기 중단 때 자리를 놓고 기존 재조회 때 다시 등록
+        Ordered --> Routing: 같은 채널의 앞선 원문과 진행 중 이관이 끝나면 담당 확인
+        Routing --> Routing: 이관이 요청되면 원문 접수가 끝날 때까지 완료 보류
+        Routing --> SavedInput: 합류 확인 또는 대기열 저장
+        SavedInput --> Transferred: 보류한 이관은 기존 대기열과 실행 권한을 따라 처리
+        Transferred --> [*]: 순번 해제
+        SavedInput --> [*]: 이관이 없으면 순번 해제
+        Routing --> [*]: 거절 또는 취소 때 순번 해제
     }

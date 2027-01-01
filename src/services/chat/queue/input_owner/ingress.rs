@@ -893,6 +893,9 @@ impl SharedData {
             if previous == next {
                 return Ok(false);
             }
+            let Some(_intakes) = self.dispatch.live_intakes.transfer(channel).await else {
+                return Ok(false);
+            };
             let remote = prior.is_some() && !owned();
             if remote && (!notice || receiver.as_ref().is_none_or(|p| p == &self.provider)) {
                 delay = Some("receiver_not_owned");

@@ -4,6 +4,7 @@ pub struct ReconcileBarrier {
     remaining: std::sync::atomic::AtomicUsize,
     started: std::sync::atomic::AtomicBool,
     health_registry: Arc<status::HealthRegistry>,
+    pub(super) live_intakes: Arc<shared_state::LiveIntakes>,
     api_port: u16,
     effects: Arc<dyn StartupDoctorEffects>,
 }
@@ -57,6 +58,7 @@ impl ReconcileBarrier {
             remaining: std::sync::atomic::AtomicUsize::new(count),
             started: std::sync::atomic::AtomicBool::new(false),
             health_registry,
+            live_intakes: Arc::default(),
             api_port,
             effects,
         })

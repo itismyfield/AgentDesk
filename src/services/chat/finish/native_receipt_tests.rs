@@ -2635,14 +2635,22 @@ fn stopped_turn_returns_only_unread_joined_posts_in_order_pg() {
             .unwrap()
             .block_on(async {
                 for restart in [false, true] {
-                    for (provider, unknown) in [
-                        (ProviderKind::Claude, false),
-                        (ProviderKind::Claude, true),
-                        (ProviderKind::Codex, false),
+                    use JoinedGeneration::*;
+                    for (provider, generation) in [
+                        (ProviderKind::Claude, Generated),
+                        (ProviderKind::Claude, Unknown),
+                        (ProviderKind::Claude, DuringTool),
+                        (ProviderKind::Claude, Completed),
+                        (ProviderKind::Claude, NewCall),
+                        (ProviderKind::Claude, NoTool),
+                        (ProviderKind::Claude, Parallel),
+                        (ProviderKind::Claude, BeforeCall),
+                        (ProviderKind::Claude, Background),
+                        (ProviderKind::Codex, Generated),
                     ] {
                         let db = TestPostgresDb::create().await;
                         let pool = db.connect_and_migrate().await;
-                        stopped_joined(&pool, &root, &rig, provider, restart, unknown).await;
+                        stopped_joined(&pool, &root, &rig, provider, restart, generation).await;
                         pool.close().await;
                         db.drop().await;
                     }
@@ -2661,13 +2669,25 @@ fn bind_channel(channel: u64, provider: &ProviderKind) {
     crate::config_live_reload::install(config);
 }
 
+enum JoinedGeneration {
+    Generated,
+    Unknown,
+    DuringTool,
+    Completed,
+    NewCall,
+    NoTool,
+    Parallel,
+    BeforeCall,
+    Background,
+}
+
 async fn stopped_joined(
     pool: &sqlx::PgPool,
     root: &Path,
     rig: &SessionFixture,
     provider: ProviderKind,
     restart: bool,
-    generation_unknown: bool,
+    generation: JoinedGeneration,
 ) {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use crate::services::turn_orchestrator::{
@@ -2706,15 +2726,53 @@ async fn stopped_joined(
     } else {
         primary_rows(&f, false)
     };
-    source.offset = file.metadata().unwrap().len();
-    let first = if generation_unknown {
-        "generation unknown"
-    } else {
-        "already read"
+    use JoinedGeneration::*;
+    let mut deferred_call = None;
+    let result = |id: &str| {
+        json!({"type":"user","sessionId":"native","uuid":format!("result-{id}"),
+        "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]}})
+    };
+    if !codex && !matches!(generation, Unknown | NoTool) {
+        let mut call = answer("call", "");
+        call["message"]["stop_reason"] = json!("tool_use");
+        let tool = |id: &str| json!({"type":"tool_use","id":id,"name":"Bash","input":{"command":"python3 work.py"}});
+        call["message"]["content"] = if matches!(generation, Parallel) {
+            json!([tool("quick"), tool("work")])
+        } else {
+            json!([tool("work")])
+        };
+        if matches!(generation, BeforeCall) {
+            deferred_call = Some(call);
+        } else {
+            writeln!(file, "{call}").unwrap();
+        }
+        if matches!(generation, DuringTool) {
+            for kind in ["ai-title", "atis-latch", "data-flow-records"] {
+                writeln!(file, "{}", json!({"type":kind,"sessionId":"native"})).unwrap();
+            }
+        }
+        if matches!(generation, Parallel) {
+            writeln!(file, "{}", result("quick")).unwrap();
+        }
+    }
+    let quiet = !matches!(generation, Generated | NewCall | Unknown);
+    let first = match generation {
+        Unknown => "generation unknown",
+        Generated => "already read",
+        DuringTool => "unread during tool",
+        Completed => "joined after result",
+        NewCall => "new call after join",
+        NoTool => "before the next answer",
+        Parallel => "second tool still running",
+        BeforeCall => "received before call and joined after",
+        Background => "work running in background",
     };
     for (n, body) in [(2, first), (3, "first unread"), (4, "last unread")] {
-        if !codex && n > 2 {
+        if !codex && (n > 3 || (n == 3 && !matches!(generation, NewCall))) {
             break;
+        }
+        if n == 2 || !codex {
+            source.offset = file.metadata().unwrap().len();
         }
         let (attempt, key) =
             reserve_receipt(&shared, channel, channel + n, &source, body, false).await;
@@ -2727,8 +2785,39 @@ async fn stopped_joined(
                 let row = json!({"type":"response_item","payload":{"type":"function_call","call_id":"old","name":"exec_command"}});
                 writeln!(file, "{row}").unwrap();
             }
-        } else if generation_unknown {
-            absorbed_command(&mut file, body);
+        } else if !matches!(generation, Generated) {
+            if matches!(generation, Completed | Background) {
+                let mut row = result("work");
+                if matches!(generation, Background) {
+                    row["toolUseResult"] = json!({"backgroundTaskId":"task"});
+                }
+                writeln!(file, "{row}").unwrap();
+            }
+            if deferred_call.is_some() || n == 3 {
+                let enqueue = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native","content":body});
+                writeln!(file, "{enqueue}").unwrap();
+                if let Some(call) = deferred_call.take() {
+                    writeln!(file, "{call}").unwrap();
+                }
+                let remove = json!({"type":"queue-operation","operation":"remove","sessionId":"native","content":body,"reason":"absorbed_mid_turn"});
+                let mut cmd = command(body);
+                cmd["uuid"] = json!(format!("joined-{n}"));
+                writeln!(file, "{remove}\n{cmd}").unwrap();
+            } else {
+                absorbed_command(&mut file, body);
+            }
+            match generation {
+                DuringTool | Parallel => writeln!(file, "{}", result("work")).unwrap(),
+                Unknown => writeln!(file, "{}", result("unmatched")).unwrap(),
+                NewCall if n == 2 => {
+                    let mut next = answer("next", "");
+                    next["message"]["stop_reason"] = json!("tool_use");
+                    next["message"]["content"] =
+                        json!([{"type":"tool_use","id":"new","name":"Bash","input":{}}]);
+                    writeln!(file, "{next}").unwrap();
+                }
+                _ => {}
+            }
         } else {
             busy_rows(&mut file, false, n, body);
         }
@@ -2773,6 +2862,10 @@ async fn stopped_joined(
             (channel + 3, "first unread".to_owned()),
             (channel + 4, "last unread".to_owned()),
         ]
+    } else if matches!(generation, NewCall) {
+        vec![(channel + 3, "first unread".to_owned())]
+    } else if quiet {
+        vec![(channel + 2, first.to_owned())]
     } else {
         Vec::new()
     };
@@ -2782,7 +2875,7 @@ async fn stopped_joined(
             let waiting = queue(&mailbox).await;
             let sent = discord.successful_requests_for(channel);
             let notified = sent.iter().any(|r| r.contains(first) && r.contains("다시 보내기"));
-            (waiting == expected && notified).then_some(()).ok_or_else(|| {
+            (waiting == expected && notified != quiet).then_some(()).ok_or_else(|| {
                 format!("restart={restart}, input={first}, expected {expected:?}, waiting {waiting:?}, notices {sent:?}")
             })
         },
@@ -2802,7 +2895,7 @@ async fn stopped_joined(
                 && r.contains("a2c:")
                 && r.contains("다시 보내기"))
             .count(),
-        1,
+        usize::from(!quiet),
         "{notices:?}"
     );
     if codex {

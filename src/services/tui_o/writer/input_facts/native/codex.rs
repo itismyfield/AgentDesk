@@ -304,17 +304,16 @@ impl Rollout {
                 closer_range: Some(end),
                 disposition: disposition.clone(),
                 supersedes: None,
-                stopped_before_generation: disposition == Disposition::Cancelled
-                    && !run.failed
-                    && r.ticket.owning_episode.is_none()
-                    && run.generation.stopped_from.is_some_and(|from| {
-                        let mut positions =
-                            run.mirrors.iter().enumerate().filter(|(_, hash)| {
-                                fact.hashes.0.contains(&FrameHash::Digest(**hash))
-                            });
-                        positions.next().is_some_and(|(i, _)| i >= from)
-                            && positions.next().is_none()
-                    }),
+                stopped_before_generation: !run.failed && {
+                    let mut positions = run
+                        .mirrors
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, hash)| fact.hashes.0.contains(&FrameHash::Digest(**hash)));
+                    positions.next().is_some_and(|(i, _)| {
+                        stopped_unread(&disposition, r, i, run.generation.stopped_from)
+                    }) && positions.next().is_none()
+                },
                 raw: None,
             });
         }
