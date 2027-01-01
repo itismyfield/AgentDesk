@@ -34,6 +34,11 @@ thread_local! {
 }
 
 pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>, ReadError> {
+    download_bounded(raw_url, store::MAX_FILE_BYTES).await
+}
+
+pub(crate) async fn download_bounded(raw_url: &str, limit: usize) -> Result<Vec<u8>, ReadError> {
+    let limit = limit.min(store::MAX_FILE_BYTES);
     #[cfg(any(test, feature = "test-support"))]
     if let Some(bytes) = TEST_DOWNLOADS.with(|served| served.borrow_mut().remove(raw_url)) {
         return Ok(bytes);
@@ -63,7 +68,7 @@ pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>
     if !status.is_success()
         || response
             .content_length()
-            .is_some_and(|len| len > store::MAX_FILE_BYTES as u64)
+            .is_some_and(|len| len > limit as u64)
     {
         return Err(Rejected(
             "attachment redirect or file size limit exceeded".into(),
@@ -75,8 +80,15 @@ pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>
         .await
         .map_err(|_| Temporary("attachment body read failed".into()))?
     {
-        if bytes.len() + chunk.len() > store::MAX_FILE_BYTES {
-            return Err(Rejected("attachment exceeds 8 MiB".into()));
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
+            return Err(Rejected(
+                if limit == store::MAX_FILE_BYTES {
+                    "attachment exceeds 8 MiB"
+                } else {
+                    "attachment exceeds its size limit"
+                }
+                .into(),
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }
