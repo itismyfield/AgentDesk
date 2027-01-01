@@ -483,6 +483,7 @@ impl Candidate {
                     default_usage_profile,
                     usage_profile_id,
                     channel_context: true,
+                    person_wrote: state.person_wrote,
                     prompt_context: state.followup_reply_context.clone(),
                 },
             },

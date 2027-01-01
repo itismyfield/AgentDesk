@@ -21,7 +21,7 @@ export interface Job extends Input, Outcome {
   message?: string; decision?: (action?: 'close') => Promise<Decision | null>; deferred?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Pick<Job, 'state' | 'name' | 'result' | 'terminal' | 'retained'> & { to?: string; heard?: boolean; unconfirmed?: boolean }
-export interface Answering { asked: string[]; uncertain?: string; play?: { signal: AbortSignal; cut(): void } }
+export interface Answering { asked: string[]; uncertain?: string; recalling?: boolean; play?: { signal: AbortSignal; cut(): void } }
 type Watcher = { mailbox_active_user_msg_id?: string; relay_health?: { channel_id: string; active_turn: string } }
 type Transcript = { turn_id: string; channel_id: string; dispatch_id?: string; parent_turn_id?: string }
 type Result = {
@@ -600,7 +600,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const open = busy() ? answering : undefined
     answering = undefined
     open?.play?.cut()
-    return open
+    return open?.recalling ? undefined : open
   }
   function sounded(kind: string, refs: string[]) {
     if (answering?.asked === refs) answering = undefined

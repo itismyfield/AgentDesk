@@ -4077,20 +4077,29 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
         .refused(422, "dependency_result_required");
     work["required_results"] = json!({"remote":"원격 확인 보고서","other":"다른 확인 보고서"});
     world.site.done("POST", items, work).await;
-    world.add("code", "check", "시험 채널 확인").await;
+    let hold = async |world: &World, id: &str, condition: Value| {
+        let path = format!("{items}/{id}");
+        let rev = world.site.get(&path).await["item"]["revision"].take();
+        let body = json!({"expected_item_revision":rev,
+            "waiting":{"reason":"blocked","text":"시험 채널 차례","condition":condition}});
+        let path = format!("{path}/waiting");
+        world.site.done("PUT", &path, body).await;
+    };
+    let after = async |world: &World, id: &str| {
+        let item = world.site.get(&format!("{items}/{id}")).await;
+        json!({"kind":"item_released","uid":item["item"]["uid"],"required_result":"시험 결과"})
+    };
+    let orders = async |world: &World| {
+        let mut lines = item_lines(world).await;
+        lines.retain(|line| line.contains("앞 일감"));
+        lines
+    };
     let check = format!("{items}/check");
-    let channel = world.site.get(&format!("{items}/channel")).await;
-    let rev = world.site.get(&check).await["item"]["revision"].take();
-    world
-        .site
-        .done(
-            "PUT",
-            &format!("{check}/waiting"),
-            json!({"expected_item_revision":rev,
-        "waiting":{"reason":"blocked","text":"시험 채널 차례","condition":{"kind":"item_released",
-        "uid":channel["item"]["uid"],"required_result":"시험 결과"}}}),
-        )
-        .await;
+    for (id, title) in [("check", "시험 채널 확인"), ("hand", "손으로 확인")] {
+        world.add("code", id, title).await;
+        let channel = after(&world, "channel").await;
+        hold(&world, id, channel).await;
+    }
     for _ in 0..3 {
         idle_tick(&world).await;
     }
@@ -4121,6 +4130,10 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
         runs.iter().any(|run| run["kind"] == "work")
     };
     assert!(!worked(&world).await);
+    let mut told = orders(&world).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("‘초안’ 일감이") && told[0].contains("‘remote 확인’(취소)"));
+    assert!(!told[0].contains("시작") && !told[0].contains("other"));
     item_action(&world, "other", "cancel").await;
     idle_tick(&world).await;
     idle_tick(&world).await;
@@ -4141,20 +4154,75 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     .unwrap();
     idle_tick(&world).await;
     assert!(worked(&world).await);
+    assert_eq!(orders(&world).await, told);
 
     item_action(&world, "channel", "cancel").await;
     idle_tick(&world).await;
     idle_tick(&world).await;
-    let second = world.turn().await;
-    assert!(second.prompt.contains("시험 결과"));
-    world.leave(&second).await;
+    for _ in 0..2 {
+        let asked = world.turn().await;
+        assert!(asked.prompt.contains("시험 결과"));
+        world.leave(&asked).await;
+    }
     idle_tick(&world).await;
     idle_tick(&world).await;
     assert!(world.quiet());
-    let asked = world.site.get(&check).await;
-    assert!(asked["item"]["waiting"]["decision_request_id"].is_string());
-    let run = world.site.get(&second.run()).await;
-    world.request(&run["run"]).await;
+    let asked = world.site.get(&check).await["item"].take();
+    assert!(asked["waiting"]["decision_request_id"].is_string());
+    sqlx::query("UPDATE decision_requests SET created_at = created_at - INTERVAL '2 minutes'")
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    let lines = item_lines(&world).await;
+    let person = lines.iter().filter(|line| line.contains("사람의 답을"));
+    assert_eq!(person.count(), 2, "{lines:?}");
+    let last = json!({"id":"last","title":"마지막 확인","priority":"1","depends_on":["check"],
+        "acceptance":[{"id":"one","text":"확인"}],"required_results":{"check":"시험 결과"}});
+    world.site.done("POST", items, last).await;
+    for (id, title) in [("next", "다음 확인"), ("timed", "시각 확인")] {
+        world.add("code", id, title).await;
+    }
+    let failing = after(&world, "check").await;
+    hold(&world, "next", failing).await;
+    let clock = json!({"kind":"after","at":Utc::now() + TimeDelta::days(1),
+        "automatic":"scheduled","why":"내일 정규 공개 때만 확인할 수 있음"});
+    hold(&world, "timed", clock).await;
+    for (id, choice) in [("check", "stop"), ("hand", "go")] {
+        let item = world.site.get(&format!("{items}/{id}")).await["item"].take();
+        let question = world.runs(&item).await.pop().unwrap();
+        world.decide(&question, Some(choice)).await;
+    }
+    idle_tick(&world).await;
+    world.status("code", "check", "failed").await;
+    let hand = world.site.get(&format!("{items}/hand")).await["item"].take();
+    assert!(hand["waiting"]["condition"].is_null());
+    idle_tick(&world).await;
+    idle_tick(&world).await;
+    for _ in 0..3 {
+        let asked = world.turn().await;
+        let timed = asked.prompt.contains("정규 공개");
+        review_reply(&world, &asked, ["go", "wait"][usize::from(timed)]).await;
+    }
+    let lines = orders(&world).await;
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[0], told[0]);
+    for title in ["마지막 확인", "다음 확인"] {
+        let by = format!("‘{title}’ 일감이");
+        let line = lines.iter().find(|line| line.contains(&by)).unwrap();
+        assert!(line.contains("‘시험 채널 확인’(실패)") && line.contains("시작해요"));
+    }
+    told = lines;
+    assert_eq!(orders(&world).await, told);
+    assert!(world.quiet());
+
+    sqlx::raw_sql(
+        "DELETE FROM message_outbox WHERE reason_code = 'project_item';
+         UPDATE project_events SET payload = payload - 'blocked'",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    assert!(orders(&world).await.is_empty());
     world.site.close().await;
 }
 
