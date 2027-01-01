@@ -84,27 +84,3 @@ pub struct ModelPickerPendingState {
     pub pending_model: Option<String>,
     pub updated_at: Instant,
 }
-
-pub const CHANNEL_ROSTER_MAX_USERS: usize = 64;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserRecord {
-    pub(in crate::services) id: UserId,
-    pub(in crate::services) name: String,
-}
-
-impl UserRecord {
-    pub(in crate::services) fn new(id: UserId, name: &str) -> Self {
-        let collapsed = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        let name = if collapsed.is_empty() {
-            format!("user {}", id.get())
-        } else {
-            collapsed
-        };
-        Self { id, name }
-    }
-
-    pub(in crate::services) fn label(&self) -> String {
-        format!("{} (ID: {})", self.name, self.id.get())
-    }
-}
