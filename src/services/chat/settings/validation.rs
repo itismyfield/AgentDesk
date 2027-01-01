@@ -94,6 +94,44 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     provider_channel_name: Option<&str>,
     is_dm: bool,
 ) -> Result<(), BotChannelRoutingGuardFailure> {
+    validate_channel_owner(
+        settings,
+        provider,
+        allowlist_channel_id,
+        binding_channel_name,
+        provider_channel_name,
+        is_dm,
+        &[],
+    )
+}
+
+pub fn validate_shared_channel_routing(
+    settings: &DiscordBotSettings,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    channel_name: Option<&str>,
+    shared_providers: &[ProviderKind],
+) -> Result<(), BotChannelRoutingGuardFailure> {
+    validate_channel_owner(
+        settings,
+        provider,
+        channel_id,
+        channel_name,
+        channel_name,
+        false,
+        shared_providers,
+    )
+}
+
+fn validate_channel_owner(
+    settings: &DiscordBotSettings,
+    provider: &ProviderKind,
+    allowlist_channel_id: ChannelId,
+    binding_channel_name: Option<&str>,
+    provider_channel_name: Option<&str>,
+    is_dm: bool,
+    shared_providers: &[ProviderKind],
+) -> Result<(), BotChannelRoutingGuardFailure> {
     if is_dm || !bot_settings_allow_channel(settings, allowlist_channel_id) {
         return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
     }
@@ -110,18 +148,22 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     {
         return Err(BotChannelRoutingGuardFailure::AgentMismatch);
     }
-    if !(single_channel(allowlist_channel_id)
+    let switchable = single_channel(allowlist_channel_id)
         && role_binding
             .as_ref()
             .and_then(|r| r.provider.as_ref())
             .is_some_and(ProviderKind::is_supported)
-        && provider.is_supported())
-        && !channel_supports_provider(
+        && provider.is_supported();
+    let owned = if shared_providers.is_empty() {
+        channel_supports_provider(
             provider,
             provider_channel_name.or(binding_channel_name),
             role_binding.as_ref(),
         )
-    {
+    } else {
+        shared_providers.contains(provider)
+    };
+    if !switchable && !owned {
         return Err(BotChannelRoutingGuardFailure::ProviderMismatch);
     }
 

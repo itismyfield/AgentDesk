@@ -129,7 +129,12 @@ impl Automations {
                                 }
                             }
                         }
-                        Err(reason) => outcomes.set(&item.id, "failed", Some(reason)),
+                        Err(reason) => {
+                            let known = outcomes.find(&item.id);
+                            if known.is_none_or(|own| own.result != "stopped") {
+                                outcomes.set(&item.id, "failed", Some(reason));
+                            }
+                        }
                     }
                 }
             }
