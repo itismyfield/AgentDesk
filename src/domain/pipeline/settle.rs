@@ -369,11 +369,7 @@ impl Case {
         for index in 0..self.runs.len() {
             let run = &mut self.runs[index];
             let waits = run.state == State::Consumed && run.check_after.is_some();
-            if !run.open()
-                || run.executor == Executor::Decision
-                || keep(run)
-                || run.agent().is_some() && run.resource_held
-            {
+            if !run.open() || run.executor == Executor::Decision || keep(run) {
                 continue;
             } else if run.state == State::Reserved || waits && run.started_at.is_none() {
                 self.close(index, Outcome::NotStarted);
@@ -386,7 +382,7 @@ impl Case {
     pub fn halt(&mut self, immediate: bool) -> Vec<Uuid> {
         let mut cancel = Vec::new();
         for index in 0..self.runs.len() {
-            let run = &self.runs[index];
+            let run = &mut self.runs[index];
             let deferred =
                 run.check_after.is_some() && !run.resource_held && !run.external_action();
             if !run.open() {
@@ -396,6 +392,9 @@ impl Case {
             } else if run.state == State::Reserved {
                 self.close(index, Outcome::NotStarted);
             } else if immediate {
+                cancel.push(run.id);
+            } else if run.agent().is_some() && run.check_after.take().is_some() {
+                run.evidence["cancel"] = json!(true);
                 cancel.push(run.id);
             }
         }
