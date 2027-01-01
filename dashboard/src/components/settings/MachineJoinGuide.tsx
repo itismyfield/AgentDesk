@@ -66,7 +66,7 @@ export function MachineJoinGuide({ tr, autoOpen = false, onAutoOpenConsumed }: {
 
   return (
     <div className="pt-3">
-      <SettingsAction variant="ghost" className="-ml-2.5" icon={<Plus />} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+      <SettingsAction variant="ghost" className="-ml-2" icon={<Plus />} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
         {tr("컴퓨터 추가", "Add device")}
       </SettingsAction>
       {open ? (
