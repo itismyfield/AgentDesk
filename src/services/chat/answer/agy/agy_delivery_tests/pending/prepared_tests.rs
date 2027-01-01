@@ -1550,13 +1550,15 @@ fn asked_recovered_and_spontaneous_answers_end_with_the_same_footer_pg() {
             .execute(&rig.pool)
             .await
             .unwrap();
-            let projection = || Collected(rig.pool.clone());
+            let collected = Collected(rig.pool.clone());
             let request = rig.request("footer-line");
             let placement = rig.prepare(&request).await.unwrap();
             assert!(placement.reattach);
             let message = rig.channel + 11;
-            let plan = rig.produce_with(&request, placement, message, &projection());
-            let plan = plan.await.unwrap();
+            let plan = rig
+                .produce_with(&request, placement, message, &collected)
+                .await
+                .unwrap();
             assert!(rig.finish(&plan).await);
             log.holds("on its own").await;
             rig.send("two", rig.channel + 12).await.1.unwrap();
@@ -1583,14 +1585,15 @@ fn asked_recovered_and_spontaneous_answers_end_with_the_same_footer_pg() {
             );
             drop(reserved.unwrap());
             record_custody_scan(other.path(), [rig.channel]);
+            let wire = Wire::default();
             let recovered = recover_custody(
                 other.path(),
                 rig.channel,
                 (&log.0, &log.1, None, None),
                 &rig.gate,
-                &Wire::default(),
+                &wire,
                 &Delivery,
-                &projection(),
+                &collected,
             );
             assert!(Box::pin(recovered).await.unwrap());
             let recovered = find(other.path(), &|_| true).unwrap();
@@ -1600,7 +1603,7 @@ fn asked_recovered_and_spontaneous_answers_end_with_the_same_footer_pg() {
                 (log.0.clone(), log.1.clone()),
                 rig.gate.clone(),
                 dialect.id(),
-                (recovery_tests::share(&rig.wire), Delivery, projection()),
+                (recovery_tests::share(&rig.wire), Delivery, collected),
             );
             let execution = log.1.execution_nonce;
             let spontaneous = loop {
