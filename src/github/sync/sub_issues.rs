@@ -95,6 +95,11 @@ const OBSERVE: &str = "WITH child AS (
   INSERT INTO project_events (project_id, item_uid, kind, actor, payload)
   SELECT $1, uid, 'item_merged', $5, jsonb_build_object('url', pr_url) FROM observed
   WHERE pr_state = 'merged' AND was IS DISTINCT FROM 'merged' AND (was IS NOT NULL OR begun)";
+const LISTED: &str = "SELECT COALESCE((
+    SELECT actor = $2 OR NOT COALESCE(payload #> '{changes,input}', payload -> 'input', '{}') ? 'target_files'
+    FROM project_events WHERE item_uid = $1
+        AND (kind = 'item_created' OR kind = 'item_changed' AND actor <> $2 AND payload -> 'changes' ? 'input')
+    ORDER BY seq DESC LIMIT 1), false)";
 const PARENT: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { id parent { id number } } } }";
 const ADOPT: &str = "mutation($parent: ID!, $child: ID!) {
@@ -484,10 +489,13 @@ async fn follow(
             issue_number: Some(child.number),
             closes_issue: true,
             priority: child.priority(),
-            input: child
-                .landing_metrics()
-                .map(|metrics| Map::from_iter([("landing_metrics".to_owned(), metrics)]))
-                .unwrap_or_default(),
+            input: [
+                ("landing_metrics", child.landing_metrics()),
+                ("target_files", issue_format::target_files(&child.body)),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+            .collect(),
             ..ItemInput::default()
         };
         return match items::add(conn, project, input, ACTOR, true).await {
@@ -560,13 +568,21 @@ async fn follow(
     Ok(ours)
 }
 
-fn changes(item: &Item, child: &Child) -> Map<String, Value> {
+fn changes(item: &Item, child: &Child, follows: bool) -> Map<String, Value> {
     let mut changes = Map::new();
-    if item.spec.input["landing_metrics"].is_null()
+    let mut input = item.spec.input.clone();
+    if input["landing_metrics"].is_null()
         && let Some(metrics) = child.landing_metrics()
     {
-        let mut input = item.spec.input.clone();
         input["landing_metrics"] = metrics;
+    }
+    if follows && let Some(fields) = input.as_object_mut() {
+        match issue_format::target_files(&child.body) {
+            Some(files) => fields.insert("target_files".to_owned(), files),
+            None => fields.remove("target_files"),
+        };
+    }
+    if input != item.spec.input {
         changes.insert("input".to_owned(), input);
     }
     if item.title != child.title {
@@ -594,7 +610,16 @@ async fn adopt(
     item: &Item,
     child: &Child,
 ) -> Result<()> {
-    let changes = changes(item, child);
+    let files = item.spec.input.get("target_files");
+    let follows = item.pipeline_revision_id.is_none()
+        && files != issue_format::target_files(&child.body).as_ref()
+        && (files.is_none()
+            || sqlx::query_scalar(LISTED)
+                .bind(item.uid)
+                .bind(ACTOR)
+                .fetch_one(&mut *conn)
+                .await?);
+    let changes = changes(item, child, follows);
     if !changes.is_empty() {
         let at = (&*item.project_id, &*item.id);
         control::patch(&mut *conn, workspaces, at, item.revision, changes, ACTOR).await?;

@@ -1056,7 +1056,7 @@ errors << "Windows must test the upstream commit" unless windows["runs-on"] == "
 errors << "nightly must retain only its complementary Windows lanes" unless !nightly_jobs.key?("full_windows") && %w[platform_compile windows_exact_targets].all? { |id| nightly_jobs.key?(id) }
 mac = nightly_jobs.fetch("macos_lib")
 crates = %w[adk-failure-policy adk-base adk-test-support adk-upper-relay adk-mobile adk-store adk-runtime adk-engine adk-discord adk-chat agentdesk]
-errors << "macOS libraries must run as bounded independent jobs" unless mac["strategy"] == {"max-parallel"=>2,"fail-fast"=>false,"matrix"=>{"crate"=>crates}} && mac["runs-on"] == "macos-latest" && mac["timeout-minutes"].to_i.positive? && !mac["continue-on-error"]
+errors << "macOS libraries must use one runner after the full macOS job" unless mac["needs"] == "full_macos" && mac["strategy"] == {"max-parallel"=>1,"fail-fast"=>false,"matrix"=>{"crate"=>crates}} && mac["runs-on"] == "macos-latest" && mac["timeout-minutes"].to_i.positive? && !mac["continue-on-error"]
 errors << "nightly must execute the macOS exact list and the crate matrix" unless nightly_jobs.dig("full_macos", "steps").any? { |s| s["run"] == "bash scripts/ci/macos-library.sh --exact" } && mac.fetch("steps").any? { |s| s["run"] == 'bash scripts/ci/macos-library.sh "$CRATE"' && !s["continue-on-error"] }
 errors.each { |message| warn "#{main_path}: #{message}" }
 exit(errors.empty? ? 0 : 1)

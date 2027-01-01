@@ -3,12 +3,15 @@ use std::sync::LazyLock;
 
 use anyhow::{Result, bail, ensure};
 use regex::Regex;
+use serde_json::{Value, json};
 
+use crate::db::projects::items;
 use crate::domain::pipeline::Criterion;
 
 const WHY: &str = "## 왜 하나요";
 const WHAT: &str = "## 무엇이 달라지나요";
 const DONE: &str = "## 완료 기준";
+const FILES: &str = "## 대상 파일";
 const SUMMARY: &str = "<summary>자세한 내용</summary>";
 pub(crate) const PROGRESS: &str = "adk-progress:";
 
@@ -107,6 +110,7 @@ pub struct IssueDraft {
     pub dod_summaries: BTreeMap<usize, String>,
     pub details: Vec<(&'static str, Vec<String>)>,
     pub labels: Vec<String>,
+    pub target_files: Vec<String>,
 }
 
 fn literal(text: &str) -> String {
@@ -206,6 +210,16 @@ impl IssueDraft {
                 details.join("\n\n")
             ));
         }
+        let mut files = String::new();
+        for (i, path) in self.target_files.iter().enumerate() {
+            let line = format!("- `{path}`");
+            if listed_path(&line) != Some(path) {
+                errors.push(format!(
+                    "target_files[{i}] {path:?} · 저장소 상대 파일 경로를 적으세요."
+                ));
+            }
+            files.push_str(&format!("\n{line}"));
+        }
         let mut labels: Vec<String> = Vec::new();
         let mut assigned = false;
         for label in self.labels.iter().map(|l| l.trim()) {
@@ -225,12 +239,15 @@ impl IssueDraft {
         if !errors.is_empty() {
             return Err(errors);
         }
-        let body = lines.join("\n");
+        let mut body = lines.join("\n");
         let parsed = read_criteria(&body, mode).map_err(|e| vec![format!("body · {e}")])?;
         if !parsed.is_some_and(|criteria| criteria.iter().map(|c| &c.text).eq(&self.dod)) {
             return Err(vec![
                 "dod · 본문에서 원문을 복원할 수 없습니다. 기준과 줄바꿈을 확인하세요.".into(),
             ]);
+        }
+        if !files.is_empty() {
+            body.push_str(&format!("\n\n{FILES}{files}"));
         }
         Ok(PreparedIssue {
             title,
@@ -403,6 +420,45 @@ pub(super) fn acceptance(body: &str) -> Result<Option<Vec<Criterion>>> {
     read_criteria(body, ReadMode::Sync)
 }
 
+pub fn target_files(body: &str) -> Option<Value> {
+    let doc = scan(body, ReadMode::Sync);
+    let lines = doc.visible.iter().map(|(_, line)| line.trim());
+    let paths: Vec<_> = lines
+        .skip_while(|line| *line != FILES)
+        .skip(1)
+        .take_while(|line| !line.starts_with("## ") && !line.starts_with("# "))
+        .filter_map(listed_path)
+        .collect();
+    (!paths.is_empty()).then(|| json!(paths))
+}
+
+fn listed_path(line: &str) -> Option<&str> {
+    let text = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|mark| line.strip_prefix(mark))?
+        .trim();
+    let (path, named) = match text.strip_prefix('`') {
+        Some(quoted) => (quoted.split_once('`')?.0.trim(), true),
+        None => (text, false),
+    };
+    let mut words = path.split_whitespace();
+    let command = match (words.next()?, words.next()) {
+        ("bash" | "sh" | "node" | "python" | "python3", Some(arg)) => {
+            arg.starts_with('-') || [".sh", ".js", ".py"].iter().any(|end| arg.ends_with(end))
+        }
+        ("cargo" | "git" | "make" | "npm" | "npx", Some(arg)) => !arg.contains('.'),
+        _ => false,
+    } || path
+        .split(" --")
+        .skip(1)
+        .any(|flag| flag.starts_with(char::is_alphanumeric));
+    let shaped = named || path.contains(['/', '.']) && !path.contains(char::is_whitespace);
+    let empty = ["없음", "해당 없음", "none", "n/a"].contains(&&*path.to_lowercase());
+    let odd = empty || command || path.starts_with('~') || path.ends_with('.');
+    let valid = || items::target_files(&json!({"target_files": [path]})).is_ok();
+    (shaped && !odd && valid()).then_some(path)
+}
+
 fn read_criteria(body: &str, mode: ReadMode) -> Result<Option<Vec<Criterion>>> {
     let publishing = mode != ReadMode::Sync;
     let doc = scan(body, mode);
@@ -528,6 +584,22 @@ mod tests {
             let errors = draft(&unit.repeat(95)).prepare().unwrap_err();
             assert!(errors[0].contains("101자"));
         }
+        let mut listed = draft("보인다");
+        listed.target_files = vec!["src/A.rs".into(), "design notes.md".into()];
+        let listed = listed.prepare().unwrap();
+        assert!(
+            listed
+                .body()
+                .ends_with("\n\n## 대상 파일\n- `src/A.rs`\n- `design notes.md`")
+        );
+        assert_eq!(
+            target_files(listed.body()),
+            Some(json!(["src/A.rs", "design notes.md"]))
+        );
+        assert_eq!(
+            acceptance(listed.body()).unwrap().unwrap()[0].text,
+            "보인다"
+        );
         let original = "원문\r\n```text\n- [ ] 예시\n</details>\n```\n조건 3개를 모두 지킨다.";
         let mut input = draft(original);
         input.dod_summaries.insert(1, "조건을 지킨다.".into());
@@ -599,6 +671,53 @@ mod tests {
             let mut issue = draft("화면이 열린다");
             issue.title = value.into();
             assert!(issue.prepare().unwrap_err()[0].contains("labels"));
+        }
+    }
+
+    #[test]
+    fn only_listed_repository_paths_become_target_files() {
+        for (body, expected) in [
+            (
+                "## 대상 파일\n- src/a.rs\n* `src/b.rs` 시험\n\n+ `Makefile`\n## 기타\n- src/c.rs",
+                json!(["src/a.rs", "src/b.rs", "Makefile"]),
+            ),
+            (
+                "## 대상 파일\r\n- src/a.rs\r\n- .github/x.yml\r\n",
+                json!(["src/a.rs", ".github/x.yml"]),
+            ),
+            (
+                "## 대상 파일\n- ../a.rs\n- /etc/hosts\n- ~/a.rs\n- src/*.rs\n- C:\\a.rs\n- https://a.b/c",
+                Value::Null,
+            ),
+            (
+                "## 대상 파일\n- 없음\n- 없음.\n- src/a.rs를 고친다 모두\n- `cargo test src/a.rs`\nsrc/b.rs",
+                Value::Null,
+            ),
+            (
+                "## 대상 파일\n- `Makefile` 빌드\n- `docs/설치 안내.md` 고침\n- `설치 안내.md`\n- `My Docs/a.md`\n- `design notes.md`\n- `release notes/v1 draft`\n- `git notes.md`\n- `docs/a -- b.md`",
+                json!([
+                    "Makefile",
+                    "docs/설치 안내.md",
+                    "설치 안내.md",
+                    "My Docs/a.md",
+                    "design notes.md",
+                    "release notes/v1 draft",
+                    "git notes.md",
+                    "docs/a -- b.md"
+                ]),
+            ),
+            (
+                "## 대상 파일\n- `없음`\n- `없음` 아직\n- `해당 없음`\n- N/A\n- `python3 scripts/a.py`\n- `scripts/a.py --all`\n- `scripts/a.py --to src/b.rs`\n- `cargo test`\n- `python3 -m pytest a.py`\n- `bash scripts/a.sh src/b.rs`",
+                Value::Null,
+            ),
+            ("## 대상 파일\n\n## DoD\n- [ ] src/a.rs", Value::Null),
+            (
+                "```\n## 대상 파일\n- src/a.rs\n```\n> ## 대상 파일\n- src/a.rs",
+                Value::Null,
+            ),
+            ("src/a.rs를 고친다\n- src/b.rs", Value::Null),
+        ] {
+            assert_eq!(json!(target_files(body)), expected, "{body}");
         }
     }
 

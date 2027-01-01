@@ -404,7 +404,7 @@ pub(super) fn file_path(path: &str) -> bool {
     !path.split('/').any(here) && !path.chars().any(odd)
 }
 
-pub(super) fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
+pub fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
     let Some(value) = input.get("target_files") else {
         return Ok(None);
     };
