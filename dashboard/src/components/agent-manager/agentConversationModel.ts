@@ -16,6 +16,7 @@ const THREAD_NAME = /^(.+)-t(\d{17,})$/;
 export interface ConversationSpot {
   turnId: string;
   before: string;
+  visit?: string;
 }
 
 const SEARCH_PAUSE_MS = 250;
@@ -62,7 +63,7 @@ export function useConversationSearch(typed: string, agentId: string | null, lim
     asked,
     hits: pages.flatMap((page) => page.results),
     reading: asked && (!settled || found.isFetching),
-    failed: settled && found.isError,
+    failed: settled && found.isError && !found.isFetching,
     more: settled && found.hasNextPage,
     searchedTo: pages.at(-1)?.searched_to ?? null,
     readMore: () => { void (found.data ? found.fetchNextPage() : found.refetch()); },

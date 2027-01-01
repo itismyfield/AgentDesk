@@ -11,7 +11,7 @@ use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 
 const SHOWN: usize = 5;
-const SENTENCE_LETTERS: usize = 100;
+const SENTENCE_LETTERS: usize = 80;
 const LETTERS_BEFORE_MATCH: usize = 30;
 
 #[derive(Debug, Clone, Copy, Default, poise::ChoiceParameter)]
@@ -193,4 +193,33 @@ pub(in crate::services::chat) async fn cmd_find(
     };
     text_reply::send(ctx, CreateReply::default().content(text).ephemeral(true)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_punctuated_results_fit_one_discord_message() {
+        let post = "9".repeat(20);
+        let hit = || TranscriptHit {
+            agent_id: "ada".into(),
+            agent_name: "*".repeat(60),
+            channel_id: None,
+            turn_id: "turn".into(),
+            created_at: "2027-01-01T00:00:00Z".into(),
+            sentence: "{".repeat(400),
+            match_start: 200,
+            match_length: 2,
+            open_before: String::new(),
+            discord_url: Some(format!("https://discord.com/channels/{post}/{post}/{post}")),
+        };
+        let page = TranscriptSearchPage {
+            results: (0..SHOWN).map(|_| hit()).collect(),
+            next_before: Some("more".into()),
+            searched_to: "2027-01-01T00:00:00Z".into(),
+        };
+        let length = answer(&page).encode_utf16().count();
+        assert!(length <= 2000, "{length}");
+    }
 }

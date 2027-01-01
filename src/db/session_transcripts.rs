@@ -996,19 +996,21 @@ mod tests {
             row.assistant_message = answer;
             assert!(persist_turn_db(Some(&pool), row).await?);
         }
-        let page = search_transcripts_pg(
-            &pool,
-            TranscriptSearch {
-                q: "예약",
-                agent_id: None,
-                from: None,
-                until: None,
-                before: None,
-                limit: 10,
-            },
-            None,
-        )
-        .await?;
+        let search = || {
+            search_transcripts_pg(
+                &pool,
+                TranscriptSearch {
+                    q: "예약",
+                    agent_id: None,
+                    from: None,
+                    until: None,
+                    before: None,
+                    limit: 10,
+                },
+                None,
+            )
+        };
+        let page = search().await?;
         let found: Vec<_> = page
             .results
             .iter()
@@ -1017,6 +1019,15 @@ mod tests {
         assert_eq!(found, [("bob", "newer"), ("ada", "older")]);
         assert!(page.results[0].sentence.contains("예약했어요"));
         assert_eq!(page.next_before, None);
+
+        let mut blocker = pool.begin().await?;
+        sqlx::query("LOCK TABLE session_transcripts IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await?;
+        let stopped = search().await?;
+        assert!(stopped.results.is_empty());
+        assert!(stopped.next_before.is_some());
+        blocker.rollback().await?;
         pool.close().await;
         db.drop().await;
         Ok(())

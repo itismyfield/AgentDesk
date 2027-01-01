@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationPage, ConversationTurn } from "../../api/agentActivity";
@@ -24,7 +24,7 @@ vi.mock("./useAgentDetailData", async (original) => ({
 }));
 
 import AgentConversation from "./AgentConversation";
-import { withNewest, workingSessions } from "./agentConversationModel";
+import { withNewest, workingSessions, type ConversationSpot } from "./agentConversationModel";
 
 const ko = (text: string) => text;
 const agent = { id: "ada", name: "Ada", name_ko: "아다" } as Agent;
@@ -48,8 +48,12 @@ let client: QueryClient;
 let container: HTMLDivElement;
 let intersect: Array<() => void>;
 
+function Conversation() {
+  const [spot, setSpot] = useState<ConversationSpot | null>(null);
+  return <AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} spot={spot} onSpot={setSpot} locale="ko" isKo tr={ko} />;
+}
 const render = () => act(async () => {
-  root.render(<QueryClientProvider client={client}><AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} locale="ko" isKo tr={ko} /></QueryClientProvider>);
+  root.render(<QueryClientProvider client={client}><Conversation /></QueryClientProvider>);
 });
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const requests = () => container.querySelectorAll("[data-turn]").length;
@@ -99,6 +103,8 @@ describe("AgentConversation", () => {
       agent_id: "ada", agent_name: "Ada", channel_id: null, turn_id: "t3", created_at: new Date(NOON).toISOString(),
       sentence: `내일 ${word}했어요`, match_start: 3, match_length: 2, open_before: "at-3", discord_url: "https://discord.com/channels/1/2/3",
     });
+    let recover: (page: unknown) => void = () => {};
+    mocks.search.mockRejectedValueOnce(new Error("offline")).mockImplementationOnce(() => new Promise((resolve) => { recover = resolve; }));
     let answerLate: (page: unknown) => void = () => {};
     mocks.search.mockImplementation(({ word, before }: { word: string; before: string | null }) => {
       if (word === "약속") return new Promise((resolve) => { answerLate = resolve; });
@@ -117,6 +123,15 @@ describe("AgentConversation", () => {
     await type("예");
     await settle(300);
     expect(mocks.search).not.toHaveBeenCalled();
+    await type("실패");
+    await settle(300);
+    await settle();
+    expect(container.textContent).toContain("대화를 찾지 못했어요");
+    await act(async () => button(/다시 시도/)!.click());
+    await settle();
+    expect(container.textContent).not.toContain("대화를 찾지 못했어요");
+    expect(container.querySelector('[aria-label="대화를 찾는 중이에요."]')).not.toBeNull();
+    await act(async () => recover({ results: [], next_before: null, searched_to: "2026-12-01T00:00:00Z" }));
     await type("약속");
     await settle(300);
     await type("예약");

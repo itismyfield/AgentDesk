@@ -113,6 +113,14 @@ export default function AgentManagerView({
     onAutoOpenConsumed?.();
   }, [autoOpenCreate]);
 
+  const leaveSpot = () => {
+    if (!turnId) return;
+    const params = new URLSearchParams(searchParams);
+    params.delete("turn");
+    params.delete("at");
+    setSearchParams(params, { replace: true, state: location.state });
+  };
+
   const openAgentFromSkills = (agentId: string) => {
     const params = new URLSearchParams(searchParams);
     params.delete("tab");
@@ -151,7 +159,8 @@ export default function AgentManagerView({
             sortMode={sortMode}
             setSortMode={setSortMode}
             selectedAgentId={selectedAgentId}
-            spot={turnId && before ? { turnId, before } : null}
+            spot={turnId && before ? { turnId, before, visit: location.key } : null}
+            onSpotLeft={leaveSpot}
             onSelectAgent={selectAgent}
             unlinkedSessions={unlinkedSessions}
             onCreateAgent={openCreateAgent}

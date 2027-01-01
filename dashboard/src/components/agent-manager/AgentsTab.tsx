@@ -41,6 +41,7 @@ interface AgentsTabProps {
   setSortMode: (next: AgentSortMode) => void;
   selectedAgentId: string | null;
   spot?: ConversationSpot | null;
+  onSpotLeft?: () => void;
   onSelectAgent: (agentId: string | null) => void;
   unlinkedSessions?: DispatchedSession[];
   onCreateAgent: () => void;
@@ -69,6 +70,7 @@ export default function AgentsTab({
   setSortMode,
   selectedAgentId,
   spot,
+  onSpotLeft,
   onSelectAgent,
   unlinkedSessions = [],
   onCreateAgent,
@@ -271,8 +273,8 @@ export default function AgentsTab({
 
       {selected ? (
         <AgentInfoCard
-          key={spot?.before}
           spot={spot}
+          onSpotLeft={onSpotLeft}
           agent={selected}
           state={selectedEntry?.state}
           isKo={isKo}

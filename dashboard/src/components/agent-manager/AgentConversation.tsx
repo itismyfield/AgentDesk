@@ -350,23 +350,27 @@ function ChannelConversation({ agent, name, channelId, channels, places, session
   );
 }
 
-export default function AgentConversation({ agent, sessions, spot: openedSpot = null, locale, isKo, tr }: {
+export default function AgentConversation({ agent, sessions, spot, onSpot, locale, isKo, tr }: {
   agent: Agent;
   sessions: DispatchedSession[] | null;
-  spot?: ConversationSpot | null;
+  spot: ConversationSpot | null;
+  onSpot: (spot: ConversationSpot | null) => void;
   locale: string;
   isKo: boolean;
   tr: Tr;
 }) {
-  const [channelId, setChannelId] = useState<string | null>(null);
-  const [spot, setSpot] = useState(openedSpot);
+  const [chosenChannel, setChannelId] = useState<string | null>(null);
+  const channelId = spot ? null : chosenChannel;
   const [word, setWord] = useState("");
+  const [seenSpot, setSeenSpot] = useState(spot);
+  if (spot !== seenSpot) {
+    setSeenSpot(spot);
+    if (spot) {
+      setChannelId(null);
+      setWord("");
+    }
+  }
   const search = useConversationSearch(word, agent.id, FOUND_TURNS);
-  const openSpot = (next: ConversationSpot) => {
-    setChannelId(null);
-    setSpot(next);
-    setWord("");
-  };
   const [channels, setChannels] = useState<ConversationChannel[]>([]);
   const [read, setRead] = useState<ReadonlySet<string | null>>(new Set());
   const onPage = useCallback((page: ConversationPage) => {
@@ -392,7 +396,7 @@ export default function AgentConversation({ agent, sessions, spot: openedSpot = 
             className="w-[52%] max-w-64 shrink-0"
             aria-label={tr("대화를 볼 채널", "Channel to show")}
             value={channelId ?? ALL}
-            onChange={(value) => { setSpot(null); setChannelId(value === ALL ? null : value); }}
+            onChange={(value) => { onSpot(null); setChannelId(value === ALL ? null : value); }}
             options={[
               { value: ALL, label: tr("모든 채널", "All channels") },
               ...channels.map((channel) => ({
@@ -417,7 +421,7 @@ export default function AgentConversation({ agent, sessions, spot: openedSpot = 
           onClear={() => setWord("")}
         />
       </div>
-      {search.asked ? <FoundConversations search={search} onOpen={openSpot} isKo={isKo} tr={tr} /> : <ChannelConversation
+      {search.asked ? <FoundConversations search={search} onOpen={onSpot} isKo={isKo} tr={tr} /> : <ChannelConversation
         key={`${agent.id}:${channelId ?? ALL}:${spot?.turnId ?? ""}`}
         agent={agent}
         name={name}
@@ -427,7 +431,7 @@ export default function AgentConversation({ agent, sessions, spot: openedSpot = 
         sessions={sessions}
         onPage={onPage}
         spot={spot}
-        onLatest={() => setSpot(null)}
+        onLatest={() => onSpot(null)}
         isKo={isKo}
         tr={tr}
       />}

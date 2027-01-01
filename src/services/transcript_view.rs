@@ -640,7 +640,6 @@ pub async fn search_transcripts_pg(
     let term = search_term(search.q).unwrap_or_default();
     let mut results = Vec::new();
     let mut span = FIRST_SEARCH_SPAN;
-    let mut reached = None;
     let more = loop {
         let Some(at) = top.created_at.filter(|at| *at > floor && !term.is_empty()) else {
             break false;
@@ -649,7 +648,7 @@ pub async fn search_transcripts_pg(
         let wanted = limit + 1 - results.len();
         let rows = search_span(pool, &search, &term, &top, bottom, wanted, deadline).await;
         let rows = match rows {
-            Err(error) if reached.is_some() && stopped_by_time(&error) => break true,
+            Err(error) if stopped_by_time(&error) => break true,
             rows => rows?,
         };
         for row in rows {
@@ -687,12 +686,11 @@ pub async fn search_transcripts_pg(
             created_at: Some(bottom),
             id: 0,
         };
-        reached = Some(bottom);
         span = span * 2;
     };
     Ok(TranscriptSearchPage {
         results,
         next_before: more.then(|| top.encode()),
-        searched_to: rfc3339(reached.unwrap_or(floor)),
+        searched_to: rfc3339(top.created_at.unwrap_or(floor).min(now).max(floor)),
     })
 }
