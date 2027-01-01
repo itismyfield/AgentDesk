@@ -81,7 +81,7 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
   if (url.startsWith("/api/projects/p1/items/")) {
     await server.hold;
     const item = server.items.find((known) => url.endsWith(`/${known.id}`));
-    return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], ...server.detail } }] : [404, { error: "none" }];
+    return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], children: [], ...server.detail } }] : [404, { error: "none" }];
   }
   if (url === "/api/projects/pipeline/draft") {
     await server.aiHold;
