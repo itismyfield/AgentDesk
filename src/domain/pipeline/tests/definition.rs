@@ -17,6 +17,7 @@ fn problems(source: &Value, workspace: &str) -> Found {
     let catalog = Catalog {
         tools: &tools,
         threads: &threads,
+        resources: &resources(),
     };
     let found = match Definition::parse(source) {
         Ok(definition) => definition.check(&catalog),
@@ -59,6 +60,7 @@ fn a_broken_definition_is_refused_at_its_place() {
         let found = patched(&flow, &stage, patch.clone());
         assert_eq!(found.first(), Some(&(at, code)), "{flow} {stage} {patch}");
     }
+    assert!(patched("code", "implement", json!({"run": {"resource": "land"}})).is_empty());
     let place = "stages.approve.run.decision".to_owned();
     let long = by_people(&"가".repeat(1_400), &[("good", "pass"), ("bad", "fail")]);
     let found = patched("youtube_video", "approve", long);

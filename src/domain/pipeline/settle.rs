@@ -131,8 +131,10 @@ impl Case {
             run.deadline_at = run.deadline_at.map(|at| at + more.max(Duration::zero()));
         }
         if report.started == Some(false) {
-            run.resource_held = false;
-            run.batch_id = None;
+            if run.agent().is_none() {
+                run.resource_held = false;
+                run.batch_id = None;
+            }
             let idle = run.started_at.is_none() && run.evidence["released"] == true;
             return idle.then_some(Outcome::NotStarted);
         }
@@ -380,8 +382,13 @@ impl Case {
         let mut cancel = Vec::new();
         for index in 0..self.runs.len() {
             let run = &self.runs[index];
-            let deferred =
-                run.check_after.is_some() && !run.resource_held && !run.external_action();
+            let unstarted_agent = run.agent().is_some()
+                && run.verdict.as_ref().is_some_and(|v| {
+                    v.report["status"] == "pending" && v.report["started"] == false
+                });
+            let deferred = run.check_after.is_some()
+                && (!run.resource_held || unstarted_agent)
+                && !run.external_action();
             if !run.open() {
                 continue;
             } else if run.executor == Executor::Decision || deferred {

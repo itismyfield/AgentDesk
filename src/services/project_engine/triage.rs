@@ -30,24 +30,37 @@ impl Engine {
                 .and_then(|at| at.parse().ok())
                 .unwrap_or(run.reserved_at);
             let waited = !was_resting && now > since + Duration::minutes(super::IDLE_MINUTES);
-            let idle = !resting
-                && waited
-                && (run.evidence["idle"] == true
-                    || !full && runs::free(&self.pool, &config.projects.resources, run).await?);
-            if idle != (run.evidence["idle"] == true) || resting != was_resting {
+            let waiting = if run.resource_held
+                || runs::free(&self.pool, &config.projects.resources, run).await?
+            {
+                None
+            } else {
+                run.resource.as_deref()
+            };
+            let idle =
+                waiting.is_none() && !resting && waited && (run.evidence["idle"] == true || !full);
+            if waiting != run.waiting_resource()
+                || idle != (run.evidence["idle"] == true)
+                || resting != was_resting
+            {
                 mark(&self.pool, config, run, |run, now| {
                     if run.state != State::Reserved {
                         return;
                     }
                     run.evidence["idle"] = json!(idle);
                     run.evidence["paused_build"] = json!(resting);
+                    if let Some(name) = waiting {
+                        run.evidence["waiting_resource"] = json!(name);
+                    } else if let Some(fields) = run.evidence.as_object_mut() {
+                        fields.remove("waiting_resource");
+                    }
                     if was_resting && !resting {
                         run.evidence["unpaused_at"] = json!(now);
                     }
                 })
                 .await?;
             }
-            return Ok(false);
+            return Ok(waiting.is_some() && run.evidence["cancel"] != true);
         }
         let lost = run
             .node_id

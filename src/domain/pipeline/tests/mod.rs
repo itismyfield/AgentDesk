@@ -34,11 +34,18 @@ fn yaml(text: &str) -> Value {
     serde_yaml::from_str(text).unwrap()
 }
 
-fn tools(workspace: &str) -> BTreeMap<String, Tool> {
-    let config = yaml(include_str!(
+fn workspace_fixture() -> Value {
+    yaml(include_str!(
         "../../../../tests/fixtures/pipeline/workspaces.yaml"
-    ));
-    serde_json::from_value(config["workspaces"][workspace]["tools"].clone()).unwrap()
+    ))
+}
+
+fn tools(workspace: &str) -> BTreeMap<String, Tool> {
+    serde_json::from_value(workspace_fixture()["workspaces"][workspace]["tools"].clone()).unwrap()
+}
+
+fn resources() -> BTreeMap<String, u32> {
+    serde_json::from_value(workspace_fixture()["projects"]["resources"].clone()).unwrap()
 }
 
 fn merge(target: &mut Value, patch: Value) {

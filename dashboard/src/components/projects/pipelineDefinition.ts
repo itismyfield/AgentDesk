@@ -6,7 +6,7 @@ export type Stage = {
   id: string;
   name: string;
   level?: Candidate["level"];
-  run: { agent?: string; brief?: string; tool?: string; decision?: { ask: string } };
+  run: { agent?: string; brief?: string; resource?: string; tool?: string; decision?: { ask: string } };
   needs?: string[];
   judges?: string;
   each?: string;

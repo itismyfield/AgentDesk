@@ -191,9 +191,14 @@ impl Scope {
 
     async fn check(&self, workspace: &str, source: &Value) -> AppResult<()> {
         let workspace = self.workspace(workspace)?;
-        crate::services::project_engine::rules::check(&self.pool, workspace, source)
-            .await
-            .map_err(error)
+        crate::services::project_engine::rules::check(
+            &self.pool,
+            workspace,
+            &self.config.projects.resources,
+            source,
+        )
+        .await
+        .map_err(error)
     }
 
     async fn asks(&self, workspace: &str, agent: Option<&str>) -> AppResult<()> {

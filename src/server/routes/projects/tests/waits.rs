@@ -1822,10 +1822,11 @@ async fn a_free_seat_goes_to_urgent_work_then_to_the_quieter_project_and_to_begu
 #[tokio::test]
 async fn a_tool_that_must_wait_lets_the_next_item_use_its_seat_pg() {
     let one = |source: &mut Value| {
+        source["projects"]["max_agent_runs"] = json!(1);
         source["projects"]["resources"]["land"] = json!(1);
         source["workspaces"]["lab"]["tools"]["land"]["resource"] = json!("land");
     };
-    let world = World::with(one).await;
+    let mut world = World::with(one).await;
     let server = world.serve(SOON);
     let blocked = json!({"status": "pending", "started": false, "check_after_s": 1});
     world.answers("land-first", &blocked);
@@ -1836,6 +1837,43 @@ async fn a_tool_that_must_wait_lets_the_next_item_use_its_seat_pg() {
     assert_eq!(world.steps("code", "second").await, PASSED);
     world.lift("land-first.answer");
     assert_eq!(world.steps("code", "first").await, PASSED);
+
+    world.answers("land-holder", &pending(json!({"job":1})));
+    world.add("code", "holder", "초안").await;
+    world.reached("land-holder", 1).await;
+    world
+        .shaped("agents", thread(), |body| {
+            body["project"]["max_active_items"] = json!(1);
+            let named = json!({"id":"named","name":"자원 작업","optional":true,
+            "run":{"agent":"writer","brief":"초안","resource":"land"},"outputs":{"doc":"data"}});
+            let plain = json!({"id":"plain","name":"일반 작업","optional":true,
+            "run":{"agent":"writer","brief":"초안"},"outputs":{"doc":"data"}});
+            body["pipeline"]["stages"] = json!([named, plain]);
+        })
+        .await;
+    let add = async |id: &str, skip: &str| {
+        let item = json!({"id":id,"title":"초안","priority":"1","skip":[skip],
+            "acceptance":[{"id":"done","text":"된다"}]});
+        world
+            .site
+            .done("POST", "/projects/agents/items", item)
+            .await;
+    };
+    add("waiter", "plain").await;
+    world
+        .until("/projects/agents/items/waiter", "item", |item| {
+            item["pending"]["reason"] == "seat"
+                && item["pending"]["text"] == "land 차례를 기다려요 · 자원 작업 단계"
+        })
+        .await;
+    add("free", "named").await;
+    let free = world.turn().await;
+    assert_eq!(world.write(&free).await["stage"]["id"], "plain");
+    world.status("agents", "free", "done").await;
+    world.lift("land-holder.answer");
+    let resumed = world.turn().await;
+    assert_eq!(world.write(&resumed).await["stage"]["id"], "named");
+    world.status("agents", "waiter", "done").await;
     world.close(server).await;
 }
 

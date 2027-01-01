@@ -232,6 +232,111 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agent_stages_share_the_tool_resource_lock_pg() {
+    async fn reserve(lab: &Lab, project: &str, item: &str, stage: &str) -> Uuid {
+        let skip: Vec<_> = ["named", "tool", "plain"]
+            .into_iter()
+            .filter(|s| *s != stage)
+            .collect();
+        let input = json!({"id":item,"title":item,"priority":"1","skip":skip,
+            "acceptance":[{"id":"done","text":"완료"}]});
+        let item = items::create(
+            &lab.pool,
+            project,
+            serde_json::from_value(input).unwrap(),
+            ME,
+        )
+        .await
+        .unwrap();
+        let (plan, runs) = lab.plan(item.uid).await;
+        assert_eq!(runs.len(), 1, "{:?}", plan.waiting);
+        assert_eq!(runs[0].stage_id, stage);
+        runs[0].id
+    }
+
+    let mut lab = Lab::new().await;
+    lab.pipelines["resources"] = serde_yaml::from_str(
+        "pipeline: resources
+roles: {worker: [{agent: lab-agent, provider: claude}]}
+stages:
+  - {id: named, name: 자원 작업, optional: true, run: {agent: worker, brief: 쓴다, resource: land}, outputs: {doc: data}}
+  - {id: tool, name: 도구 작업, optional: true, run: {tool: join}, outputs: {doc: data}}
+  - {id: plain, name: 일반 작업, optional: true, run: {agent: worker, brief: 쓴다}, outputs: {doc: data}}",
+    ).unwrap();
+    for project in ["left", "right", "tools"] {
+        lab.project(project, "resources").await;
+    }
+    let left = reserve(&lab, "left", "first", "named").await;
+    let right = reserve(&lab, "right", "first", "named").await;
+    let tool = reserve(&lab, "tools", "first", "tool").await;
+    let (a, b) = tokio::join!(lab.take(left), lab.take(right));
+    let mut accepted = [a.unwrap(), b.unwrap()].concat();
+    assert_eq!(accepted.len(), 1);
+    let holder = accepted.remove(0);
+    let (next, waiting, other) = if holder.id == left {
+        (right, "right", "left")
+    } else {
+        (left, "left", "right")
+    };
+    assert!(
+        lab.report(
+            &holder,
+            json!({"status":"pending","started":false,"check_after_s":60})
+        )
+        .await
+        .0
+    );
+    assert!(lab.take(next).await.unwrap().is_empty());
+    assert!(lab.take(tool).await.unwrap().is_empty());
+
+    let p = reserve(&lab, waiting, "plain-a", "plain").await;
+    let q = reserve(&lab, waiting, "plain-b", "plain").await;
+    let (a, b) = tokio::join!(lab.take(p), lab.take(q));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!((a.len(), b.len()), (1, 1));
+    let done = made(json!({"doc":1}));
+    for run in [&a[0], &b[0], &holder] {
+        assert!(lab.report(run, done.clone()).await.0);
+    }
+    let next = lab.take(next).await.unwrap().remove(0);
+    assert!(lab.report(&next, json!({"status":"pending"})).await.0);
+    let (_, cancel) = stop(
+        &lab.pool,
+        &lab.workspaces,
+        waiting,
+        StopMode::Immediate,
+        ME,
+        "중지",
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancel, [next.id]);
+    assert!(lab.take(tool).await.unwrap().is_empty());
+    let stopped = json!({"status":"pending","started":false,"check_after_s":0});
+    assert!(lab.report(&next, stopped).await.0);
+    assert_eq!(
+        get(&lab.pool, next.id).await.unwrap().outcome,
+        Some(Outcome::Cancelled)
+    );
+
+    let tool = lab.take(tool).await.unwrap().remove(0);
+    let last = reserve(&lab, other, "last", "named").await;
+    assert!(lab.take(last).await.unwrap().is_empty());
+    assert!(
+        lab.report(&tool, json!({"status":"failed","reason":"검사 실패"}))
+            .await
+            .0
+    );
+    assert_eq!(
+        get(&lab.pool, tool.id).await.unwrap().outcome,
+        Some(Outcome::Failed)
+    );
+    let last = lab.take(last).await.unwrap().remove(0);
+    assert!(lab.report(&last, done).await.0);
+    lab.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn released_pause_does_not_admit_two_items_into_one_project_seat_pg() {
     let lab = Lab::new().await;
     lab.project("code", "reviewed").await;

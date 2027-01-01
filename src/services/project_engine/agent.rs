@@ -663,7 +663,10 @@ impl Engine {
             }
             return self.tend_lane(config, open, run).await;
         }
-        if run.excused() || (run.state == State::Reserved && *slots == 0) {
+        if run.excused()
+            || run.waiting_resource().is_some()
+            || (run.state == State::Reserved && *slots == 0)
+        {
             return Ok(());
         }
         let running = open.project.control == Control::Running;

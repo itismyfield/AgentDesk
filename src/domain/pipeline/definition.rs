@@ -98,12 +98,18 @@ pub struct Judge {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "run takes {agent, brief}, {tool, with} or {decision: {ask, options}}"
+    expecting = "run takes {agent, brief, optional resource}, {tool, with} or {decision: {ask, options}}"
 )]
 pub enum Work {
-    Agent { agent: String, brief: String },
+    Agent {
+        agent: String,
+        brief: String,
+        resource: Option<String>,
+    },
     Tool(ToolCall),
-    Decision { decision: Question },
+    Decision {
+        decision: Question,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -260,6 +266,7 @@ pub struct Price {
 pub struct Catalog<'a> {
     pub tools: &'a BTreeMap<String, Tool>,
     pub threads: &'a BTreeSet<(String, String)>,
+    pub resources: &'a BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -509,7 +516,7 @@ impl Stage {
     pub fn gate(&self, role: &str, by: &Candidate) -> Option<String> {
         let who = json!([by.agent, by.provider]);
         match &self.run {
-            Work::Agent { agent, brief } if agent == role => {
+            Work::Agent { agent, brief, .. } if agent == role => {
                 let judge = self.judge();
                 judge.map(|judge| digest(&(brief, &judge.criteria, who)))
             }
@@ -801,9 +808,19 @@ impl Check<'_> {
         let mixed = lists.collect::<BTreeSet<_>>().len() > 1;
         self.flag(mixed, ".needs", NOT_HERE, "one each per join");
         match &stage.run {
-            Work::Agent { agent, .. } => {
+            Work::Agent {
+                agent, resource, ..
+            } => {
                 let empty = definition.roles.get(agent).is_none_or(Vec::is_empty);
                 self.flag(empty, ".run.agent", UNKNOWN, agent);
+                if let Some(name) = resource {
+                    self.flag(
+                        !self.catalog.resources.contains_key(name),
+                        ".run.resource",
+                        UNKNOWN,
+                        name,
+                    );
+                }
             }
             Work::Tool(call) => self.call(stage, call),
             Work::Decision { decision } => self.decision(stage, decision),

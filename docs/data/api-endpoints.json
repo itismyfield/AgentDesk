@@ -7992,7 +7992,7 @@
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition.",
+        "description": "Whole pipeline definition. An agent stage can set run.resource to one name from projects.resources. It shares that limit with tools; omit the field for no resource limit. An unregistered name is rejected with unknown_name at stages.<id>.run.resource.",
         "location": "body",
         "required": true,
         "type": "object"

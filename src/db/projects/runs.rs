@@ -1186,6 +1186,9 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run) -> Result<b
     let Some(resource) = &run.resource else {
         return Ok(true);
     };
+    let Some(limit) = seats.get(resource) else {
+        return Ok(false);
+    };
     let held: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
          WHERE resource = $1 AND resource_held",
@@ -1193,8 +1196,7 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run) -> Result<b
     .bind(resource)
     .fetch_one(by)
     .await?;
-    let limit = seats.get(resource);
-    Ok(limit.is_none_or(|limit| held < i64::from(*limit)))
+    Ok(held < i64::from(*limit))
 }
 
 pub async fn consume(
@@ -1279,8 +1281,7 @@ pub async fn consume(
         if early && runs.len() < most as usize {
             return Ok(Vec::new());
         }
-        let limited = lead.resource.iter().all(|name| seats.contains_key(name));
-        if !limited || !free(&mut *tx, seats, &lead).await? {
+        if !free(&mut *tx, seats, &lead).await? {
             return Ok(Vec::new());
         }
         let batch = (most > 1).then(Uuid::new_v4);
@@ -1294,6 +1295,9 @@ pub async fn consume(
     for run in &mut runs {
         if run.state == State::Reserved {
             run.state = State::Consumed;
+            if let Some(fields) = run.evidence.as_object_mut() {
+                fields.remove("waiting_resource");
+            }
             run.evidence[TOKEN] = json!(hex::encode(rand::random::<[u8; 32]>()));
             if run.node_id.is_none() || run.agent().is_none() {
                 run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));

@@ -840,7 +840,10 @@ impl Case {
                 ask: step.ask,
                 ..input
             },
-            resource: tool.and_then(|tool| tool.resource.clone()),
+            resource: match (&executor, work.map(|stage| &stage.run)) {
+                (Executor::Agent(_), Some(Work::Agent { resource, .. })) => resource.clone(),
+                _ => tool.and_then(|tool| tool.resource.clone()),
+            },
             executor,
             control_epoch: self.control_epoch,
             evidence: json!({}),
