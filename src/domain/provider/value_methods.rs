@@ -15,12 +15,16 @@ impl ShadowProvider {
 }
 
 impl RuntimeHandoffKind {
+    pub fn shadow_provider(self) -> Option<ShadowProvider> {
+        match self {
+            Self::ClaudeTui => Some(ShadowProvider::Claude),
+            Self::CodexTui => Some(ShadowProvider::Codex),
+            Self::LegacyTmuxWrapper => None,
+        }
+    }
+
     pub fn provider(self) -> Option<&'static ProviderKind> {
-        Some(match self {
-            Self::ClaudeTui => ShadowProvider::Claude.provider(),
-            Self::CodexTui => ShadowProvider::Codex.provider(),
-            Self::LegacyTmuxWrapper => return None,
-        })
+        self.shadow_provider().map(ShadowProvider::provider)
     }
 }
 
@@ -143,6 +147,16 @@ impl ProviderKind {
             Self::Codex => Some(RuntimeHandoffKind::CodexTui),
             Self::Antigravity | Self::Unsupported(_) => None,
         }
+    }
+
+    pub fn stream_only(&self) -> bool {
+        self.is_supported() && Self::stream_only_canonical_id(self.as_str())
+    }
+
+    pub fn stream_only_canonical_id(id: &str) -> bool {
+        provider_catalog()
+            .iter()
+            .any(|entry| entry.id == id && !entry.supports_tui_hosting)
     }
 
     pub fn supports_tui_hosting(&self) -> bool {

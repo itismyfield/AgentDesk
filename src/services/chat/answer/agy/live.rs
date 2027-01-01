@@ -44,6 +44,66 @@ pub fn hash_echo(content: &str) -> Hash {
     hash(echo_text(content))
 }
 
+pub(in crate::services::chat) fn running_transcript(
+    provider: &str,
+    token_hash: &str,
+    gate: &OwnershipGate,
+    channel: u64,
+    after: Option<u64>,
+) -> Result<
+    Option<(
+        adk_runtime::services::transcript_view::LiveTranscriptView,
+        Option<String>,
+    )>,
+    String,
+> {
+    use crate::services::agy_acp::relay::launch::recorded_state_for;
+    use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView};
+
+    let Some(display) = recorded_state_for(channel, provider) else {
+        return Ok(None);
+    };
+    let Some(root) = crate::config::runtime_root() else {
+        return Ok(None);
+    };
+    let assigned = crate::services::tui_o::cutover::with_boot_channels(|boot| {
+        boot.map(|boot| {
+            crate::services::tui_o::cutover::intake_route::relay_gate(boot, provider, channel)
+        })
+    });
+    let gate = match &assigned {
+        Some(Some(assigned)) => assigned.as_ref(),
+        Some(None) => return Ok(None),
+        None => gate,
+    };
+    display.read_transcript(&root, token_hash, gate, |source, prompt, revision| {
+        let Some(started) = replay::transcript_start(&source)
+            .or_else(|| prompt.accepted_ms.and_then(DateTime::from_timestamp_millis))
+        else {
+            return Ok(None);
+        };
+        let key = prompt.ownership().0;
+        let spans = prompt.output.live_tool_spans(started.timestamp_millis());
+        let events = super::TranscriptMetadata::tool_events(&spans, &[]);
+        let turn = TranscriptView {
+            turn_id: crate::db::turns::discord_turn_id(channel, key.id.get()),
+            session_key: Some(source.session_key),
+            channel_id: Some(channel.to_string()),
+            provider: Some(provider.into()),
+            user_message: source.user_text,
+            assistant_message: render_body(&prompt.output, Default::default()).body,
+            created_at: started.to_rfc3339(),
+            events: serde_json::to_value(&events).map_err(|err| err.to_string())?,
+            ..Default::default()
+        };
+        let known = (after == Some(revision)).then_some(events.len());
+        Ok(Some((
+            LiveTranscriptView::new(turn, revision, known),
+            source.channel_name,
+        )))
+    })
+}
+
 pub(super) async fn delegation_progress(
     pool: &sqlx::PgPool,
     inputs: &[String],

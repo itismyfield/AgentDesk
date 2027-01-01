@@ -41,6 +41,8 @@ pub struct AgentHandoffBody {
     pub requester_key: Option<String>,
     pub next_check_at: Option<String>,
     pub supersedes_origin_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resend: Option<crate::services::chat::cards::receipt::ResendAttachments>,
 }
 
 impl AgentHandoffBody {

@@ -76,7 +76,47 @@ fn terminal_kinds_round_trip_only_for_terminal_capable_providers() {
             expected
         );
     }
+    for (raw, expected) in [
+        (" Claude  ", Some(ShadowProvider::Claude)),
+        ("cOdEx", Some(ShadowProvider::Codex)),
+        ("antigravity", None),
+        (" AGY ", None),
+        ("claude-code", None),
+        ("", None),
+        ("other", None),
+    ] {
+        let handoff = ProviderKind::from_str(raw).and_then(|p| p.terminal_kind());
+        assert_eq!(
+            handoff.and_then(RuntimeHandoffKind::shadow_provider),
+            expected,
+            "{raw}"
+        );
+        assert_eq!(
+            expected.and_then(|p| p.provider().terminal_kind()),
+            handoff,
+            "{raw}"
+        );
+    }
+    for raw in super::retired_provider_ids() {
+        assert!(ProviderKind::from_str(raw).is_none());
+    }
+    assert_eq!(
+        RuntimeHandoffKind::LegacyTmuxWrapper.shadow_provider(),
+        None
+    );
     assert_eq!(RuntimeHandoffKind::LegacyTmuxWrapper.provider(), None);
+    for (provider, expected) in [
+        (ProviderKind::Claude, false),
+        (ProviderKind::Codex, false),
+        (ProviderKind::Antigravity, true),
+        (ProviderKind::Unsupported("antigravity".into()), false),
+    ] {
+        assert_eq!(provider.stream_only(), expected);
+    }
+    assert!(ProviderKind::stream_only_canonical_id("antigravity"));
+    for id in ["agy", "Antigravity", " antigravity ", "unknown", ""] {
+        assert!(!ProviderKind::stream_only_canonical_id(id));
+    }
 }
 
 #[test]

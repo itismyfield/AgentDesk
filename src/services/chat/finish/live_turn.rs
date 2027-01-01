@@ -1,20 +1,18 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
 use tracing::Instrument;
 
+use super::SharedData;
 use super::execution_context::ExecutionContext;
 use super::terminal_handler::native_supply::{
-    native_completion::{RunFold, completion_scope, turn_role},
+    native_completion::{RunFold, completion_scope},
     native_terminal::{stamp, still_holds},
     source_binding::channel_attempt,
 };
-use super::{ChannelId, SharedData};
-use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
 use crate::domain::human_input::native_source::Source;
 use crate::logging::pg_census::path;
 use crate::services::tui_o::shadow::capture::Fingerprint;
@@ -31,8 +29,6 @@ type SharedSlot = Arc<Mutex<Option<Slot>>>;
 type States = HashMap<(usize, u64), State>;
 
 static LIVE: LazyLock<Mutex<States>> = LazyLock::new(Mutex::default);
-static NEXT_REVISION: LazyLock<AtomicU64> =
-    LazyLock::new(|| AtomicU64::new(chrono::Utc::now().timestamp_micros().unsigned_abs()));
 
 #[derive(Default)]
 struct State {
@@ -158,31 +154,6 @@ pub(super) fn observed(shared: &Arc<SharedData>, channel: u64, observed: &Observ
     }
 }
 
-async fn agent(shared: &SharedData, turn: &ExecutionContext) -> Option<String> {
-    let channel = ChannelId::new(turn.channel_id);
-    let name = turn.channel_name.as_deref();
-    let role = turn_role(
-        shared.pg_pool.as_ref(),
-        channel,
-        name,
-        turn.session_key.as_deref(),
-    )
-    .instrument(path("live_turn.agent"))
-    .await
-    .agent_id;
-    let Some(pool) = &shared.pg_pool else {
-        return role;
-    };
-    let evidence = SessionAgentEvidence {
-        explicit_agent_id: role.as_deref(),
-        session_key: turn.session_key.as_deref(),
-        ..Default::default()
-    };
-    resolve_session_agent_pg(pool, evidence)
-        .instrument(path("live_turn.agent"))
-        .await
-}
-
 pub async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn> {
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Vec::new();
@@ -227,7 +198,13 @@ pub async fn running(shared: &Arc<SharedData>, channel: u64) -> Vec<RunningTurn>
             continue;
         }
         turns.push(RunningTurn {
-            agent_id: agent(shared, &turn).await,
+            agent_id: super::terminal_handler::writer_completion::live_agent(
+                shared.pg_pool.as_ref(),
+                channel,
+                turn.channel_name.as_deref(),
+                turn.session_key.as_deref(),
+            )
+            .await,
             turn,
             turn_id,
             live,
@@ -274,7 +251,7 @@ impl Run {
             Some(slot) => slot,
             None => {
                 let range = (self.start, self.end);
-                let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+                let revision = LiveTranscriptView::next_revision();
                 Slot {
                     seen: seen.clone(),
                     run: Run {
@@ -294,7 +271,7 @@ impl Run {
             return Err("running turn source changed".into());
         }
         if slot.fold.size() != size {
-            slot.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+            slot.revision = LiveTranscriptView::next_revision();
             slot.marks.push((slot.revision, slot.fold.size().0));
         }
         slot.run.end = end;

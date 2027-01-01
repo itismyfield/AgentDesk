@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use crate::db::session_agent_resolution::parse_channel_name_from_session_key;
 use crate::db::session_transcripts::TRANSCRIPT_RETENTION_DAYS;
+use crate::domain::human_input::is_discord_key;
 use crate::utils::api::clamp_api_limit;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -133,6 +134,16 @@ pub struct LiveTranscriptView {
 }
 
 impl LiveTranscriptView {
+    pub fn next_revision() -> u64 {
+        use std::sync::{
+            LazyLock,
+            atomic::{AtomicU64, Ordering},
+        };
+        static NEXT: LazyLock<AtomicU64> =
+            LazyLock::new(|| AtomicU64::new(Utc::now().timestamp_micros().unsigned_abs()));
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub fn new(mut turn: TranscriptView, revision: u64, known_events: Option<usize>) -> Self {
         turn.project_events();
         if let (Some(known), Some(events)) = (known_events, turn.events.as_array_mut()) {
@@ -564,6 +575,9 @@ fn discord_post_url(guild: Option<&str>, turn_id: &str) -> Option<String> {
     let [Some(guild), Some(channel), Some(post)] = ids else {
         return None;
     };
+    if !is_discord_key(post) {
+        return None;
+    }
     Some(format!(
         "https://discord.com/channels/{guild}/{channel}/{post}"
     ))
