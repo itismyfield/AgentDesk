@@ -7,6 +7,9 @@ inputs:
   version:
     description: Validated release version
     required: true
+  profile:
+    description: Cargo profile for this native build
+    default: release-fast
   ci_run:
     description: Matching main CI run when available
     required: false
@@ -21,6 +24,7 @@ runs:
         toolchain: '1.94.1'
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
+        save-if: ${{ inputs.profile != 'release' || (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
         cache-targets: false
         cache-bin: false
         shared-key: cargo-dependencies-v2
@@ -59,11 +63,12 @@ runs:
       env:
         RELEASE_TARGET: ${{ inputs.target }}
         RELEASE_VERSION: ${{ inputs.version }}
+        RELEASE_PROFILE: ${{ inputs.profile }}
         AGENTDESK_RELEASE_CI_RUN: ${{ inputs.ci_run }}
       run: |
         python -m unittest tests.test_package_release
-        bash scripts/build-release.sh --target "$RELEASE_TARGET" --profile release-fast --prebuilt-dashboard
-        binary="target/$RELEASE_TARGET/release-fast/agentdesk"
+        bash scripts/build-release.sh --target "$RELEASE_TARGET" --profile "$RELEASE_PROFILE" --prebuilt-dashboard
+        binary="target/$RELEASE_TARGET/$RELEASE_PROFILE/agentdesk"
         if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
         "$binary" --version
-        python scripts/verify_release_artifacts.py dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --target "$RELEASE_TARGET" --profile release-fast
+        python scripts/verify_release_artifacts.py dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --target "$RELEASE_TARGET" --profile "$RELEASE_PROFILE"

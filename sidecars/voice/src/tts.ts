@@ -2,7 +2,8 @@ import http2 from 'node:http2'
 import { speechVoice, ttsFrameBytes, ttsSampleRate, type VoiceTransport } from './model_config.ts'
 import type { Utterance, VoiceScope } from './classify.ts'
 
-export interface SpokenClip { text: string; pcm16: Buffer; stream?: 'chunk' | 'end' }
+export type ClipPart = 'first' | 'rest' | 'whole' | 'phrase'
+export interface SpokenClip { text: string; pcm16: Buffer; part?: ClipPart; stream?: 'chunk' | 'end' }
 export type Synthesis = { clip: SpokenClip } | { error: 'rate-limit' | 'external' | 'cancelled' }
 export const maxTextBytes = 5000
 

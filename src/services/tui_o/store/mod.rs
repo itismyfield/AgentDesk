@@ -6,7 +6,9 @@ pub mod clear_end;
 #[cfg(unix)]
 pub mod codex_end;
 mod durable;
-pub(crate) use durable::{append_file_synced, replace_private};
+pub(crate) use durable::{
+    append_file, append_file_synced, replace_private, sync_file, sync_replacement,
+};
 pub(crate) mod input_notice_floor;
 pub mod ledger;
 pub mod restart_end;
