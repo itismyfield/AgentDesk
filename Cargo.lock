@@ -296,6 +296,7 @@ dependencies = [
  "glob",
  "handlebars",
  "hex",
+ "iana-time-zone",
  "libc",
  "log",
  "notify",

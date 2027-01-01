@@ -47,6 +47,7 @@ vi.mock("./useHomeData", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./useHomeData")>();
   return {
     ...actual,
+    useStartCardVisit: () => true,
     useLiveRead: (load: unknown) => useLiveReadMock(load),
     useAgentTurns: () => new Map(),
     stopAgentTurn: vi.fn(async () => ({ ok: true, session_key: "s1" })),

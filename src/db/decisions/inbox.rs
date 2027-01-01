@@ -134,11 +134,12 @@ const ENTRIES: &str = concat!(
                 CASE COALESCE(p.state, 'pending') WHEN 'disabled' THEN 'published'
                      ELSE COALESCE(p.state, 'pending') END AS publication,
                 p.forum_thread_id AS thread_id,
-                'https://discord.com/channels/' || f.guild_id || '/' || p.forum_thread_id
-                    AS thread_url
+                CASE WHEN r.scope = 'dm' THEN 'https://discord.com/channels/@me/' || d.dm_channel_id || '/' || d.dm_message_id
+                     ELSE 'https://discord.com/channels/' || f.guild_id || '/' || p.forum_thread_id || COALESCE('/' || p.forum_message_id, '') END AS thread_url
          FROM decision_requests r
          JOIN decision_publication_status p USING (request_id)
          LEFT JOIN decision_forums f ON f.forum_id = p.forum_id
+         LEFT JOIN decision_publications d ON d.request_id = r.request_id AND d.place = 'dm' AND d.deleted_at IS NULL
          LEFT JOIN decision_input_events s
                 ON s.request_id = r.request_id AND s.kind = 'selection'
          LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id

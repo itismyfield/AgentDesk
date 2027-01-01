@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router";
 import { useState } from "react";
 import { PageFrame } from "../app/PageFrame";
 import { GlobalStopButton } from "./dashboard/GlobalStopButton";
@@ -7,6 +8,9 @@ import { useI18n } from "../i18n";
 import { SegmentedControl } from "../kit/free/segmented-control-clean";
 
 export default function RoutinesPageView({ autoOpenCreate = false, onAutoOpenConsumed }: { autoOpenCreate?: boolean; onAutoOpenConsumed?: () => void } = {}) {
+  const [params, setParams] = useSearchParams();
+  const linkedId = params.get("id");
+  const onCloseLinked = () => setParams(previous => { previous.delete("id"); return previous; }, { replace: true });
   const [view, setView] = useState<"schedule" | "archive">("schedule");
   const { settings } = useSettings();
   const { language, locale, t } = useI18n(settings.language);
@@ -31,7 +35,7 @@ export default function RoutinesPageView({ autoOpenCreate = false, onAutoOpenCon
         </div>
       }
     >
-      <RoutinesTimelineWidget archive={view === "archive" && !autoOpenCreate} t={t} localeTag={locale} language={language}
+      <RoutinesTimelineWidget linkedId={linkedId} onCloseLinked={onCloseLinked} archive={view === "archive" && !autoOpenCreate} t={t} localeTag={locale} language={language}
         autoOpenCreate={autoOpenCreate} onAutoOpenConsumed={() => { setView("schedule"); onAutoOpenConsumed?.(); }} />
     </PageFrame>
   );

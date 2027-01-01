@@ -161,7 +161,9 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(cluster::probe_local_readiness),
             )
             .merge(decision_routes())
-            .merge(decision_inbox_routes().with_state(dashboard.clone()))
+            .merge(
+                decision_inbox_routes(state.health_registry.clone()).with_state(dashboard.clone()),
+            )
             .merge(user_session_routes().with_state(dashboard.clone()))
             .merge(user_routes().with_state(dashboard.clone()))
             .merge(mobile_owner_routes().with_state(dashboard))
@@ -246,7 +248,9 @@ fn decision_routes() -> ApiRouter {
         .route_layer(from_fn(count_own_writes))
 }
 
-fn decision_inbox_routes() -> Router<DashboardState> {
+fn decision_inbox_routes(
+    registry: Option<std::sync::Arc<crate::services::chat::status::HealthRegistry>>,
+) -> Router<DashboardState> {
     Router::new()
         .route(
             "/decision-inbox",
@@ -255,6 +259,12 @@ fn decision_inbox_routes() -> Router<DashboardState> {
         .route(
             "/decision-inbox/{request_id}",
             get(decision_inbox::detail).layer(from_fn(seated)),
+        )
+        .route(
+            "/decision-inbox/{request_id}/images/{index}",
+            get(decision_inbox::image)
+                .layer(axum::Extension(registry))
+                .layer(from_fn(seated)),
         )
         .route(
             "/decision-inbox/{request_id}/selection",
@@ -289,6 +299,7 @@ fn user_session_routes() -> Router<DashboardState> {
                 .post(user_session::issue)
                 .delete(user_session::revoke),
         )
+        .route("/user-session/home-start", post(user_session::start_card))
         .route(
             "/user-session/pairings",
             post(user_session::open_pairing).layer(from_fn(count_own_writes)),

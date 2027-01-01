@@ -62,8 +62,13 @@ impl<T, V> Cached<T, V> {
 type CachedAnalytics = Cached<TokenAnalyticsData, u64>;
 type CachedReceipt = Cached<ReceiptData, i64>;
 
-static TOKEN_ANALYTICS_CACHE: LazyLock<Mutex<HashMap<String, CachedAnalytics>>> =
-    LazyLock::new(Default::default);
+#[derive(Default)]
+struct AnalyticsCache {
+    local: HashMap<String, CachedAnalytics>,
+    combined: HashMap<String, Cached<TokenAnalyticsData, NodeSet>>,
+}
+
+static TOKEN_ANALYTICS_CACHE: LazyLock<Mutex<AnalyticsCache>> = LazyLock::new(Default::default);
 static TOKEN_ANALYTICS_REFRESH_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 static TOKEN_ANALYTICS_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
@@ -97,7 +102,7 @@ fn read_cached_token_analytics(
     after: Option<u64>,
 ) -> Option<(Arc<TokenAnalyticsData>, bool)> {
     let cache = TOKEN_ANALYTICS_CACHE.lock().ok()?;
-    let entry = cache.get(period)?;
+    let entry = cache.local.get(period)?;
     if after.is_some_and(|generation| entry.version <= generation) {
         return None;
     }
@@ -108,7 +113,7 @@ fn cached_token_analytics_refresh_generation(period: &str) -> u64 {
     TOKEN_ANALYTICS_CACHE
         .lock()
         .ok()
-        .and_then(|cache| cache.get(period).map(|entry| entry.version))
+        .and_then(|cache| cache.local.get(period).map(|entry| entry.version))
         .unwrap_or(0)
 }
 
@@ -119,7 +124,9 @@ fn write_cached_token_analytics(period: &str, data: Arc<TokenAnalyticsData>, ref
         } else {
             0
         };
-        cache.insert(period.to_string(), Cached::new(refresh_generation, data));
+        cache
+            .local
+            .insert(period.to_string(), Cached::new(refresh_generation, data));
     }
 }
 
@@ -457,10 +464,17 @@ pub async fn get_receipt(
 }
 
 pub async fn get_token_analytics(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<TokenAnalyticsQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let started = Instant::now();
+    let local_id = state.cluster_instance_id.as_deref();
+    if let Err(refused) =
+        crate::services::session_forwarding::enforce_receiver_fence(&headers, local_id, local_id)
+    {
+        return refused.into_response();
+    }
     let period = params.period.as_deref().unwrap_or("30d");
     let bypass_cache = parse_token_analytics_fresh_param(params.fresh.as_deref());
     let now = chrono::Utc::now();
@@ -489,6 +503,7 @@ pub async fn get_token_analytics(
         }
     };
 
+    let result = statistics(&state, &headers, period_id, result, bypass_cache).await;
     let elapsed_ms = started.elapsed().as_millis();
     tracing::info!(
         period = period_id,
@@ -505,6 +520,185 @@ pub async fn get_token_analytics(
     )
 }
 
+#[derive(PartialEq, Eq)]
+struct NodeSet {
+    host: Option<String>,
+    members: std::collections::BTreeMap<String, (String, bool)>,
+}
+
+async fn statistics(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    period: &str,
+    local: TokenAnalyticsCacheResult,
+    fresh: bool,
+) -> TokenAnalyticsCacheResult {
+    use crate::receipt::AnalyticsComputers;
+    use crate::services::session_forwarding::{
+        ForwardCallerContext, ForwardResolution, forward_json_response, is_forwarded_request,
+        resolve_forward_target, trusted_request,
+    };
+    let host = state.cluster_instance_id.clone();
+    let tz = std::env::var("TZ")
+        .ok()
+        .filter(|name| {
+            name.len() <= 80
+                && !name.starts_with('/')
+                && !name.contains("..")
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/+_-".contains(&b))
+        })
+        .or_else(|| iana_time_zone::get_timezone().ok())
+        .unwrap_or_else(|| Local::now().offset().to_string());
+    let local_only = || {
+        let mut data = local.data.as_ref().clone();
+        data.computers = Some(AnalyticsComputers {
+            included: 1,
+            total: 1,
+            missing: vec![],
+            timezones: vec![tz.clone()],
+        });
+        TokenAnalyticsCacheResult {
+            data: Arc::new(data),
+            cache_state: local.cache_state,
+        }
+    };
+    if is_forwarded_request(headers) || !state.config.cluster.enabled {
+        return local_only();
+    }
+    let mut members = state
+        .config
+        .cluster
+        .nodes
+        .keys()
+        .map(|id| (id.clone(), (id.clone(), false)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let pool = state.pg_pool_ref();
+    if let Some(pool) = pool
+        && let Ok(nodes) = crate::services::cluster::node_registry::list_worker_nodes(
+            pool,
+            state.config.cluster.lease_ttl_secs,
+        )
+        .await
+    {
+        for node in nodes {
+            if let Some(id) = node["instance_id"].as_str() {
+                members.insert(
+                    id.to_owned(),
+                    (
+                        node["hostname"].as_str().unwrap_or(id).to_owned(),
+                        node["status"] == "online",
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(id) = host.as_ref() {
+        members.remove(id);
+    }
+    if members.is_empty() {
+        return local_only();
+    }
+    let nodes = NodeSet { host, members };
+    let lock = TOKEN_ANALYTICS_COLLECT_LOCKS.lock_for(&format!("cluster:{period}"));
+    let _guard = lock.lock().await;
+    if !fresh
+        && let Some(data) = TOKEN_ANALYTICS_CACHE.lock().ok().and_then(|m| {
+            let v = m.combined.get(period)?;
+            let partial = v.data.computers.as_ref()?.missing.len() > 0;
+            let ttl = if partial {
+                StdDuration::from_secs(60)
+            } else {
+                CACHE_TTL
+            };
+            (v.version == nodes && v.cached_at.elapsed() < ttl).then(|| v.data.clone())
+        })
+    {
+        return TokenAnalyticsCacheResult {
+            data,
+            cache_state: CacheState::Hit,
+        };
+    }
+    let context = ForwardCallerContext::from(state);
+    let mut other = Vec::new();
+    let mut missing = Vec::new();
+    let mut timezones = std::collections::BTreeSet::from([tz.clone()]);
+    let responses = futures::future::join_all(nodes.members.iter().map(|(id, (name, online))| {
+        let ctx = &context;
+        async move {
+            let read = async {
+                if !*online {
+                    return None;
+                }
+                let ForwardResolution::Forward(target) =
+                    resolve_forward_target(ctx, Some(id), pool?).await
+                else {
+                    return None;
+                };
+                let mut req =
+                    trusted_request(ctx, &target, reqwest::Method::GET, "/api/token-analytics")
+                        .ok()?
+                        .query(&[("period", period)]);
+                if fresh {
+                    req = req.query(&[("fresh", "1")]);
+                }
+                let (status, axum::Json(body)) =
+                    forward_json_response(req, "token analytics", &target).await;
+                if !status.is_success() {
+                    return None;
+                }
+                let data: TokenAnalyticsData = serde_json::from_value(body).ok()?;
+                let coverage = data.computers.as_ref()?;
+                (data.period == period
+                    && coverage.included == 1
+                    && coverage.total == 1
+                    && coverage.timezones.len() == 1)
+                    .then_some(data)
+            };
+            (
+                name,
+                tokio::time::timeout(StdDuration::from_secs(3), read)
+                    .await
+                    .ok()
+                    .flatten(),
+            )
+        }
+    }))
+    .await;
+    for (name, data) in responses {
+        if let Some(node) = data {
+            if let Some(coverage) = &node.computers {
+                timezones.extend(coverage.timezones.iter().cloned());
+            }
+            other.push(node);
+        } else {
+            missing.push(name.clone());
+        }
+    }
+    let included = other.len() + 1;
+    let mut data = receipt::merge_token_analytics(local.data.as_ref().clone(), other);
+    data.computers = Some(AnalyticsComputers {
+        included,
+        total: included + missing.len(),
+        missing,
+        timezones: timezones.into_iter().collect(),
+    });
+    let data = Arc::new(data);
+    if let Ok(mut m) = TOKEN_ANALYTICS_CACHE.lock() {
+        m.combined
+            .insert(period.to_owned(), Cached::new(nodes, data.clone()));
+    }
+    TokenAnalyticsCacheResult {
+        data,
+        cache_state: if fresh {
+            CacheState::Bypass
+        } else {
+            CacheState::Miss
+        },
+    }
+}
+
 fn build_token_analytics_response(
     data: &TokenAnalyticsData,
     period_id: &str,
@@ -515,7 +709,15 @@ fn build_token_analytics_response(
     let headers = response.headers_mut();
     headers.insert(
         "Cache-Control",
-        HeaderValue::from_static("private, max-age=15, stale-while-revalidate=300"),
+        if data
+            .computers
+            .as_ref()
+            .is_some_and(|c| !c.missing.is_empty())
+        {
+            HeaderValue::from_static("private, max-age=15")
+        } else {
+            HeaderValue::from_static("private, max-age=15, stale-while-revalidate=300")
+        },
     );
     if let Ok(value) = HeaderValue::from_str(period_id) {
         headers.insert("X-Token-Analytics-Period", value);
@@ -569,6 +771,7 @@ mod tests {
 
     fn empty_token_analytics_data(period: &str) -> TokenAnalyticsData {
         TokenAnalyticsData {
+            computers: None,
             period: period.to_string(),
             period_label: "Test Period".to_string(),
             days: 1,

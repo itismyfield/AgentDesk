@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { getUserSession, refusalReason } from "../../api/decisions";
+import { useHomeVisit } from "../../contexts/HomeVisit";
+import { credentialScope } from "../../api/authState";
+import { claimHomeStart, getUserSession, refusalReason } from "../../api/decisions";
 import { randomHex } from "../../lib/randomHex";
 import type { DashboardChangedPayload, WSEvent } from "../../types";
 import { ConnectDeviceDialog } from "../decisions/ConnectDeviceDialog";
@@ -21,13 +23,30 @@ export const liveQuery = (wsConnected: boolean) => ({
   staleTime: 5_000,
 } as const);
 
-export const useDeviceSession = (enabled = true) => useQuery({
-  queryKey: SESSION_KEY,
-  queryFn: ({ signal }) => getUserSession(signal),
-  refetchOnWindowFocus: true,
-  retry: false,
-  enabled,
-});
+export function useDeviceSession(enabled = true) {
+  const visit = useHomeVisit();
+  const query = useQuery({
+    queryKey: visit ? [...SESSION_KEY, "home", visit.key] : SESSION_KEY,
+    queryFn: ({ signal }) => {
+      if (!visit) return getUserSession(signal);
+      const generation = credentialScope().generation;
+      if (visit.generation !== generation) {
+        visit.claimed = false; visit.pending = undefined; visit.viewer = undefined; visit.generation = generation;
+      }
+      if (visit.pending) return visit.pending;
+      if (visit.claimed) return getUserSession(signal);
+      visit.claimed = true;
+      visit.pending = claimHomeStart().then(session => {
+        if (visit.generation === generation) visit.viewer = session.show_start ? session.user?.id : undefined;
+        return session;
+      }).finally(() => { if (visit.generation === generation) visit.pending = undefined; });
+      return visit.pending;
+    },
+    refetchOnWindowFocus: true, retry: false, enabled,
+    ...(visit && { gcTime: 0 }),
+  });
+  return { ...query, showStart: Boolean(query.data?.user && visit?.viewer === query.data.user.id) };
+}
 
 export function useRefreshOnChange(topic: "calendar" | "my_task", queryKey: readonly string[]) {
   const client = useQueryClient();

@@ -459,7 +459,7 @@ pub async fn redeem(
              SELECT $4, user_id, discord_user_id, $5, NOW() + INTERVAL '90 days' FROM consumed
              RETURNING user_id, discord_user_id, secure, expires_at
          )
-         SELECT s.*, u.name, u.role, u.color, FALSE AS renewal_due
+         SELECT s.*, u.name, u.role, u.color, u.home_start_views, FALSE AS renewal_due
          FROM issued s JOIN dashboard_users u ON u.id = s.user_id",
     )
     .bind(pairing_id)
@@ -501,6 +501,7 @@ pub async fn redeem(
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct UserSession {
+    pub home_start_views: i16,
     pub user_id: String,
     pub name: String,
     pub role: String,
@@ -530,7 +531,7 @@ pub(crate) async fn owner_device_connected(conn: &mut PgConnection) -> Result<bo
 
 pub async fn session(pool: &PgPool, token_hash: &str) -> Result<Option<UserSession>, sqlx::Error> {
     sqlx::query_as(concat!(
-        "SELECT s.user_id, u.name, u.role, u.color, s.discord_user_id, s.secure, s.expires_at,
+        "SELECT s.user_id, u.name, u.role, u.color, u.home_start_views, s.discord_user_id, s.secure, s.expires_at,
                 s.renewed_at <= NOW() - INTERVAL '24 hours' AS renewal_due
          FROM user_sessions s JOIN dashboard_users u ON u.id = s.user_id
          WHERE s.token_hash = $1 AND ",
