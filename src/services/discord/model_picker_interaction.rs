@@ -31,7 +31,7 @@ fn model_picker_save_result_response(
     }
 }
 
-pub(super) async fn persist_model_picker_notice(
+pub async fn persist_model_picker_notice(
     shared: &std::sync::Arc<super::SharedData>,
     token: &str,
     channel: ChannelId,

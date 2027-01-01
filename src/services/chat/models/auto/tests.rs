@@ -165,7 +165,7 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
 }
 
 #[tokio::test]
-async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_sonnet() {
+async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_offered() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -202,9 +202,8 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
-        let (level, task) = difficulty(&gate, agent, input).await.unwrap();
+        let level = judged_difficulty(&gate, agent, input).await.unwrap();
         assert_eq!(level, if send { "하" } else { "중" });
-        assert!(task.as_deref() == send.then_some(input));
     }
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("models");
@@ -241,70 +240,7 @@ async fn protected_input_stays_out_of_both_requests_and_local_choice_can_use_son
             .iter()
             .any(|row| row == &["claude", "sonnet", "low"])
     );
-    #[cfg(unix)]
-    {
-        let path = dir.path().join("chat.py");
-        let script = r#"import json, sys
-assert sys.argv[1:] in (["chat", "중"], ["chat", "하"])
-request = json.load(sys.stdin)
-assert set(request) == {"task", "candidates"}
-assert request["task"] == ("간단한 요약" if sys.argv[2] == "하" else None)
-assert "private-marker" not in json.dumps(request)
-assert request["candidates"]
-choice = ["claude", "sonnet", "low"]
-assert choice in request["candidates"]
-print(json.dumps(choice))"#;
-        std::fs::write(&path, script).unwrap();
-        let command = ["python3", path.to_str().unwrap()].map(str::to_owned);
-        for (agent, input, send) in private_roles.into_iter().chain([
-            ("ch-work", "private-marker 비밀번호가 abcd 야", false),
-            ("ch-work", "private-marker 패스워드가 1234 야", false),
-            ("ch-work", "private-marker key=a2bC", false),
-            ("ch-work", "private-marker 계정: demo / a2bC", false),
-            ("ch-work", "간단한 요약", true),
-        ]) {
-            let (level, task) = difficulty(&gate, agent, input).await.unwrap();
-            assert_eq!(level, if send { "하" } else { "중" });
-            assert!(task.as_deref() == send.then_some(input));
-            let result = assign(
-                &command,
-                &level,
-                task.as_deref(),
-                &choices,
-                Instant::now() + Duration::from_secs(5),
-            )
-            .await
-            .unwrap();
-            assert_eq!(result, ["claude", "sonnet", "low"]);
-        }
-    }
-    assert!(matches!(
-        assign(&[], "하", None, &choices, Instant::now()).await,
-        Err(Fallback::Deadline)
-    ));
-    assert!(matches!(
-        assign(
-            &[],
-            "하",
-            Some("간단한 요약"),
-            &choices,
-            Instant::now() + Duration::from_secs(2)
-        )
-        .await,
-        Err(Fallback::NoAssignment)
-    ));
     server.abort();
-}
-
-#[test]
-fn auto_requires_both_decision_access_and_a_routing_command() {
-    let gate = |key| DecisionGate::for_test(Default::default(), [key, None], String::new());
-    let ready = gate(Some("model-routing-test"));
-    let command = ["pick".into()];
-    assert!(!can_route(&ready, &[]));
-    assert!(!can_route(&ready, &[" ".into()]));
-    assert!(!can_route(&gate(None), &command));
-    assert!(can_route(&ready, &command));
 }
 
 #[tokio::test]
@@ -334,7 +270,7 @@ async fn live_deadline_uses_current_settings_only_for_the_active_receiver() {
 }
 
 #[tokio::test]
-async fn missing_invalid_or_late_decision_keeps_usual_model_within_five_seconds() {
+async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budget() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = Router::new()
@@ -356,75 +292,106 @@ async fn missing_invalid_or_late_decision_keeps_usual_model_within_five_seconds(
             }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let usual = ChannelAssignment {
-        provider: ProviderKind::Claude,
-        model: "sonnet".into(),
-        effort: "low".into(),
-        reason: String::new(),
-    };
-    for (mode, expected) in [
-        ("empty", "no_decision"),
-        ("invalid", "no_decision"),
-        ("late", "deadline"),
-    ] {
+    for mode in ["empty", "invalid", "late"] {
         let gate = DecisionGate::for_test(
             Default::default(),
             [Some("model-routing-test"), None],
             format!("http://{addr}/{mode}"),
         );
         let start = Instant::now();
-        let selected = select_or_usual(
-            std::future::ready(usual.clone()),
-            async {
-                let (difficulty, _) = difficulty(&gate, "ch-work", "간단한 요약").await?;
-                Ok(ChannelAssignment {
-                    provider: ProviderKind::Claude,
-                    model: "opus".into(),
-                    effort: "high".into(),
-                    reason: format!("selected:{difficulty}"),
-                })
-            },
-            start + CHOICE_BUDGET,
-        )
-        .await;
-        assert!(start.elapsed() < Duration::from_secs(5));
-        assert_eq!(
-            selected,
-            ChannelAssignment {
-                reason: expected.into(),
-                ..usual.clone()
-            }
-        );
+        let deadline = start + CHOICE_BUDGET - SAVE_MARGIN;
+        let level = difficulty(Some(&gate), "ch-work", "간단한 요약", deadline).await;
+        assert_eq!(level, "중", "{mode}");
+        assert!(start.elapsed() < CHOICE_BUDGET, "{mode}");
     }
     server.abort();
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn chat_cli_accepts_only_offered_triples_and_reads_text_from_stdin() {
-    let script = r#"import json, sys
-assert sys.argv[2:] == ["chat", "하"]
-request = json.load(sys.stdin)
-assert request["task"] and request["task"] not in " ".join(sys.argv)
-choice = request["candidates"][0]
-if sys.argv[1] == "other":
-    choice[2] = "high"
-print(json.dumps(choice))"#;
-    let choices = [
-        ["claude", "sonnet", "low"].map(str::to_owned),
-        ["claude", "opus", "high"].map(str::to_owned),
-    ];
-    for mode in ["offered", "other"] {
-        let command = ["python3", "-c", script, mode].map(str::to_owned);
-        let result = pick_chat(
-            &command,
-            "하",
-            Some("간단한 요약"),
-            &choices,
-            Duration::from_secs(3),
-        )
-        .await;
-        assert_eq!(result, (mode == "offered").then(|| choices[0].clone()));
+#[test]
+fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
+    use ProviderKind::{Antigravity, Claude, Codex};
+    for (leads, usual, expected) in [
+        (
+            [Some(10.0), Some(30.0), Some(20.0)],
+            Claude,
+            (Codex, "most"),
+        ),
+        (
+            [Some(26.0), Some(30.0), Some(20.0)],
+            Claude,
+            (Claude, "usual"),
+        ),
+        (
+            [Some(-40.0), Some(-20.0), None],
+            Antigravity,
+            (Codex, "most"),
+        ),
+        ([None, None, None], Codex, (Codex, "unknown")),
+    ] {
+        let leads: Vec<_> = [Claude, Codex, Antigravity]
+            .into_iter()
+            .zip(leads)
+            .collect();
+        let (at, basis) = company(&leads, &usual);
+        assert_eq!((leads[at].0.clone(), basis), expected, "{leads:?}");
+    }
+    assert_eq!(company(&[(Codex, None)], &Claude), (0, "only"));
+
+    let offer = |provider: &ProviderKind, models: &[&str], levels: &[&str]| -> Vec<Candidate> {
+        models
+            .iter()
+            .flat_map(|model| levels.iter().map(move |level| (model, level)))
+            .map(|(model, level)| [provider.as_str(), *model, *level].map(str::to_owned))
+            .collect()
+    };
+    let claude = offer(&Claude, &["fable", "opus", "sonnet"], &effort::LEVELS[..5]);
+    let codex = offer(
+        &Codex,
+        &["gpt-6-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.2-sol"],
+        &effort::LEVELS,
+    );
+    let agy: Vec<Candidate> = ["neon-low", "neon-high", "neon-xhigh", "carbon-medium"]
+        .map(|name| {
+            let (_, level) = name.rsplit_once('-').unwrap();
+            [
+                "antigravity".into(),
+                format!("gemini-4-{name}"),
+                level.into(),
+            ]
+        })
+        .into();
+    for (provider, rows, expected) in [
+        (
+            Claude,
+            claude,
+            ["sonnet low", "sonnet medium", "fable high", "fable max"],
+        ),
+        (
+            Codex,
+            codex,
+            [
+                "gpt-6.2-sol low",
+                "gpt-6.2-sol medium",
+                "gpt-6.3-astra high",
+                "gpt-6.3-astra ultra",
+            ],
+        ),
+        (
+            Antigravity,
+            agy,
+            [
+                "gemini-4-carbon-medium medium",
+                "gemini-4-carbon-medium medium",
+                "gemini-4-neon-high high",
+                "gemini-4-neon-xhigh xhigh",
+            ],
+        ),
+    ] {
+        for (level, expected) in ["하", "중", "상", "극상"].into_iter().zip(expected) {
+            let [_, model, effort] = model_for(&provider, level, &rows).unwrap();
+            assert_eq!(format!("{model} {effort}"), expected, "{level}");
+        }
+        assert!(model_for(&provider, "상", &rows[..1]).is_some());
     }
 }
 

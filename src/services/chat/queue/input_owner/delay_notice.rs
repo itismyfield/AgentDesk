@@ -84,7 +84,9 @@ async fn discord(shared: &SharedData, request: Request) -> Result<Option<Message
                 message_id: MessageId::new(message),
             };
             let intent = direct_intent(ChannelId::new(channel), &content, false).notice(title);
-            let outbound = shared.outbound().map_err(|_| SendFailure::Other)?;
+            let outbound = shared
+                .outbound(ChannelId::new(channel))
+                .map_err(|_| SendFailure::Other)?;
             match outbound.deliver(intent.with_operation(edit)).await {
                 DeliveryResult::ConfirmedMissing { .. } => Err(SendFailure::ConfirmedMissing),
                 edited => delivery_message_id(edited).map_err(|_| SendFailure::Other),

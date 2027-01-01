@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
-pub(in crate::services::chat) async fn idle_inputs(
+pub async fn idle_inputs(
     registry: &status::HealthRegistry,
     channels: std::collections::BTreeSet<u64>,
 ) -> Option<Vec<tokio::sync::OwnedRwLockWriteGuard<()>>> {
@@ -317,9 +317,9 @@ async fn reconcile_one(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 #[path = "owner_cleanup/tests"]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::services::chat::krx_session_host_test_host::hosted_termination_rig as hosted;
     use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
@@ -348,13 +348,12 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn owner_cleanup_idle_wakes_on_authority_change_pg() {
+    pub async fn owner_cleanup_idle_wakes_on_authority_change_pg(
+        name: &str,
+        ports: crate::services::chat::shared_state::RuntimePorts,
+    ) {
         use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
-        if !cutover::test_override::isolated_binding_case(concat!(
-            module_path!(),
-            "::owner_cleanup_idle_wakes_on_authority_change_pg"
-        )) {
+        if !cutover::test_override::isolated_binding_case(name) {
             return;
         }
         let channel = 73_369_323;
@@ -379,10 +378,11 @@ mod tests {
         })).unwrap();
         let _selection =
             cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-        let shared =
-            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-                fx.pool.clone(),
-            ));
+        let shared = crate::services::chat::state::make_shared_data_for_tests_with_ports(
+            Some(fx.pool.clone()),
+            Arc::default(),
+            ports,
+        );
         let provider = ProviderKind::Claude;
         let view = || {
             cutover::boot_snapshot()
@@ -619,25 +619,28 @@ mod tests {
         );
     }
 
-    #[test]
-    fn owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg() {
-        use crate::services::chat::actions::control::execution_cleanup::tests::hosted_postlude::{
-            Selector, boot, bound,
-        };
+    pub fn owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg(
+        name: &str,
+        ports: crate::services::chat::shared_state::RuntimePorts,
+    ) {
+        use crate::services::chat::input::test_fixture::hosted_postlude::{Selector, boot, bound};
         use crate::services::chat::session_termination::{
             OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
 
-        let name = concat!(
-            module_path!(),
-            "::owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg"
-        );
         let channel = 73369320;
         let Some((rig, runtime)) = boot(name, channel, Selector::Absent) else {
             return;
         };
         runtime.block_on(async {
-            let (fx, shared, key, _switches) = bound(&rig, channel, Selector::Absent).await;
+            let (fx, shared, key, _switches) = bound(&rig, channel, Selector::Absent, |pool| {
+                crate::services::chat::state::make_shared_data_for_tests_with_ports(
+                    pool,
+                    Arc::default(),
+                    ports,
+                )
+            })
+            .await;
             let request = OperatorTerminate {
                 session_key: key,
                 execution_nonce: hosted::EXECUTION.into(),
@@ -738,12 +741,11 @@ mod tests {
         )
         .await;
     }
-    #[tokio::test]
-    async fn owner_cleanup_healthy_peer_advances_without_old_end_ack_pg() {
-        if !cutover::test_override::isolated_binding_case(concat!(
-            module_path!(),
-            "::owner_cleanup_healthy_peer_advances_without_old_end_ack_pg"
-        )) {
+    pub async fn owner_cleanup_healthy_peer_advances_without_old_end_ack_pg(
+        name: &str,
+        ports: crate::services::chat::shared_state::RuntimePorts,
+    ) {
+        if !cutover::test_override::isolated_binding_case(name) {
             return;
         }
         let channel = 73369321;
@@ -751,10 +753,11 @@ mod tests {
         let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-b","gateway_preferred_instance_id":"mac-a"},"agents":[{"id":"custody-agent","name":"owner","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],"tui_o":{"writer":{"channels":[channel]}}})).unwrap();
         let _selection =
             cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-        let shared =
-            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-                fx.pool.clone(),
-            ));
+        let shared = crate::services::chat::state::make_shared_data_for_tests_with_ports(
+            Some(fx.pool.clone()),
+            Arc::default(),
+            ports,
+        );
         let row = fx.row().await;
         sqlx::query("UPDATE intake_session_owners SET routing_cleanup_deadline=NOW()-INTERVAL '1 second' WHERE id=$1").bind(row.id).execute(&fx.pool).await.unwrap();
         spawn(&shared, &ProviderKind::Claude, TICK, || true);

@@ -285,7 +285,7 @@ pub(super) async fn has_output_starter(
         .is_some()
 }
 
-pub(super) fn start_observing() {
+pub fn start_observing() {
     SINCE.get_or_init(Utc::now);
 }
 
@@ -317,7 +317,7 @@ pub(super) async fn owns_notice(
             .is_some_and(|run| !run.source.resumed)
 }
 
-pub(super) fn observe(shared: &Arc<super::SharedData>, channel: ChannelId, path: &Path) {
+pub fn observe(shared: &Arc<super::SharedData>, channel: ChannelId, path: &Path) {
     let since = *SINCE.get_or_init(Utc::now);
     let key = tail_key(channel, path);
     let unfinished = TAILS.iter().filter(|entry| {

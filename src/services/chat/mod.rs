@@ -4,6 +4,16 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::{domain::provider::ProviderKind, services::provider::CancelToken};
 pub use adk_chat::services::chat::*;
 #[cfg(test)]
+pub(crate) use adk_discord::discord_fixture;
+#[cfg(test)]
+pub(crate) mod outbound {
+    pub use adk_chat::services::chat::outbound::*;
+    pub mod registry {
+        pub use adk_chat::services::chat::outbound::registry::*;
+        pub use adk_discord::new_registry;
+    }
+}
+#[cfg(test)]
 use mailbox_ops::mailbox_snapshot;
 #[cfg(all(test, unix))]
 use queue::{schedule_deferred_idle_queue_kickoff, spawn_turn_completion_idle_queue_listener};
@@ -244,13 +254,13 @@ pub(crate) mod input {
 #[path = "../discord/connect"]
 pub(crate) mod connect {
     use super::*;
-    pub(crate) use adk_chat::services::chat::connect::*;
+    pub(crate) use adk_discord::connect::*;
     #[path = "."]
     mod spawns {
         use super::*;
         use crate::services::chat::recovery::boot::commit_latch::{committed_nonce, latch_commit};
         use crate::services::chat::recovery::boot::deferred_restart::*;
-        use adk_chat::services::chat::connect::spawns::*;
+        use adk_discord::connect::spawns::*;
         #[path = "spawns_tests.rs"]
         mod tests;
     }
@@ -264,7 +274,7 @@ pub(crate) mod connect {
         use crate::services::tui_o::shadow::tap::TuiOConfig;
         use crate::services::tui_o::writer::activation::ActivationFacts;
         use crate::services::tui_o::writer::host::{self, HostIo};
-        use adk_chat::services::chat::connect::answer_host::*;
+        use adk_discord::connect::answer_host::*;
         #[path = "tests/owner_execution.rs"]
         mod owner_execution_tests;
     }

@@ -295,7 +295,9 @@ impl LivePorts {
             ));
         }
         Ok(Self {
-            runtime: shared.delivery_io().map_err(str::to_owned),
+            runtime: shared
+                .delivery_io(request.channel_id)
+                .map_err(str::to_owned),
             shared,
             request,
             prepared_hosted,

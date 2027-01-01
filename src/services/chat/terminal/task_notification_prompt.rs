@@ -91,7 +91,8 @@ pub(super) async fn deliver_notification(
     }
 
     if let Err(error) =
-        (shared.runtime_ports.deliver_card)(shared, &prompt.provider, channel_id, event).await
+        (shared.messenger(channel_id).deliver_card)(shared, &prompt.provider, channel_id, event)
+            .await
     {
         tracing::warn!(
             provider = %prompt.provider,

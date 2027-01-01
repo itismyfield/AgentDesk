@@ -10,7 +10,8 @@ use crate::domain::decision_options::Recipient;
 use crate::services::agy_acp::recorded_steering::{Active, SteeringOffer};
 
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
-type OpenThread = dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
+pub type OpenThread =
+    dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
 type ReadParent =
     dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (u16, String)>> + Send + Sync;
 type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync;
@@ -251,7 +252,7 @@ pub trait RoutineBotHttpPort: Send + Sync {
         target: &'a RoutineInputTarget,
         request: RoutineTurnStartRequest,
     ) -> BoxFuture<'a, Result<RoutineTurnStartOutcome>>;
-    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult>;
+    fn resolve<'a>(&'a self, bot: &'a str, channel: u64) -> BoxFuture<'a, RoutineBotHttpResult>;
 }
 
 pub(super) struct RoutineThreadHttp {
@@ -263,6 +264,7 @@ pub(super) async fn resolve_routine_thread_http(
     bot_http: &dyn RoutineBotHttpPort,
     provider_name: &str,
     agent_id: &str,
+    channel: u64,
 ) -> Result<RoutineThreadHttp> {
     let mut errors = Vec::new();
     let mut tried = Vec::new();
@@ -271,7 +273,7 @@ pub(super) async fn resolve_routine_thread_http(
             continue;
         }
         tried.push(bot);
-        match bot_http.resolve(bot).await {
+        match bot_http.resolve(bot, channel).await {
             Ok(target) => {
                 return Ok(RoutineThreadHttp {
                     target,

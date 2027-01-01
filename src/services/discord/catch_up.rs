@@ -14,11 +14,10 @@ use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::{RegisteredChannelBinding, channels_owned_by_other_providers};
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
-use super::outbound::ports;
+use super::shared_state::RestartWork;
 use super::shared_state::catch_up_retry::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
-use super::shared_state::{RestartWork, RuntimePorts};
 use super::*;
 
 fn catch_up_intervention_text(text: &str) -> String {
@@ -69,7 +68,7 @@ mod settled_ledger_consult;
 #[path = "catch_up/tenure_gate.rs"]
 pub(in crate::services::chat) mod tenure_gate;
 
-#[cfg(any(test, all(feature = "test-support", unix)))]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "catch_up/classification_order_tests.rs"]
 pub mod classification_order_tests;
 
@@ -365,7 +364,7 @@ async fn register_boot_catch_up_candidates(
     register_candidates(shared, provider, history);
 }
 
-pub(super) async fn boot_catch_up<R: Future>(
+pub async fn boot_catch_up<R: Future>(
     http: &Arc<serenity::Http>,
     gateway: &serenity::Cache,
     shared: &Arc<SharedData>,
@@ -441,49 +440,6 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
     register_candidates(shared, provider, HashMap::new());
     restore.await
 }
-
-use super::connect::answer_host;
-use super::terminal::notice_gateway;
-pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
-    provider_descriptor: crate::domain::provider::ProviderKind::descriptor,
-    refresh_writers: |shared, provider, config| {
-        Box::pin(async move {
-            answer_host::resume_gateway(shared, provider, config).await;
-            if config.is_some() {
-                answer_host::spawn_execution(shared, provider, config);
-            }
-        })
-    },
-    prepare_owner: |s| Box::pin(answer_host::prepare_owner_rest(s)),
-    steer_waiting: |shared, channel| {
-        let drive = super::input::start::provider_dispatch::owner_input::drive(shared, channel);
-        Box::pin(super::queue::input_owner::drive::steer_waiting(drive))
-    },
-    prepare_attachments: |pool, id, items| {
-        Box::pin(super::input::start::attachments::prepare_portable_attachments(pool, id, items))
-    },
-    routine_owner: super::routine_delivery::routine_owner,
-    fallback_notice: notice_gateway::fallback_notice_sender,
-    deliver_card: |s, p, c, e| Box::pin(notice_gateway::deliver_card(s, p, c, e)),
-    provider_sender: |s, p, c| Box::pin(notice_gateway::channel_provider_sender(s, p, c)),
-    #[cfg(unix)]
-    start_observing: super::subagent_card::start_observing,
-    #[cfg(unix)]
-    observe: super::subagent_card::observe,
-    outbound: ports::outbound,
-    channel: ports::channel,
-    message: ports::message,
-    marked_message: ports::marked_message,
-    thread_starter: super::input::receive::thread_starter,
-    user_name: ports::user_name,
-    auto_continue: |cache, at| Box::pin(super::button_cards::auto_continue(cache, at)),
-    safety_refused: ports::safety_refused,
-    archive_threads: ports::archive_threads,
-    safety_reset: ports::safety_reset,
-    typing: ports::typing,
-    open_thread: ports::open_thread,
-    close_thread: ports::close_thread,
-};
 
 struct SweepContext<'a, A: CatchUpDiscordApi + ?Sized> {
     deps: CatchUpDeps<'a, A>,
@@ -908,6 +864,40 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     restored
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) async fn queued_items_for_tests(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> Vec<crate::services::turn_orchestrator::Intervention> {
+    let owner = if let Some(handle) = shared.mailbox_peek(channel) {
+        handle
+            .v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.snapshot.items.clone())))
+            .await
+            .expect("the actual owner answered")
+    } else {
+        None
+    };
+    let items = match owner {
+        Some(items) => items,
+        None => crate::services::turn_orchestrator::read_channel_queue(
+            &shared.provider,
+            &shared.token_hash,
+            channel,
+        )
+        .expect("durable V2 queue readable")
+        .map_or_else(Vec::new, |snapshot| snapshot.into_items()),
+    };
+    let now = (std::time::SystemTime::now(), std::time::Instant::now());
+    items
+        .into_iter()
+        .map(|item| {
+            crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                item, now.0, now.1,
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "catch_up/fixtures"]
 pub(in crate::services::chat) mod fixtures {
@@ -926,38 +916,7 @@ pub(in crate::services::chat) mod fixtures {
         CatchUpRetryState::new_at(checkpoint, Instant::now())
     }
 
-    pub(super) async fn queued_items_for_tests(
-        shared: &SharedData,
-        channel: ChannelId,
-    ) -> Vec<crate::services::turn_orchestrator::Intervention> {
-        let owner = if let Some(handle) = shared.mailbox_peek(channel) {
-            handle
-                .v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.snapshot.items.clone())))
-                .await
-                .expect("the actual owner answered")
-        } else {
-            None
-        };
-        let items = match owner {
-            Some(items) => items,
-            None => crate::services::turn_orchestrator::read_channel_queue(
-                &shared.provider,
-                &shared.token_hash,
-                channel,
-            )
-            .expect("durable V2 queue readable")
-            .map_or_else(Vec::new, |snapshot| snapshot.into_items()),
-        };
-        let now = (std::time::SystemTime::now(), std::time::Instant::now());
-        items
-            .into_iter()
-            .map(|item| {
-                crate::services::turn_orchestrator::pending_queue_item_to_intervention(
-                    item, now.0, now.1,
-                )
-            })
-            .collect()
-    }
+    pub(super) use super::queued_items_for_tests;
 
     pub(super) async fn seed_queue_for_tests(
         shared: &SharedData,

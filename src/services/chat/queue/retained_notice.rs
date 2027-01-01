@@ -126,7 +126,7 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
         return None;
     }
     let channel = ChannelId::new(target);
-    let (ports, http) = (&shared.runtime_ports, &shared.http);
+    let (ports, http) = (shared.messenger(channel), &shared.http);
     let read = (ports.message)(http, (channel, MessageId::new(id)));
     let msg = timeout_at(until, read).await.ok()?.ok()?;
     if msg.channel_id != channel

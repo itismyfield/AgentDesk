@@ -6,72 +6,14 @@ use crate::services::chat::actions::control::codex_clear_relaunch_tests::{
 use crate::services::chat::krx_session_host_test_host::hosted_termination_rig as hosted;
 use crate::services::session_host;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Selector {
-    Absent,
-    Successor,
-    AgyProcess,
-    OtherExecution,
-    OldNonce,
-}
-
-pub(crate) fn boot(
-    name: &str,
-    channel: u64,
-    _selector: Selector,
-) -> Option<(hosted::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !hosted::in_child(name, channel) {
-        return None;
-    }
-    let rig = hosted::P11TerminationRig::boot(channel);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
-
-pub(crate) async fn bound(
-    rig: &hosted::P11TerminationRig,
-    channel: u64,
-    selector: Selector,
-) -> (Fixture, Arc<SharedData>, String, hosted::LiveSwitches) {
-    let hash = "discord_6772d0000000a0d3";
-    let provider = ProviderKind::Claude;
-    let logical = provider.build_tmux_session_name("e07");
-    let name = provider.as_str();
-    let key = format!("{name}/{hash}/{}:{logical}", hosted::NODE);
-    let mut binding = json!({"host":"herdr_core","endpoint":hosted::NODE,"owner":logical,
-        "root":session_host::current_tmux_owner_marker(),"execution_nonce":hosted::EXECUTION});
-    match selector {
-        Selector::AgyProcess => binding["host"] = json!("process"),
-        Selector::OldNonce => {
-            binding["execution_nonce"] = json!(uuid::Uuid::new_v4().simple().to_string())
-        }
-        _ => {}
-    }
-    let fx = Fixture::on_executor(channel, name, Some(binding), hosted::NODE).await;
-    let mut shared =
-        chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
-    let data = Arc::get_mut(&mut shared).unwrap();
-    data.token_hash = hash.into();
-    data.provider = provider.clone();
-    let switches = rig
-        .bind(&fx.pool, hash, &key, hosted::HostedState::Bound)
-        .await;
-    sqlx::query("INSERT INTO session_key_aliases(session_key,session_id) SELECT $1,id FROM sessions WHERE session_key=$2")
-        .bind(&logical).bind(&key).execute(&fx.pool).await.unwrap();
-    (fx, shared, key, switches)
-}
+use crate::services::chat::input::test_fixture::hosted_postlude::{Selector, boot, bound};
 
 fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
     let Some((rig, runtime)) = boot(name, channel, selector) else {
         return;
     };
     runtime.block_on(async {
-        let (fx, shared, key, _switches) = bound(&rig, channel, selector).await;
+        let (fx, shared, key, _switches) = bound(&rig, channel, selector, chat::discord_fixture::make_shared_data_for_tests_with_storage).await;
         let mut row = cleanup::claim(&fx.pool, &fx.row().await).await.unwrap().unwrap();
         if matches!(selector, Selector::AgyProcess | Selector::OldNonce | Selector::OtherExecution) {
             if selector == Selector::OtherExecution {

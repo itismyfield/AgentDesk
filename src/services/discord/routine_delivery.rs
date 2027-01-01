@@ -4,21 +4,18 @@ use crate::services::chat::http::{dispatch_channel_card, dispatch_untrusted_chan
 use crate::services::chat::outbound::bot_http::{BotHandles, RuntimeHttpCache};
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::session_runtime::read_thread_parent;
-use crate::services::chat::{ids, thread_api};
+use crate::services::chat::shared_state::ThreadOpen;
+use crate::services::chat::thread_api;
 use adk_engine::services::routines::discord_port::{
-    RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    OpenThread, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
 };
 use anyhow::{Result, anyhow, bail};
-use poise::serenity_prelude::{
-    AutoArchiveDuration, ChannelType, CreateThread, Error, Http, StatusCode,
-};
+use poise::serenity_prelude::{Error, Http, StatusCode};
 use serde_json::json;
 use std::sync::Arc;
 
-impl BotHandles {
-    pub async fn routine_bot(&self, bot: &str) -> RoutineBotHttpResult {
-        self.resolve_bot_http(bot).await.map(routine_http_target)
-    }
+pub async fn routine_bot(handles: &BotHandles, bot: &str) -> RoutineBotHttpResult {
+    handles.resolve_bot_http(bot).await.map(routine_http_target)
 }
 
 pub fn routine_owner(
@@ -29,58 +26,38 @@ pub fn routine_owner(
     Some(crate::services::chat::status::routine_ports::RoutineOwner {
         io: turn_io(&http),
         owner: owner.clone(),
-        target: Box::new(move || input_target(http, owner)),
+        target: Box::new(move |open| input_target(http, owner, open)),
     })
 }
 pub fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
-    input_target(http.clone(), http)
+    let open = http.clone();
+    input_target(
+        http.clone(),
+        http,
+        Box::new(move |parent, name, private, strict| {
+            let http = open.clone();
+            Box::pin(async move {
+                let open = ThreadOpen::Routine { private, strict };
+                super::outbound::ports::create_thread(&http, ChannelId::new(parent), name, open)
+                    .await
+                    .map(ChannelId::get)
+            })
+        }),
+    )
 }
 
-fn input_target(http: Arc<Http>, owner: Arc<dyn Send + Sync>) -> RoutineInputTarget {
-    let open = http.clone();
+fn input_target(
+    http: Arc<Http>,
+    owner: Arc<dyn Send + Sync>,
+    open: Box<OpenThread>,
+) -> RoutineInputTarget {
     let read = http.clone();
     let reopen = http.clone();
     let category = http.clone();
     let notice = http.clone();
     RoutineInputTarget::new(
         owner,
-        move |parent, name, private, strict| {
-            let http = open.clone();
-            Box::pin(async move {
-                let parent = ids::sdk_channel(ChannelId::new(parent));
-                let kind = if private {
-                    ChannelType::PrivateThread
-                } else {
-                    ChannelType::PublicThread
-                };
-                let builder = CreateThread::new(name.chars().take(100).collect::<String>())
-                    .kind(kind)
-                    .auto_archive_duration(AutoArchiveDuration::OneDay);
-                let thread = adk_runtime::services::discord_http::admitted(
-                    parent.create_thread(&*http, builder),
-                )
-                .await
-                .map_err(|error| {
-                    if strict {
-                        error.into()
-                    } else {
-                        anyhow!("discord create thread in {}: {error}", parent.get())
-                    }
-                })?;
-                let verified =
-                    thread.parent_id == Some(parent) && thread.kind == kind && thread.id != parent;
-                if !verified && strict {
-                    bail!("input thread does not match its parent and requested type");
-                }
-                if verified {
-                    crate::services::channel_roles::config_projection::remember_thread_parent(
-                        ids::channel_id(thread.id),
-                        ids::channel_id(parent),
-                    );
-                }
-                Ok(thread.id.get())
-            })
-        },
+        open,
         move |thread| {
             let http = read.clone();
             Box::pin(async move {

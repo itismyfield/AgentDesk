@@ -51,11 +51,7 @@ impl SharedData {
         Ok(state["reset"][self.provider.as_str()] == true)
     }
 
-    pub(in crate::services::chat) async fn ready_for_input(
-        self: &Arc<Self>,
-        channel: ChannelId,
-        starting: bool,
-    ) -> bool {
+    pub async fn ready_for_input(self: &Arc<Self>, channel: ChannelId, starting: bool) -> bool {
         matches!(
             self.input_readiness(channel, starting).await,
             InputReadiness::Ready
@@ -85,7 +81,7 @@ impl SharedData {
         if !starting || state["reset"][p] != true {
             return Ready;
         }
-        if let Some(io) = self.turn_io()
+        if let Some(io) = self.turn_io(channel)
             && self.finish_pending_clear(&io, channel).await
         {
             Ready
