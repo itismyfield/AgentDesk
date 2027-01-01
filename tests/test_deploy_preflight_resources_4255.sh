@@ -224,6 +224,8 @@ STUB_IDLE=29 STUB_FREE=24 assert_rc "old floors no longer block release → pass
 STUB_IDLE=unknown STUB_FREE=unknown assert_rc "unreadable probes → proceed" 0 _preflight_resource_contention
 STUB_IDLE=unknown STUB_FREE=14 assert_rc "low free memory still refuses with unreadable CPU" 1 _preflight_resource_contention
 STUB_IDLE=9 STUB_FREE=unknown assert_rc "low CPU idle still refuses with unreadable memory" 1 _preflight_resource_contention
+LANE_HEADROOM_MIN_CPU_IDLE_PCT=0 STUB_IDLE=1 assert_rc "automation turns off only the CPU floor → pass" 0 _preflight_resource_contention
+LANE_HEADROOM_MIN_CPU_IDLE_PCT=0 STUB_IDLE=1 STUB_FREE=14 assert_rc "CPU floor off still refuses low free memory" 1 _preflight_resource_contention
 
 echo "== Wait for memory, never for CPU, before acquiring the build token =="
 reset_clean_stubs

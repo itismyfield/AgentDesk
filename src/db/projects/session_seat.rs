@@ -6,13 +6,31 @@ use uuid::Uuid;
 
 use super::error::Result;
 use super::runs::{
-    Open, Seats, change_open, free, hold_resource_line, holds_token, item_of, one, open,
+    InLine, Open, Seats, change_open, free, hold_resource_line, holds_token, item_of, one, open,
 };
-use super::{Workspaces, conflict, invalid, missing};
+use super::{ProjectError, Workspaces, conflict, invalid, missing};
 use crate::domain::pipeline::{NODE_STRAINED, Run, State};
 
 const WAIT_SECONDS: i64 = 30;
+const STAGE_WAIT_SECONDS: i32 = 90;
 const SESSION_RESOURCE: &str = "session_resource";
+
+macro_rules! seat_holders {
+    ($resource:literal) => {
+        concat!(
+            "(SELECT string_agg(h.who, ', ' ORDER BY h.who) FROM (
+                 SELECT DISTINCT '일감 ‘' || i.title || '’' AS who
+                 FROM stage_runs held JOIN project_items i ON i.uid = held.item_uid
+                 WHERE held.resource_held AND held.resource = ",
+            $resource,
+            " UNION ALL SELECT '에이전트 ‘' || (s.resource_seat->>'agent') || '’ 세션' FROM sessions s
+                 WHERE s.resource_seat->'held' = 'true' AND s.resource_seat->>'resource' = ",
+            $resource,
+            ") h)"
+        )
+    };
+}
+pub(super) use seat_holders;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -111,7 +129,7 @@ async fn acquire(
     conn: &mut PgConnection,
     open: &mut Open,
     seats: &Seats,
-    mut run: Run,
+    run: Run,
     request: &SeatRequest<'_>,
     actor: &str,
 ) -> Result<bool> {
@@ -128,14 +146,12 @@ async fn acquire(
     let since: Option<DateTime<Utc>> =
         serde_json::from_value(run.evidence["waiting_since"].clone()).unwrap_or_default();
     let since = since.filter(|_| waiting).unwrap_or(now);
-    let available = if request.node_strained {
-        false
-    } else {
-        let ahead = earlier_sessions(conn, name, run.id, since).await?;
-        run.resource = Some(name.to_owned());
-        free(&mut *conn, seats, &run, ahead).await?
+    let place = InLine {
+        resource: Some(name),
+        since,
+        who: run.id.to_string(),
     };
-    if available {
+    if !request.node_strained && free(&mut *conn, seats, place).await? {
         edit(conn, open, run.id, actor, |run| {
             run.leave_session_line();
             run.resource = Some(name.to_owned());
@@ -213,21 +229,132 @@ async fn edit(
     Ok(())
 }
 
-async fn earlier_sessions(
-    conn: &mut PgConnection,
-    name: &str,
-    id: Uuid,
-    since: DateTime<Utc>,
-) -> Result<i64> {
-    let count = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM stage_runs
-         WHERE state IN ('consumed', 'started', 'unknown') AND NOT resource_held
-           AND evidence->>'waiting_resource' = $1
-           AND (evidence->>'waiting_until')::TIMESTAMPTZ > clock_timestamp()
-           AND evidence->'cancel' IS DISTINCT FROM 'true'::JSONB
-           AND evidence->'node_strained' IS DISTINCT FROM 'true'::JSONB
-           AND ((evidence->>'waiting_since')::TIMESTAMPTZ, id) < ($3, $2)",
-    );
-    let count = count.bind(name).bind(id).bind(since);
-    Ok(count.fetch_one(conn).await?)
+pub async fn keep_stage_place(pool: &PgPool, run: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{waiting_until}',
+             to_jsonb(clock_timestamp() + make_interval(secs => $2)))
+         WHERE id = $1 AND state = 'reserved' AND NOT resource_held",
+    )
+    .bind(run)
+    .bind(STAGE_WAIT_SECONDS)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn holders(pool: &PgPool, resource: &str) -> Result<Option<String>> {
+    let names = sqlx::query_scalar(concat!("SELECT ", seat_holders!("$1")));
+    Ok(names.bind(resource).fetch_one(pool).await?)
+}
+
+pub struct LiveSession {
+    id: i64,
+    pub key: String,
+    pub channel: String,
+    pub node: Option<String>,
+}
+
+pub async fn live_session(pool: &PgPool, execution: &str) -> Result<LiveSession> {
+    let found: Option<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, session_key, channel_id, instance_id FROM sessions
+         WHERE identity_kind = 'discord_channel' AND closed_at IS NULL
+           AND hosted_execution->>'execution_nonce' = $1
+           AND hosted_execution->>'state' IN ('pending', 'bound')",
+    )
+    .bind(execution)
+    .fetch_optional(pool)
+    .await?;
+    let (id, key, channel, node) = found.ok_or_else(ended)?;
+    Ok(LiveSession {
+        id,
+        key,
+        channel,
+        node,
+    })
+}
+
+fn ended() -> ProjectError {
+    let rule = "살아 있는 에이전트 세션 안에서만 자원을 얻고 놓을 수 있습니다.";
+    conflict("session_not_live", rule)
+}
+
+pub struct AgentSeatRequest<'a> {
+    pub session: &'a LiveSession,
+    pub execution: &'a str,
+    pub agent: &'a str,
+    pub resource: &'a str,
+    pub action: SeatAction,
+    pub node_strained: bool,
+}
+
+pub async fn agent_seat(
+    pool: &PgPool,
+    seats: &Seats,
+    request: AgentSeatRequest<'_>,
+) -> Result<bool> {
+    let (name, id) = (request.resource, request.session.id);
+    let mut tx = pool.begin().await?;
+    hold_resource_line(&mut tx, name).await?;
+    let row: Option<(Option<Value>, bool, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT resource_seat, COALESCE(status IN ('turn_active', 'working', 'awaiting_bg'), false),
+                clock_timestamp()
+         FROM sessions WHERE id = $1 AND closed_at IS NULL
+           AND hosted_execution->>'execution_nonce' = $2
+           AND hosted_execution->>'state' IN ('pending', 'bound') FOR UPDATE",
+    )
+    .bind(id)
+    .bind(request.execution)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (seat, working, now) = row.ok_or_else(ended)?;
+    let mut seat = seat.unwrap_or_default();
+    let (same, held) = (seat["resource"] == name, seat["held"] == true);
+    let next = match request.action {
+        SeatAction::Release if !same => return Ok(false),
+        SeatAction::Release => None,
+        SeatAction::Acquire if held && !same => {
+            let rule = "이미 다른 자원을 차지했습니다. 먼저 놓고 얻으세요.";
+            let refused = conflict("resource_occupied", rule);
+            return Err(refused.with_context("resource", &seat["resource"]));
+        }
+        SeatAction::Acquire if held => {
+            if !working {
+                seat["rested_at"] = json!(now);
+            }
+            Some(seat)
+        }
+        SeatAction::Acquire => {
+            if !seats.contains_key(name) {
+                return Err(invalid("resource_unknown", "등록되지 않은 자원입니다."));
+            }
+            let at = |field: &str| serde_json::from_value::<DateTime<Utc>>(seat[field].clone());
+            let waiting = same && at("until").is_ok_and(|until| until > now);
+            let since = at("since").ok().filter(|_| waiting).unwrap_or(now);
+            let place = InLine {
+                resource: Some(name),
+                since,
+                who: id.to_string(),
+            };
+            let (agent, strained) = (request.agent, request.node_strained);
+            Some(if !strained && free(&mut *tx, seats, place).await? {
+                let mut seat = json!({"resource": name, "agent": agent, "held": true});
+                if !working {
+                    seat["rested_at"] = json!(now);
+                }
+                seat
+            } else {
+                let until = now + Duration::seconds(WAIT_SECONDS);
+                json!({"resource": name, "agent": agent, "held": false, "since": since,
+                    "until": until, NODE_STRAINED: strained})
+            })
+        }
+    };
+    let held = next.as_ref().is_some_and(|seat| seat["held"] == true);
+    sqlx::query("UPDATE sessions SET resource_seat = $2 WHERE id = $1")
+        .bind(id)
+        .bind(next)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(held)
 }

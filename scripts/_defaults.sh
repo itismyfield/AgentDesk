@@ -2081,7 +2081,7 @@ _preflight_resource_contention() {
       system_pressured=1
     fi
   done <<EOF
-$(LANE_HEADROOM_MIN_CPU_IDLE_PCT=10 LANE_HEADROOM_MIN_MEM_FREE_PCT=15 LANE_HEADROOM_SWAP_SAMPLE_SECONDS=0 bash "$(dirname "${BASH_SOURCE[0]}")/lane_headroom.sh" 2>/dev/null || true)
+$(LANE_HEADROOM_MIN_CPU_IDLE_PCT="${LANE_HEADROOM_MIN_CPU_IDLE_PCT:-10}" LANE_HEADROOM_MIN_MEM_FREE_PCT="${LANE_HEADROOM_MIN_MEM_FREE_PCT:-15}" LANE_HEADROOM_SWAP_SAMPLE_SECONDS=0 bash "$(dirname "${BASH_SOURCE[0]}")/lane_headroom.sh" 2>/dev/null || true)
 EOF
 
   # (3) Memory pressure vs ceiling (macOS kern.memorystatus_vm_pressure_level).
