@@ -15,7 +15,7 @@ use crate::services::tui_o::store::tool_card_switch::Level;
 impl TurnOutput {
     fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
         self.render_with_speech(
-            finished,
+            (finished, 0),
             &Default::default(),
             |_| (Level::Detail, false),
             |_, _, fits| fits,
@@ -677,7 +677,7 @@ fn payloads(turn: &TurnOutput) -> Vec<String> {
     };
     let cards = turn
         .render_with_speech(
-            true,
+            (true, 0),
             &Default::default(),
             |_| (Level::Detail, false),
             |_, _, fits| fits,
