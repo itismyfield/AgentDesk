@@ -385,11 +385,14 @@ mod direct_channel_candidate_tests {
         use std::sync::Arc;
         const PARENT: u64 = 11_360_001;
         const THREAD: u64 = 11_360_002;
-        let config = |provider: &str| -> crate::config::Config {
-            serde_yaml::from_str(&format!(
-                "agents:\n  - {{id: moved, name: Moved, provider: {provider}, channels: {{{provider}: {{id: '{PARENT}'}}}}}}\n"
+        let config = |provider: &str| {
+            crate::config::Config {
+            agents: serde_yaml::from_str(&format!(
+                "- {{id: moved, name: Moved, provider: {provider}, channels: {{{provider}: {{id: '{PARENT}'}}}}}}"
             ))
-            .unwrap()
+            .unwrap(),
+            ..Default::default()
+        }
         };
         let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _live = crate::config_live_reload::test_live_guard(lock);
