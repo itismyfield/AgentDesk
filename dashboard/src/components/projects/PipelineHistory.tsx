@@ -1,6 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
-import type { Pipeline } from "../../api/projects";
+import type { Candidate, Pipeline } from "../../api/projects";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { plainLine } from "../../lib/plainLine";
@@ -24,10 +24,11 @@ const revisionName = (revision: number, tr: Tr) => tr(`${revision}번째 정의`
 
 function stageFacts(stage: Stage, stages: Stage[], tr: Tr): string {
   const nameOf = (id: unknown) => stages.find((known) => known.id === id)?.name ?? String(id);
-  const run = (stage.run ?? {}) as { agent?: unknown; tool?: unknown; decision?: unknown };
+  const run = (stage.run ?? {}) as Stage["run"];
+  const who = [...new Set(run.candidates?.map(by => by.agent))].join(", ") || run.agent;
   const needs = Array.isArray(stage.needs) ? stage.needs.map(nameOf).join(", ") : "";
   return [
-    run.agent ? tr(`담당 ${run.agent}`, `Done by ${run.agent}`) : run.tool ? tr(`도구 ${run.tool}`, `Tool ${run.tool}`) : run.decision ? tr("사람이 결정", "Decided by a person") : "",
+    who ? tr(`담당 ${who}`, `Done by ${who}`) : run.tool ? tr(`도구 ${run.tool}`, `Tool ${run.tool}`) : run.decision ? tr("사람이 결정", "Decided by a person") : "",
     stage.judges ? tr(`${nameOf(stage.judges)} 결과를 검사`, `Checks ${nameOf(stage.judges)}`) : "",
     needs ? tr(`먼저 끝낼 단계: ${needs}`, `After ${needs}`) : "",
   ].filter(Boolean).join(" · ");
@@ -65,10 +66,12 @@ const stageFields = { needs: "앞 단계", judges: "검사 대상", each: "반�
 export function StageChanges({ earlier, stages, earlierRoles, roles, full = false, tr }: {
   earlier: Stage[]; stages: Stage[]; earlierRoles?: Definition["roles"]; roles?: Definition["roles"]; full?: boolean; tr: Tr;
 }) {
+  const label = (candidates?: Candidate[]) => candidates?.map(c => [c.agent, c.provider, c.model, c.effort, c.level, c.lane, c.rework === false ? tr("재작업 제외", "No rework") : c.rework && tr("재작업", "Rework")].filter(Boolean).join(" · ")).join("\n");
   const changes = pairsById(earlier, stages).map(({ id, old, current }) => {
     const fields = [
       [tr("단계 이름", "Stage name"), old?.name, current?.name],
       [tr("지시문", "Brief"), old?.run?.brief, current?.run?.brief],
+      [tr("이 단계 담당", "Assigned to this stage"), label(old?.run?.candidates), label(current?.run?.candidates)],
       [tr("질문", "Question"), old?.run?.decision?.ask, current?.run?.decision?.ask],
       ...pairsById(criteriaOf(old), criteriaOf(current)).map(criterion => [
         tr(`합격 조건 · ${criterion.id}`, `Criterion · ${criterion.id}`), criterion.old?.text, criterion.current?.text,
@@ -79,7 +82,7 @@ export function StageChanges({ earlier, stages, earlierRoles, roles, full = fals
         [tr("도구", "Tool"), old?.run?.tool, current?.run?.tool],
         [tr("검사 기준 유형", "Criterion type"), typeof old?.criteria === "string" ? old.criteria : "", typeof current?.criteria === "string" ? current.criteria : ""],
         [tr("세부 설정", "Other settings"), describe(otherFields(old)), describe(otherFields(current))],
-        [tr("실행 설정", "Run settings"), describe(Object.fromEntries(Object.entries(old?.run ?? {}).filter(([key]) => !["agent", "tool", "brief", "decision"].includes(key)))), describe(Object.fromEntries(Object.entries(current?.run ?? {}).filter(([key]) => !["agent", "tool", "brief", "decision"].includes(key))))],
+        [tr("실행 설정", "Run settings"), describe(Object.fromEntries(Object.entries(old?.run ?? {}).filter(([key]) => !["agent", "candidates", "tool", "brief", "decision"].includes(key)))), describe(Object.fromEntries(Object.entries(current?.run ?? {}).filter(([key]) => !["agent", "candidates", "tool", "brief", "decision"].includes(key))))],
         ...Object.entries(stageFields).map(([field, label]) => [label, describe(old?.[field as keyof Stage]), describe(current?.[field as keyof Stage])]),
       ] : []),
     ].filter(([, left, right]) => (left ?? "") !== (right ?? ""));
@@ -87,7 +90,6 @@ export function StageChanges({ earlier, stages, earlierRoles, roles, full = fals
   }).filter(change => change.fields.length);
   if (roles || earlierRoles) {
     for (const role of new Set([...Object.keys(earlierRoles ?? {}), ...Object.keys(roles ?? {})])) {
-      const label = (candidates?: NonNullable<Definition["roles"]>[string]) => candidates?.map(c => [c.agent, c.provider, c.model, c.effort, c.level, c.lane, c.rework && tr("재작업", "Rework")].filter(Boolean).join(" · ")).join("\n");
       const left = label(earlierRoles?.[role]), right = label(roles?.[role]);
       if (left !== right) changes.push({ id: "role:" + role, name: role, fields: [[tr("역할 담당 후보", "Role candidates"), left, right]] });
     }

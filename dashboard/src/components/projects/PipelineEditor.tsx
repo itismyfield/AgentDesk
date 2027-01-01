@@ -16,7 +16,7 @@ import { boardKey, pipelineKey, refreshProject, usePipeline } from "./projectQue
 import type { Tr } from "./projectView";
 import { StageChanges, useSavedBy } from "./PipelineHistory";
 import { PipelineStageFields } from "./PipelineStageFields";
-import { findChoice, newStage, stagesOf, type Definition, type Editable, type Stage } from "./pipelineDefinition";
+import { findChoice, newStage, optionsFor, stagesOf, type Definition, type Editable, type Stage } from "./pipelineDefinition";
 import { graph } from "./pipelineGraph";
 import { Bot } from "lucide-react";
 
@@ -33,7 +33,7 @@ function problemsOf(error: unknown, def: Definition) {
   const errors = new Map<string, string>();
   for (const { at, code, detail } of body?.context?.problems ?? []) {
     const stage = def.stages.find(s => at === `stages.${s.id}` || at.startsWith(`stages.${s.id}.`)
-      || (s.run?.agent && at.startsWith(`roles.${s.run.agent}[`)));
+      || (s.run?.agent && !s.run.candidates && at.startsWith(`roles.${s.run.agent}[`)));
     const id = stage?.id ?? "";
     const reason = code === "cycle" ? `앞 단계가 서로 물려 시작할 수 없어요. ${detail}` : detail;
     errors.set(id, [errors.get(id), reason].filter(Boolean).join(" · "));
@@ -216,12 +216,13 @@ export default function PipelineEditor({ project, locked, isKo, tr }: { project:
   );
 }
 
-export function PipelineDraftCanvas({ def, options, counts = [], errors = new Map(), selected, select, focusStage, edit, busy, creating = false }: {
+export function PipelineDraftCanvas({ def, options: offered, counts = [], errors = new Map(), selected, select, focusStage, edit, busy, creating = false }: {
   def: Definition; options: PipelineOptions; counts?: Project["stage_counts"]; errors?: Map<string, string>;
   selected?: string; select: (id?: string) => void; focusStage: (id: string) => void;
   edit: (definition: Definition) => void; busy: boolean; creating?: boolean;
 }) {
-  const roster = useWorkspaceAgents();
+  const options = optionsFor(def, offered);
+  const roster = useWorkspaceAgents() ?? [];
   const { language } = useI18n();
   const replace = (next: Stage) => edit({ ...def, stages: def.stages.map(s => s.id === next.id ? next : s) });
   const connect = (from: string, to: string) => {
@@ -243,14 +244,14 @@ export function PipelineDraftCanvas({ def, options, counts = [], errors = new Ma
     edit({ ...def, stages: [...def.stages, next] });
     focusStage(next.id);
   };
-  const { rows, before, palette } = graph(def, options, counts, errors, roster ?? [], language);
+  const { rows, before, palette } = graph(def, options, counts, errors, roster, language);
   const agent = creating && options.roles.length && findChoice(options.actions, "");
   const choices = agent ? [{ id: "", name: agent.label, description: agent.description, icon: <Bot /> }, ...palette] : palette;
   const stage = def.stages.find(s => s.id === selected);
   return <WorkflowCanvas rows={rows} selected={selected} onSelect={select} onConnect={connect} onAdd={add}
     palette={def.stages.length < 30 ? choices : []} disabled={busy}>
     {stage && <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 border-none p-0">
-      <PipelineStageFields def={def} s={stage} options={options} before={before} connect={connect} edit={edit} replace={replace} creating={creating} />
+      <PipelineStageFields def={def} s={stage} options={options} before={before} connect={connect} edit={edit} replace={replace} creating={creating} roster={roster} language={language} />
     </fieldset>}
   </WorkflowCanvas>;
 }
