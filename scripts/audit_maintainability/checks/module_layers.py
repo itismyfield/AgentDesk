@@ -154,14 +154,11 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 else:
                     scoped_items[(owner, scope, name)] = token.value
         code = _code(tokens)
-        if structure is not None:
-            structure_ratchet.observe_state(structure, rel, {node(owner) for owner, _scope in metadata} | {node(outer)},
-                                            tokens, inv.source_texts[source])
         if structure is not None and "pub" in values and (source, outer) not in public_sources:
             structure_public.collect(tokens, metadata, node, structure["public"], inv.source_texts[source],
                                      code, defer_export)
             public_sources.add((source, outer))
-        used = set()
+        used, provider_imports = set(), []
         for match in USE_TREE.finditer(code):
             index = max(0, bisect_right(offsets, match.start("tree")) - 1)
             owner, scope = metadata[index]
@@ -178,6 +175,8 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 local = alias[1].removeprefix("r#") if alias else names[-1]
                 if local == "self" and len(names) > 1:
                     local = names[-2]
+                if names[-2:-1] == ("ProviderKind",) and not alias:
+                    provider_imports.append((owner, scope, local))
                 top_level = scope == module_scopes.get((owner, str(source)))
                 if local == "*":
                     binding = (names[:-1], owner, scope)
@@ -190,6 +189,10 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                         exports.setdefault((owner, local), []).append(ref)
             lo, hi = bisect_right(offsets, match.start()) - 1, bisect_right(offsets, match.end() - 1)
             used.update(range(max(0, lo), hi))
+        if structure is not None:
+            bare_names = structure_ratchet.bare_provider_names(tokens, metadata, provider_imports, used)
+            structure_ratchet.observe_state(structure, rel, {node(owner) for owner, _scope in metadata} | {node(outer)},
+                                            tokens, inv.source_texts[source], bare_names)
         i = 0
         while i < len(tokens):
             token = tokens[i]

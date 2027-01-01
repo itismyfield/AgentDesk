@@ -683,6 +683,7 @@ pub mod delivery_fixture {
         pub(in crate::services::chat::agy_delivery) store: Option<(sqlx::PgPool, &'static str)>,
         pub(in crate::services::chat::agy_delivery) answers:
             Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
+        pub(in crate::services::chat::agy_delivery) carded: Option<&'static str>,
         pub(in crate::services::chat::agy_delivery) titles: Arc<Mutex<Vec<Option<&'static str>>>>,
         pub(in crate::services::chat::agy_delivery) attachments: Mutex<Vec<Vec<u8>>>,
         pub(in crate::services::chat::agy_delivery) replies: Arc<Mutex<Vec<(String, u64)>>>,
@@ -765,6 +766,16 @@ pub mod delivery_fixture {
     }
 
     impl Transport for Wire {
+        async fn answer_display(
+            &self,
+            _: u64,
+            turn: Option<(i64, i64)>,
+            text: &str,
+        ) -> Option<String> {
+            turn.zip(self.carded)
+                .map(|(_, card)| text.replace(card, ""))
+        }
+
         fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
             self.store
                 .as_ref()

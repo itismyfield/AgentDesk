@@ -28,6 +28,12 @@ pub struct AgentProviderChannels {
     bindings: AgentChannelBindings,
 }
 
+impl From<AgentChannelBindings> for AgentProviderChannels {
+    fn from(bindings: AgentChannelBindings) -> Self {
+        Self { bindings }
+    }
+}
+
 impl AgentProviderChannels {
     pub async fn load<'e>(db: impl PgExecutor<'e>, id: &str) -> Result<Self, ProviderRouteError> {
         let bindings = load_agent_channel_bindings_on(db, id)
@@ -36,7 +42,7 @@ impl AgentProviderChannels {
                 ProviderRouteError::Database(format!("load agent bindings for {id}: {e}"))
             })?
             .ok_or_else(|| ProviderRouteError::AgentNotFound(id.into()))?;
-        Ok(Self { bindings })
+        Ok(bindings.into())
     }
 
     pub(super) fn primary_provider(&self) -> Option<ProviderKind> {
