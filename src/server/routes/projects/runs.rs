@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{Author, Body, Scope, error, json_result, strict_body};
 use crate::db::projects::evals::{self, EvalInput};
-use crate::db::projects::runs;
+use crate::db::projects::{runs, session_seat};
 use crate::domain::pipeline::Run;
 use crate::error::AppResult;
 use crate::services::chat::decisions::project;
@@ -114,6 +114,44 @@ pub async fn submit(
     let (accepted, _) = sent.map_err(error)?;
     let run = runs::get(&scope.pool, id).await.map_err(error)?;
     Ok(Json(ProjectRunSubmitResponse { accepted, run }).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceInput {
+    token: String,
+    resource: String,
+    action: session_seat::SeatAction,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectRunResourceResponse {
+    resource: String,
+    held: bool,
+}
+
+pub async fn resource(
+    scope: Scope,
+    Author(actor, _): Author,
+    Path(run): Path<Uuid>,
+    body: Body<ResourceInput>,
+) -> AppResult<Json<ProjectRunResourceResponse>> {
+    let body = strict_body(body)?;
+    let request = session_seat::SeatRequest {
+        run,
+        token: &body.token,
+        resource: &body.resource,
+        action: body.action,
+    };
+    let (workspaces, seats) = (&scope.config.workspaces, &scope.config.projects.resources);
+    let held = session_seat::session_seat(&scope.pool, workspaces, seats, request, &actor)
+        .await
+        .map_err(error)?;
+    Ok(Json(ProjectRunResourceResponse {
+        resource: body.resource,
+        held,
+    }))
 }
 
 pub async fn evaluate(
