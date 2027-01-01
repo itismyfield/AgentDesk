@@ -2043,7 +2043,9 @@ fn restarted_turns(restart: Restart) {
             };
             use crate::services::chat::state::test_rest;
             use crate::services::session_host::{
-                HostRecovery, surface_policy::mode, thread_host::Mode,
+                HostKind, HostRecovery,
+                surface_policy::mode,
+                thread_host::{Mode, note_live},
             };
             use crate::services::turn_orchestrator::QueuePersistenceContext;
             use crate::services::turn_orchestrator::queued_head::root_test_support::{
@@ -2060,6 +2062,7 @@ fn restarted_turns(restart: Restart) {
             .await;
             let _http = test_rest::install(discord.http.clone());
             crate::config_live_reload::install(crate::config::Config::default());
+            let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
             if busy == Busy::Switched {
                 let other = if dialect == Dialect::Claude {
                     Dialect::Codex.provider()
@@ -2098,6 +2101,7 @@ fn restarted_turns(restart: Restart) {
                 .await
                 .unwrap();
             restore_direct_mode(pool, channel).await.unwrap();
+            note_live(channel, screen.then_some((HostKind::HerdrCore, wanted)));
             assert!(dialect == Dialect::Agy || mode(&provider, channel) == Ok(wanted));
             let persistence =
                 || QueuePersistenceContext::new(&provider, &owner.discord_token_hash, None);
@@ -2114,7 +2118,7 @@ fn restarted_turns(restart: Restart) {
                     .mailbox(target)
                     .v2_admit_ticket_with_context(
                         queue_item(channel, *id, 1, 5, text.clone()),
-                        text.clone(),
+                        format!("routine-{id}"),
                         json!({"origin":"headless","source":"wake-watch",
                             "metadata":{"routine_id":"fixture"}}),
                     )
@@ -2746,6 +2750,7 @@ fn restarted_turns(restart: Restart) {
     }
 
     let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _steering = crate::services::agy_acp::relay::steering_tests::enable();
     let short = tempfile::tempdir_in("/tmp").unwrap();
     let base = short.path().canonicalize().unwrap();
     let _base = runtime.set_value("AGENTDESK_ROOT_DIR", base.to_str().unwrap());
