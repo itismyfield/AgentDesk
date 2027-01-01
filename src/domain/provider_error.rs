@@ -35,7 +35,7 @@ pub enum FailureCause {
 }
 
 impl FailureCause {
-    fn from_code(code: &str) -> Self {
+    pub(crate) fn from_code(code: &str) -> Self {
         match code {
             "context_window_exceeded"
             | "contextWindowExceeded"

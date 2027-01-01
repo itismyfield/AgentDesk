@@ -639,8 +639,6 @@ impl<'a> Replay<'a> {
         );
         if !Dialect::named(provider).is_some_and(Dialect::reports_classifier_refusal)
             || plan.last_seq == 0
-            || state.autonomous()
-            || plan.key.discord_message().is_none()
         {
             return;
         }
@@ -648,6 +646,8 @@ impl<'a> Replay<'a> {
         let refusal = failure_notice(FailureCause::Safety, None);
         let mut footer = plan.footer.payload.lines();
         if plan.outcome() == TerminalOutcome::Failed
+            && !state.autonomous()
+            && plan.key.discord_message().is_some()
             && footer.next() == Some(FAILED_MARK)
             && footer.find(|line| !line.starts_with("-# ")) == Some(refusal.as_str())
         {

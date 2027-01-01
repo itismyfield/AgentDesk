@@ -321,14 +321,10 @@ fn reported_failure(dialect: Dialect, session: &str, error: &RpcError) -> Option
         {
             Some(FailureCause::Conversation)
         }
-        (Dialect::Claude, -32603) => match error.data["errorKind"].as_str()? {
-            "model_not_found" => Some(FailureCause::Model),
-            "authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error" => {
-                Some(FailureCause::Authentication)
-            }
-            "rate_limit" => Some(FailureCause::Limit),
-            _ => None,
-        },
+        (Dialect::Claude, -32603) => {
+            let cause = FailureCause::from_code(error.data["errorKind"].as_str()?);
+            (cause != FailureCause::Other).then_some(cause)
+        }
         (Dialect::Codex, -32603) => codex_failure(error.data.get("codexErrorInfo")?),
         _ => None,
     }
