@@ -8,7 +8,7 @@ import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { Cap, CardSkeleton, KitCard, StatusDot } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { timelineKey } from "./projectQueries";
-import { PROJECTS_PATH, projectPath, timelineSearch, type Tr } from "./projectView";
+import { PROJECTS_PATH, pendingText, projectPath, timelineSearch, type Tr } from "./projectView";
 import { ROW_TONE, TimelineChart } from "./TimelineChart";
 import { duration, itemTimeline, periods, projectRows, projectSummary, stageMinutes, stateText, usualTimes, workspaceRows, type Period, type RunState } from "./timeline";
 
@@ -69,7 +69,7 @@ export function ProjectTimeline(props: Props) {
   const items = query.data?.items ?? [];
   const item = focus ? items.find((it) => it.id === focus) : undefined;
   const usual = usualTimes(items);
-  const reasons = new Map(workspace || past ? [] : props.project.controls?.tasks.map(({ id, pending }) => [id, pending?.text]));
+  const reasons = new Map(workspace || past ? [] : props.project.controls?.tasks.map(({ id, pending }) => [id, pending ? pendingText(pending, tr) : undefined]));
   const read = (it: (typeof items)[number]) => itemTimeline(it, window, tr, usual, reasons.get(it.id));
   const detail = item && read(item);
   const rows = workspace ? workspaceRows(props.projects, items, window, tr, !past) : focus ? detail?.stages ?? []

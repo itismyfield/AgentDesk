@@ -286,6 +286,15 @@ describe("following the agent's sessions", () => {
     expect(order().at(-1)).toBe(13);
   });
 
+  it("counts one tool without a plural in English (#13079)", async () => {
+    const used = (id: number, tools: number) => turn(id, { event_summary: { tools, errors: 0, thinking: 0 } });
+    mocks.page.mockResolvedValue(page([used(2, 2), used(1, 1)]));
+    await render(false);
+    await settle();
+    expect(button(/^1 tool ·/)).toBeTruthy();
+    expect(button(/^2 tools ·/)).toBeTruthy();
+  });
+
   it("appends tool deltas, replaces snapshots and swaps in the saved answer by turn id", async () => {
     const tool = { kind: "tool_use", tool_name: "Read", content: "", is_error: false };
     const live = (revision: number, partial: boolean) => ({

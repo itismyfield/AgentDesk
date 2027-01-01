@@ -111,7 +111,7 @@ function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: Display
         className="-ml-2 w-fit max-w-full gap-1.5 rounded-(--r-sm) px-2 py-0 text-[13px] text-(--fg-dim) sm:min-h-7 sm:px-2"
       >
         <span className="min-w-0 truncate tabular-nums">
-          {[tools > 0 ? tr(`도구 ${tools}개`, `${tools} tools`) : null, duration].filter(Boolean).join(" · ")}
+          {[tools > 0 ? tr(`도구 ${tools}개`, `${tools} ${tools === 1 ? "tool" : "tools"}`) : null, duration].filter(Boolean).join(" · ")}
         </span>
         {errors > 0 ? (
           <span className="inline-flex shrink-0 items-center gap-1.5 text-(--err-fg)"><StatusDot tone="err" />{tr(`실패 ${errors}`, `${errors} failed`)}</span>

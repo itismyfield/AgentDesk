@@ -644,13 +644,14 @@ async fn new_agents_without_an_ai_follow_the_default_or_a_registered_ai_pg() {
     std::fs::create_dir_all(prompt.parent().unwrap()).unwrap();
     std::fs::write(prompt, "prompt").unwrap();
     let mut wrong = Vec::new();
-    for (row, (default, registered, expected)) in [
-        (Some("codex"), &["claude", "antigravity"][..], "codex"),
-        (None, &["claude", "codex"][..], "claude"),
-        (None, &["codex"][..], "codex"),
-        (None, &["antigravity"][..], "antigravity"),
-        (None, &["antigravity", "codex"][..], "codex"),
-        (None, &[][..], "claude"),
+    for (row, (default, registered, used, expected)) in [
+        (Some("codex"), &["claude", "antigravity"][..], 2, "codex"),
+        (None, &["claude", "codex"][..], 2, "claude"),
+        (None, &["codex"][..], 1, "codex"),
+        (None, &["codex"][..], 0, "codex"),
+        (None, &["antigravity"][..], 1, "antigravity"),
+        (None, &["antigravity", "codex"][..], 2, "codex"),
+        (None, &[][..], 0, "claude"),
     ]
     .into_iter()
     .enumerate()
@@ -661,6 +662,7 @@ async fn new_agents_without_an_ai_follow_the_default_or_a_registered_ai_pg() {
             .collect();
         let channels: serde_json::Map<_, _> = registered
             .iter()
+            .take(used)
             .enumerate()
             .map(|(index, ai)| (ai.to_string(), json!({"id": format!("90{index}")})))
             .collect();
@@ -671,7 +673,7 @@ async fn new_agents_without_an_ai_follow_the_default_or_a_registered_ai_pg() {
             "agents": [{"id": "live", "name": "Live", "channels": channels}],
         });
         crate::config_live_reload::install(serde_json::from_value(live).unwrap());
-        let case = format!("{default:?} {registered:?}");
+        let case = format!("{default:?} {registered:?} used={used}");
         let chosen = crate::config_live_reload::default_channel_provider();
         assert_eq!(chosen, ProviderKind::from_str(expected), "{case}");
         for (route, channel) in [("create", 1000 + row), ("duplicate", 2000 + row)] {

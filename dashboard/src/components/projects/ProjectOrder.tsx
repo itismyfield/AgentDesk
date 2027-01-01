@@ -93,7 +93,7 @@ function OrderColumns({ order, items, selectedId, onOpen, isKo, tr }: Shared & {
 function OrderCard({ ordered: { task, needs, behind }, since = 0, isKo, tr }: { ordered: OrderedTask; since?: number; isKo: boolean; tr: Tr }) {
   const person = personWait(task);
   const ahead = needs.map(taskName).join(", ");
-  const why = !person && ahead ? tr(`${ahead} 기다림`, `Waiting for ${ahead}`) : waitingLine(task) ?? itemState(task, tr).text;
+  const why = !person && ahead ? tr(`${ahead} 기다림`, `Waiting for ${ahead}`) : waitingLine(task, tr) ?? itemState(task, tr).text;
   const minutes = task.status === "running" ? Math.floor(since / 60_000) : 0;
   return <>
     <span className="flex min-w-0 items-baseline gap-2">

@@ -154,11 +154,24 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
         builds = [jobs[name] for name in jobs["publish"]["needs"] if "strategy" in jobs[name]]
         for job in builds:
             self.assertIsInstance(job["strategy"]["matrix"], dict, "release runners must be known before dispatch")
-        for linux_only, expected in [(False, platforms), (True, {linux})]:
-            enabled = {None: True, "${{ !inputs.linux_only }}": not linux_only}
-            targets = [row["target"] for job in builds if enabled[job.get("if")]
+        mac = "aarch64-apple-darwin"
+        deploy = jobs["deploy_mac"]
+        for event, linux_only, mac_only, expected, deploy_expected in [
+            ("workflow_dispatch", False, False, platforms, False),
+            ("workflow_dispatch", True, False, {linux}, False),
+            ("workflow_dispatch", False, True, set(), True),
+            ("pull_request", False, False, platforms, True),
+        ]:
+            enabled = {"${{ !inputs.mac_only }}": not mac_only,
+                       "${{ !inputs.linux_only && !inputs.mac_only }}": not linux_only and not mac_only,
+                       "inputs.mac_only || github.event_name == 'pull_request'": mac_only or event == "pull_request"}
+            targets = [row["target"] for job in builds if enabled[job["if"]]
                        for row in job["strategy"]["matrix"]["include"]]
             self.assertCountEqual(targets, expected)
+            self.assertEqual(enabled[deploy["if"]], deploy_expected)
+        native = next(step["with"] for step in deploy["steps"] if step.get("uses") == "./.github/actions/release-native")
+        self.assertEqual((native["target"], native["profile"]), (mac, "release"))
+        self.assertEqual(deploy["runs-on"], "macos-15")
 
     def test_dashboard_workflows_require_high_audit(self):
         command = re.compile(r"^(?:bash\s+)?(?:\./)?scripts/verify-dashboard\.sh(?:\s|$)", re.M)

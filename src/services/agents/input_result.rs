@@ -39,6 +39,9 @@ fn place_start_origin(
 ) -> Result<Option<Value>, &'static str> {
     if let Some(fields) = metadata.as_mut().and_then(Value::as_object_mut) {
         fields.remove(REFERENCE_FIELD);
+        if let Some(human) = fields.get_mut("human_input").and_then(Value::as_object_mut) {
+            human.remove("source");
+        }
     }
     let Some(origin) = origin_id.map(str::trim).filter(|origin| !origin.is_empty()) else {
         return Ok(metadata);

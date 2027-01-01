@@ -19,11 +19,7 @@ impl RuntimeHandoffKind {
     }
 
     pub fn permits(self, provider: &ProviderKind) -> bool {
-        match self {
-            Self::LegacyTmuxWrapper => true,
-            Self::ClaudeTui => *provider == ProviderKind::Claude,
-            Self::CodexTui => *provider == ProviderKind::Codex,
-        }
+        self.provider().is_none_or(|owner| owner == provider)
     }
 }
 
