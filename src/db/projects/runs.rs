@@ -1069,15 +1069,21 @@ pub enum Submission<'a> {
     Engine(&'a Run),
 }
 
-pub async fn submit(
+pub async fn submit<Missing>(
     pool: &PgPool,
     workspaces: &Workspaces,
     id: Uuid,
     source: Submission<'_>,
     report: &Value,
     actor: &str,
-    clean_review: fn(&str, &str) -> bool,
-) -> Result<(bool, Plan)> {
+    (clean_review, missing_files): (
+        impl FnOnce(&str, &str) -> bool + Send + 'static,
+        impl FnOnce(String, Vec<String>) -> Missing,
+    ),
+) -> Result<(bool, Plan)>
+where
+    Missing: Future<Output = Option<Vec<String>>>,
+{
     let uid = item_of(pool, id).await?;
     let mut tx = pool.begin().await?;
     let final_cloud = report["status"] != "pending"
@@ -1141,7 +1147,15 @@ pub async fn submit(
             return Err(conflict("target_changed", "리뷰 대상이 바뀌었습니다."));
         }
     }
-    split::check(&mut tx, workspaces, &open, (run, report), actor).await?;
+    split::check(
+        &mut tx,
+        workspaces,
+        &open,
+        (run, report),
+        actor,
+        missing_files,
+    )
+    .await?;
     let checked = ci_evidence(&mut tx, &open, run, report).await?;
     let report = open.item.goal_report(checked.as_ref().unwrap_or(report))?;
     let settle = |open: &mut Open| Ok(open.case.settle(id, report)?);

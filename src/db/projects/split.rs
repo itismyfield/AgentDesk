@@ -70,21 +70,49 @@ pub(super) fn lists(report: &Value) -> bool {
     !report["outputs"][ITEMS].is_null()
 }
 
-pub(super) async fn check(
+pub(super) async fn check<Missing>(
     conn: &mut PgConnection,
     workspaces: &Workspaces,
     open: &Open,
     (run, report): (&Run, &Value),
     actor: &str,
-) -> Result<()> {
+    missing_files: impl FnOnce(String, Vec<String>) -> Missing,
+) -> Result<()>
+where
+    Missing: Future<Output = Option<Vec<String>>>,
+{
     let splitter = open.case.definition.splitter();
     let ours = splitter.is_some_and(|stage| stage.id == run.stage_id) && run.kind == Kind::Work;
     if !ours || !run.open() || report["status"] != "ok" || !lists(report) {
         return Ok(());
     }
     let written = &report["outputs"][ITEMS];
+    let wanted = wanted_files(written);
+    let repo = open.item.repo.as_ref().or(open.project.repo.as_ref());
+    let missing = match repo.filter(|_| !wanted.is_empty()) {
+        Some(repo) => {
+            let paths: BTreeSet<_> = wanted.iter().map(|by| by.1.to_owned()).collect();
+            missing_files(repo.clone(), Vec::from_iter(paths)).await
+        }
+        None => None,
+    };
+    let missing = missing.unwrap_or_default();
+    let gone = wanted
+        .iter()
+        .filter(|(_, path)| missing.iter().any(|by| by == path));
+    let gone = gone.map(|(id, path)| {
+        format!("{id} 일감의 {path}가 main에 없어요. 새로 만들 파일이면 new_files에도 적으세요.")
+    });
     let mut trial = conn.begin().await?;
-    build(&mut trial, workspaces, open, (written, ""), actor).await?;
+    build(
+        &mut trial,
+        workspaces,
+        open,
+        (written, ""),
+        gone.collect(),
+        actor,
+    )
+    .await?;
     trial.rollback().await?;
     Ok(())
 }
@@ -118,6 +146,7 @@ pub(super) async fn make(
         workspaces,
         open,
         (&written, &designs.join(", ")),
+        Vec::new(),
         actor,
     )
     .await;
@@ -261,6 +290,33 @@ pub(super) async fn again(
     Ok(())
 }
 
+fn wanted_files(written: &Value) -> Vec<(&str, &str)> {
+    fn texts(value: &Value) -> Vec<&str> {
+        let listed = value.as_array().into_iter().flatten();
+        listed.filter_map(Value::as_str).collect()
+    }
+    let listed = written.as_array().map_or(&[][..], Vec::as_slice);
+    let mut wanted = Vec::new();
+    for item in listed {
+        let mut made = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut left = vec![item];
+        while let Some(by) = left.pop() {
+            if seen.insert(by["id"].as_str()) {
+                made.extend(texts(&by["input"]["new_files"]));
+                let needs = texts(&by["depends_on"]);
+                let ahead = |by: &&Value| by["id"].as_str().is_some_and(|id| needs.contains(&id));
+                left.extend(listed.iter().filter(ahead));
+            }
+        }
+        let id = item["id"].as_str().unwrap_or_default();
+        let files = texts(&item["input"]["target_files"]).into_iter();
+        let files = files.filter(|path| items::file_path(path) && !made.contains(path));
+        wanted.extend(files.map(|path| (id, path)));
+    }
+    wanted
+}
+
 struct Family {
     children: Vec<String>,
     needs: Vec<String>,
@@ -397,11 +453,11 @@ async fn build(
     workspaces: &Workspaces,
     open: &Open,
     (written, design): (&Value, &str),
+    mut problems: Vec<String>,
     actor: &str,
 ) -> Result<Option<Family>> {
     let parent = &*open.item.id;
     let again = !open.children.is_empty();
-    let mut problems = Vec::new();
     let inputs = read(parent, written, &mut problems)?;
     if written.as_array().is_some_and(Vec::is_empty) && !again {
         return Ok(None);

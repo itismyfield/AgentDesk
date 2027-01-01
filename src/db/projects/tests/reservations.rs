@@ -513,7 +513,7 @@ async fn an_unstarted_tool_wait_moves_its_deadline_but_a_begun_tool_keeps_it_pg(
         runs::Submission::Token(None),
         &wait,
         ME,
-        clean_review,
+        (clean_review, async |_, _| None),
     )
     .await
     .unwrap_err();
@@ -642,7 +642,7 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
                 runs::Submission::Token(token),
                 &report,
                 ME,
-                clean_review,
+                (clean_review, async |_, _| None),
             )
             .await
         }

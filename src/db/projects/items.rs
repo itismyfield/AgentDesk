@@ -398,6 +398,12 @@ pub fn missing_results(input: &Value) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn file_path(path: &str) -> bool {
+    let odd = |c: char| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '[' | ']');
+    let here = |part: &str| part.is_empty() || part == "." || part == "..";
+    !path.split('/').any(here) && !path.chars().any(odd)
+}
+
 pub(super) fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
     let Some(value) = input.get("target_files") else {
         return Ok(None);
@@ -415,13 +421,7 @@ pub(super) fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
     let mut paths = Vec::new();
     for value in list {
         let path = value.as_str().ok_or_else(bad)?;
-        if path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-            || path
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '[' | ']'))
-        {
+        if !file_path(path) {
             return Err(bad());
         }
         paths.push(path.to_lowercase());

@@ -691,7 +691,10 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
         runs::Submission::Token(token),
         &json!({"status":"ok","outputs":{"doc":{"text":"초안"}}}),
         "fixture",
-        crate::services::git::worktree_resolver::clean_review,
+        (
+            crate::services::git::worktree_resolver::clean_review,
+            async |_, _| None,
+        ),
     )
     .await
     .unwrap();
@@ -1759,5 +1762,77 @@ async fn a_failed_split_item_asks_once_while_the_others_go_on_pg() {
     site.build("big-solo").await;
     site.finish("big", "close", ok(json!({"done": 1}))).await;
     assert_eq!(site.item("big").await["status"], "done");
+    site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_split_file_must_be_in_main_or_made_by_an_earlier_item_pg() {
+    let site = split_site().await;
+    let listed = |change: &dyn Fn(&mut Value)| {
+        let mut items = two_items();
+        change(&mut items);
+        items
+    };
+    let taken = site.offer(listed(&|_| ())).await;
+    assert!(taken.status.is_success(), "{}", taken.json());
+    let site = {
+        site.close().await;
+        split_site().await
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &str| world::git(repo.path(), args);
+    git("init");
+    git("remote add origin https://github.com/owner/repo.git");
+    std::fs::create_dir(repo.path().join("src")).unwrap();
+    for name in ["a", "c"] {
+        std::fs::write(repo.path().join(format!("src/{name}.rs")), "").unwrap();
+    }
+    git("add .");
+    git("commit -m first");
+    git("update-ref refs/remotes/origin/main HEAD");
+    std::fs::write(repo.path().join("src/local.rs"), "").unwrap();
+    git("add .");
+    git("commit -m second");
+    let path = repo.path().join("agentdesk.yaml");
+    let yaml = "server: {}\ngithub:\n  repo_dirs: {'owner/repo': '.'}";
+    std::fs::write(&path, yaml).unwrap();
+    let mut config = crate::config::load_from_path(&path).unwrap();
+    config.workspaces = site.config.workspaces.clone();
+    config.projects = site.config.projects.clone();
+    crate::config_live_reload::install(config);
+    let gone = |id: &str, path: &str| {
+        format!("{id} 일감의 {path}가 main에 없어요. 새로 만들 파일이면 new_files에도 적으세요.")
+    };
+    let refused = site
+        .offer(listed(&|by| {
+            by[0]["input"]["target_files"] = json!(["src/a.rs", "src/local.rs"]);
+            by[0]["input"]["new_files"] = json!([]);
+            by[1]["input"]["target_files"] = json!(["src/A.rs"]);
+            by[1]["acceptance"] = json!([]);
+        }))
+        .await
+        .refused(422, "items_invalid");
+    let text = refused["error"].as_str().unwrap();
+    for reason in [
+        gone("store", "src/local.rs"),
+        gone("show", "src/A.rs"),
+        "show 일감에 완료 기준이 없어요.".to_owned(),
+    ] {
+        assert!(text.contains(&reason), "{text}");
+    }
+    let apart = |by: &mut Value| {
+        by[1]["input"]["target_files"] = json!(["src/b.rs"]);
+        by[1]["depends_on"] = json!([]);
+        by[1]["required_results"] = json!({});
+    };
+    let refused = site
+        .offer(listed(&apart))
+        .await
+        .refused(422, "items_invalid");
+    assert_eq!(refused["error"], gone("show", "src/b.rs"));
+    let after = |by: &mut Value| by[1]["input"]["target_files"] = json!(["src/b.rs"]);
+    let taken = site.offer(listed(&after)).await;
+    assert!(taken.status.is_success(), "{}", taken.json());
     site.close().await;
 }

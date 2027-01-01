@@ -408,7 +408,16 @@ async fn a_second_split_asks_only_for_what_is_left_and_revives_a_cancelled_item_
         let token = design.evidence["token"].as_str();
         let token = runs::Submission::Token(token);
         let (pool, spaces, list) = (&lab.pool, &lab.workspaces, made(json!({"items": items})));
-        submit(pool, spaces, design.id, token, &list, ME, clean_review).await
+        submit(
+            pool,
+            spaces,
+            design.id,
+            token,
+            &list,
+            ME,
+            (clean_review, async |_, _| None),
+        )
+        .await
     };
     let refused = offer(json!([part("d", &[3], &[])])).await.unwrap_err();
     assert_eq!(reason(&refused), "items_invalid");
