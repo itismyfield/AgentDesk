@@ -38,7 +38,7 @@ describe("home data", () => {
 
   it("rereads a working agent when an event names it, at most twice a minute, and nobody else", async () => {
     vi.useFakeTimers();
-    vi.mocked(request).mockClear();
+    vi.mocked(request).mockClear().mockImplementation(async () => ({ status: "working", session_key: "s-a" }));
     const root = createRoot(document.createElement("div"));
     await act(async () => root.render(<Probe ids={["a", "b"]} />));
     vi.mocked(request).mockClear();
@@ -54,15 +54,33 @@ describe("home data", () => {
     vi.mocked(request).mockClear();
     const tool = { name: "Bash", started_at: "2027-01-02T00:00:05Z" };
     await act(async () => {
-      emit("turn", "turn-1", { agent_id: "a", channel_id: "1", running: true, tool });
+      emit("turn", "turn-1", { agent_id: "a", channel_id: "1", running: true, session_key: "s-a", tool });
+      emit("turn", "turn-2", { agent_id: "a", channel_id: "2", running: true, session_key: "s-thread", tool: { name: null, started_at: null } });
       vi.advanceTimersByTime(60_000);
     });
-    expect(latest.get("a")).toEqual({ status: "working", live_tool: tool });
+    expect(latest.get("a")).toMatchObject({ status: "working", live_tool: tool });
     const a = { id: "a", name: "a", status: "working" } as Agent;
     const view = monitorView({ ...latest.get("a")!, started_at: null, updated_at: null, provider: "claude", current_tool_line: null },
       { agent: a, state: "working", seenAt: null }, (ko) => ko, Date.parse("2027-01-02T00:00:09Z"));
     expect(view).toMatchObject({ label: "명령 실행 중", started: Date.parse(tool.started_at) });
     expect(reads()).toEqual([]);
+    await act(async () => root.unmount());
+  });
+
+  it("keeps a tool that starts while the reads are pending, and drops it when that turn ends", async () => {
+    const answers: Array<(turn: unknown) => void> = [];
+    vi.mocked(request).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe ids={["a", "b"]} />));
+    await act(async () => answers[0]({ status: "working", session_key: "s-a" }));
+    const tool = { name: "Bash", started_at: "2027-01-02T00:00:05Z" };
+    const hint = { agent_id: "a", channel_id: "1", running: true, session_key: "s-a" };
+    await act(async () => emit("turn", "turn-1", { ...hint, tool }));
+    await act(async () => answers[1]({ status: "working", session_key: "s-b" }));
+    expect(latest.get("a")?.live_tool).toEqual(tool);
+    expect(latest.get("b")?.live_tool).toBeUndefined();
+    await act(async () => emit("turn", "turn-1", { agent_id: "a", channel_id: "1", running: false }));
+    expect(latest.get("a")?.live_tool).toBeUndefined();
     await act(async () => root.unmount());
   });
 
@@ -73,7 +91,7 @@ describe("home data", () => {
     for (const ids of [["a", "b"], ["a"], ["a", "b"]]) await act(async () => root.render(<Probe ids={ids} />));
     await act(async () => answers[2]({ status: "new" }));
     await act(async () => { answers[0]({ status: "a" }); answers[1]({ status: "old" }); });
-    expect(latest.get("b")).toEqual({ status: "new" });
+    expect(latest.get("b")).toMatchObject({ status: "new" });
     await act(async () => root.unmount());
   });
 

@@ -9,7 +9,7 @@ import { getAgentAnchors } from "../../api/promptAudit";
 import type { RoutineRecord } from "../../api/routines";
 import { publicHealth, type RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { FAILED_READ_RETRY_MS, onLiveSignal, paced, type Paced } from "../../lib/liveChanges";
-import type { Agent } from "../../types";
+import type { Agent, RunningTool } from "../../types";
 import { auditAgents, defaultAuditProvider } from "../audit/auditModel";
 import { routineOverdueAt } from "../dashboard/routineModel";
 import type { HomeHealth, HomeMementoStatus, HomeTurn, RawUsageProvider } from "./homeModel";
@@ -207,6 +207,13 @@ export function AgentTurnsProvider({ turns, watched, children }: {
   return createElement(AgentTurnsContext.Provider, { value }, children);
 }
 
+interface HeardTool {
+  agentId: string;
+  turnId: string;
+  tool: RunningTool;
+  at: number;
+}
+
 export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
   const source = useContext(AgentTurnsContext);
   const idsKey = ids.join("|");
@@ -215,8 +222,13 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
   const wanted = useRef<string[]>([]);
   const generation = useRef(new Map<string, number>());
   const alive = useRef(true);
+  const tools = useRef(new Map<string, HeardTool>());
+  const heard = useRef(0);
+  const withTool = useRef((turn: HomeTurn): HomeTurn =>
+    ({ ...turn, live_tool: turn.session_key ? tools.current.get(turn.session_key)?.tool : undefined }));
   const read = useRef((targets: string[]) => {
     if (targets.length === 0) return;
+    const heardBefore = heard.current;
     const sent = targets.map((id) => {
       const next = (generation.current.get(id) ?? 0) + 1;
       generation.current.set(id, next);
@@ -225,9 +237,12 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
     void loadAgentTurns(targets).then((answer) => {
       const fresh = targets.filter((id, index) => generation.current.get(id) === sent[index]);
       if (!alive.current || fresh.length === 0) return;
+      for (const [session, { agentId, at }] of tools.current) {
+        if (answer.has(agentId) && fresh.includes(agentId) && at <= heardBefore) tools.current.delete(session);
+      }
       setTurns((previous) => {
         const merged = new Map([...previous].filter(([id]) => !fresh.includes(id)));
-        for (const id of fresh) if (answer.has(id)) merged.set(id, answer.get(id)!);
+        for (const id of fresh) if (answer.has(id)) merged.set(id, withTool.current(answer.get(id)!));
         return new Map([...merged].filter(([id]) => wanted.current.includes(id)));
       });
     });
@@ -240,6 +255,7 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
     const next = key ? key.split("|") : [];
     const started = next.filter((id) => !wanted.current.includes(id));
     wanted.current = next;
+    for (const [session, { agentId }] of tools.current) if (!next.includes(agentId)) tools.current.delete(session);
     setTurns((previous) => new Map([...previous].filter(([id]) => next.includes(id))));
     read.current(started);
   }, [key]);
@@ -258,14 +274,18 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
       const { topic, id, hint } = signal.change;
       if (topic === "agent") reread(id);
       if (topic !== "turn" || !hint || !("agent_id" in hint) || !hint.agent_id) return;
-      const { agent_id: agentId, tool } = hint;
-      if (!tool) {
+      const { agent_id: agentId, session_key: session, tool, running } = hint;
+      if (tool && session) {
+        if (!wanted.current.includes(agentId)) return;
+        tools.current.set(session, { agentId, turnId: id, tool, at: ++heard.current });
+      } else {
         reread(agentId);
-        return;
+        if (running) return;
+        for (const [key, { turnId }] of tools.current) if (turnId === id) tools.current.delete(key);
       }
       setTurns((previous) => {
         const turn = previous.get(agentId);
-        return turn ? new Map(previous).set(agentId, { ...turn, live_tool: tool }) : previous;
+        return turn ? new Map(previous).set(agentId, withTool.current(turn)) : previous;
       });
     });
     return () => {

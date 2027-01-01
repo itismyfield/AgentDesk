@@ -91,10 +91,19 @@ describe("workspace session bootstrap", () => {
       await act(async () => { window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "agent_status", payload: agent(id, status) } })); });
     }
     expect(shown).toEqual(["ada 일을 시작했어요", "bo 일을 시작했어요"]);
-    await emit("dispatched_session_new", { ...session, linked_agent_id: "bo", status: "turn_active" });
-    await emit("dashboard_changed", { topic: "agent", id: "bo", project_id: null, op: "updated", revision: null, hint: { working: false } });
-    expect(workspace.sessions.map(({ status }) => status)).toEqual(["idle"]);
-    expect(workspace.agents.find(({ id }) => id === "bo")?.status).toBe("idle");
+    const own = (id: string) => ({ ...session, id, session_key: id, linked_agent_id: "bo", status: "turn_active" });
+    const activity = (key: string, active: boolean, working: boolean) => emit("dashboard_changed",
+      { topic: "agent", id: "bo", project_id: null, op: "updated", revision: null, hint: { working, session: { key, active } } });
+    const statuses = () => Object.fromEntries(workspace.sessions.map(({ id, status }) => [id, status]));
+    await emit("dispatched_session_new", own("first"));
+    await emit("dispatched_session_new", own("second"));
+    await activity("first", false, false);
+    expect(statuses()).toEqual({ first: "idle", second: "turn_active" });
+    await activity("second", false, false);
+    await activity("second", true, true);
+    expect(statuses()).toEqual({ first: "idle", second: "turn_active" });
+    await activity("second", false, false);
+    expect(statuses()).toEqual({ first: "idle", second: "idle" });
     expect(shown).toContain("bo 일을 끝냈어요");
   });
 

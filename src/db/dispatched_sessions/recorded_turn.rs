@@ -57,7 +57,7 @@ pub async fn announce_tool_pg(
     sqlx::query(
         "SELECT adk_notify_dashboard('turn', $1::text, NULL, 'updated', NULL,
                 jsonb_build_object('agent_id', agent_id, 'channel_id', channel_id, 'running', TRUE,
-                    'tool', jsonb_build_object('name', $4::text, 'started_at', $5::text)))
+                    'session_key', session_key, 'tool', jsonb_build_object('name', $4::text, 'started_at', $5::text)))
            FROM sessions
           WHERE channel_id=$2 AND active_turn_nonce=$3 AND agent_id IS NOT NULL",
     )

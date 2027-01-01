@@ -13,7 +13,7 @@ import * as api from "../api/client";
 import { localeName, useI18n, type UiLanguage } from "../i18n";
 import { isTestAgent } from "../lib/agentHelpers";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
-import { applySessionOverlay, mergeAgentStatus, settleAgentSessions } from "./session-overlay";
+import { applySessionOverlay, mergeAgentStatus, showSessionActivity } from "./session-overlay";
 
 interface WorkspaceContextValue {
   agents: Agent[];
@@ -142,10 +142,11 @@ export function WorkspaceProvider({
           break;
         case "dashboard_changed": {
           const change = event.payload as DashboardChangedPayload | null;
-          if (change?.topic !== "agent" || !change.hint || !("working" in change.hint) || change.hint.working) break;
+          if (change?.topic !== "agent" || !change.hint || !("working" in change.hint)) break;
+          const { working, session } = change.hint;
           const agent = agentsRef.current.find(({ id }) => id === change.id);
-          if (agent?.status === "working") showAgentStatus({ ...agent, status: "idle" });
-          setSessions((prev) => settleAgentSessions(prev, change.id));
+          if (!working && agent?.status === "working") showAgentStatus({ ...agent, status: "idle" });
+          if (session) setSessions((prev) => showSessionActivity(prev, session));
           break;
         }
         case "agent_created":

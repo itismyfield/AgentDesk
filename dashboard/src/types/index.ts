@@ -70,8 +70,8 @@ export interface DashboardChangedPayload {
   revision: number | null;
   hint:
     | { board_stage: string }
-    | { working: boolean }
-    | { agent_id: string | null; channel_id: string | null; running: boolean; tool?: RunningTool }
+    | { working: boolean; session?: { key: string; active: boolean } }
+    | { agent_id: string | null; channel_id: string | null; running: boolean; session_key?: string; tool?: RunningTool }
     | null;
 }
 

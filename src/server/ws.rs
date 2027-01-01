@@ -396,9 +396,20 @@ mod dashboard_relay_tests {
         .unwrap();
         assert_eq!(
             next(&mut socket).await["data"]["hint"],
-            json!({"agent_id": "agent", "channel_id": "42", "running": true,
+            json!({"agent_id": "agent", "channel_id": "42", "running": true, "session_key": "key",
                    "tool": {"name": "Bash", "started_at": since}})
         );
+        for (status, active) in [("turn_active", true), ("idle", false)] {
+            sqlx::query("UPDATE sessions SET status = $1, last_heartbeat = NOW()")
+                .bind(status)
+                .execute(&writer)
+                .await
+                .unwrap();
+            assert_eq!(
+                next(&mut socket).await["data"]["hint"],
+                json!({"working": active, "session": {"key": "key", "active": active}})
+            );
+        }
 
         sqlx::query(
             "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, user_message, assistant_message)
