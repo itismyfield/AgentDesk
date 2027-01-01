@@ -2,8 +2,7 @@ use poise::serenity_prelude as serenity;
 
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::models::{
-    AUTO_PICKER_VALUE, DEFAULT_PICKER_VALUE, is_auto_picker_value, is_default_picker_value,
-    selectable_models,
+    DEFAULT_PICKER_VALUE, is_default_picker_value, selectable_models,
 };
 
 const DISCORD_SELECT_MENU_TEXT_LIMIT: usize = 100;
@@ -32,7 +31,6 @@ pub(super) struct ModelPickerOptionSpec {
 fn display_model_value(raw: &str) -> &str {
     match raw {
         "default" | "(default)" | "system default" | DEFAULT_PICKER_VALUE => "기본값",
-        AUTO_PICKER_VALUE => "오토",
         other => other,
     }
 }
@@ -40,15 +38,17 @@ fn display_model_value(raw: &str) -> &str {
 pub(super) fn build_model_picker_summary_lines(
     provider: &ProviderKind,
     model: &str,
+    auto: bool,
     pending: Option<&str>,
     notice: Option<&str>,
 ) -> [String; 3] {
+    let scope = if auto { "지금 대화의" } else { "현재" };
     let pending = pending
         .and_then(|s| s.split_once('|'))
         .map(|(ai, value)| format!("{ai} · {}", display_model_value(value)));
     [
-        format!("현재 AI · {}", provider.display_name()),
-        format!("현재 모델 · `{}`", display_model_value(model)),
+        format!("{scope} AI · {}", provider.display_name()),
+        format!("{scope} 모델 · `{}`", display_model_value(model)),
         notice
             .or(pending.as_deref())
             .unwrap_or("AI와 모델을 선택한 뒤 저장하세요.")
@@ -87,29 +87,6 @@ pub(super) fn build_model_picker_option_specs(
     options
 }
 
-pub(super) fn add_auto_picker_option(
-    entries: &mut Vec<ModelPickerOptionSpec>,
-    mode: Option<bool>,
-    pending: Option<&str>,
-) {
-    let Some(enabled) = mode else { return };
-    let selected = pending.map_or(enabled, is_auto_picker_value);
-    if selected {
-        for entry in entries.iter_mut() {
-            entry.selected = false;
-        }
-    }
-    entries.insert(
-        0,
-        ModelPickerOptionSpec {
-            value: AUTO_PICKER_VALUE.into(),
-            label: "오토".into(),
-            description: "다음 새 대화의 AI, 모델과 추론 강도를 자동으로 골라요.".into(),
-            selected,
-        },
-    );
-}
-
 pub(super) fn build_model_picker_options(
     entries: Vec<ModelPickerOptionSpec>,
 ) -> Vec<serenity::CreateSelectMenuOption> {
@@ -135,32 +112,11 @@ fn picker_includes_the_ninth_model_and_caps_each_menu_at_twenty_five() {
                 selected: false,
             })
             .collect();
-        let mut unavailable = entries.clone();
-        add_auto_picker_option(&mut unavailable, None, None);
-        assert_eq!(unavailable, entries);
-        let options = build_model_picker_options(unavailable);
+        let options = build_model_picker_options(entries);
         assert_eq!(options.len(), count.min(25));
         assert_eq!(
             serde_json::to_value(&options[8]).unwrap()["value"],
             "model-9"
         );
-        let mut available = entries.clone();
-        available[0].selected = true;
-        add_auto_picker_option(&mut available, Some(true), None);
-        assert_eq!(available[0].value, AUTO_PICKER_VALUE);
-        assert!(available[0].selected);
-        assert!(available[1..].iter().all(|entry| !entry.selected));
-        let options = build_model_picker_options(available);
-        assert_eq!(options.len(), (count + 1).min(25));
-        assert_eq!(
-            serde_json::to_value(&options[0]).unwrap()["value"],
-            AUTO_PICKER_VALUE
-        );
-
-        let mut manual = entries;
-        manual[0].selected = true;
-        add_auto_picker_option(&mut manual, Some(true), Some("model-1"));
-        assert!(!manual[0].selected);
-        assert!(manual[1].selected);
     }
 }

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
-use crate::services::chat::models::{is_auto_picker_value, is_default_picker_value};
+use crate::services::chat::models::is_default_picker_value;
 
 use super::actions::channel_settings::save_failed;
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
@@ -152,19 +152,7 @@ pub(super) async fn handle_model_picker_interaction(
             if !can_switch && target != provider {
                 return private_followup(ctx, component, EXPIRED).await;
             }
-            let value = if is_auto_picker_value(value) {
-                if target != provider
-                    || !super::actions::config::model_picker_auto_mode(
-                        current.shared.pg_pool.as_ref(),
-                        target_channel_id,
-                    )
-                    .await
-                    .selectable
-                {
-                    return private_followup(ctx, component, EXPIRED).await;
-                }
-                value.to_owned()
-            } else if is_default_picker_value(value) {
+            let value = if is_default_picker_value(value) {
                 value.to_owned()
             } else {
                 match validated_model(target.clone(), value.to_owned()).await? {
@@ -187,7 +175,7 @@ pub(super) async fn handle_model_picker_interaction(
                 can_switch,
             )
         }
-        ModelPickerAction::Submit | ModelPickerAction::Reset => {
+        ModelPickerAction::Auto | ModelPickerAction::Submit | ModelPickerAction::Reset => {
             let reset = action == ModelPickerAction::Reset;
             let chosen = state_snapshot.pending_model.as_deref().filter(|_| !reset);
             let (p, model) = match chosen.and_then(|v| v.split_once('|')) {
@@ -200,19 +188,8 @@ pub(super) async fn handle_model_picker_interaction(
                 super::actions::config::model_picker_pending_to_override(model)
             };
             let result = async {
-                if model.is_some_and(is_auto_picker_value) {
-                    if p != provider {
-                        return Err(std::io::Error::other(EXPIRED));
-                    }
-                    current
-                        .shared
-                        .check_settings_owner(&provider, target_channel_id)
-                        .await?;
-                    return save_auto_model_mode(
-                        current.shared.pg_pool.as_ref(),
-                        target_channel_id,
-                    )
-                    .await;
+                if action == ModelPickerAction::Auto {
+                    return save_auto_model_mode(data, target_channel_id, user_id, user_name).await;
                 }
                 let other = if p == provider {
                     None
@@ -290,7 +267,7 @@ pub(super) async fn handle_model_picker_interaction(
         pending_model.as_deref(),
         Some(notice),
         can_switch,
-        auto_mode,
+        &auto_mode,
     );
     let components = super::actions::config::build_model_picker_components_from_snapshot(
         snapshot,
