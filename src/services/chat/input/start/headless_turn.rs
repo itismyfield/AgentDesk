@@ -8,6 +8,7 @@ use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
 
 mod admission;
 pub(in crate::services::chat) use admission::owner_start;
+pub use admission::resume_refused_turn;
 mod replay_start;
 
 mod entrypoints;

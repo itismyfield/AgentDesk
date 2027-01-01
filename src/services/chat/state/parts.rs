@@ -230,6 +230,7 @@ pub struct RuntimePorts {
     ) -> PortFuture<'a, ()>,
     pub prepare_owner: fn(&SharedData) -> PortFuture<'_, bool>,
     pub steer_waiting: fn(&Arc<SharedData>, ChannelId) -> PortFuture<'_, bool>,
+    pub resume_refused: fn(&Arc<SharedData>, ChannelId) -> PortFuture<'_, Result<(), String>>,
     pub prepare_attachments: PrepareAttachmentsPort,
     pub routine_owner: fn(&RuntimeHttpCache) -> Option<RoutineOwner>,
     #[cfg(unix)]

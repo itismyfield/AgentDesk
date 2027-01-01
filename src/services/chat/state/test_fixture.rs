@@ -30,6 +30,10 @@ pub(in crate::services::chat) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
         use crate::services::chat::queue::input_owner::drive;
         Box::pin(drive::steer_waiting(owner_input::drive(shared, channel)))
     },
+    resume_refused: |shared, channel| {
+        use crate::services::chat::input::start::resume_refused_turn;
+        Box::pin(resume_refused_turn(shared, channel))
+    },
     prepare_attachments: |_, _, _| unexpected_port("prepare_attachments"),
     routine_owner: |cache| offline(cache, "routine_owner", None),
     #[cfg(unix)]

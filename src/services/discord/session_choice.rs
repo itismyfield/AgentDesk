@@ -9,6 +9,7 @@ use crate::services::chat::watch::activity::choice_window::{
     QuestionInput::{Direct, Text},
     WindowQuestion, admitted_execution, channel_execution, is_trust_window_text, trust_window_text,
 };
+use adk_runtime::services::agy_acp::dialect::Dialect;
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state_for};
 use chrono::{SubsecRound, Utc};
 use poise::serenity_prelude::{
@@ -43,10 +44,6 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
 use crate::db::projects::runs::active_project_thread;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::input::{
-    reserve_headless_turn, start::provider_dispatch::owner_admit_start,
-};
-use crate::services::chat::queue::input_owner::{ingress::Intake, start::HeadlessProvenance};
 use crate::services::claude_tui::hook_server::{
     self, CHOICE_REQUESTS, ChoiceRequest, restore_choice_request, restore_question,
     settle_choice_request,
@@ -59,7 +56,6 @@ const PREFIX: &str = "sc:";
 const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
 const SENDING: &str = "답을 전달하는 중이에요. 결과는 카드에 표시할게요.";
 const NEXT_QUESTION: &str = "답을 골랐어요. 카드에서 다음 질문에 답해 주세요.";
-const RESUME_REFUSED: &str = "권한 요청에 10분 동안 답이 없어 거절됐어요. 거절된 일은 다시 요청하거나 돌려서 하지 말고, 허락이 필요 없는 다른 방법으로 남은 일을 이어 가세요. 못 한 것은 답에 적으세요.";
 const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 
 const DISCONNECTED: &str = "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.";
@@ -1090,33 +1086,15 @@ impl Worker {
     async fn resume_refused_turn(&self, card: &Card) -> Result<(), Error> {
         let refused = card.ended == Some(Ended::Answered) && card.timed_out();
         if !refused
-            || self.provider != ProviderKind::Antigravity
+            || !Dialect::named(self.provider.as_str()).is_some_and(Dialect::ends_turn_on_refusal)
             || active_project_thread(&self.pool, self.channel).await?
         {
             return Ok(());
         }
-        let Some(owner) = self.shared.settings.read().await.owner_user_id else {
-            return Ok(());
-        };
-        let channel = ChannelId::new(self.channel);
-        let turn = reserve_headless_turn().turn_id(channel);
-        let context = HeadlessProvenance {
-            owner: (owner, "system"),
-            source: Some("permission_timeout"),
-            metadata: None,
-            channel_hint: None,
-            dm: None,
+        let resume = self.shared.runtime_ports.resume_refused;
+        if let Err(why) = resume(&self.shared, ChannelId::new(self.channel)).await {
+            tracing::warn!(channel = self.channel, %why, "refused permission left its turn ended");
         }
-        .json(&turn);
-        let admitted = owner_admit_start(&self.shared, channel, (&turn, RESUME_REFUSED), context);
-        let refused = match Box::pin(admitted).await {
-            Some(Intake::Accepted) => return Ok(()),
-            Some(Intake::Pending(pending)) => pending.to_string(),
-            Some(Intake::Rejected(reason) | Intake::Unpublished(reason)) => reason,
-            Some(Intake::Refused(reason)) => reason.as_str().to_owned(),
-            None => "owner does not take this start".to_owned(),
-        };
-        tracing::warn!(channel = self.channel, %refused, "refused permission left its turn ended");
         Ok(())
     }
 
