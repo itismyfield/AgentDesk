@@ -431,10 +431,24 @@ impl Drop for JournalLock {
     }
 }
 
+#[derive(Default)]
+struct Unsaved(Option<(PathBuf, Vec<u8>)>);
+
+impl Drop for Unsaved {
+    fn drop(&mut self) {
+        if let Some((path, payload)) = self.0.take()
+            && let Err(error) = durable::replace_private(&path, &payload)
+        {
+            tracing::warn!(%error, "agy card result was not saved on close");
+        }
+    }
+}
+
 pub struct Journal<'a> {
     backing: Backing<'a>,
     path: PathBuf,
     state: State,
+    unsaved: Unsaved,
     _lock: JournalLock,
 }
 
@@ -507,6 +521,7 @@ impl<'a> Journal<'a> {
             backing,
             path,
             state,
+            unsaved: Unsaved::default(),
             _lock: lock,
         })
     }
@@ -609,6 +624,7 @@ impl<'a> Journal<'a> {
             backing,
             path,
             state,
+            unsaved: Unsaved::default(),
             _lock: lock,
         };
         if fresh {
@@ -653,6 +669,7 @@ impl<'a> Journal<'a> {
             backing: Backing::Recorded { failed: false },
             path,
             state,
+            unsaved: Unsaved::default(),
             _lock: lock,
         };
         journal.commit(|state| {
@@ -799,7 +816,12 @@ impl<'a> Journal<'a> {
         self.state.lease()
     }
 
-    pub fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+    fn updated(&self, f: impl FnOnce(&mut State)) -> Result<State, StoreError> {
+        if matches!(&self.backing, Backing::Recorded { failed: true }) {
+            return Err(StoreError::Rejected(
+                "reopen the recorded agy journal after an I/O error".into(),
+            ));
+        }
         let mut next = self.state.clone();
         f(&mut next);
         if let Some(live) = &next.live {
@@ -818,17 +840,28 @@ impl<'a> Journal<'a> {
         if !next.valid_live() {
             return Err(damage("invalid agy live receipt state"));
         }
+        Ok(next)
+    }
+
+    pub fn stage(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+        if matches!(self.backing, Backing::Pane(_)) {
+            return self.commit(f);
+        }
+        let next = self.updated(f)?;
+        self.unsaved.0 = Some((self.path.clone(), serde_json::to_vec(&next)?));
+        self.state = next;
+        Ok(())
+    }
+
+    pub fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+        let next = self.updated(f)?;
         let payload = serde_json::to_vec(&next)?;
+        self.unsaved.0 = None;
         match &mut self.backing {
             Backing::Pane(store) => {
                 store.mutate(|_| Ok(durable::replace(&self.path, &payload)?))?
             }
             Backing::Recorded { failed } => {
-                if *failed {
-                    return Err(StoreError::Rejected(
-                        "reopen the recorded agy journal after an I/O error".into(),
-                    ));
-                }
                 if let Err(error) = durable::replace_private(&self.path, &payload) {
                     *failed = true;
                     return Err(error.into());

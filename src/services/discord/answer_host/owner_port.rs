@@ -59,15 +59,15 @@ pub(super) async fn open(
         {
             return Err("channel execution permit does not identify this runtime".into());
         }
-        let runtime = crate::services::chat::status::resolve_intake_worker_runtime(
-            &host.shared,
-            ChannelId::new(channel),
-        )
-        .await?;
-        if runtime.shared.provider != host.shared.provider {
+        let registry = host.shared.health_registry();
+        let shared = registry
+            .ok_or("runner runtime registry unavailable")?
+            .runtime_for_new_input(&host.shared.provider, ChannelId::new(channel))
+            .await?;
+        if shared.provider != host.shared.provider {
             return Err("channel REST runtime provider changed".into());
         }
-        crate::services::chat::outbound::bot_http::owner_bot(&runtime.shared.http)
+        crate::services::chat::outbound::bot_http::owner_bot(&shared.http)
     };
     let http = tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
         .await

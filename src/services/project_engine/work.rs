@@ -25,12 +25,15 @@ pub(super) fn short_title(title: &str) -> String {
     title.chars().take(TITLE_CHARS).collect()
 }
 
-pub(crate) fn shown_title(title: &str) -> String {
-    let masked = crate::utils::redact::redact_known_secrets(title);
+pub(super) fn shown(text: &str) -> Option<String> {
+    let masked = crate::utils::redact::redact_known_secrets(text);
     crate::domain::tool_summary::safe_section(&masked)
-        .map(|title| short_title(&title.split_whitespace().collect::<Vec<_>>().join(" ")))
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| "제목 표시 생략".into())
+        .map(|text| short_title(&text.split_whitespace().collect::<Vec<_>>().join(" ")))
+        .filter(|text| !text.is_empty())
+}
+
+pub(crate) fn shown_title(title: &str) -> String {
+    shown(title).unwrap_or_else(|| "제목 표시 생략".into())
 }
 
 fn named(open: &Open, run: &Run, item: &str) -> String {

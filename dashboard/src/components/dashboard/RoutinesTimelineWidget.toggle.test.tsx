@@ -241,6 +241,8 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await click("새 루틴");
     await click("취소");
     await click("새 루틴");
+    const kind = document.querySelector<HTMLSelectElement>("select[name=kind]")!;
+    await act(async () => { kind.value = "script"; kind.dispatchEvent(new Event("change", { bubbles: true })); });
     const name = document.querySelector<HTMLInputElement>("input[name=name]")!;
     name.value = "internal";
     document.querySelector<HTMLTextAreaElement>("textarea[name=description]")!.value = created.description;
