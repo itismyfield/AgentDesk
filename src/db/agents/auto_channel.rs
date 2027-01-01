@@ -156,10 +156,27 @@ async fn external(db: &mut PgConnection, id: u64) -> Result<bool> {
     )
 }
 
+async fn only_routines_spoke(db: &mut PgConnection, id: u64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(bool_and(EXISTS(SELECT 1 FROM routine_runs r WHERE r.turn_id=t.turn_id)),FALSE)
+                AND NOT EXISTS(SELECT 1 FROM sessions
+                    WHERE COALESCE(NULLIF(thread_channel_id,''),channel_id)=$1 AND closed_at IS NULL
+                      AND status IN ('working','turn_active','awaiting_bg'))
+           FROM (SELECT turn_id,channel_id,COALESCE(started_at,created_at) AS at FROM turns
+                 UNION ALL
+                 SELECT turn_id,channel_id,COALESCE(started_at,created_at) FROM turns_archive) t
+           LEFT JOIN channel_session_clear_boundaries b ON b.channel_id=t.channel_id
+          WHERE t.channel_id=$1 AND t.at > COALESCE(b.cleared_at,TIMESTAMPTZ 'epoch')",
+    )
+    .bind(id.to_string())
+    .fetch_one(db)
+    .await?)
+}
+
 async fn auto_channel_started(db: &mut PgConnection, id: u64, state: &Value) -> Result<bool> {
     if !state["previous"].is_null()
         || external(db, id).await?
-        || open_channel_session(&mut *db, id, None).await?
+        || open_channel_session(&mut *db, id, None).await? && !only_routines_spoke(db, id).await?
     {
         return Ok(true);
     }

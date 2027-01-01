@@ -28,6 +28,28 @@ pub(super) async fn lock_provider_session(
         .map(drop)
 }
 
+pub async fn belongs_to_another_channel_pg(
+    pool: &sqlx::PgPool,
+    session_id: i64,
+    provider: &ProviderKind,
+    channel: u64,
+    target: &str,
+) -> Result<bool, sqlx::Error> {
+    if provider_session_bound_elsewhere_pg(pool, Some(session_id), Some(provider), target).await? {
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        "SELECT COUNT(*) > 0 AND NOT COALESCE(BOOL_OR(channel_id = $3), FALSE)
+         FROM provider_session_system_prompts
+         WHERE provider = $1 AND provider_session_id = ANY($2)",
+    )
+    .bind(provider.as_str())
+    .bind(provider_session_spellings(target))
+    .bind(channel.to_string())
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn provider_session_bound_elsewhere_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     session_id: Option<i64>,
