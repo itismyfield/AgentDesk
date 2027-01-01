@@ -66,7 +66,7 @@ export function useConversationSearch(typed: string, agentId: string | null, lim
     failed: settled && found.isError && !found.isFetching,
     more: settled && found.hasNextPage,
     searchedTo: pages.at(-1)?.searched_to ?? null,
-    readMore: () => { void (found.data ? found.fetchNextPage() : found.refetch()); },
+    readMore: () => { void (found.isError && !found.isFetchNextPageError ? found.refetch() : found.fetchNextPage()); },
   };
 }
 

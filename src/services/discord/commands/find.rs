@@ -1,9 +1,10 @@
 use adk_runtime::services::transcript_view::{
     TranscriptHit, TranscriptSearch, TranscriptSearchPage, search_transcripts_pg,
-    searchable_agents_pg,
+    searchable_agents_pg, transcript_search_deadline,
 };
 use chrono::{DateTime, Utc};
 use poise::{CreateReply, serenity_prelude as serenity};
+use tokio::time::timeout_at;
 
 use super::super::{Error, check_owner, formatting::Context};
 use crate::db::dashboard_users;
@@ -127,6 +128,14 @@ fn answer(page: &TranscriptSearchPage) -> String {
     lines.join("\n")
 }
 
+fn chosen_agent(mut agents: Vec<(String, String)>, asked: &str) -> Option<String> {
+    let place = agents.iter().position(|(id, _)| id == asked).or_else(|| {
+        let named = |(_, name): &(String, String)| name.eq_ignore_ascii_case(asked);
+        agents.iter().position(named)
+    })?;
+    Some(agents.swap_remove(place).0)
+}
+
 async fn find(
     ctx: Context<'_>,
     word: &str,
@@ -136,23 +145,21 @@ async fn find(
     let Some(pool) = ctx.data().shared.pg_pool.as_ref() else {
         return Ok("대화 기록을 읽을 수 없어요.".into());
     };
-    if !may_read_conversations(ctx, pool).await? {
+    let deadline = transcript_search_deadline();
+    if !timeout_at(deadline, may_read_conversations(ctx, pool)).await?? {
         return Ok("대시보드 사용자로 등록된 사람만 대화를 찾을 수 있어요.".into());
     }
     if word.trim().is_empty() {
         return Ok("찾을 낱말을 적어 주세요.".into());
     }
-    let agents = searchable_agents_pg(pool).await?;
     let agent = match agent.map(str::trim).filter(|agent| !agent.is_empty()) {
         None => None,
         Some(asked) => {
-            let Some((id, _)) = agents
-                .iter()
-                .find(|(id, name)| id == asked || name.eq_ignore_ascii_case(asked))
-            else {
+            let agents = timeout_at(deadline, searchable_agents_pg(pool)).await??;
+            let Some(id) = chosen_agent(agents, asked) else {
                 return Ok("그 에이전트를 찾지 못했어요. 목록에서 골라 주세요.".into());
             };
-            Some(id.as_str())
+            Some(id)
         }
     };
     let guild = ctx.guild_id().map(|guild| guild.to_string());
@@ -160,11 +167,12 @@ async fn find(
         pool,
         TranscriptSearch {
             q: word,
-            agent_id: agent,
+            agent_id: agent.as_deref(),
             from: Some(period.from()),
             until: None,
             before: None,
             limit: SHOWN,
+            deadline,
         },
         guild.as_deref(),
     )
@@ -198,6 +206,13 @@ pub(in crate::services::chat) async fn cmd_find(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_id_wins_over_another_agents_name() {
+        let agents = [("one", "Ada"), ("ada", "Zoe")].map(|(id, name)| (id.into(), name.into()));
+        assert_eq!(chosen_agent(agents.to_vec(), "ada").as_deref(), Some("ada"));
+        assert_eq!(chosen_agent(agents.to_vec(), "ZOE").as_deref(), Some("ada"));
+    }
 
     #[test]
     fn five_punctuated_results_fit_one_discord_message() {

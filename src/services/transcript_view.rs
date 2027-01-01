@@ -507,6 +507,7 @@ pub struct TranscriptSearch<'a> {
     pub until: Option<DateTime<Utc>>,
     pub before: Option<TranscriptCursor>,
     pub limit: usize,
+    pub deadline: Instant,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -536,6 +537,14 @@ const SEARCH_BUDGET: Duration = Duration::from_millis(900);
 const FIRST_SEARCH_SPAN: chrono::Duration = chrono::Duration::hours(6);
 const PLAIN_READ_SPAN: chrono::Duration = chrono::Duration::days(1);
 const CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
+const SLOW_SPAN_DIVISOR: i32 = 8;
+const SHORTEST_TRY: Duration = Duration::from_millis(20);
+const SENTENCE_LETTERS: usize = 160;
+const LETTERS_BEFORE_MATCH: usize = 40;
+
+pub fn transcript_search_deadline() -> Instant {
+    Instant::now() + SEARCH_BUDGET
+}
 
 pub async fn searchable_agents_pg(pool: &PgPool) -> Result<Vec<(String, String)>, sqlx::Error> {
     sqlx::query_as(
@@ -580,6 +589,8 @@ async fn search_span(
         .bind(left.to_string())
         .execute(&mut *tx)
         .await?;
+    let shown = term.chars().count().min(SENTENCE_LETTERS);
+    let lead = LETTERS_BEFORE_MATCH.min(SENTENCE_LETTERS - shown) as i32;
     let mut query = owned_query(search.agent_id, |q| {
         let recent = top
             .created_at
@@ -603,10 +614,15 @@ async fn search_span(
         .push(
             ") IN LOWER(spoken)) AS place FROM hits)
             SELECT id, created_at, turn_id, channel_id, agent_id, agent_name,
-                   SUBSTRING(spoken FROM GREATEST(place - 40, 1) FOR 160) AS sentence,
-                   place - GREATEST(place - 40, 1) AS match_start
-              FROM placed ORDER BY created_at DESC, id DESC",
-        );
+                   SUBSTRING(spoken FROM sentence_from FOR ",
+        )
+        .push_bind(SENTENCE_LETTERS as i32)
+        .push(
+            ") AS sentence, place - sentence_from AS match_start
+              FROM placed, LATERAL (SELECT GREATEST(place - ",
+        )
+        .push_bind(lead)
+        .push(", 1) AS sentence_from) shown ORDER BY created_at DESC, id DESC");
     let rows = query.build().persistent(false).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(rows)
@@ -622,7 +638,7 @@ pub async fn search_transcripts_pg(
     mut search: TranscriptSearch<'_>,
     guild: Option<&str>,
 ) -> Result<TranscriptSearchPage, sqlx::Error> {
-    let deadline = Instant::now() + SEARCH_BUDGET;
+    let deadline = search.deadline;
     let now = Utc::now();
     let kept = now - chrono::Duration::days(TRANSCRIPT_RETENTION_DAYS.into());
     let floor = search.from.map_or(kept, |from| from.max(kept));
@@ -640,15 +656,32 @@ pub async fn search_transcripts_pg(
     let term = search_term(search.q).unwrap_or_default();
     let mut results = Vec::new();
     let mut span = FIRST_SEARCH_SPAN;
+    let mut advanced = false;
     let more = loop {
-        let Some(at) = top.created_at.filter(|at| *at > floor && !term.is_empty()) else {
+        let unread = |at: &DateTime<Utc>| *at > floor || (*at == floor && top.id > 0);
+        let Some(at) = top.created_at.filter(|at| !term.is_empty() && unread(at)) else {
             break false;
         };
+        if results.len() == limit {
+            break true;
+        }
         let bottom = (at - span).max(floor);
         let wanted = limit + 1 - results.len();
-        let rows = search_span(pool, &search, &term, &top, bottom, wanted, deadline).await;
+        let left = deadline.saturating_duration_since(Instant::now());
+        let stop = if advanced {
+            deadline
+        } else {
+            deadline - left / 2
+        };
+        let rows = search_span(pool, &search, &term, &top, bottom, wanted, stop).await;
         let rows = match rows {
-            Err(error) if stopped_by_time(&error) => break true,
+            Err(error) if stopped_by_time(&error) => {
+                if advanced || left < SHORTEST_TRY {
+                    break true;
+                }
+                span = span / SLOW_SPAN_DIVISOR;
+                continue;
+            }
             rows => rows?,
         };
         for row in rows {
@@ -671,7 +704,7 @@ pub async fn search_transcripts_pg(
                 created_at: rfc3339(key.created_at.unwrap_or(floor)),
                 sentence: row.try_get("sentence")?,
                 match_start: row.try_get("match_start")?,
-                match_length: term.chars().count() as i32,
+                match_length: term.chars().count().min(SENTENCE_LETTERS) as i32,
                 open_before: TranscriptCursor {
                     id: key.id.saturating_add(1),
                     ..key
@@ -686,6 +719,7 @@ pub async fn search_transcripts_pg(
             created_at: Some(bottom),
             id: 0,
         };
+        advanced = true;
         span = span * 2;
     };
     Ok(TranscriptSearchPage {

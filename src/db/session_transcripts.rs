@@ -975,7 +975,9 @@ mod tests {
 
     #[tokio::test]
     async fn part_of_a_word_finds_every_known_agents_turn_newest_first_pg() -> Result<()> {
-        use crate::services::transcript_view::{TranscriptSearch, search_transcripts_pg};
+        use crate::services::transcript_view::{
+            TranscriptSearch, search_transcripts_pg, transcript_search_deadline,
+        };
         use clear_fence_pg_tests::{create_pool, entry};
 
         let (db, pool) = create_pool().await;
@@ -1006,6 +1008,7 @@ mod tests {
                     until: None,
                     before: None,
                     limit: 10,
+                    deadline: transcript_search_deadline(),
                 },
                 None,
             )
@@ -1028,6 +1031,20 @@ mod tests {
         assert!(stopped.results.is_empty());
         assert!(stopped.next_before.is_some());
         blocker.rollback().await?;
+
+        sqlx::raw_sql(
+            "UPDATE session_transcripts SET created_at = NOW() - INTERVAL '3 hours'
+              WHERE turn_id = 'older';
+             ALTER VIEW transcript_records RENAME TO quick_records;
+             CREATE VIEW transcript_records AS SELECT * FROM quick_records
+              WHERE created_at > NOW() - INTERVAL '2 hours' OR pg_sleep(5)::text = ''",
+        )
+        .execute(&pool)
+        .await?;
+        let narrowed = search().await?;
+        assert_eq!(narrowed.results.len(), 1);
+        assert_eq!(narrowed.results[0].turn_id, "newer");
+        assert!(narrowed.next_before.is_some());
         pool.close().await;
         db.drop().await;
         Ok(())

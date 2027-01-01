@@ -149,6 +149,16 @@ describe("AgentConversation", () => {
     await act(async () => button(/최신으로/)!.click());
     await settle();
     expect(order().at(-1)).toBe(9);
+
+    mocks.search.mockRejectedValueOnce(new Error("offline"));
+    await type("실패");
+    await settle(300);
+    await settle();
+    expect(container.textContent).toContain("대화를 찾지 못했어요");
+    const tries = mocks.search.mock.calls.length;
+    await act(async () => button(/다시 시도/)!.click());
+    await settle();
+    expect(mocks.search.mock.calls.slice(tries).map(([asked]) => [asked.word, asked.before])).toEqual([["실패", null]]);
   });
 
   it("opens with ten turns, then adds five older turns at a time until the start", async () => {

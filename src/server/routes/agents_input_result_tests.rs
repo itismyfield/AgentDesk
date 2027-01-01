@@ -1986,6 +1986,42 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
     assert_eq!(rest["next_before"], Value::Null);
     let (_, one) = local_get(&app, &format!("{all}?q=needle&agent_id=other")).await;
     assert_eq!(turns(&one), ["foreign"]);
+    let (_, full) = local_get(&app, &format!("{all}?q=needle&agent_id=other&limit=1")).await;
+    assert_eq!(turns(&full), ["foreign"]);
+    assert!(full["next_before"].is_string());
+    let searched_to = full["searched_to"].as_str().unwrap();
+    let searched_to = chrono::DateTime::parse_from_rfc3339(searched_to).unwrap();
+    assert!(chrono::Utc::now() - searched_to.to_utc() < chrono::Duration::days(30));
+    sqlx::raw_sql(
+        "INSERT INTO session_transcripts (id, turn_id, agent_id, user_message, created_at)
+         SELECT 6 + n, 'midnight-' || n, 'other', repeat('가', 60) || repeat('긴', 121),
+                date_trunc('day', NOW() AT TIME ZONE 'Asia/Seoul' - INTERVAL '7 days')
+                    AT TIME ZONE 'Asia/Seoul'
+           FROM generate_series(1, 2) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let seoul_now = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Seoul);
+    let day = (seoul_now - chrono::Duration::days(7)).date_naive();
+    let long = "%EA%B8%B4".repeat(121);
+    let (_, late) = local_get(&app, &format!("{all}?q={long}&from={day}&limit=1")).await;
+    assert_eq!(turns(&late), ["midnight-2"]);
+    let hit = &late["results"][0];
+    assert_eq!(
+        (&hit["match_start"], &hit["match_length"]),
+        (&json!(39), &json!(121))
+    );
+    assert!(
+        hit["sentence"]
+            .as_str()
+            .unwrap()
+            .ends_with(&"긴".repeat(121))
+    );
+    let next = late["next_before"].as_str().unwrap();
+    let again = format!("{all}?q={long}&from={day}&limit=1&before={next}");
+    let (_, last) = local_get(&app, &again).await;
+    assert_eq!(turns(&last), ["midnight-1"]);
     let day = (chrono::Utc::now() - chrono::Duration::days(4)).date_naive();
     let (_, recent) = local_get(&app, &format!("{all}?q=n&from={day}&agent_id=searcher")).await;
     assert_eq!(turns(&recent), ["percent", "discord:42:77"]);

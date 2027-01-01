@@ -429,8 +429,8 @@ impl Rig {
                 ),
             }
             assert!(
-                matches!(name, "cancel-queued" | "effort" | "find" | "usage-footer")
-                    || self.writes.lock().unwrap().is_empty(),
+                matches!(name, "cancel-queued" | "effort" | "usage-footer")
+                    || self.writes.lock().unwrap().len() == usize::from(name == "find"),
                 "unexpected non-callback HTTP write"
             );
             json!({"allowed": allowed, "replies": *self.replies.lock().unwrap(), "messages": *self.messages.lock().unwrap()})
@@ -1881,7 +1881,10 @@ fn only_dashboard_people_read_found_conversations_privately_pg() {
                 .invoke_inner(&data, "find", Some(("word", "예약")), false)
                 .await;
             assert_eq!(result["replies"][0]["data"]["flags"], 64);
-            let reply = result["messages"].as_array().unwrap().last().unwrap();
+            let [reply] = result["messages"].as_array().unwrap().as_slice() else {
+                panic!("one private answer: {result}");
+            };
+            assert!(request_uri_is_webhook(&rig.writes.lock().unwrap()[0]));
             assert_eq!(reply["flags"], 68);
             let text = reply["content"].as_str().unwrap();
             assert_eq!(text.contains("**예약**했어요"), shown, "{text}");

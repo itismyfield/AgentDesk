@@ -3,7 +3,7 @@ use adk_chat::services::chat::session_runtime::known_thread_parent;
 use adk_runtime::services::transcript_view::{
     LiveTranscriptView, TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode,
     TranscriptListOptions, TranscriptSearch, get_transcript_pg, list_transcript_channels_pg,
-    list_transcripts_page_pg, search_transcripts_pg,
+    list_transcripts_page_pg, search_transcripts_pg, transcript_search_deadline,
 };
 use axum::{
     Json,
@@ -171,8 +171,12 @@ pub async fn search_transcripts(
         return Err(AppError::bad_request("q is required").with_context("reason", "empty_query"));
     }
     let before = cursor(params.before.as_deref())?;
+    let deadline = transcript_search_deadline();
     let pool = match params.agent_id.as_deref() {
-        Some(id) => agent_pool(&state, id).await?,
+        Some(id) => match tokio::time::timeout_at(deadline, agent_pool(&state, id)).await {
+            Ok(pool) => pool?,
+            Err(_) => require_db_pool(state.pg_pool_ref())?,
+        },
         None => require_db_pool(state.pg_pool_ref())?,
     };
     let page = search_transcripts_pg(
@@ -187,6 +191,7 @@ pub async fn search_transcripts(
                 .and_then(seoul_midnight),
             before,
             limit: params.limit.unwrap_or(20),
+            deadline,
         },
         state
             .config
