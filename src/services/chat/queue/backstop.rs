@@ -231,6 +231,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
     super::task_supervisor::spawn_observed("turn_completion_idle_queue_listener", async move {
         use crate::services::chat::pg_wakeup::FALLBACK;
         use crate::services::tui_o::ownership::{GatewayOwnership, gate};
+        let mut left = crate::services::agy_acp::relay::launch::BACKGROUND_CHANGED.subscribe();
         let mut configs = crate::config_live_reload::subscribe();
         let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + FALLBACK, FALLBACK);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -242,6 +243,11 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
         loop {
             let event = tokio::select! {
                 event = rx.recv() => event,
+                Ok(()) = left.changed(), if switches.is_some() => {
+                    shared.resume_switches(None).await;
+                    queue_dispatch::kickoff::kickoff_idle_queues(&shared, &provider, true).await;
+                    continue;
+                }
                 Ok(()) = configs.changed() => {
                     for (channel, _) in shared.mailboxes.snapshot_all().await {
                         let Some(mailbox) = shared.mailbox_peek(channel) else {

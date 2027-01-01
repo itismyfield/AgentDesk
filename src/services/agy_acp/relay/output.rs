@@ -20,7 +20,12 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::{class, plain_tool_summary, text as safe_text, tool_key};
+use crate::domain::message_split::{
+    DISCORD_MSG_LIMIT, byte_index_at_discord_message_units, discord_message_units,
+};
+use crate::domain::tool_summary::{
+    class, output_tail, plain_tool_summary, text as safe_text, tool_key,
+};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
@@ -507,6 +512,17 @@ impl TurnOutput {
         !self.dialect.streams() && self.step == Step::Ready && self.has_open_tool()
     }
 
+    pub(super) fn left_background(&self) -> bool {
+        self.waiting()
+            && self.open_tools.iter().all(|open| {
+                let started = self.activity.iter().find_map(|(at, item)| match item {
+                    Activity::Tool(id) if id == open => Some(*at),
+                    _ => None,
+                });
+                started.is_none_or(|at| !self.body[at..].trim().is_empty())
+            })
+    }
+
     fn timer_ready(&self) -> bool {
         self.waiting() && self.open_tools.iter().all(|id| self.schedule(id))
     }
@@ -981,7 +997,9 @@ pub const COMPLETION_ORDINAL: usize = 1 << 31;
 #[derive(Debug)]
 struct Completion {
     id: String,
-    name: String,
+    call: Option<String>,
+    result: Option<String>,
+    label: String,
     status: String,
     at: usize,
 }
@@ -991,12 +1009,19 @@ impl TurnOutput {
         use crate::services::tui_task_card as card;
 
         self.completions.iter().enumerate().map(|(index, done)| {
-            let summary = format!(
-                r#"{} "{}" {}"#,
-                card::BACKGROUND_COMMAND,
-                done.name,
-                done.status
-            );
+            let ending = match done.status.as_str() {
+                "completed" if done.label.starts_with(card::MONITOR) => "stream ended",
+                "failed" if done.label.starts_with(card::MONITOR) => "script failed",
+                status => status,
+            };
+            let summary = format!("{} {ending}", done.label);
+            let mut payload = card::footer_marker(card::notice_title(&done.status, &summary));
+            if let Some(result) = &done.result {
+                let whole = format!("{payload}\n{}", fenced(result));
+                let over = discord_message_units(&whole).saturating_sub(DISCORD_MSG_LIMIT);
+                let cut = byte_index_at_discord_message_units(result, over + over.min(1));
+                payload = format!("{payload}\n{}", fenced(&result[cut..]));
+            }
             (
                 done.at,
                 RenderedActivity {
@@ -1005,10 +1030,29 @@ impl TurnOutput {
                     body_offset: 0,
                     notice: false,
                     tool_end: None,
-                    payload: card::footer_marker(card::notice_title(&done.status, &summary)),
+                    payload,
                 },
             )
         })
+    }
+
+    fn task_label(&self, update: &Value) -> Option<String> {
+        use crate::domain::tool_summary::description_text;
+        use crate::services::tui_task_card as card;
+
+        let (kind, name) = match update["taskType"].as_str()? {
+            "shell" => (card::BACKGROUND_COMMAND, self.command_name(update)),
+            "monitor" => (card::MONITOR, self.command_name(update)),
+            "workflow" => (
+                card::WORKFLOW,
+                update["description"]
+                    .as_str()
+                    .and_then(|text| description_text(text, true))
+                    .unwrap_or_else(|| card::WORKFLOW_LABEL.into()),
+            ),
+            _ => return None,
+        };
+        Some(format!(r#"{kind} "{name}""#))
     }
 
     fn command_name(&self, update: &Value) -> String {
@@ -1017,13 +1061,17 @@ impl TurnOutput {
         let tool = update["toolCallId"]
             .as_str()
             .and_then(|id| self.tools.get(id))
-            .filter(|tool| tool.name.as_deref() == Some("Bash"));
+            .filter(|tool| matches!(tool.name.as_deref(), Some("Bash" | "Monitor")));
         let input = |key: &str| tool?.input.get(key)?.as_str();
         input("description")
             .and_then(|text| description_text(text, true))
             .or_else(|| program_name(input("command").or_else(|| update["name"].as_str())?))
             .unwrap_or_else(|| crate::services::tui_task_card::BACKGROUND_COMMAND_LABEL.into())
     }
+}
+
+fn fenced(text: &str) -> String {
+    format!("```\n{text}\n```")
 }
 
 #[derive(Default)]
@@ -1034,7 +1082,9 @@ pub struct SessionOutput<'a> {
     options: ModelOptions,
     requested_model: Option<String>,
     autonomous: bool,
-    commands: BTreeMap<String, String>,
+    tasks: BTreeMap<String, String>,
+    open_tasks: BTreeSet<String>,
+    outputs: BTreeMap<String, String>,
     completions: Vec<Completion>,
     history_reply: bool,
     pub turn: TurnOutput,
@@ -1069,26 +1119,74 @@ impl<'a> SessionOutput<'a> {
             }
     }
 
+    fn command_output(&mut self, update: &Value) {
+        const KEPT: usize = 4096;
+        let Some(call) = update["toolCallId"].as_str() else {
+            return;
+        };
+        if let Some(text) = self.turn.dialect.command_output(update) {
+            let kept = self.outputs.entry(call.to_owned()).or_default();
+            kept.push_str(text);
+            let cut = kept.ceil_char_boundary(kept.len().saturating_sub(KEPT));
+            kept.drain(..cut);
+        }
+        if wire::tool_open(false, update["status"].as_str()) != Some(false) {
+            return;
+        }
+        let output = self.outputs.remove(call);
+        let mut done = self.turn.completions.iter_mut();
+        let Some(done) = done.find(|done| done.call.as_deref() == Some(call)) else {
+            return;
+        };
+        let Some(tail) = output.and_then(|output| output_tail(&output)) else {
+            return;
+        };
+        let tail = tail.replace("```", "`\u{200b}``");
+        if self.autonomous && self.turn.body.is_empty() {
+            self.turn.body = fenced(&tail);
+        } else {
+            done.result = Some(tail);
+        }
+    }
+
+    fn ends_command(&self, update: &Value) -> bool {
+        let ended = self.turn.dialect.task(update);
+        ended.is_some_and(|(id, open)| !open && self.runs_command(id))
+    }
+
+    fn runs_command(&self, id: &str) -> bool {
+        let label = self.tasks.get(id);
+        label.is_some_and(|label| {
+            label.starts_with(crate::services::tui_task_card::BACKGROUND_COMMAND)
+        })
+    }
+
     fn begin_autonomous(&mut self) {
         self.reset_turn();
         self.autonomous = true;
     }
 
     fn background(&mut self, update: &Value, phase: Phase) {
-        let Some((id, open)) = self.turn.dialect.task(update) else {
+        let dialect = self.turn.dialect;
+        let Some((id, open)) = dialect.task(update) else {
             return;
         };
         if open {
-            if update["taskType"] == "shell" && update["sessionUpdate"] == "async_task_spawned" {
-                self.commands
-                    .insert(id.to_owned(), self.turn.command_name(update));
+            if dialect.turn_task(update).is_none() {
+                self.open_tasks.insert(id.to_owned());
+            }
+            if update["sessionUpdate"] == "async_task_spawned"
+                && let Some(label) = self.turn.task_label(update)
+            {
+                self.tasks.insert(id.to_owned(), label);
             }
             return;
         }
+        self.open_tasks.remove(id);
         let Some(status) = update["state"].as_str() else {
             return;
         };
-        let Some(name) = self.commands.remove(id) else {
+        let Some(label) = self.tasks.remove(id) else {
             if status != "stopped"
                 && let Some(done) = self
                     .completions
@@ -1101,10 +1199,19 @@ impl<'a> SessionOutput<'a> {
             return;
         };
         let live = phase != Phase::History;
+        let shown = !dialect.speaks_after_task()
+            && self.turn.activity.iter().any(
+                |(_, item)| matches!(item, Activity::Tool(tool) if update["toolCallId"] == tool.as_str()),
+            );
+        if shown || !live && !dialect.speaks_after_task() {
+            return;
+        }
         let at = if live { self.turn.activity.len() } else { 0 };
         let done = Completion {
             id: id.to_owned(),
-            name,
+            call: update["toolCallId"].as_str().map(str::to_owned),
+            result: None,
+            label,
             status: status.to_owned(),
             at,
         };
@@ -1237,6 +1344,7 @@ impl<'a> SessionOutput<'a> {
                         }
                     }
                     self.background(update, phase);
+                    self.command_output(update);
                 }
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),

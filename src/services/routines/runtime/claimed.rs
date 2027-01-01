@@ -335,7 +335,7 @@ impl RoutineStore {
             seq.is_none(),
             seq,
         );
-        let Some((run, location)) = self.interrupted_input(claimed, &origin).await? else {
+        let Some((run, mut location)) = self.interrupted_input(claimed, &origin).await? else {
             return Ok(None);
         };
         let receipt = tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -368,6 +368,13 @@ impl RoutineStore {
                     let rejected = self.reject_input(claimed, false).await?;
                     anyhow::ensure!(rejected.is_some(), "lost recovery claim");
                     return Ok(rejected);
+                }
+                let ai = location
+                    .as_object_mut()
+                    .and_then(|location| location.remove("ai"));
+                if let Some(ai) = ai {
+                    self.pin_run_ai(&claimed.run_id, &serde_json::from_value(ai)?)
+                        .await?;
                 }
                 let next = location.get("watch_checkpoint").cloned();
                 if let Some(seq) = seq {

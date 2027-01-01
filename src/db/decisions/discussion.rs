@@ -6,6 +6,10 @@ use super::requests::RequestRow;
 
 pub const RESULT_ORIGIN: &str = "decision-result:";
 
+pub fn request_of_result(origin: &str) -> Option<Uuid> {
+    Uuid::try_parse(origin.strip_prefix(RESULT_ORIGIN)?).ok()
+}
+
 macro_rules! settled_selection {
     ($when:literal) => {
         concat!("EXISTS (

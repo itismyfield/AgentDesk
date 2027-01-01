@@ -1756,60 +1756,214 @@ async fn claude_answers_end_while_subagents_run_and_each_result_is_posted_once()
 }
 
 #[tokio::test]
-async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_description() {
+async fn background_task_finished_mid_sentence_keeps_the_answer_and_posts_one_line() {
+    const COMMAND: &str = "cargo build /fixtures/work";
+    for (kind, tool, name, states, line) in [
+        (
+            "shell",
+            "Bash",
+            COMMAND,
+            &["stopped", "completed"][..],
+            "-# ✅ 완료 · 빌드",
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["completed"][..],
+            r#"-# ✅ Monitor "빌드" stream ended"#,
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["failed"][..],
+            r#"-# ❌ Monitor "빌드" script failed"#,
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["stopped"][..],
+            r#"-# 🛑 Monitor "빌드" stopped"#,
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["completed"][..],
+            "-# ✅ 워크플로 완료 · 빌드",
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["failed"][..],
+            "-# ❌ 워크플로 실패 · 빌드",
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["stopped"][..],
+            "-# 🛑 워크플로 멈춤 · 빌드",
+        ),
+    ] {
+        within(async {
+            let mut stream = Stream::start(Dialect::Claude).await;
+            let request = stream.relay.request(None);
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.open().await;
+                    agent
+                        .update(json!({"sessionUpdate":"tool_call","toolCallId":"bash",
+                "_meta":{"claudeCode":{"toolName":tool}}, "kind":"execute","status":"in_progress",
+                "rawInput":{"command":"cargo build /fixtures/work","description":"빌드"}}))
+                        .await;
+                    agent
+                        .update(
+                            json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
+                "asyncTaskId":"job","taskType":kind,"name":name,"description":"빌드"}),
+                        )
+                        .await;
+                    agent
+                        .update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"bash",
+                "status":"completed"}),
+                        )
+                        .await;
+                    agent.say("first").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            stream.relay.reattach();
+            stream.agent.say("백그라운드 작업이 끝났").await;
+            for status in states {
+                stream
+                    .agent
+                    .update(json!({"sessionUpdate":"async_task_state_update",
+                "asyncTaskId":"job","state":status}))
+                    .await;
+            }
+            stream.agent.say("습니다.").await;
+            stream.agent.over().await;
+            stream.logged("USD").await;
+            let wire = Wire::default();
+            stream.watch(&wire);
+            until(|| stream.sealed().is_some()).await;
+            autonomous::flush(CHANNEL, WAIT_CAP).await;
+            let (body, footer, _) = stream.sealed().unwrap();
+            assert_eq!(body, "백그라운드 작업이 끝났습니다.");
+            let posted = contents(&wire);
+            assert_eq!(
+                crate::domain::outbound::alert_origin::strip_operational_alert_origin(&posted[0]).0,
+                line
+            );
+            assert_eq!(posted[1..], [body, footer]);
+            stream.restart().await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn long_codex_command_result_fits_one_message_during_the_next_answer() {
     within(async {
-        let mut stream = Stream::start(Dialect::Claude).await;
+        let job = |kind: &str| {
+            json!({"sessionUpdate": kind, "toolCallId": "build", "asyncTaskId": "job",
+                "taskType": "shell", "name": "build", "state": "completed"})
+        };
+        let mut stream = Stream::start(Dialect::Codex).await;
         let request = stream.relay.request(None);
         let (done, _) = stream
             .turn(request, async |agent: &mut Agent| {
                 let id = agent.open().await;
                 agent
-                    .update(json!({"sessionUpdate":"tool_call","toolCallId":"bash",
-                "_meta":{"claudeCode":{"toolName":"Bash"}}, "kind":"execute","status":"in_progress",
-                "rawInput":{"command":"cargo build /fixtures/work","description":"빌드"}}))
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "build",
+                        "kind": "execute", "status": "in_progress"}))
                     .await;
-                agent
-                    .update(
-                        json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
-                "asyncTaskId":"job","taskType":"shell","name":"cargo build /fixtures/work"}),
-                    )
-                    .await;
-                agent
-                    .update(
-                        json!({"sessionUpdate":"tool_call_update","toolCallId":"bash",
-                "status":"completed"}),
-                    )
-                    .await;
+                agent.update(job("async_task_spawned")).await;
                 agent.say("first").await;
                 agent.end(id).await;
             })
             .await;
         done.unwrap();
         stream.relay.reattach();
-        stream.agent.say("백그라운드 작업이 끝났").await;
-        for status in ["stopped", "completed"] {
-            stream
-                .agent
-                .update(json!({"sessionUpdate":"async_task_state_update",
-                "asyncTaskId":"job","state":status}))
-                .await;
-        }
-        stream.agent.say("습니다.").await;
-        stream.agent.over().await;
-        stream.logged("USD").await;
+        let request = stream.next();
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.followup().await;
+                agent.update(job("async_task_state_update")).await;
+                let data = format!("{}build-end", "abc 😀 ".repeat(500));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "build",
+                        "status": "completed",
+                        "_meta": {"terminal_output_delta": {"data": data}}}),
+                    )
+                    .await;
+                agent.say("second").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        let output = snapshot(&stream.relay, lease.key).output;
+        let source = (stream.execution(), &[][..], None);
+        let (root, gate) = (stream.root.path(), stream.gate.as_ref());
+        let mut live = crate::services::chat::agy_delivery::LiveReplay::reserve_recorded(
+            root,
+            gate,
+            stream.epoch,
+            lease,
+            source,
+            None,
+        )
+        .unwrap();
+        live.capture(root, &output, None).unwrap();
         let wire = Wire::default();
-        stream.watch(&wire);
-        until(|| stream.sealed().is_some()).await;
-        autonomous::flush(CHANNEL, WAIT_CAP).await;
-        let (body, footer, _) = stream.sealed().unwrap();
-        assert_eq!(body, "백그라운드 작업이 끝났습니다.");
+        live.drain_all(&wire, &Delivery).await.unwrap();
         let posted = contents(&wire);
-        assert_eq!(
-            crate::domain::outbound::alert_origin::strip_operational_alert_origin(&posted[0]).0,
-            "-# ✅ 완료 · 빌드"
-        );
-        assert_eq!(posted[1..], [body, footer]);
-        stream.restart().await;
+        let results: Vec<_> = posted.iter().filter(|p| p.contains("build-end")).collect();
+        assert_eq!(results.len(), 1, "{posted:?}");
+        assert!(results[0].encode_utf16().count() <= 2000);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agy_background_work_is_held_as_soon_as_its_answer_is_out() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Agy).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "one",
+                        "kind": "execute", "status": "in_progress"}))
+                    .await;
+                agent.say("started").await;
+                agent
+                    .update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100}))
+                    .await;
+                let agy = Dialect::Agy.id();
+                until(|| autonomous::holds_background(CHANNEL, agy)).await;
+                assert!(!autonomous::answer_left_background(CHANNEL, agy));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+                        "status": "completed"}),
+                    )
+                    .await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
     })
     .await;
 }
@@ -2608,6 +2762,7 @@ fn restarted_turns(restart: Restart) {
             quota::publish("codex", &profile, &data.to_string(), now);
         }
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key,
@@ -4356,6 +4511,7 @@ async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
             let (dir, header) = stream.source();
             let root = stream.root.path();
             let transcript = TranscriptSource {
+                person_wrote: false,
                 resumed: Vec::new(),
                 typing_bot: None,
                 session_key: format!("{}/fixture", dialect.id()),

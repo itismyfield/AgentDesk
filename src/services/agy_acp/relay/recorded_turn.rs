@@ -268,6 +268,9 @@ impl TurnProgress {
     }
 }
 
+const BACKGROUND_SETTLE: Duration = Duration::from_secs(5);
+pub static BACKGROUND_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::channel(()).0);
+
 type Answers = serde_json::Map<String, Value>;
 const SHOW_WITHIN: Duration = Duration::from_secs(8);
 const QUESTION_SHOW_WITHIN: Duration = Duration::from_secs(30);
@@ -296,6 +299,7 @@ pub struct TurnDisplay {
     lane_shown: Option<bool>,
     controller: Option<uuid::Uuid>,
     progress: TurnProgress,
+    background: Option<(u64, Instant)>,
     typing_bot: Option<String>,
     typing: crate::services::tui_o::turn_mode::TurnTyping,
 }
@@ -452,6 +456,7 @@ fn begin_display(
         lane_shown: header.lane_review.map(|_| false),
         controller: None,
         progress: TurnProgress::default(),
+        background: None,
         typing_bot: None,
         typing: Default::default(),
     };
@@ -573,6 +578,31 @@ impl TurnDisplay {
             && !self.failed
             && !self.permission_pending
             && self.progress.recent(self.log.parent())
+    }
+
+    fn observe_background(&mut self, prompt: &output::RecordedPrompt) {
+        let left = prompt.terminal.is_none() && prompt.output.left_background();
+        let at = left.then_some(prompt.output.progress);
+        if self.background.map(|(at, _)| at) == at {
+            return;
+        }
+        self.background = at.map(|at| (at, Instant::now()));
+        if left {
+            tokio::spawn(async {
+                tokio::time::sleep(BACKGROUND_SETTLE).await;
+                BACKGROUND_CHANGED.send_replace(());
+            });
+        }
+    }
+
+    pub fn background_since(&self) -> Option<Instant> {
+        let waiting = self.terminal.is_none() && !self.failed && !self.permission_pending;
+        self.background.filter(|_| waiting).map(|(_, at)| at)
+    }
+
+    pub fn left_background(&self) -> bool {
+        self.background_since()
+            .is_some_and(|at| at.elapsed() >= BACKGROUND_SETTLE)
     }
 
     pub fn relay_running(&self) -> bool {
@@ -783,6 +813,7 @@ impl output::RecordedPrompt {
         update_display(self.ownership(), epoch, |current| {
             if !current.log.as_os_str().is_empty() {
                 current.progress.observe_output(Some(self));
+                current.observe_background(self);
             }
             if current.since.is_none() || self.terminal.is_some() {
                 current.since = Some(chrono::Utc::now());

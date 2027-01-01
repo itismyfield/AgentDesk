@@ -2,13 +2,58 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Number, Value};
-use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row, postgres::PgRow};
 use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::db::session_agent_resolution::parse_channel_name_from_session_key;
 use crate::db::session_transcripts::TRANSCRIPT_RETENTION_DAYS;
+use crate::db::turns::{delivery_origin, human_origin, routine_of_input_origin};
+use crate::domain::human_input::is_discord_key;
 use crate::utils::api::clamp_api_limit;
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOrigin {
+    Human,
+    Routine,
+    Agent,
+    Decision,
+}
+
+impl TurnOrigin {
+    fn of_input(origin: &str) -> Option<Self> {
+        use crate::db::decisions::{discussion::request_of_result, event_of_origin};
+        let delegated = |rest: &str| {
+            let channel = rest.split_once(':').map_or("", |(channel, _)| channel);
+            channel == "ref" || (!channel.is_empty() && channel.bytes().all(|b| b.is_ascii_digit()))
+        };
+        if routine_of_input_origin(origin).is_some() {
+            Some(Self::Routine)
+        } else if event_of_origin(origin).is_some() || request_of_result(origin).is_some() {
+            Some(Self::Decision)
+        } else if origin.strip_prefix("dlg:").is_some_and(delegated)
+            || origin.starts_with("dlg-wake:")
+        {
+            Some(Self::Agent)
+        } else {
+            None
+        }
+    }
+
+    fn of_turn(turn_id: &str, origins: &[String], routine_ran: bool) -> Option<Self> {
+        if origins.contains(&human_origin(turn_id)) {
+            Some(Self::Human)
+        } else if routine_ran {
+            Some(Self::Routine)
+        } else if origins.contains(&delivery_origin(turn_id)) {
+            None
+        } else {
+            agreed(origins.iter().filter_map(|origin| Self::of_input(origin)))
+        }
+    }
+}
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Default, Serialize, sqlx::FromRow)]
@@ -28,6 +73,17 @@ pub struct TranscriptView {
     pub card_title: Option<String>,
     #[sqlx(skip)]
     pub github_issue_number: Option<i64>,
+    #[sqlx(skip)]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<TurnOrigin>,
+    #[sqlx(skip)]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_name: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    #[serde(skip)]
+    pub input_origin_ids: Vec<String>,
     pub user_message: String,
     pub assistant_message: String,
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
@@ -84,6 +140,21 @@ fn valid_cost(cost: &Number) -> bool {
 }
 
 impl TranscriptView {
+    fn set_origin(&mut self, row: &PgRow) -> Result<(), sqlx::Error> {
+        let ran: Option<String> = row.try_get("ran_routine_id")?;
+        self.origin = (self.origin)
+            .or_else(|| TurnOrigin::of_turn(&self.turn_id, &self.input_origin_ids, ran.is_some()));
+        if self.origin == Some(TurnOrigin::Routine) {
+            let names: Option<Value> = row.try_get("routine_names")?;
+            let mut named =
+                (self.input_origin_ids.iter()).filter_map(|origin| routine_of_input_origin(origin));
+            self.routine_name = (ran.as_deref().or_else(|| named.next()))
+                .and_then(|id| names.as_ref()?[id].as_str())
+                .map(str::to_owned);
+        }
+        Ok(())
+    }
+
     fn project_events(&mut self) {
         let Some(events) = self.events.as_array_mut() else {
             self.events = Value::Array(Vec::new());
@@ -297,6 +368,56 @@ fn owned_query(
     query
 }
 
+fn routine_join(turn_id: &str, origins: &str) -> String {
+    format!(
+        " LEFT JOIN LATERAL (
+             SELECT MIN(found.routine_id) FILTER (WHERE found.ran) AS ran_routine_id,
+                    jsonb_object_agg(r.id, COALESCE(d.value::jsonb->>'name', r.name)) FILTER (WHERE r.status <> 'detached') AS routine_names
+               FROM (SELECT routine_id, TRUE AS ran
+                       FROM routine_runs WHERE turn_id = {turn_id}
+                     UNION ALL
+                     SELECT split_part(origin, ':', 2), FALSE
+                       FROM unnest({origins}) AS o(origin)
+                      WHERE origin LIKE 'routine:%') found
+               LEFT JOIN routines r ON r.id = found.routine_id
+               LEFT JOIN kv_meta d ON d.scope_key = r.id AND d.setting_name = 'routine-display'
+         ) routine ON TRUE"
+    )
+}
+
+pub async fn fill_live_origins(
+    pool: &PgPool,
+    turns: &mut [LiveTranscriptView],
+) -> Result<(), sqlx::Error> {
+    if turns.is_empty() {
+        return Ok(());
+    }
+    let (ids, routines): (Vec<_>, Vec<_>) = turns
+        .iter()
+        .map(|LiveTranscriptView { turn, .. }| {
+            let routine = |origin: &&String| routine_of_input_origin(origin).is_some();
+            (
+                turn.turn_id.clone(),
+                turn.input_origin_ids.iter().find(routine).cloned(),
+            )
+        })
+        .unzip();
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT ran_routine_id, routine_names
+           FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS live(turn_id, origin, n){}
+          ORDER BY live.n",
+        routine_join("live.turn_id", "ARRAY[live.origin]")
+    )))
+    .bind(ids)
+    .bind(routines)
+    .fetch_all(pool)
+    .await?;
+    for (live, row) in turns.iter_mut().zip(&rows) {
+        live.turn.set_origin(row)?;
+    }
+    Ok(())
+}
+
 const SUMMARY_JOIN: &str = r#" LEFT JOIN LATERAL (
     SELECT COUNT(*) FILTER (WHERE e->>'kind' = 'tool_use') AS tools,
            COUNT(*) FILTER (WHERE e->>'kind' = 'error' OR e->'is_error' = 'true'::jsonb) AS errors,
@@ -365,7 +486,9 @@ async fn transcript_page(
                   CASE WHEN t.output_tokens > 0 THEN t.output_tokens END AS output_tokens,
                   CASE WHEN t.cache_create_tokens > 0 THEN t.cache_create_tokens END AS cache_create_tokens,
                   CASE WHEN t.cache_read_tokens > 0 THEN t.cache_read_tokens END AS cache_read_tokens,
-                  parents.parent_turn_id, children.child_turn_ids, "#);
+                  parents.parent_turn_id, children.child_turn_ids,
+                  COALESCE(t.consumed_origin_ids || ta.consumed_origin_ids, '{}') AS input_origin_ids,
+                  routine.ran_routine_id, routine.routine_names, "#);
     query.push(if summary {
         "'[]'::jsonb AS events, ev.*,"
     } else {
@@ -379,7 +502,12 @@ async fn transcript_page(
              ) st
              LEFT JOIN parents ON parents.id = p.id
              LEFT JOIN children ON children.id = p.id
-             LEFT JOIN turns t ON t.turn_id = st.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)"#);
+             LEFT JOIN turns t ON t.turn_id = st.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)
+             LEFT JOIN turns_archive ta ON ta.turn_id = st.turn_id AND (ta.agent_id IS NULL OR ta.agent_id = $1)"#);
+    query.push(routine_join(
+        "st.turn_id",
+        "t.consumed_origin_ids || ta.consumed_origin_ids",
+    ));
     if summary {
         query.push(SUMMARY_JOIN);
     }
@@ -402,6 +530,7 @@ async fn transcript_page(
         .iter()
         .map(|row| {
             let mut view = TranscriptView::from_row(row)?;
+            view.set_origin(row)?;
             if summary {
                 view.event_summary = Some(TranscriptEventSummary::from_row(row)?);
                 let models: Option<Vec<String>> = row.try_get("models")?;
@@ -574,6 +703,9 @@ fn discord_post_url(guild: Option<&str>, turn_id: &str) -> Option<String> {
     let [Some(guild), Some(channel), Some(post)] = ids else {
         return None;
     };
+    if !is_discord_key(post) {
+        return None;
+    }
     Some(format!(
         "https://discord.com/channels/{guild}/{channel}/{post}"
     ))

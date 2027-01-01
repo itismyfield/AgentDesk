@@ -999,6 +999,7 @@ async fn native_8148_completion_empty_boot_settles_its_origins_once_pg() {
         .primary(&shared, channel, |run| {
             run.user_text = "DISPATCH: unrelated native boot quote".into();
             run.input_origin_ids = vec!["native-receipt-origin".into()];
+            run.person_wrote = true;
         })
         .await;
     let turn_id = turn(&run);
@@ -1029,7 +1030,8 @@ async fn native_8148_completion_empty_boot_settles_its_origins_once_pg() {
         origins,
         [
             "native-receipt-origin".to_string(),
-            crate::db::turns::discord_delivery_origin(channel, channel + 1)
+            crate::db::turns::discord_delivery_origin(channel, channel + 1),
+            crate::db::turns::human_origin(&turn_id)
         ]
     );
     assert!(port.drive(&owner, &id).await.unwrap());

@@ -395,13 +395,16 @@ impl Activity {
                 .all(|(setup, _)| allow_setup_debt && *setup)
     }
 
-    fn resting(&self, now: Instant) -> bool {
-        self.tasks.is_empty()
-            && self.wakes_at.is_none_or(|wake| wake <= now)
-            && self
+    fn background(&self, now: Instant) -> bool {
+        !self.tasks.is_empty()
+            || self
                 .subagents
                 .values()
-                .all(|seen| now.saturating_duration_since(*seen) >= LONG_IDLE)
+                .any(|seen| now.saturating_duration_since(*seen) < LONG_IDLE)
+    }
+
+    fn resting(&self, now: Instant) -> bool {
+        !self.background(now) && self.wakes_at.is_none_or(|wake| wake <= now)
     }
 
     fn expired_after(&self, now: Instant, limit: Duration) -> bool {
@@ -450,21 +453,42 @@ impl State {
     }
 }
 
+pub(in crate::services::agy_acp) fn background(
+    relay: &Path,
+    mut prefix: Prefix,
+    end: u64,
+) -> io::Result<bool> {
+    if super::journal::exited(relay)? {
+        return Ok(false);
+    }
+    let mut activity = Activity::new(Instant::now());
+    while let Some(entry) = prefix.next_until(end)? {
+        if matches!(entry.record, Record::Seal | Record::Exit { .. }) {
+            return Ok(false);
+        }
+        activity.record(&entry.record, entry.span.start, Instant::now());
+    }
+    Ok(activity.background(Instant::now()))
+}
+
 pub fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {
     inactive(prefix, end, false, true, |_| {})
 }
 
 pub(in crate::services::agy_acp) fn at_rest(mut prefix: Prefix, end: u64) -> io::Result<bool> {
-    let (now, wall) = (Instant::now(), chrono::Utc::now().timestamp_millis());
-    let mut at = now;
-    let mut activity = Activity::new(now);
+    let (opened, wall) = (Instant::now(), chrono::Utc::now().timestamp_millis());
+    let after = |from: i64, to: i64| {
+        opened + Duration::from_millis(u64::try_from(to - from).unwrap_or_default())
+    };
+    let (mut first, mut at) = (None, opened);
+    let mut activity = Activity::new(opened);
     while let Some(entry) = prefix.next_until(end)? {
         if let Some(observed) = entry.observed_ms {
-            let age = u64::try_from(wall - observed).unwrap_or_default();
-            at = now.checked_sub(Duration::from_millis(age)).unwrap_or(now);
+            at = after(*first.get_or_insert(observed), observed);
         }
         activity.record(&entry.record, entry.span.start, at);
     }
+    let now = first.map_or(opened, |first| after(first, wall));
     Ok(activity.quiet()
         && !activity.repeating
         && activity.owed_report.is_none()

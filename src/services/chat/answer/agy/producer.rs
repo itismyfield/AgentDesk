@@ -143,7 +143,11 @@ pub(in crate::services::chat) fn resident_ready(
         && !crate::services::session_host::execution_closing(&record.execution_nonce)
         && writer_active(record) == Ok(true)
         && Uuid::parse_str(&record.execution_nonce).is_ok_and(|id| {
-            super::recovery::idle_clear(Path::new(&record.owner.runtime_root), channel, id)
+            let (root, at) = (
+                Path::new(&record.owner.runtime_root),
+                (channel, provider.as_str()),
+            );
+            super::recovery::execution_complete(root, at, id, false, || false)
         })
 }
 
@@ -154,7 +158,8 @@ pub fn can_reattach(
     setup_only: bool,
     record: &HostedExecution,
 ) -> bool {
-    super::recovery::execution_complete(root, channel, execution, setup_only, || {
+    let at = (channel, record.owner.provider.as_str());
+    super::recovery::execution_complete(root, at, execution, setup_only, || {
         !record.is_recorded()
             || relay_spec(record).is_some_and(|spec| spec.unadmitted_before_prompt())
     })
