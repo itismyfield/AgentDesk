@@ -663,7 +663,10 @@ impl Engine {
             }
             return self.tend_lane(config, open, run).await;
         }
-        if run.excused() || (run.state == State::Reserved && *slots == 0) {
+        if run.excused()
+            || run.waiting_resource().is_some()
+            || (run.state == State::Reserved && *slots == 0)
+        {
             return Ok(());
         }
         let running = open.project.control == Control::Running;
@@ -894,12 +897,13 @@ impl Engine {
         let mut run = run.clone();
         if run.state == State::Reserved {
             let node = run.node_id.as_deref().unwrap_or(THREADS);
-            let taken = runs::consume(
+            let taken = runs::consume_expected(
                 &self.pool,
                 &config.workspaces,
                 &config.projects.resources,
                 run.id,
                 node,
+                Some(&run.node_id),
             )
             .await?;
             let Some(taken) = taken.into_iter().next() else {
