@@ -1293,21 +1293,23 @@ impl TurnStart<'_> {
             session.session_id.is_some(),
             session.prep_started.elapsed().as_millis()
         );
-        let defaults = match models::launch::auto_assignment_defaults(
-            shared.pg_pool.as_ref(),
-            channel,
-            provider,
-            self.discord_human && !self.opening && session.project.is_none(),
-        )
-        .await
-        {
-            Ok(Some(assignment)) => assignment,
-            Ok(None) => {
-                models::launch::turn_launch_settings(shared, channel, role)
-                    .await
-                    .model_and_effort(provider)
-                    .await
+        let chosen = async {
+            let assigned = models::launch::auto_assignment_defaults(
+                shared.pg_pool.as_ref(),
+                channel,
+                provider,
+                self.discord_human && !self.opening && session.project.is_none(),
+            )
+            .await?;
+            if let Some(assigned) = assigned {
+                return Ok::<_, anyhow::Error>(assigned);
             }
+            let settings = models::launch::turn_launch_settings(shared, channel, role).await;
+            let pool = shared.pg_pool.as_ref().filter(|_| !self.discord_human);
+            models::launch::routine_launch_settings(pool, &turn_id, provider, settings).await
+        };
+        let defaults = match chosen.await {
+            Ok(chosen) => chosen,
             Err(error) => {
                 return self
                     .refuse_preparation(Unprepared::Retry(error.to_string()))

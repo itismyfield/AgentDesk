@@ -230,6 +230,10 @@ const AUTO_DIFFICULTIES: [(&str, &str, AutoTier, Option<&str>); 4] = [
 ];
 const AUTO_USUAL_DIFFICULTY: &str = AUTO_DIFFICULTIES[1].0;
 
+pub fn is_auto_difficulty(name: &str) -> bool {
+    AUTO_DIFFICULTIES.iter().any(|(known, ..)| *known == name)
+}
+
 fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
     let Ok(entry) = provider.descriptor() else {
         return false;
@@ -282,7 +286,7 @@ fn model_aliases(provider: &ProviderKind) -> &'static [(&'static str, &'static s
     }
 }
 
-pub(super) fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Option<String> {
+pub fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     for entry in known_models(provider) {
         if entry.value.eq_ignore_ascii_case(trimmed) {

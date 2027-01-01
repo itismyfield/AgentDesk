@@ -40,6 +40,8 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     execution_mode: routine ? routine.effective_execution_mode ?? "" : "script",
   }));
   const [schedule, setSchedule] = useState("");
+  const [ai, setAi] = useState(routine?.provider ?? "");
+  const savedAi = { provider: routine?.provider ?? null, model: routine?.model ?? null, difficulty: routine?.difficulty ?? null };
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const save = async (event: FormEvent<HTMLFormElement>) => {
@@ -57,6 +59,11 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
       setError(m("언제 무엇을 해 주는지 한국어 한 줄로 입력해 주세요.", "Describe what happens and when in Korean."));
       return;
     }
+    const chosenAi = {
+      provider: ai || null,
+      model: ai && ai !== "auto" ? text("model") || null : null,
+      difficulty: ai === "auto" ? text("difficulty") || null : null,
+    };
     setSaving(true);
     setError("");
     try {
@@ -66,12 +73,13 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
         if (description !== initial.description) changes.description = description || null;
         if (is_test !== initial.is_test) changes.is_test = is_test;
         if (execution_mode && execution_mode !== initial.execution_mode) changes.execution_mode = execution_mode;
+        if (chosenAi.provider !== savedAi.provider || chosenAi.model !== savedAi.model || chosenAi.difficulty !== savedAi.difficulty) Object.assign(changes, chosenAi);
         if (!Object.keys(changes).length) return onCancel();
         onSaved(await editRoutine(routine.id, changes));
       } else {
         onSaved(await createRoutine({
           name, description, is_test, script_ref: text("script_ref"), schedule: schedule.trim() || null,
-          execution_mode, agent_id: text("agent_id") || null,
+          execution_mode, agent_id: text("agent_id") || null, ...(ai ? chosenAi : {}),
         }));
       }
     } catch (cause) {
@@ -138,6 +146,30 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
           </select>
           {routine && <span id={executionModeHintId} className="text-xs text-[var(--fg-muted)]">{m("바꾸면 다음 실행부터 적용돼요.", "Applies from the next run.")}</span>}
         </div>
+        <div>
+          <label htmlFor={`${id}-ai`} className="block">{m("답할 AI", "AI")}</label>
+          <select id={`${id}-ai`} className={field} name="provider" value={ai} onChange={e => setAi(e.target.value)}>
+            <option value="">{m("채널 설정대로", "Same as the channel")}</option>
+            <option value="auto">{m("오토 · 실행할 때마다 고르기", "Auto · choose each run")}</option>
+            <option value="claude">Claude</option>
+            <option value="codex">Codex</option>
+            <option value="antigravity">Antigravity</option>
+          </select>
+        </div>
+        {ai === "auto" && <div>
+          <label htmlFor={`${id}-difficulty`} className="block">{m("일의 난이도", "Difficulty")}</label>
+          <select id={`${id}-difficulty`} className={field} name="difficulty" defaultValue={savedAi.difficulty ?? ""}>
+            <option value="">{m("정하지 않음", "Not set")}</option>
+            <option value="하">{m("쉬움", "Easy")}</option>
+            <option value="중">{m("보통", "Normal")}</option>
+            <option value="상">{m("어려움", "Hard")}</option>
+            <option value="극상">{m("아주 어려움", "Very hard")}</option>
+          </select>
+        </div>}
+        {ai !== "" && ai !== "auto" && <div key={ai}>
+          <label htmlFor={`${id}-model`} className="block">{m("모델 · 비우면 채널 설정대로", "Model · blank uses the channel setting")}</label>
+          <input id={`${id}-model`} className={field} name="model" defaultValue={ai === savedAi.provider ? savedAi.model ?? "" : ""} />
+        </div>}
         {!routine && <>
           <div>
             <label htmlFor={agentId} className="block">{m("담당", "Agent")}</label>

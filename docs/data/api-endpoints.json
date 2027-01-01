@@ -3736,8 +3736,20 @@
         "required": false,
         "type": "string"
       },
+      "model": {
+        "description": "Known model of the fixed provider. Unknown models return 422. Omit it to use the channel setting",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "difficulty": {
+        "description": "Only with provider auto: 하, 중, 상 or 극상. Other values return 422",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "provider": {
-        "description": "Set provider with agent_id to select the agent’s registered channel for just this routine, for example {\"agent_id\":\"reviewer\",\"provider\":\"codex\",\"prompt\":\"Review changes\",\"schedule\":\"0 9 * * *\"}. Omit provider for the primary channel. A missing requested channel returns 422.",
+        "description": "Set provider with agent_id to select the agent’s registered channel for just this routine, for example {\"agent_id\":\"reviewer\",\"provider\":\"codex\",\"prompt\":\"Review changes\",\"schedule\":\"0 9 * * *\"}. Omit provider for the primary channel. A missing requested channel returns 422. Use auto to choose the AI and model at each run. Omit it to follow the channel setting, including auto.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3862,6 +3874,24 @@
         "location": "body",
         "required": false,
         "type": "boolean"
+      },
+      "provider": {
+        "description": "claude, codex or antigravity to fix the AI, auto to choose at each run, or null to follow the channel setting. Changing it drops the stored model and difficulty",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
+      "model": {
+        "description": "Known model of the fixed provider, or null for the channel setting",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
+      "difficulty": {
+        "description": "Only with provider auto: 하, 중, 상 or 극상, or null",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "runner": {
         "description": "QuickJS runner matching script_ref; null and command runners return 422",

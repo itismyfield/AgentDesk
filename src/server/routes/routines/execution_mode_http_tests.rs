@@ -1110,6 +1110,36 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
         refused["error"],
         "agent prompt-agent has no codex provider channel for this routine"
     );
+    for (provider, model, difficulty, error) in [
+        ("dot", None, None, "unknown provider 'dot'"),
+        ("auto", None, Some("최고"), "unknown difficulty '최고'"),
+        (
+            "auto",
+            Some("sonnet"),
+            None,
+            "model 'sonnet' requires a fixed provider",
+        ),
+        (
+            "claude",
+            Some("no-such-model"),
+            None,
+            "unknown claude model 'no-such-model'",
+        ),
+        (
+            "claude",
+            None,
+            Some("상"),
+            "difficulty requires provider auto",
+        ),
+    ] {
+        let mut wrong = body.clone();
+        wrong["provider"] = json!(provider);
+        wrong["model"] = json!(model);
+        wrong["difficulty"] = json!(difficulty);
+        let (status, refused) = prompt_request(&app, &wrong).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["error"], error);
+    }
     assert!(rows(&pool).await.is_empty());
     body["provider"] = json!("antigravity");
     let (status, created) = prompt_request(&app, &body).await;
@@ -1132,6 +1162,25 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
         ),
         "{listed}"
     );
+    for (change, shown) in [
+        (
+            json!({"provider":"auto","difficulty":"상"}),
+            json!(["auto", null, "상"]),
+        ),
+        (
+            json!({"provider":"antigravity"}),
+            json!(["antigravity", null, null]),
+        ),
+    ] {
+        let (status, _, edited) =
+            conditional_request(&app, "PATCH", &path, peer, &change.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        let routine = &edited["routine"];
+        assert_eq!(
+            json!([routine["provider"], routine["model"], routine["difficulty"]]),
+            shown
+        );
+    }
     let claimed = store.claim_run_now(id).await.unwrap().unwrap();
     let mock=MockDiscord::start_with(Arc::new(|method,path| {
         if *method == axum::http::Method::POST && path == format!("/api/v10/channels/{PROMPT_AGY}/threads") {

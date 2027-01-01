@@ -23,11 +23,11 @@ use crate::services::chat::session_runtime::resolve_channel_name;
 use crate::services::chat::settings::validate_bot_channel_routing;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineAiRequest, RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
     RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
-use crate::services::routines::provider_choice::ProviderChoice;
-use crate::services::routines::store::INPUT_LOCK;
+use crate::services::routines::provider_choice::{ProviderChoice, RunAi, RunAiMode};
+use crate::services::routines::store::{INPUT_LOCK, bind_run_turn};
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 
@@ -85,7 +85,8 @@ async fn resolve_routine_target(
         }
     };
     let Some((route, channel)) = channels
-        .route(agent, choice)
+        .run_route(pool, agent, choice)
+        .await
         .ok()
         .and_then(|route| channel_snowflake(&route.channel).map(|channel| (route, channel)))
     else {
@@ -193,6 +194,33 @@ impl RoutineBotHttpPort for HealthRegistry {
             resolve_recipient(&bot, recipient)
                 .await
                 .map_err(anyhow::Error::msg)
+        })
+    }
+
+    fn choose_ai<'a>(&'a self, request: RoutineAiRequest<'a>) -> BoxFuture<'a, Result<RunAi>> {
+        use crate::services::chat::models::auto::{ConversationInput, Opener, choose_for_run};
+        Box::pin(async move {
+            let channel = ChannelId::new(request.channel);
+            let input = ConversationInput {
+                channel,
+                parent: channel,
+                usual: request.usual,
+                agent: request.agent,
+                text: request.prompt,
+                same_provider_only: request.same_provider_only,
+                opener: Opener::Routine {
+                    difficulty: request.difficulty,
+                },
+            };
+            let chosen = choose_for_run(request.pool, self, input).await;
+            let named = |value: String| (value != "default").then_some(value);
+            Ok(RunAi {
+                mode: RunAiMode::Auto,
+                provider: chosen.provider.as_str().into(),
+                model: named(chosen.model),
+                effort: named(chosen.effort),
+                reason: Some(chosen.reason),
+            })
         })
     }
 
@@ -383,6 +411,7 @@ pub(super) async fn start_routine_turn(
     {
         Some((turn_id, status)) => (turn_id, status),
         None => {
+            bind_run_turn(pool, &request.origin_id, &start.turn_id()).await?;
             if crate::services::session_host::surface_policy::uses_relay(&provider, channel.get()) {
                 use crate::services::chat::agy_delivery::official_ready;
                 official_ready(&provider, channel.get(), &start.shared().settings)

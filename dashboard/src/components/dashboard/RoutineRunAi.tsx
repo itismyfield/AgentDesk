@@ -1,0 +1,33 @@
+import type { RoutineRunRecord } from "../../api";
+import type { TFunction } from "./model";
+
+const MODES: Record<string, [string, string]> = { auto: ["오토", "Auto"], fixed: ["고정", "Fixed"], channel: ["채널 설정", "Channel setting"] };
+const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const BASES: Record<string, [string, string]> = {
+  most: ["남은 사용량이 가장 많음", "most usage left"],
+  usual: ["남은 사용량이 비슷해 평소 AI 사용", "usage is similar, so the usual AI ran"],
+  only: ["쓸 수 있는 AI가 하나", "only one AI was available"],
+  unknown: ["남은 사용량을 몰라 평소 AI 사용", "usage unknown, so the usual AI ran"],
+};
+const FALLBACKS: Record<string, [string, string]> = {
+  no_candidates: ["쓸 수 있는 AI가 없어 평소 AI로 실행", "no AI was available, so the usual AI ran"],
+  deadline: ["고르는 데 오래 걸려 평소 AI로 실행", "choosing took too long, so the usual AI ran"],
+};
+
+export function RoutineRunAi({ run, t }: { run: RoutineRunRecord; t: TFunction }) {
+  const spec = run.run_spec;
+  const ai = spec && typeof spec === "object" && !Array.isArray(spec) ? spec.ai : null;
+  if (!ai || typeof ai !== "object" || Array.isArray(ai) || typeof ai.provider !== "string") return null;
+  const say = ([ko, en]: [string, string]) => t({ ko, en, ja: en, zh: en });
+  const reason = typeof ai.reason === "string" ? ai.reason : "";
+  const [selected, level, basis] = reason.split(":");
+  const why = selected === "selected"
+    ? [level && say([`난이도 ${level}`, `difficulty ${level}`]), BASES[basis] && say(BASES[basis])]
+    : [FALLBACKS[reason] && say(FALLBACKS[reason])];
+  const mode = MODES[String(ai.mode)];
+  return (
+    <p data-testid="routine-run-ai" className="m-0 mt-1 text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">
+      {[mode && say(mode), NAMES[ai.provider] ?? ai.provider, ai.model, ...why].filter(Boolean).join(" · ")}
+    </p>
+  );
+}

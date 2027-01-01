@@ -26,6 +26,7 @@ import {
   summarizeRoutineRunResult,
   DOT_TONE,
 } from "./routineModel";
+import { RoutineRunAi } from "./RoutineRunAi";
 import { RoutineSkipReason } from "./RoutineSkipReason";
 import { cx } from "./ui";
 
@@ -308,6 +309,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
                   </span>
                 </div>
                 {run.status !== "skipped" && !runInputQueued(run) && <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />}
+                <RoutineRunAi run={run} t={t} />
                 <RunDetails run={run} language={language} t={t} />
               </li>
             ))}

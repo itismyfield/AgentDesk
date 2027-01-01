@@ -1277,6 +1277,10 @@ esac
             "123",
             "--execution-mode",
             "channel",
+            "--provider",
+            "auto",
+            "--difficulty",
+            "상",
         ]);
         assert_cli_success(isolated_cli(&base, &args));
         let posted: Vec<_> = requests.try_iter().collect();
@@ -1287,7 +1291,7 @@ esac
             serde_json::json!({
                 "name":"용어 정리", "description":"매일 아침 용어를 정리해요.", "is_test":true,
                 "script_ref":"daily.js","schedule":"0 9 * * *","agent_id":"writer","execution_mode":"channel",
-                "requester_channel_id":"123"
+                "requester_channel_id":"123","provider":"auto","model":null,"difficulty":"상"
             })
         );
     }

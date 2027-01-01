@@ -205,6 +205,33 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         let level = judged_difficulty(&gate, agent, input).await.unwrap();
         assert_eq!(level, if send { "하" } else { "중" });
     }
+    server.abort();
+    let (seen, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let route = post(move |body: Json<Value>| {
+        seen.send(body.0.to_string()).unwrap();
+        answer(body)
+    });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/", route))
+            .await
+            .unwrap();
+    });
+    let gate = DecisionGate::for_test(Default::default(), [Some("model-routing-test"), None], url);
+    for (agent, written, expected) in [
+        ("family", None, "중"),
+        ("ch-life", Some("상"), "상"),
+        ("ch-work", Some("극상"), "극상"),
+    ] {
+        let opener = Opener::Routine {
+            difficulty: written,
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let level = difficulty(Some(&gate), &opener, (agent, "private-marker"), deadline).await;
+        assert_eq!(level, expected);
+    }
+    assert!(asked.try_recv().is_err());
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("models");
     let models = json!({"fetchedAt":chrono::Utc::now().timestamp_millis(),"models":[
@@ -300,7 +327,13 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
         );
         let start = Instant::now();
         let deadline = start + CHOICE_BUDGET - SAVE_MARGIN;
-        let level = difficulty(Some(&gate), "ch-work", "간단한 요약", deadline).await;
+        let level = difficulty(
+            Some(&gate),
+            &Opener::Routine { difficulty: None },
+            ("ch-work", "간단한 요약"),
+            deadline,
+        )
+        .await;
         assert_eq!(level, "중", "{mode}");
         assert!(start.elapsed() < CHOICE_BUDGET, "{mode}");
     }

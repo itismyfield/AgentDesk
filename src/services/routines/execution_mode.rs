@@ -107,6 +107,9 @@ pub struct ExecutionProjection {
     pub effective_execution_mode: Option<&'static str>,
     pub execution_compatibility: &'static str,
     pub runner: Value,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub difficulty: Option<String>,
 }
 
 impl StoredExecutionDefinition {
@@ -135,6 +138,9 @@ impl StoredExecutionDefinition {
             execution_mode: explicit.map(RoutineExecutionMode::as_str),
             effective_execution_mode: effective,
             execution_compatibility: compatibility,
+            provider: self.choice.provider.clone(),
+            model: self.choice.fixed_model().map(str::to_owned),
+            difficulty: self.choice.difficulty().map(str::to_owned),
             runner: self
                 .runner
                 .clone()
