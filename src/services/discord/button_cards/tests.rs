@@ -5806,7 +5806,7 @@ async fn answer_buttons_60() {
             hits += 1;
         }
     }
-    assert_eq!(skipped, 19);
+    assert_eq!(skipped, 20);
     assert!(hits >= 36);
     let (writer, _guard) = capture_decisions();
     let check = |ai: &str, kind: &str, route: &str, result: &str, reason: &str| {
@@ -5900,7 +5900,7 @@ async fn answer_buttons_60() {
         );
         check("codex", "other", "rules", result, reason);
     }
-    for agent in ["claude", "codex", "antigravity", "relay-e2e"] {
+    for agent in ["claude", "codex", "antigravity", "codex-e2e"] {
         let text = "SECRET 배포 순서를 확정해 주시면 이어서 하겠습니다.";
         let reply = json!({"answer":"예아니오","probabilities":{"예아니오":0.9}});
         let got = classify_answer(agent, &ProviderKind::Codex, text, async |_| Ok(reply)).await;
@@ -5973,6 +5973,25 @@ async fn answer_buttons_60() {
             vec!["지금 방식 유지", "새 방식"],
         ),
         (
+            "여행지는 셋으로 좁혔습니다.\n- **제주:** 비행기로 한 시간\n- **강릉:** 기차로 두 시간\n- **부산:** 기차로 세 시간\n\n어디로 할까요?",
+            "목록",
+            vec![
+                "제주: 비행기로 한 시간",
+                "강릉: 기차로 두 시간",
+                "부산: 기차로 세 시간",
+            ],
+        ),
+        (
+            "색은 파랑, 초록, 회색 중 하나로 정해 주시면 됩니다.",
+            "목록",
+            vec!["파랑", "초록", "회색"],
+        ),
+        (
+            "알림은 소리와 진동, 어느 쪽이 좋은지 알려 주세요.",
+            "목록",
+            vec!["소리", "진동"],
+        ),
+        (
             "방법을 정해 주시면 진행할게요.\n\n- 오늘 배포\n- 내일 배포\n\n추천은 내일이에요.\n기록은 남겼습니다.",
             "목록",
             vec!["오늘 배포", "내일 배포"],
@@ -5989,6 +6008,9 @@ async fn answer_buttons_60() {
         "- 원인 찾기\n- 시험 더하기\n- 배포 시각을 정해 주세요.",
         "1. 원인 찾기\n   - 기록 보기\n   - 시험 보기\n어느 쪽으로 할지 알려 주세요.",
         "- 메모리\n  - 빠름\n- 디스크\n- 둘 다\n\n어느 쪽으로 할지 알려 주세요.",
+        "- 원인을 고쳤습니다\n- 시험을 더했습니다\n\n어느 쪽으로 할지 알려 주세요.",
+        "- [ ] 원인 찾기\n- [x] 시험 더하기\n\n어느 쪽으로 할지 알려 주세요.",
+        "1. 원인 찾기\n2. 시험 더하기\n\n캐시를 메모리와 디스크 중 어디에 둘지 정해 주세요.",
         "로컬 디스크와 메모리 중 어디에 둘지 정해 주세요.",
         "메모리, 디스크와 원격 중 어디에 둘지 정해 주세요.",
     ] {
@@ -6186,6 +6208,7 @@ async fn private_and_reserved_questions() {
         "family-abc",
         "personal-desk",
         "ch-reviewer",
+        "family-e2e",
         "chef-goat",
         "game-manager",
         "unknown",
