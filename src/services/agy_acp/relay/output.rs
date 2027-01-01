@@ -958,7 +958,7 @@ pub const COMPLETION_ORDINAL: usize = 1 << 31;
 #[derive(Debug)]
 struct Completion {
     id: String,
-    name: String,
+    label: String,
     status: String,
     at: usize,
 }
@@ -968,12 +968,12 @@ impl TurnOutput {
         use crate::services::tui_task_card as card;
 
         self.completions.iter().enumerate().map(|(index, done)| {
-            let summary = format!(
-                r#"{} "{}" {}"#,
-                card::BACKGROUND_COMMAND,
-                done.name,
-                done.status
-            );
+            let ending = match done.status.as_str() {
+                "completed" if done.label.starts_with(card::MONITOR) => "stream ended",
+                "failed" if done.label.starts_with(card::MONITOR) => "script failed",
+                status => status,
+            };
+            let summary = format!("{} {ending}", done.label);
             (
                 done.at,
                 RenderedActivity {
@@ -988,13 +988,32 @@ impl TurnOutput {
         })
     }
 
+    fn task_label(&self, update: &Value) -> Option<String> {
+        use crate::domain::tool_summary::description_text;
+        use crate::services::tui_task_card as card;
+
+        let (kind, name) = match update["taskType"].as_str()? {
+            "shell" => (card::BACKGROUND_COMMAND, self.command_name(update)),
+            "monitor" => (card::MONITOR, self.command_name(update)),
+            "workflow" => (
+                card::WORKFLOW,
+                update["name"]
+                    .as_str()
+                    .and_then(|name| description_text(name, true))
+                    .unwrap_or_else(|| card::WORKFLOW_LABEL.into()),
+            ),
+            _ => return None,
+        };
+        Some(format!(r#"{kind} "{name}""#))
+    }
+
     fn command_name(&self, update: &Value) -> String {
         use crate::domain::tool_summary::{description_text, program_name};
 
         let tool = update["toolCallId"]
             .as_str()
             .and_then(|id| self.tools.get(id))
-            .filter(|tool| tool.name.as_deref() == Some("Bash"));
+            .filter(|tool| matches!(tool.name.as_deref(), Some("Bash" | "Monitor")));
         let input = |key: &str| tool?.input.get(key)?.as_str();
         input("description")
             .and_then(|text| description_text(text, true))
@@ -1011,7 +1030,7 @@ pub struct SessionOutput<'a> {
     options: ModelOptions,
     requested_model: Option<String>,
     autonomous: bool,
-    commands: BTreeMap<String, String>,
+    tasks: BTreeMap<String, String>,
     completions: Vec<Completion>,
     history_reply: bool,
     pub turn: TurnOutput,
@@ -1056,16 +1075,17 @@ impl<'a> SessionOutput<'a> {
             return;
         };
         if open {
-            if update["taskType"] == "shell" && update["sessionUpdate"] == "async_task_spawned" {
-                self.commands
-                    .insert(id.to_owned(), self.turn.command_name(update));
+            if update["sessionUpdate"] == "async_task_spawned"
+                && let Some(label) = self.turn.task_label(update)
+            {
+                self.tasks.insert(id.to_owned(), label);
             }
             return;
         }
         let Some(status) = update["state"].as_str() else {
             return;
         };
-        let Some(name) = self.commands.remove(id) else {
+        let Some(label) = self.tasks.remove(id) else {
             if status != "stopped"
                 && let Some(done) = self
                     .completions
@@ -1081,7 +1101,7 @@ impl<'a> SessionOutput<'a> {
         let at = if live { self.turn.activity.len() } else { 0 };
         let done = Completion {
             id: id.to_owned(),
-            name,
+            label,
             status: status.to_owned(),
             at,
         };
