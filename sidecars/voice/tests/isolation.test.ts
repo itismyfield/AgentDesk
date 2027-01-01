@@ -10,7 +10,7 @@ import { setImmediate } from 'node:timers/promises'
 import { roomChat } from '../src/chat.ts'
 import { recording } from '../src/record.ts'
 import { openVoiceDb } from '../src/budget.ts'
-import { goodbye, listening, phraseList } from '../src/fillers.ts'
+import { goodbye, listening, phraseList, unanswered } from '../src/fillers.ts'
 import { clipSettings, speechVoice, ttsFrameBytes } from '../src/model_config.ts'
 import { prepareVoicePhrases, startAssistant } from '../src/main.ts'
 import { lab, settings } from './assistant.ts'
@@ -113,6 +113,68 @@ test('voice_call_report_lists_the_pause_of_an_interrupted_sentence', async t => 
   const report = await voice!.finished
   assert.deepEqual(report.pauses.slice(0, 1).map(({ start_ms, ...row }) => ({ ...row })),
     [{ stop_ms: 0, reason: 'speech', paused_ms: 200, resumed_ms: null }])
+})
+
+test('voice_call_report_marks_each_sent_synthesis_and_its_resumption', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  const pcm16 = Buffer.alloc(ttsFrameBytes, 7), more = Promise.withResolvers<void>()
+  {
+    using db = openVoiceDb(dir.path)
+    db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)').run(unanswered, clipSettings, pcm16)
+  }
+  const f = lab(dir.path), joinVoice = f.gateway.join, sent: number[] = []
+  let text = '길게 설명해 줘', rejected = false, rejectSend = false
+  f.gateway.join = (...args) => ({ ...joinVoice(...args), send(packet) {
+    if (rejectSend) { rejected = true; return false }
+    if (!packet.equals(Buffer.from([0xf8, 0xff, 0xfe]))) sent.push(Date.now())
+    return true
+  } })
+  const voice = await startAssistant(settings, f.gateway, async (url, init) => {
+    if (url.endsWith('/api/decision')) return Response.json({ answer: text === '응' ? 'backchannel' : 'chat', confidence: 1 })
+    if (!url.includes('/v1beta/interactions')) return f.http(url, init)
+    if (text === '다시 말해 줘') return new Response(null, { status: 429 })
+    const reply = text === '길게 설명해 줘' ? '첫째야. 둘째야. 셋째야.' : '짧은 답이야.'
+    return new Response([
+      { event_type: 'step.start', index: 0, step: { type: 'model_output' } },
+      { event_type: 'step.delta', index: 0, delta: { type: 'text', text: reply } },
+      { event_type: 'interaction.completed', interaction: { status: 'completed' } },
+    ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } })
+  }, () => ({ ...f.models(), async transcribe() { return { text, confidence: 1 } } }), () => async function* (line) {
+    yield { type: 'audio', pcm16 }
+    if (line.trim() === '첫째야.') await more.promise
+    yield { type: 'audio', pcm16 }
+  })
+  const speak = async (words: string) => { text = words; f.speak(); await setImmediate(); f.endSpeech(); await setImmediate() }
+  const run = async (ms: number, until = () => false) => {
+    for (let at = 0; at < ms && !until(); at += 20) { t.mock.timers.tick(20); await setImmediate() }
+  }
+  await f.join()
+  await setImmediate()
+  await speak(text)
+  await run(3000, () => sent.length === 1)
+  assert.equal(sent.length, 1)
+  await speak('응')
+  more.resolve()
+  await run(3000)
+  assert.equal(sent.length, 4)
+  f.reconnect()
+  await setImmediate()
+  await speak('짧게 말해 줘')
+  await run(3000)
+  await speak('다시 말해 줘')
+  await run(3000)
+  rejectSend = true
+  await speak('한 번 더 부탁해')
+  await run(3000)
+  f.depart()
+  const report = await voice!.finished
+  assert.deepEqual([sent.length, rejected], [7, true])
+  assert.deepEqual(report.clips, [
+    { at_ms: sent[0], kind: 'first', resumed: false }, { at_ms: sent[1], kind: 'first', resumed: true },
+    { at_ms: sent[2], kind: 'rest', resumed: false }, { at_ms: sent[4], kind: 'whole', resumed: false },
+    { at_ms: sent[6], kind: 'phrase', resumed: false },
+  ])
 })
 
 test('voice_call_report_lists_the_connection', async t => {

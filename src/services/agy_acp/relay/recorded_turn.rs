@@ -3986,6 +3986,151 @@ done
         }
     }
 
+    const STREAM: &str = r#"
+exec python3 -u -c '
+import json, sys, time
+session = "11111111-1111-4111-8111-111111111111"
+def send(**fields):
+    print(json.dumps(dict(jsonrpc="2.0", **fields)))
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame["method"]
+    if method == "initialize":
+        send(id=frame["id"], result=dict(protocolVersion=1, agentCapabilities={}))
+    elif method == "session/new":
+        send(id=frame["id"], result=dict(sessionId=session))
+    elif method == "session/prompt":
+        start = time.monotonic()
+        for piece in range(200):
+            time.sleep(max(0, start + piece / 20 - time.monotonic()))
+            send(method="session/update", params=dict(sessionId=session, update=dict(
+                sessionUpdate="agent_message_chunk", content=dict(type="text", text=f"{piece};"))))
+        send(id=frame["id"], result=dict(stopReason="end_turn"))
+'
+"#;
+
+    fn pieces(count: usize) -> String {
+        (0..count).map(|piece| format!("{piece};")).collect()
+    }
+
+    #[tokio::test]
+    async fn streaming_answer_forces_fewer_than_ten_saves_per_second() {
+        use crate::services::tui_o::store::fault;
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let relay = TestRelay::scripted(root.path(), STREAM, []);
+        let saves = fault::watch(relay.launch.dir());
+        let gate = OwnershipGate::default();
+        let mut shown: Vec<(Instant, String)> = Vec::new();
+        let mut observer = Seen(|prompt: &output::RecordedPrompt| {
+            let body = &prompt.output.body;
+            if !body.is_empty() && shown.last().is_none_or(|(_, last)| last != body) {
+                shown.push((Instant::now(), body.clone()));
+            }
+        });
+        let authority = (&gate, gate.acquired());
+        await_within(
+            prompt_recorded(&relay.launch, relay.request(None), authority, &mut observer),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        let (first, last) = (shown[0].0, shown[shown.len() - 1].0);
+        let seconds = (last - first).as_secs_f64();
+        let forced = saves
+            .syncs()
+            .into_iter()
+            .filter(|at| (first..=last).contains(at))
+            .count();
+        println!("forced={forced} seconds={seconds:.2} shown={}", shown.len());
+        assert!(seconds > 9.0);
+        assert_eq!(shown[shown.len() - 1].1, pieces(200));
+        assert!(shown.len() > 150, "only {} updates shown", shown.len());
+        assert!((forced as f64) < 10.0 * seconds, "{forced} in {seconds}s");
+    }
+
+    #[test]
+    fn killed_relay_leaves_every_shown_piece_once() {
+        use crate::services::agy_acp::relay::lifecycle_tests::eventually;
+        const CHILD: &str = "ADK_STREAM_KILL_CHILD";
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        if let Some(root) = std::env::var_os(CHILD) {
+            runtime.block_on(async {
+                let root = Path::new(&root);
+                let relay = TestRelay::scripted(root, STREAM, []);
+                let source = serde_json::to_vec(&(relay.launch.header(), relay.key)).unwrap();
+                std::fs::write(root.join("source.tmp"), source).unwrap();
+                std::fs::rename(root.join("source.tmp"), root.join("source")).unwrap();
+                let gate = OwnershipGate::default();
+                let authority = (&gate, gate.acquired());
+                let mut observer = Observation::default();
+                let _ =
+                    prompt_recorded(&relay.launch, relay.request(None), authority, &mut observer)
+                        .await;
+            });
+            return;
+        }
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = root.path().join("relay");
+        let name = concat!(
+            module_path!(),
+            "::killed_relay_leaves_every_shown_piece_once"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, root.path())
+            .spawn()
+            .unwrap();
+        assert!(eventually(WAIT_CAP, || root.path().join("source").exists()));
+        let (header, key): (Header, TurnKey) =
+            serde_json::from_slice(&std::fs::read(root.path().join("source")).unwrap()).unwrap();
+        let saved_end = || {
+            let saved = std::fs::read(dir.join("durable-end")).unwrap();
+            serde_json::from_slice::<Value>(&saved).unwrap()["end"]
+                .as_u64()
+                .unwrap()
+        };
+        let mut shown = String::new();
+        assert!(eventually(WAIT_CAP, || {
+            if let Ok(Some(prompt)) = output::recorded_prompt(&dir, &header, key) {
+                shown = prompt.output.body;
+            }
+            shown.len() > pieces(30).len()
+        }));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let recover = || {
+            let (prompt, _) =
+                output::RecordedPrompt::read_for_recovery(&dir, &header, key, true).unwrap();
+            let prompt = prompt.unwrap();
+            assert!(matches!(
+                prompt.terminal,
+                Some((_, output::RecordedTerminal::Exited))
+            ));
+            let body = prompt.output.body;
+            assert_eq!(body, pieces(body.matches(';').count()));
+            body
+        };
+        let kept = recover();
+        assert!(kept.starts_with(&shown), "{kept} lost shown text {shown}");
+        let log = std::fs::File::options()
+            .write(true)
+            .open(dir.join(LOG))
+            .unwrap();
+        let (saved, written) = (saved_end(), log.metadata().unwrap().len());
+        assert!(saved < written);
+        log.set_len((saved + written) / 2).unwrap();
+        log.set_len(written).unwrap();
+        let after_power_loss = recover();
+        assert!(after_power_loss.len() < kept.len());
+        assert!(kept.starts_with(&after_power_loss));
+    }
+
     #[tokio::test]
     async fn unsettled_setup_after_previous_turn_activity_preserves_and_retries_without_loss() {
         await_within(async {

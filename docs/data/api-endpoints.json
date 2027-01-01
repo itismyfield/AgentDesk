@@ -8893,7 +8893,7 @@
     "method": "POST",
     "params": {
       "report": {
-        "description": "Stage report with `status` and its outputs, measures or criteria. For goal_review supply the project id and goals with id, choice, reason and optional numeric value. Choices are more (after adding work), unrealistic, conflict, impossible, ok (initial), agree or disagree (second opinion). For a hold review the designated agent submits `{hold_choice: wait|go, reason}` with the review token to keep or lift the wait.",
+        "description": "Stage report with `status` and its outputs, measures or criteria. For goal_review supply the project id and goals with id, choice, reason and optional numeric value. Choices are more (after adding work), unrealistic, conflict, impossible, ok (initial), agree or disagree (second opinion). To answer a hold review the designated agent sends `{\"token\": \"<review token>\", \"report\": {\"hold_choice\": \"go\", \"reason\": \"...\"}}`; reason is required. It is accepted only while the review run is open and has not been handed to a user decision. go lifts only the reviewed hold, or removes only the failed or cancelled predecessors named in the question; other predecessors stay. wait approves a proposed time and is not an option for a failed or cancelled predecessor. If the predecessors changed meanwhile the question is superseded, the answer returns `accepted: false` and the order stays.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -8916,7 +8916,34 @@
   },
   {
     "category": "queue",
-    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages and by sessions count together against the registered limit. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds, so repeat it until taken (`agentdesk project run acquire` does). A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
+    "description": "Take or give back a resource registered under projects.resources for an agent session that has no run. Send X-Agent-Id; the session named by `execution` must be live and belong to that agent (409 `session_not_live`, 409 `session_mismatch`). The seat shares the limit and the line of `/api/project-runs/{run}/resource` and answers the same way. One session holds one resource at a time (409 `resource_occupied`). The seat is freed on `release`, when the session closes or is replaced, and after the session has had no turn or its node has been gone for 60 minutes while another asks; `acquire` by the holder restarts that time. 422 `resource_unknown` for an unregistered name. `agentdesk project run acquire <resource> --agent <id>` fills in `execution` and waits.",
+    "method": "POST",
+    "params": {
+      "action": {
+        "description": "`acquire` or `release`.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "execution": {
+        "description": "Execution nonce of the calling session, which AgentDesk hands to the sessions it starts.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "resource": {
+        "description": "Registered resource name.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-runs/session/resource",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages, by runs and by agent sessions count together against the registered limit, and everyone waits in one line in the order they came. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds and names the current `holders`, so repeat it until taken (`agentdesk project run acquire` does). A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
     "method": "POST",
     "params": {
       "action": {
