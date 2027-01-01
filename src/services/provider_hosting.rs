@@ -249,6 +249,29 @@ mod tests {
     }
 
     #[test]
+    fn another_ai_in_a_terminal_channel_runs_officially_while_its_own_ai_keeps_the_screen() {
+        use crate::services::session_host::surface_policy::{
+            Relation, force_relation_for_test, mode,
+        };
+        use crate::services::session_host::terminal_choice::Mode;
+        let (parent, thread) = (133_030_001, 133_030_002);
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some("local"), &[(parent, "local")]);
+        let _child = force_relation_for_test(thread, Relation::Child { parent });
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "server": {}, "providers": {"claude": {"runtime": "tui"}, "codex": {"runtime": "tui"}},
+            "agents": [{"id": "one", "name": "One", "provider": "codex",
+                "channels": {"codex": {"id": parent.to_string(), "runtime": "tui"}}}]
+        }))
+        .unwrap();
+        let _hosting = ForcedHosting::install(&cfg);
+        for channel in [parent, thread] {
+            assert_eq!(mode(&ProviderKind::Codex, channel), Ok(Mode::Tui));
+            assert_eq!(mode(&ProviderKind::Claude, channel), Ok(Mode::Stream));
+        }
+    }
+
+    #[test]
     fn explicit_provider_config_overrides_default() {
         let mut config = Config::default();
         config.providers.insert(
