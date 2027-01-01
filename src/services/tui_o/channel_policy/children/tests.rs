@@ -514,3 +514,27 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
     tokio::task::yield_now().await;
     assert!(crate::services::tui_o::alarm::health_reasons().contains(&halted));
 }
+
+#[tokio::test]
+async fn another_ai_permit_opens_the_child_without_a_local_writer() {
+    use crate::services::tui_o::{cutover, ownership::execution};
+    let boot = BootChannels::validate(&config()).unwrap().foreign("mac-a");
+    assert!(boot.resolve_child(43, 42, Some(thread(43, 42))));
+    let _forced = test_override::force_boot(boot.clone());
+    let owned = || cutover::boot_ownership_for(43).is_some_and(|(_, _, writer)| writer.is_some());
+    assert!(matches!(boot.child(43), Some(Err(ChildHeld))));
+
+    let refused = execution::ReadError::temporary("owner unread");
+    boot.observe_for("antigravity", 43, Err(refused));
+    assert!(matches!(boot.child(43), Some(Err(ChildHeld))));
+    let permit = |provider| execution::tests::fresh_permit(provider, 43, "mac-b");
+    boot.observe_for("antigravity", 44, Ok(Some(permit("antigravity"))));
+    assert!(matches!(boot.child(43), Some(Err(ChildHeld))));
+
+    boot.observe_for("antigravity", 43, Ok(Some(permit("antigravity"))));
+    assert!(matches!(boot.child(43), Some(Ok(_))));
+    assert!(boot.execution_for(43, "claude").is_none());
+    assert!(!owned(), "an agy permit must not start a Claude writer");
+    boot.observe_for("claude", 43, Ok(Some(permit("claude"))));
+    assert!(owned());
+}
