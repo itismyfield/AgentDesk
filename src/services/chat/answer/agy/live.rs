@@ -683,7 +683,10 @@ impl<'a> LiveReplay<'a> {
         let live = self.journal.state().live.as_ref();
         let own = live.and_then(|live| live.transcript.clone());
         let (times, source) = prompt.closing(root, own)?;
-        let quota = recorded_quota(prompt, source.as_ref(), projection).await;
+        let quota = match times {
+            Some(_) => recorded_quota(prompt, source.as_ref(), projection).await,
+            None => None,
+        };
         let steering = projection.steering(prompt).await;
         let steering = steering.map_err(|error| {
             StoreError::Io(std::io::Error::new(std::io::ErrorKind::WouldBlock, error))

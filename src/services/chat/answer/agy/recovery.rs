@@ -296,9 +296,10 @@ pub(super) async fn recover(
                     if let Some((dir, header)) = attached {
                         prompt.recover_display(dir, header, (gate, epoch));
                     }
-                    let terminal = prompt.terminal.as_ref();
-                    let thoughts = activity
-                        .capture(root, &prompt.output, terminal)
+                    let (cards, thoughts) =
+                        resumed_cards(root, channel, &prompt, &mut activity.changes());
+                    activity
+                        .record(cards)
                         .map_err(failed("activity capture held"))?;
                     translations.start(thoughts);
                     plan = Some(
