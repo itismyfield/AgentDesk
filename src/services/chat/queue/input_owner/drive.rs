@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
-use super::origin::steerable;
+use super::origin::{joins_text, steerable};
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::logging::observation::{Change, Observations};
 use crate::services::chat::grant_fence::GrantFence;
@@ -931,7 +931,8 @@ async fn next_grant<'a>(
                 let source = (waiting.1.message_id, waiting.1.queued_generation);
                 let waits = running && (acp || owner.waits_for_turn(0));
                 let starting = (acp || !waits) && owner.front_outstanding();
-                let moved = !starting && owner.prefer_person(waiting)?;
+                let moved = !starting
+                    && owner.prefer_person(waiting, |text| !running || acp || joins_text(text))?;
                 if waits && (acp || !moved) {
                     return Ok(Err(Some(FrontState {
                         source,

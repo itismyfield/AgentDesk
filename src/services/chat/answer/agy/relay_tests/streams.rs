@@ -2334,8 +2334,9 @@ mod joined_turn {
                     "arguments":"{}"}})
             });
         }
-        let (waits, people) = wait_behind(&shared, channel, first, busy).await;
+        let (mut waits, people) = wait_behind(&shared, channel, first, busy).await;
         if busy == Busy::Restarted {
+            waits.rotate_right(1);
             shared = open(shared).await;
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
             hydrate(&shared.mailbox(target), persistence, target).await;
@@ -2344,15 +2345,13 @@ mod joined_turn {
             b2b_active(&turn, &shared).await;
         }
         assert!(crate::db::agents::can_join_turn(&pool, channel, provider.as_str()).await);
+        let begun = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let started = begun.clone();
         drive::wake(owner_drive_for_test(
             (shared.mailbox(target), Some(pool.clone())),
             (provider.clone(), channel),
-            Arc::new(|front| {
-                let text = &front.1.text;
-                assert!(
-                    text.starts_with("routine"),
-                    "{text} started beside the running turn"
-                );
+            Arc::new(move |front| {
+                started.lock().unwrap().push(front.1.text.clone());
                 let refusal = NoKey::new(Cause::TurnRunning, "the restored turn still runs");
                 Box::pin(async { Err(Failure::veto(refusal)) })
             }),
@@ -2385,6 +2384,7 @@ mod joined_turn {
         )
         .await
         .unwrap();
+        assert!(begun.lock().unwrap().is_empty(), "{begun:?}");
         drop(shared);
         pool.close().await;
         db.drop().await;

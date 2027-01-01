@@ -253,15 +253,18 @@ impl Owner {
         self.provider().as_ref() == Some(provider)
     }
 
-    pub fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {
-        if !self.front().is_some_and(|front| is_front(&front, held)) || self.person_at(0) {
+    pub fn prefer_person(
+        &mut self,
+        held: &Front,
+        eligible: impl Fn(&str) -> bool,
+    ) -> Result<bool, String> {
+        if !self.front().is_some_and(|front| is_front(&front, held)) {
             return Ok(false);
         }
-        let Some(index) = (1..self.snapshot.items.len()).find(|index| self.person_at(*index))
-        else {
-            return Ok(false);
-        };
-        self.promote(index)
+        let items = &self.snapshot.items;
+        let next =
+            (0..items.len()).find(|index| self.person_at(*index) && eligible(&items[*index].text));
+        next.map_or(Ok(false), |index| self.promote(index))
     }
 
     pub fn promote(&mut self, index: usize) -> Result<bool, String> {
