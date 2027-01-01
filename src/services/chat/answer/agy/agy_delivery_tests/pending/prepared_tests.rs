@@ -817,7 +817,7 @@ impl Rig {
 
 #[test]
 fn login_refusal_waits_for_a_new_message_without_reposting_pg() {
-    let missing = std::sync::Mutex::new(Vec::new());
+    let wrong = std::sync::Mutex::new(Vec::new());
     for (prompt, notices) in [
         ("expired-login", ["로그인", "Authentication required"]),
         ("spent-quota", ["사용량 한도", "Usage limit exceeded"]),
@@ -833,16 +833,17 @@ fn login_refusal_waits_for_a_new_message_without_reposting_pg() {
             rig.recover().await;
             assert_eq!(contents(&rig.wire), before);
             assert_eq!(rig.received(), ["one", prompt]);
-            if !before
+            let told = before
                 .iter()
-                .any(|post| notices.iter().any(|text| post.contains(*text)))
-            {
-                missing.lock().unwrap().push((rig.dialect.id(), prompt));
+                .filter(|post| notices.iter().any(|text| post.contains(*text)))
+                .count();
+            if told != 1 {
+                wrong.lock().unwrap().push((rig.dialect.id(), prompt, told));
             }
         });
     }
-    let missing = missing.into_inner().unwrap();
-    assert!(missing.is_empty(), "provider reason missing: {missing:?}");
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "provider reason not told once: {wrong:?}");
     settled_on(
         Dialect::Agy,
         true,
