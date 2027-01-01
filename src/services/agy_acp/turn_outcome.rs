@@ -326,6 +326,7 @@ fn reported_failure(dialect: Dialect, session: &str, error: &RpcError) -> Option
             "authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error" => {
                 Some(FailureCause::Authentication)
             }
+            "rate_limit" => Some(FailureCause::Limit),
             _ => None,
         },
         (Dialect::Codex, -32603) => codex_failure(error.data.get("codexErrorInfo")?),
