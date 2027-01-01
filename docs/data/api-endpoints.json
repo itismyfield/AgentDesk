@@ -5039,24 +5039,19 @@
   },
   {
     "category": "admin",
-    "description": "Recall memory fragments by keyword/text from PostgreSQL local_memory. Auto-detects runtime-active memento, but memento recall is not implemented on this HTTP route; when runtime-active memento is selected the endpoint returns 501 instead of falling back to local rows. If memento is unavailable, or ADK_FORCE_LOCAL_MEMORY=1 is set, the route uses local fallback access.",
+    "description": "With active Memento, recall uses the agent channel binding to determine scope and never reads local_memory. When Memento is inactive or ADK_FORCE_LOCAL_MEMORY=1, omit agent_id to query PostgreSQL local_memory. An agent-scoped request in local mode returns 503.",
     "example": {
       "request": {
         "body": {
+          "agent_id": "ops",
           "keywords": [
             "postgres"
-          ],
-          "workspace": "ops"
+          ]
         }
       },
       "response": {
-        "code": "memento_recall_unsupported",
         "detected_backend": "memento",
-        "error": "memento recall bridge is not implemented on /api/memory/recall",
-        "local_fallback_available": true,
-        "local_fallback_hint": "set ADK_FORCE_LOCAL_MEMORY=1 to query/delete only PostgreSQL local_memory fallback rows",
-        "ok": false,
-        "operation": "recall",
+        "fragments": [],
         "source": "memento"
       },
       "scenario": "happy",
@@ -5064,6 +5059,12 @@
     },
     "method": "POST",
     "params": {
+      "agent_id": {
+        "description": "Required for Memento recall. Alias: agent.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "keywords": {
         "description": "List of keywords matched via LIKE in local mode",
         "location": "body",
@@ -5083,7 +5084,7 @@
         "type": "string"
       },
       "workspace": {
-        "description": "Optional workspace scope filter",
+        "description": "Optional local workspace filter. Memento derives the workspace from the agent binding.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -5094,21 +5095,21 @@
   },
   {
     "category": "admin",
-    "description": "Persist a memory fragment. Auto-selects memento or local backend.",
+    "description": "Save to active Memento. A failed Memento write returns 503 without inserting into local_memory. Only inactive Memento or ADK_FORCE_LOCAL_MEMORY=1 selects PostgreSQL local storage.",
     "example": {
       "request": {
         "body": {
           "content": "Agent #1066 landed",
           "topic": "release",
-          "type": "decision"
+          "type": "decision",
+          "workspace": "ops"
         }
       },
       "response": {
-        "id": "mem-abc",
-        "source": "local"
+        "error": "memento remember unavailable"
       },
-      "scenario": "happy",
-      "status": 200
+      "scenario": "error",
+      "status": 503
     },
     "method": "POST",
     "params": {
@@ -5143,7 +5144,7 @@
         "type": "string"
       },
       "workspace": {
-        "description": "Optional workspace scope",
+        "description": "Optional for local storage. Memento requires workspace, channel_id, global=true or MEMENTO_WORKSPACE.",
         "location": "body",
         "required": false,
         "type": "string"

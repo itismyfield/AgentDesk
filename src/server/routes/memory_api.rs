@@ -120,21 +120,17 @@ pub async fn memory_remember(
         if let Some(error) = validate_memento_remember_scope(&body) {
             return Err(AppError::bad_request(error));
         }
-        match memento_remember(&body).await {
-            Ok(()) => {
-                let id = format!("memento:{}", body.topic.trim());
-                return Ok(ok(json!({
-                    "id": id,
-                    "source": MemoryBackend::Memento.as_str(),
-                })));
-            }
-            Err(error) => {
-                tracing::warn!(
-                    target: "memory_api",
-                    "memento remember failed, falling back to local: {error}"
-                );
-            }
+        if memento_remember(&body).await.is_err() {
+            tracing::warn!(target: "memory_api", "memento remember failed");
+            return Ok(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "memento remember unavailable",
+            ));
         }
+        return Ok(ok(json!({
+            "id": format!("memento:{}", body.topic.trim()),
+            "source": MemoryBackend::Memento.as_str(),
+        })));
     }
 
     let id = local_remember_pg(&state, &body)
@@ -559,7 +555,7 @@ mod request_body_tests {
     }
 
     #[tokio::test]
-    async fn memento_recall_respects_agent_scope_and_distinguishes_unavailable_pg() {
+    async fn memento_recall_respects_agent_scope_and_failed_remember_skips_local_pg() {
         let env = memory_env_guard();
         let root = tempfile::tempdir().unwrap();
         env.set("AGENTDESK_ROOT_DIR", root.path());
@@ -614,6 +610,23 @@ mod request_body_tests {
                 recall("cobalt", "sample").await.unwrap().0,
                 StatusCode::BAD_GATEWAY
             );
+            let local_count = || {
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM local_memory").fetch_one(&pool)
+            };
+            let before = local_count().await.unwrap();
+            let remember = RememberBody {
+                content: "private fixture".into(),
+                topic: "memory-contract".into(),
+                kind: "fact".into(),
+                workspace: Some("blue-room".into()),
+                ..Default::default()
+            };
+            let (status, Json(reply)) = memory_remember(State(state.clone()), Json(remember))
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(reply, json!({"error": "memento remember unavailable"}));
+            assert_eq!(local_count().await.unwrap(), before);
         })
         .await;
         drop(state);
@@ -622,7 +635,7 @@ mod request_body_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn memory_recall_handler_uses_local_when_memento_runtime_unavailable() {
+    async fn remember_and_recall_use_local_when_memento_runtime_inactive() {
         let env = memory_env_guard();
         let root = tempfile::tempdir().expect("runtime root");
         write_memento_runtime_config(root.path());
@@ -656,9 +669,13 @@ mod request_body_tests {
             keywords: Some(vec!["fallback".to_string(), "inactive-memento".to_string()]),
             ..RememberBody::default()
         };
-        let id = local_remember_pg(&state, &remember)
+        let (status, Json(saved)) = memory_remember(State(state.clone()), Json(remember))
             .await
-            .expect("seed local memory row");
+            .expect("save local memory through route");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(saved["source"], "local");
+        assert_eq!(saved["detected_backend"], "local");
+        let id = saved["id"].as_str().expect("local memory id");
 
         let (recall_status, Json(recall)) = memory_recall(
             State(state),
