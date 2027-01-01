@@ -40,7 +40,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
     internalAssignments: new Set<string>(),
-    recalls: [] as unknown[], recalled: Response.json({ source: 'memento', fragments: [] }),
+    recalls: [] as unknown[], anchors: undefined as object[] | undefined, recalled: Response.json({ source: 'memento', fragments: [] }),
     taskName: '', nameWait: Promise.resolve(), naming: [] as unknown[], receiptDown: false, receiptWait: Promise.resolve(),
     allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectAsked: [] as string[], effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as {
@@ -127,6 +127,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     }
     if (url.pathname === '/api/agents/agent/transcripts' && url.searchParams.get('channel_id') === channel)
       return Response.json({ agent_id: 'agent', transcripts: state.transcripts })
+    if (path === '/api/agents/agent/anchors') return state.anchors ? Response.json({ anchors: state.anchors }) : new Response(null, { status: 404 })
     if (path === '/api/agents') await state.listing
     if (path === '/api/agents' && state.agentsDown) return new Response(null, { status: 503 })
     if (path === '/api/agents') return Response.json({ agents: state.agents })
@@ -1614,7 +1615,7 @@ test('voice_recall_only_uses_the_owner_and_bound_agent', async t => {
   await f.say(question)
   await f.drain()
   assert.deepEqual(f.played, ['표지는 청록색이야.'])
-  assert.deepEqual(f.state.recalls, [{ agent_id: 'agent', text: question, limit: 8 }])
+  assert.deepEqual(f.state.recalls, [{ agent_id: 'agent', text: question, limit: 50 }])
   assert.deepEqual(f.state.contexts[0].memories, [
     { content: unrelated, saved_at: '2026-12-01T00:00:00Z' }, { content: matching, saved_at: '2026-12-02T00:00:00Z' }])
   assert.equal(f.state.contexts[0].request, question)
@@ -1650,6 +1651,19 @@ test('voice_recall_only_uses_the_owner_and_bound_agent', async t => {
   await f.drain()
   assert.ok(f.posts.length)
   assert.ok(f.posts.every(post => !post.content.includes('청록색')))
+
+  await f.leave()
+  const anchor = '공용 노트북 메모리는 48기가다.'
+  f.state.anchors = [{ text: anchor, type: 'fact', scope: 'permanent', masked_count: 0 }]
+  await f.restart()
+  for (const contents of [[unrelated], []]) {
+    Object.assign(f.state, { ttsStatus: 0, recalled: found(...contents), reply: '48기가야.' })
+    f.played.length = 0
+    await f.say('공용 노트북 메모리 기억해?')
+    await f.drain()
+    assert.deepEqual(f.state.contexts.at(-1)?.memories?.map(memory => memory.content), [...contents, anchor])
+    assert.deepEqual(f.played, ['48기가야.'])
+  }
   assert.deepEqual(f.state.handoffs, [])
 })
 

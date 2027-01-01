@@ -69,7 +69,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         purpose: answerRefs?.length === 0 ? 'failure' : undefined }))
     }, player.idle, assign, received, log.missed)
   let agents: Agent[] = [], timer: NodeJS.Timeout | undefined
-  let initialAgents = Promise.resolve()
+  let initialAgents = Promise.resolve(), anchors: Memory[] = []
 
   function assign(job: Job, id: string) {
     job.agent = id
@@ -238,15 +238,15 @@ export function connectVoice(input: Binding, ports: Ports) {
     const remaining = Math.min(3200, u.endMs + 4000 - Date.now())
     if (remaining <= 0) return unavailable
     try {
-      const response = await request('/api/memory/recall', { agent_id: agentId, text: u.text, limit: 8 },
+      const response = await request('/api/memory/recall', { agent_id: agentId, text: u.text, limit: 50 },
         AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(remaining))]))
       if (!response.ok) return unavailable
       const { source, fragments } = await response.json() as { source?: unknown; fragments?: unknown }
       if (source !== 'memento' || !Array.isArray(fragments)) return unavailable
-      if (!fragments.length) return '기억에서 찾지 못했어.'
+      if (!fragments.length) return anchors.length ? anchors : '기억에서 찾지 못했어.'
       const memories = fragments.flatMap(({ content, created_at }: { content?: unknown; created_at?: unknown }) =>
         typeof content === 'string' && content.trim() ? [{ content: content.trim(), saved_at: typeof created_at === 'string' ? created_at : undefined }] : [])
-      return memories.length ? memories : unavailable
+      return memories.length ? [...memories, ...anchors] : unavailable
     } catch { return unavailable }
   }
   async function converse(u: Turn, instruction: Instruction, open?: Answering, fill?: FillerGroup, asked = [...open?.asked ?? [], reference(u)]) {
@@ -579,6 +579,8 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (!valid()) return leave()
       player.observe(event)
       initialAgents = read<{ agents: Agent[] } | null>('/api/agents').then(list => { agents = list?.agents ?? [] }).catch(failed)
+      void read<{ anchors: { text: string }[] } | null>(`/api/agents/${encodeURIComponent(agentId)}/anchors`)
+        .then(found => { anchors = found?.anchors.map(({ text }) => ({ content: text })) ?? [] }).catch(failed)
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
       timer = setInterval(poll, 3000).unref()
