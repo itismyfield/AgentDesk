@@ -809,13 +809,16 @@ impl SharedData {
             },
         };
         for channel in channels {
-            if let Err(error) = self.advance_switch(channel, true).await {
-                tracing::warn!(%error, %channel, "queued channel transfer deferred");
-            }
+            let _ = self.advance_switch(channel, true).await;
         }
     }
 
     async fn advance_switch(&self, channel: ChannelId, notice: bool) -> Result<bool, Error> {
+        use crate::logging::observation::{Change, Observations};
+        use std::sync::LazyLock;
+        static DELAYS: LazyLock<Observations<ChannelId, String>> = LazyLock::new(Default::default);
+        let mut delay = None;
+        let mut refresh_error = None;
         let mut wake = None;
         let result: Result<bool, Error> = async {
             use crate::db::agents::{
@@ -839,6 +842,7 @@ impl SharedData {
             }
             let parent = state["parent"].as_u64().unwrap_or(channel.get());
             if channel_switchable(&channel_owners_on(pool, parent).await?, None) == Some(false) {
+                delay = prior.is_some().then_some("channel_not_switchable");
                 return Ok(false);
             }
             let receiver = self.switch_receiver(channel);
@@ -880,6 +884,9 @@ impl SharedData {
                 return Ok(false);
             }
             let remote = prior.is_some() && !owned();
+            if remote && (!notice || receiver.as_ref().is_none_or(|p| p == &self.provider)) {
+                delay = Some("receiver_not_owned");
+            }
             if notice && (remote || receiver.as_ref() != Some(&self.provider)) {
                 return Ok(false);
             }
@@ -912,19 +919,14 @@ impl SharedData {
             {
                 return Ok(false);
             }
-            let managed =
-                execution(&previous, channel.get()) != super::origin::Execution::NonTuiProvider;
-            if managed && !adopt(&source, &previous, channel).await? {
-                return Ok(false);
-            }
-            let mailbox = source.mailbox(channel);
+            use crate::services::chat::queue::waiting_inputs::adopt_waiting_queue;
+            let (mailbox, _) = adopt_waiting_queue(&source, &previous, channel).await?;
             loop {
                 let (claimed, cancelled) = mailbox
                     .v2_request(move |slot| {
-                        if !managed {
+                        let Some(q) = slot.as_mut() else {
                             return Ok((None, false));
-                        }
-                        let q = slot.as_mut().ok_or("queue not adopted")?;
+                        };
                         let pending = q.effort_blocks(None);
                         Ok((q.claim_transfer()?, pending && !q.effort_blocks(None)))
                     })
@@ -944,16 +946,28 @@ impl SharedData {
                 );
                 let allowed = target.accepts_input(&raw).await;
                 let id = raw.message_id.get();
-                let accepted = allowed
-                    && matches!(
+                let moved = if allowed {
+                    let intake =
                         admit_raw(&target, &next, channel, &raw, Arrival::Transfer, &mut None)
-                            .await,
-                        Some((Intake::Accepted, _))
-                    );
-                let moved = accepted
-                    && retire_transferred(pool, channel.get(), previous.as_str(), id)
-                        .await
-                        .is_ok();
+                            .await;
+                    let blocked = match intake.map(|(result, _)| result) {
+                        Some(Intake::Accepted) => {
+                            retire_transferred(pool, channel.get(), previous.as_str(), id)
+                                .await
+                                .err()
+                                .map(|_| "source_retirement_failed")
+                        }
+                        Some(Intake::Pending(_)) => Some("target_pending"),
+                        Some(Intake::Refused(_)) => Some("target_refused"),
+                        Some(Intake::Rejected(_)) => Some("target_rejected"),
+                        Some(Intake::Unpublished(_)) => Some("target_unpublished"),
+                        None => Some("target_not_managed"),
+                    };
+                    delay = blocked.or(delay);
+                    blocked.is_none()
+                } else {
+                    false
+                };
                 if moved && prior.is_none() {
                     wake.get_or_insert_with(|| target.clone());
                 }
@@ -991,10 +1005,14 @@ impl SharedData {
                 .try_snapshot()
                 .await
                 .map_err(|_| "previous queue unavailable")?;
-            if !snapshot.holds_input()
-                && (snapshot.cancel_token.is_none() || snapshot.active_turn_kind.is_background())
-                && !crate::db::agents::answering(pool, channel.get(), previous.as_str()).await?
+            if snapshot.holds_input() {
+                delay = Some("source_queue_busy");
+            } else if snapshot.cancel_token.is_some() && !snapshot.active_turn_kind.is_background()
             {
+                delay = Some("source_turn_running");
+            } else if crate::db::agents::answering(pool, channel.get(), previous.as_str()).await? {
+                delay = Some("source_answer_pending");
+            } else {
                 if prior.is_some() && owned() && !remote {
                     finish_switch_with_background(
                         pool,
@@ -1006,8 +1024,11 @@ impl SharedData {
                     .await?;
                 }
                 match refresh().await {
-                    Ok(false) => return Ok(prior.is_some() && !notice),
-                    Err(error) => tracing::warn!(%error, %channel, "channel switch refresh failed"),
+                    Ok(false) => {
+                        delay.get_or_insert("selection_changed");
+                        return Ok(prior.is_some() && !notice);
+                    }
+                    Err(error) => refresh_error = Some(format!("mode_refresh_failed: {error}")),
                     Ok(true) => {}
                 }
                 wake = Some(target);
@@ -1015,6 +1036,19 @@ impl SharedData {
             Ok(false)
         }
         .await;
+        let reason = result
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .or(refresh_error)
+            .or_else(|| delay.map(str::to_owned));
+        if let Some(reason) = reason {
+            if DELAYS.record(channel, reason.clone()) != Change::Repeated {
+                tracing::warn!(%channel, %reason, "queued channel transfer deferred");
+            }
+        } else if wake.is_some() {
+            DELAYS.record(channel, String::new());
+        }
         if let Some(target) = &wake {
             target.owner_wake(channel);
         }

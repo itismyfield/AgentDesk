@@ -608,9 +608,7 @@ impl Data {
                 "대상 AI 준비 후 선택 저장을 확인하지 못했어요. /status에서 확인해 주세요."
             })?;
         drop(guard);
-        if let Err(error) = self.shared.transfer_waiting(channel).await {
-            tracing::warn!(%error, "queued channel transfer deferred");
-        }
+        let _ = self.shared.transfer_waiting(channel).await;
         Ok(result)
     }
 }
