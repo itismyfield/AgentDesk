@@ -104,6 +104,8 @@ impl AgyProjection {
         } else {
             Arrival::Returned(key.id.get())
         };
+        let leaving =
+            shared.mailbox(channel).v2_input_location(message).await? == InputLocation::Queued;
         let outcome = enqueue_ordered(shared, provider, channel, &input, arrival, &mut None)
             .await
             .ok_or("input owner unavailable")?;
@@ -111,10 +113,7 @@ impl AgyProjection {
             return Err(error);
         }
         match outcome.refusal_reason {
-            Some(ClaimedSinceObservation)
-                if shared.mailbox(channel).v2_input_location(message).await?
-                    == InputLocation::Queued =>
-            {
+            Some(ClaimedSinceObservation) if leaving => {
                 return Err("joined input is still leaving the queue".into());
             }
             None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => (),

@@ -141,6 +141,12 @@ pub(super) async fn wait_for_turn(
             let claim = claim_turn(mailbox, item.message_id, front)
                 .await?
                 .ok_or("front changed")?;
+            if !dispatched::joined(&shared.provider, MessageId::new(item.message_id)) {
+                let number = Some(claim.number());
+                return hold(mailbox, front.clone(), number, false)
+                    .await
+                    .map(|_| false);
+            }
             hand_off(claim).await?;
             return Ok(true);
         }

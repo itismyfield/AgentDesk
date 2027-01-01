@@ -989,19 +989,17 @@ async fn resume_join_inputs(shared: &Arc<SharedData>, channel: ChannelId, root: 
                     counts.iter().all(|&n| n <= 1),
                     "duplicate ACP delivery {counts:?}"
                 );
-                (counts == [1, 0, 1]
-                    && waiting == [http_id("stopped-http")]
-                    && !drive::running_for_test(channel.get()))
-                .then_some(())
-                .ok_or_else(|| format!("waiting {waiting:?} received {counts:?}"))
+                (counts == [1; 3] && waiting.is_empty() && !drive::running_for_test(channel.get()))
+                    .then_some(())
+                    .ok_or_else(|| format!("waiting {waiting:?} received {counts:?}"))
             },
             WAIT_CAP,
-            "every stopped person reaches the ACP and the HTTP input waits",
+            "every stopped original reaches the ACP",
         )
         .await
         .unwrap();
     }
-    assert_eq!(received(), [1, 0, 1]);
+    assert_eq!(received(), [1; 3]);
     assert_eq!(received_by_acp(root, "bot update"), 1);
 }
 
