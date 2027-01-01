@@ -1028,23 +1028,44 @@ pub async fn channel_selection(
     selection_from(&channel_snapshot(pool, channel).await?)
 }
 
+#[derive(Debug, Default)]
+pub struct SharedChannelAi {
+    pub parent: u64,
+    pub chosen: Vec<ProviderKind>,
+    pub bound: Option<ProviderKind>,
+}
+
 pub async fn shared_channel_providers(
-    pool: &PgPool,
+    pool: Option<&PgPool>,
     channel: u64,
     known_parent: u64,
-) -> Result<(u64, Vec<ProviderKind>)> {
+) -> Result<SharedChannelAi> {
+    let Some(pool) = pool else {
+        return Ok(SharedChannelAi {
+            parent: known_parent,
+            ..Default::default()
+        });
+    };
     let state = channel_snapshot(pool, channel).await?;
     let parent = state["parent"]
         .as_u64()
         .filter(|id| *id != 0)
         .unwrap_or(known_parent);
     let owners = channel_owners_on(pool, parent).await?;
-    let (current, previous) = selection_from(&state)?.unzip();
-    let providers = [current, previous.flatten(), bound_provider(&owners, parent)]
-        .into_iter()
-        .flatten()
-        .collect();
-    Ok((parent, providers))
+    let mut selection = selection_from(&state)?;
+    if selection.is_none() && parent != channel && channel_switchable(&owners, None) != Some(false)
+    {
+        let inherited = channel_selection(pool, parent).await?;
+        selection = inherited.map(|(current, _)| (current, None));
+    }
+    Ok(SharedChannelAi {
+        parent,
+        chosen: selection
+            .into_iter()
+            .flat_map(|(current, previous)| std::iter::once(current).chain(previous))
+            .collect(),
+        bound: bound_provider(&owners, parent),
+    })
 }
 
 pub fn allows_channel_input(state: &Value, provider: &str) -> bool {

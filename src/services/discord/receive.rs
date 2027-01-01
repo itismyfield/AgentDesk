@@ -320,9 +320,10 @@ pub async fn handle_event(
             let user_name = &new_message.author.name;
             let policy = Span::start(message, "policy_http");
             let effective_channel_id = observation.effective_channel_id();
-            let allowed = observation
-                .validate(&data.provider, &settings_snapshot, Some(false))
-                .is_ok();
+            let allowed = selected.is_some()
+                || observation
+                    .validate(&data.provider, &settings_snapshot, Some(false))
+                    .is_ok();
             policy.finish(if allowed { "accepted" } else { "rejected" });
             if !allowed {
                 return Ok(());

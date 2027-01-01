@@ -11,16 +11,17 @@ mod settle;
 mod tests;
 mod verdict;
 
-pub use board::{Board, Case};
+pub use board::{Board, Case, SPLIT};
 pub use definition::{
-    BUDGET_STAGE, Candidate, Catalog, CloudConfig, Criteria, Criterion, Definition, LandingRules,
-    OutputKind, Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig, digest,
+    BUDGET_STAGE, Candidate, Catalog, CloudConfig, Criteria, Criterion, Definition, ITEMS,
+    LandingRules, OutputKind, Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig,
+    digest,
 };
 pub(crate) use plan::WAIT_LABELS;
 pub use plan::{Desk, PickOrder, PickRequest, Picked, Plan, StageView, WaitReason, Waiting};
 pub use run::{
     Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Ref,
-    Run, Spec, State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
+    Returned, Run, Spec, State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
 };
 pub use verdict::{Refusal, goal_met};
 
