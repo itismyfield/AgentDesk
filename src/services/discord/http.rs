@@ -10,28 +10,6 @@ use poise::serenity_prelude as serenity;
 use serenity::http::{LightMethod, Request, Route};
 use serenity::{CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags};
 
-#[cfg(all(feature = "fake-e2e", debug_assertions, target_os = "linux"))]
-pub async fn check_fake_gateway() -> Result<(), &'static str> {
-    use adk_runtime::services::discord_http;
-    const REJECTED: &str = "fake decision fixture isolation rejected";
-    let origin = discord_http::discord_proxy_origin()?.ok_or(REJECTED)?;
-    let reply = discord_http::build_discord_reqwest_client()
-        .get(format!("{origin}/api/v10/gateway"))
-        .timeout(std::time::Duration::from_secs(2))
-        .send()
-        .await
-        .map_err(|_| REJECTED)?;
-    if !reply.status().is_success() {
-        return Err(REJECTED);
-    }
-    let data: serde_json::Value = reply.json().await.map_err(|_| REJECTED)?;
-    let gateway = discord_http::validated_gateway_url(data["url"].as_str().ok_or(REJECTED)?)?;
-    let host = origin.strip_prefix("http://").ok_or(REJECTED)?;
-    (gateway == format!("ws://{host}/gateway"))
-        .then_some(())
-        .ok_or(REJECTED)
-}
-
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
 
 fn message_is_idle_recap_card(message: &serenity::Message) -> bool {

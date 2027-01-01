@@ -1,6 +1,6 @@
 [package]
 name = "adk-chat"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -12,7 +12,6 @@ path = "../../src/adk_chat_lib.rs"
 workspace = true
 
 [features]
-fake-e2e = []
 dashboard-ts = ["dep:ts-rs"]
 test-support = [
     "adk-base/test-support",

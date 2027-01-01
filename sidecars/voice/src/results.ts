@@ -161,9 +161,9 @@ const recipientPattern = (name: string) => new RegExp(
 const possibleRecipient = recipientPattern('[\\p{L}\\p{N}_-]{1,16}')
 const declined = /말고|(?:하지|보내지|맡기지)\s*(?:마|말)|아니(?:야|고|라)|취소|됐어|(?<!줄래)[?？]\s*$/
 
-export function recipientReply(text: string): 'retry' | 'question' | 'other' {
+export function recipientReply(text: string): 'retry' | 'question' | 'classify' | 'other' {
+  if (!declined.test(text)) return possibleRecipient.test(text) ? 'retry' : 'classify'
   if (!possibleRecipient.test(text)) return 'other'
-  if (!declined.test(text)) return 'retry'
   return /[?？]\s*$/.test(text) ? 'question' : 'other'
 }
 

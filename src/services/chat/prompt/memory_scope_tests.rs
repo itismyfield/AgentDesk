@@ -10,7 +10,7 @@ fn memory_group_full_dispatch_prompt_uses_role_scoped_group() {
     binding.memory.memory_group = Some("cookingheart".into());
     let prompt = build_system_prompt(
         "ctx",
-        &[],
+        None,
         "/fixture/ch-td",
         ChannelId::new(4242),
         "tok",
@@ -203,8 +203,7 @@ fn channel_templates_preserve_context_and_echo() {
     let parent = ChannelId::new(7_378_922);
     crate::services::channel_roles::config_projection::remember_thread_parent(channel, parent);
     let unnamed = format!("channel {channel}");
-    let participant = UserRecord::new(UserId::new(18), "{{channel_id}}");
-    let one = std::slice::from_ref(&participant);
+    let one = Some(UserId::new(18));
     let full = PromptProfiles::foreground(DispatchProfile::Full);
     let inspecting = PromptProfiles::inspection(DispatchProfile::Full);
     let workspace = root.path().join("{{channel_id}}");
@@ -213,12 +212,12 @@ fn channel_templates_preserve_context_and_echo() {
     fs::write(docs.join("source-of-truth.md"), "").unwrap();
     let role = test_role_binding("channel-fixture");
     let build = |context: ChannelContext,
-                 participants: &[UserRecord],
+                 requester: Option<UserId>,
                  profiles: PromptProfiles,
                  claude: bool| {
         let built = build_system_prompt_with_manifest(
             context,
-            participants,
+            requester,
             workspace.to_str().unwrap(),
             channel,
             channel,
@@ -262,10 +261,10 @@ fn channel_templates_preserve_context_and_echo() {
         ),
     ] {
         let ctx = ChannelContext::new(name, Some("team"), &provider, false);
-        let built = build(ctx, &[], profiles, provider == ProviderKind::Claude);
+        let built = build(ctx, None, profiles, provider == ProviderKind::Claude);
         let prompt = &built.system_prompt;
         assert!(prompt.contains(&format!("Discord context: {expected}")));
-        assert_eq!(prompt.contains("(category: team)"), name.is_some());
+        assert!(!prompt.contains("(category: team)"));
         let route = prompt
             .match_indices('{')
             .map(|(i, _)| serde_json::Deserializer::from_str(&prompt[i..]))
@@ -274,7 +273,7 @@ fn channel_templates_preserve_context_and_echo() {
             .expect("main-channel reminder routing");
         assert_eq!(route.requester_channel_id, Some(channel.to_string()));
         assert_eq!(route.delivery_channel_id, Some(parent.to_string()));
-        assert!(prompt.contains("- none recorded yet"));
+        assert!(!prompt.contains("Channel participants:"));
         assert!(!prompt.contains("[DM requester]"));
         assert!(prompt.contains(workspace.to_str().unwrap()));
         assert!(prompt.contains("[Shared Agent Rules Index]"));
@@ -295,19 +294,10 @@ fn channel_templates_preserve_context_and_echo() {
     let dm = || ChannelContext::new(None, None, &ProviderKind::Claude, true);
     let normal = build(dm(), one, full, true);
     assert!(normal.system_prompt.contains("Discord context: DM"));
-    assert!(
-        normal
-            .system_prompt
-            .contains("{{channel_id}} (ID: 18) [DM requester]")
-    );
+    assert!(normal.system_prompt.contains("(ID: 18) [DM requester]"));
     assert!(normal.system_prompt.contains("docs/source-of-truth.md"));
-    let two = [
-        UserRecord::new(UserId::new(19), "one"),
-        UserRecord::new(UserId::new(20), "two"),
-    ];
-    let multi = build(dm(), &two, full, true).system_prompt;
-    assert!(!multi.contains("[DM requester]"));
-    assert!(multi.contains("- one (ID: 19)\n- two (ID: 20)"));
+    let anonymous = build(dm(), None, full, true).system_prompt;
+    assert!(!anonymous.contains("[DM requester]"));
     for profile in [DispatchProfile::Lite, DispatchProfile::ReviewLite] {
         let built = build(dm(), one, PromptProfiles::foreground(profile), true);
         assert!(!built.system_prompt.contains("[Context Compression]"));
@@ -317,14 +307,13 @@ fn channel_templates_preserve_context_and_echo() {
     let template = fs::read_to_string(root.path().join("prompts/base-discord.md")).unwrap();
     fs::write(
         &base,
-        "한글\n{{#if channel.name}}\npresent\n{{/if}}\n{{#each participants}}[{{channel_id}}:{{participant.label}}]{{/each}}",
+        "한글\n{{#if channel.name}}\npresent\n{{/if}}\n[{{channel_id}}:{{channel.name}}]",
     )
     .unwrap();
     let name = r#"<a&b> {"k":"{{channel_id}}"}"#;
-    let literal = UserRecord::new(UserId::new(21), name);
-    let empty = ChannelContext::new(Some(""), None, &ProviderKind::Claude, false);
-    let snapshot = build(empty, &[literal], full, true).system_prompt;
-    assert!(snapshot.contains(&format!("한글\n\npresent\n\n[{channel}:{name} (ID: 21)]")));
+    let literal = ChannelContext::new(Some(name), None, &ProviderKind::Claude, false);
+    let snapshot = build(literal, None, full, true).system_prompt;
+    assert!(snapshot.contains(&format!("한글\n\npresent\n\n[{channel}:{name}]")));
     let custom = template
         .replace(template.lines().next().unwrap(), "새 서문")
         .replace("Discord context:", "대화:")
@@ -344,7 +333,7 @@ fn channel_templates_preserve_context_and_echo() {
     assert!(manifest.layers[0].full_content.is_none());
     fs::write(&base, "{{#each participants}}{{participant.bad}}{{/each}}").unwrap();
     for profiles in [inspecting, full] {
-        let broken = build(dm(), &[], profiles, true);
+        let broken = build(dm(), None, profiles, true);
         assert!(broken.system_prompt.contains("[Context Compression]"));
         assert!(
             !broken
@@ -396,7 +385,7 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
     ] {
         let built = build_system_prompt_with_manifest(
             ChannelContext::new(name, Some("team"), &provider, false),
-            &[],
+            None,
             "/fixture/i8690",
             channel,
             channel,

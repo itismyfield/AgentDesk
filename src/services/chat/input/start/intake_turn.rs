@@ -81,7 +81,6 @@ pub(super) async fn handle_text_message(
         if let Some(channel) = channel_lookup.as_ref() {
             let _ = crate::services::tui_o::cutover::record_discord_channel_read(channel_id.get(), channel.clone());
         }
-        shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
         let (settings_provider, allowed_tools) = {
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
@@ -598,6 +597,7 @@ pub struct Selection {
     pub fast_mode_channel: ChannelId,
     pub cleared: bool,
     pub expired: bool,
+    idle_notice: bool,
     pub prep_started: std::time::Instant,
 }
 
@@ -772,6 +772,7 @@ impl Selection {
             fast_mode_channel,
             cleared: false,
             expired: false,
+            idle_notice: false,
             prep_started: std::time::Instant::now(),
         };
         selection.refresh(shared, channel).await;
@@ -853,8 +854,19 @@ impl Selection {
         } else {
             super::input_payload::restore_session(shared, provider, channel, restore).await;
         }
-        if !self.cleared {
+        if !self.cleared
+            && let (Some(pool), Some(key)) = (&shared.pg_pool, &self.key)
+            && crate::db::session_transcripts::pending_idle(pool, channel.get(), key)
+                .await
+                .map_err(|_| "idle_boundary_unavailable")?
+        {
+            self.expired = true;
+            self.idle_notice = true;
+            self.mark_expired();
+        } else if !self.cleared {
             let target = ExpiryTarget {
+                cutoff: None,
+                notice: &mut self.idle_notice,
                 mode: ExecutionMode::for_request(provider, channel.get(), self.tmux.as_deref()),
                 cwd: &self.path,
                 key: self.key.as_deref(),
@@ -1176,7 +1188,7 @@ impl TurnStart<'_> {
         let strategy = turn_context::panel_strategy(
             session.session_id.clone(),
             session.reason,
-            recent.as_ref(),
+            recent.as_ref().filter(|_| !session.idle_notice),
         );
         let uploads = self
             .channel_input
@@ -1215,7 +1227,7 @@ impl TurnStart<'_> {
             let sak = injection.sak_for_system_prompt();
             let system = build_system_prompt_with_manifest(
                 discord_context,
-                &shared.channel_roster(channel, self.author.0, self.author.1),
+                None,
                 &session.path,
                 channel,
                 self.memory_scope,

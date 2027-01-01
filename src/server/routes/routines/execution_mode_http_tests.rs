@@ -352,11 +352,13 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
             .unwrap();
         assert_eq!(runs[0].status, "failed");
     }
-    let cards: Vec<String> =
+    let notices = async || -> Vec<String> {
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE source='routine-runtime'")
             .fetch_all(&pool)
             .await
-            .unwrap();
+            .unwrap()
+    };
+    let cards = notices().await;
     assert_eq!(cards.len(), 1, "{cards:?}");
     assert!(
         cards[0].starts_with("### 알림\n실행에 실패했어요.\n") && !cards[0].contains("stretch now")
@@ -388,6 +390,12 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     assert_eq!(change("pause", 8484181).await, StatusCode::OK);
     let paused = store.get_routine(&id).await.unwrap().unwrap();
     assert!(paused.status == "paused" && paused.next_due_at.is_some());
+    assert!(
+        notices()
+            .await
+            .iter()
+            .any(|card| card.ends_with("이 채널에 다시 켜 달라고 쓰면 돼요."))
+    );
     let resume = format!("/api/routines/{id}/resume");
     assert_eq!(
         conditional_request(&app, "POST", &resume, "127.0.0.1:1", "{}")
@@ -445,6 +453,89 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
 }
 
 #[tokio::test]
+async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+    use crate::services::provider::CancelToken;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let mut state = conditional_state(pool.clone(), dir.path());
+    let shared = make_shared_data_for_tests();
+    let (bot, owner) = (8484194u64, 8484195u64);
+    shared.settings.write().await.allowed_bot_ids.push(bot);
+    shared.settings.write().await.owner_user_id = Some(owner);
+    let registry = crate::services::chat::outbound::registry::new_registry();
+    registry.register("claude".into(), shared.clone()).await;
+    state.health_registry = Some(Arc::new(registry));
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let body = json!({"agent_id":"prompt-agent","requester_channel_id":PROMPT_CLAUDE.to_string(),
+        "prompt":"stretch now","schedule":"@every 5m","next_due_at":chrono::Utc::now()});
+    let (status, created) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["routine"]["id"].as_str().unwrap();
+    let (mailboxes, token) = shared.queue_fixture_parts();
+    let start = async |channel: u64, user: u64, message: u64| {
+        assert!(
+            mailboxes
+                .handle(channel.into())
+                .try_start_turn(Arc::new(CancelToken::new()), user.into(), message.into())
+                .await
+        );
+    };
+    let call = async |channel: u64, verb: &str| {
+        let (method, suffix) = if verb == "list" {
+            ("GET", String::new())
+        } else {
+            ("POST", format!("/{id}/{verb}"))
+        };
+        let path =
+            format!("/api/routines{suffix}?agent_id=prompt-agent&caller_channel_id={channel}");
+        conditional_request(&app, method, &path, "127.0.0.1:1", "{}").await
+    };
+    start(PROMPT_CLAUDE, bot, 111).await;
+    let (status, _, list) = call(PROMPT_CLAUDE, "list").await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["routines"][0]["id"], id);
+    assert_eq!(call(PROMPT_CLAUDE, "pause").await.0, StatusCode::OK);
+    assert_eq!(call(PROMPT_CLAUDE, "detach").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(PROMPT_CLAUDE, "resume").await.0, StatusCode::OK);
+    mailboxes
+        .handle(PROMPT_CLAUDE.into())
+        .finish_turn(QueuePersistenceContext::new(
+            &ProviderKind::Claude,
+            token,
+            None,
+        ))
+        .await;
+    let loader = RoutineScriptLoader::new().unwrap();
+    let (_, runs) = run_due_tick(&store, &loader, None, None, 1, true)
+        .await
+        .unwrap();
+    assert_eq!(runs[0].status, "failed");
+    start(PROMPT_AGY, owner, 112).await;
+    let (status, _, other) = call(PROMPT_AGY, "list").await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_eq!(other["routines"], json!([]));
+    assert_eq!(call(PROMPT_AGY, "resume").await.0, StatusCode::NOT_FOUND);
+    start(PROMPT_CLAUDE, owner, 113).await;
+    let (_, _, mine) = call(PROMPT_CLAUDE, "list").await;
+    assert_eq!(mine["routines"][0]["id"], id);
+    assert_eq!(mine["routines"][0]["pause_reason"], "failure");
+    assert_eq!(call(PROMPT_CLAUDE, "resume").await.0, StatusCode::OK);
+    assert_eq!(
+        call(PROMPT_CLAUDE, "list").await.2["routines"][0]["status"],
+        "enabled"
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() {
     use crate::domain::provider::ProviderKind;
     use crate::services::channel_roles::config_projection::remember_thread_parent;
@@ -472,14 +563,20 @@ async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() 
                 .await
         );
     };
-    start(8484191, 101).await;
+
     let body = json!({"agent_id":"prompt-agent","requester_channel_id":thread.to_string(),
         "prompt":"private","next_due_at":chrono::Utc::now()+chrono::Duration::hours(1)});
+    let mut outside = body.clone();
+    outside["prompt"] = json!("outside turn");
+    let (status, unowned) = prompt_request(&app, &outside).await;
+    assert_eq!(status, StatusCode::CREATED, "{unowned}");
+    let unowned = unowned["routine"]["id"].as_str().unwrap();
+    start(8484191, 101).await;
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["routine"]["id"].as_str().unwrap();
     let scope = format!("?agent_id=prompt-agent&caller_channel_id={thread}");
-    let change = async |verb: &str| {
+    let change = async |id: &str, verb: &str| {
         let path = format!("/api/routines/{id}/{verb}{scope}");
         conditional_request(&app, "POST", &path, "127.0.0.1:1", "{}")
             .await
@@ -506,10 +603,29 @@ async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() 
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list["routines"], json!([]));
-    assert_eq!(change("pause").await, StatusCode::NOT_FOUND);
-    assert_eq!(change("detach").await, StatusCode::CONFLICT);
+    assert_eq!(change(id, "pause").await, StatusCode::NOT_FOUND);
+    assert_eq!(change(id, "detach").await, StatusCode::CONFLICT);
     finish().await;
-    start(8484191, 103).await;
+    shared.settings.write().await.owner_user_id = Some(8484193);
+    start(8484193, 103).await;
+    let (_, _, visible) = conditional_request(
+        &app,
+        "GET",
+        &format!("/api/routines{scope}"),
+        "127.0.0.1:1",
+        "",
+    )
+    .await;
+    assert_eq!(
+        visible["routines"].as_array().unwrap().len(),
+        1,
+        "{visible}"
+    );
+    assert_eq!(visible["routines"][0]["id"], unowned);
+    assert_eq!(change(unowned, "pause").await, StatusCode::OK);
+    finish().await;
+    start(8484191, 104).await;
+    assert_eq!(change(unowned, "resume").await, StatusCode::NOT_FOUND);
     let (_, _, owner) = conditional_request(
         &app,
         "GET",
@@ -520,8 +636,13 @@ async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() 
     .await;
     assert_eq!(owner["routines"][0]["id"], id);
     assert_eq!(owner["routines"][0]["status"], "enabled");
-    assert_eq!(change("pause").await, StatusCode::OK);
-    assert_eq!(change("detach").await, StatusCode::OK);
+    assert_eq!(change(id, "pause").await, StatusCode::OK);
+    assert_eq!(change(id, "resume").await, StatusCode::OK);
+    assert_eq!(change(id, "detach").await, StatusCode::OK);
+    finish().await;
+    start(8484193, 105).await;
+    assert_eq!(change(unowned, "resume").await, StatusCode::OK);
+    assert_eq!(change(unowned, "detach").await, StatusCode::OK);
     pool.close().await;
     db.drop().await;
 }
@@ -1950,11 +2071,20 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
         "pause" => pause_routine(s, axum::extract::Query(Default::default()), p)
             .await
             .map(ok),
-        "resume" => resume_routine(s, p, Json(Default::default())).await.map(ok),
+        "resume" => resume_routine(
+            s,
+            axum::extract::Query(Default::default()),
+            p,
+            Json(Default::default()),
+        )
+        .await
+        .map(ok),
         "resume_at" => {
             let due = json!({"next_due_at": "2999-01-01T00:00:00Z"});
             let body = Json(serde_json::from_value(due).unwrap());
-            resume_routine(s, p, body).await.map(ok)
+            resume_routine(s, axum::extract::Query(Default::default()), p, body)
+                .await
+                .map(ok)
         }
         "detach" => detach_routine(s, axum::extract::Query(Default::default()), p)
             .await
