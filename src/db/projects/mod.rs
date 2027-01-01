@@ -471,7 +471,21 @@ pub(super) async fn claim_issue(
     }
 }
 
-async fn admit(conn: &mut PgConnection, next: &Project, before: Option<&Project>) -> Result<()> {
+fn configured_repo(repo: &str) -> Option<String> {
+    let config = crate::config::snapshot()?;
+    let github = &config.github;
+    let mut listed = github.repos.iter().chain(github.repo_dirs.keys());
+    listed
+        .find(|id| id.contains('/') && id.trim().eq_ignore_ascii_case(repo))
+        .map(|id| id.trim().to_owned())
+}
+
+async fn admit(
+    pool: &PgPool,
+    conn: &mut PgConnection,
+    next: &Project,
+    before: Option<&Project>,
+) -> Result<()> {
     let place = |by: &Project| (by.repo.clone(), by.umbrella_issue);
     if before.map(place) == Some(place(next)) {
         return Ok(());
@@ -495,8 +509,12 @@ async fn admit(conn: &mut PgConnection, next: &Project, before: Option<&Project>
     let known =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM github_repos WHERE LOWER(id) = $1)");
     if !known.bind(repo).fetch_one(&mut *conn).await? {
-        let refused = invalid("repo_not_registered", "등록한 저장소가 아닙니다.");
-        return Err(refused.with_context("repo", repo));
+        let Some(listed) = configured_repo(repo) else {
+            let refused = invalid("repo_not_registered", "등록한 저장소가 아닙니다.");
+            return Err(refused.with_context("repo", repo));
+        };
+        let registered = crate::db::postgres::register_repo(pool, &listed).await;
+        registered.map_err(sqlx::Error::Protocol)?;
     }
     match next.umbrella_issue {
         Some(number) => claim_issue(conn, (repo, number), Some(&next.id), None).await,
@@ -545,7 +563,7 @@ pub async fn create(
     if !project.goals.is_empty() {
         project.check_goals(workspaces, &parse_definition(definition)?)?;
     }
-    admit(&mut tx, &project, None).await?;
+    admit(pool, &mut tx, &project, None).await?;
     sqlx::query(concat!(
         "INSERT INTO projects (",
         columns!(),
@@ -619,7 +637,7 @@ pub async fn patch(
         return Err(invalid("project_invalid", rule));
     }
     next.repo = next.repo.map(|repo| repo.to_lowercase());
-    admit(&mut tx, &next, Some(&project)).await?;
+    admit(pool, &mut tx, &next, Some(&project)).await?;
     next.revision += 1;
     if next.status != project.status {
         write_transition(&mut tx, &next).await?;

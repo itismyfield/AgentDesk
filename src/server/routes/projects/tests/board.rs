@@ -6,6 +6,7 @@ use sqlx::postgres::PgListener;
 use super::*;
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::config_live_reload::{install, test_live_guard_after_shared_test_env_lock};
 use crate::domain::pipeline::ItemInput;
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
@@ -592,6 +593,7 @@ fn item_guide_lists_every_accepted_field_and_nothing_else() {
 #[tokio::test]
 async fn an_issue_belongs_to_one_project_by_request_and_by_constraint_pg() {
     let lock = acquire_shared_test_env_lock();
+    let live = test_live_guard_after_shared_test_env_lock();
     let away = tempfile::tempdir().unwrap();
     let gh = away.path().join("no-gh");
     let gh = TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_GH_PATH", &gh);
@@ -609,9 +611,22 @@ async fn an_issue_belongs_to_one_project_by_request_and_by_constraint_pg() {
     make("code", "Owner/Repo", 9)
         .await
         .refused(409, "project_exists");
+    make("listed", "owner/listed", 4)
+        .await
+        .refused(422, "repo_not_registered");
+    let mut config = Config::clone(&site.config);
+    let github = json!({"repos": ["Owner/Listed"], "repo_dirs": {"Owner/Mapped": "mapped"}});
+    config.github = serde_json::from_value(github).unwrap();
+    install(config);
     make("odd", "Owner/Other", 2)
         .await
         .refused(422, "repo_not_registered");
+    assert_eq!(make("listed", "owner/listed", 4).await.status.as_u16(), 201);
+    let change = json!({"expected_revision": 1, "repo": "owner/mapped"});
+    site.done("PATCH", "/projects/listed", change).await;
+    let known = sqlx::query_scalar("SELECT id FROM github_repos ORDER BY id");
+    let known: Vec<String> = known.fetch_all(&site.pool).await.unwrap();
+    assert_eq!(known, ["Owner/Listed", "Owner/Mapped", "Owner/Repo"]);
     assert_eq!(make("docs", "Owner/Repo", 3).await.status.as_u16(), 201);
     let closing = |id: &str, issue: i64| json!({"id": id, "title": id, "repo": "Owner/Repo", "issue_number": issue, "closes_issue": true});
     let add = async |project: &str, item: Value| {
@@ -656,7 +671,7 @@ async fn an_issue_belongs_to_one_project_by_request_and_by_constraint_pg() {
         .await
         .refused(409, "project_archived");
     site.close().await;
-    drop((gh, lock));
+    drop((gh, live, lock));
 }
 
 #[tokio::test]
