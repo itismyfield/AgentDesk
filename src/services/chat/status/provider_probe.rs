@@ -357,7 +357,7 @@ mod tests {
     #[tokio::test]
     async fn standby_live_and_finalizing_evidence_remains_visible_for_fail_closed_restart() {
         let registry = crate::services::chat::outbound::registry::new_registry();
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         registry
             .register_standby("codex".to_string(), shared.clone())
             .await;
@@ -390,7 +390,7 @@ mod tests {
     async fn snapshot_follows_the_configured_runner_role() {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let registry = crate::services::chat::outbound::registry::new_registry();
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         registry.register_standby("codex".to_string(), shared).await;
         for runner in [true, false] {
             let _role = set_configured_runner_for_tests(runner);

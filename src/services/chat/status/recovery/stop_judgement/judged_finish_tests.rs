@@ -38,7 +38,7 @@ const QUEUED: u64 = 7;
 
 impl Channel {
     pub(crate) async fn new(channel: u64) -> Self {
-        let shared = chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry
             .register("claude".to_string(), shared.clone())

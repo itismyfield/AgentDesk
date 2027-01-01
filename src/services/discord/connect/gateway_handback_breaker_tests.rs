@@ -259,7 +259,9 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let (provider, channel) = (ProviderKind::Antigravity, ChannelId::new(8_518_101));
     set_preferred(&pool, "offline", 45, &[]).await;
     armed_tenure(&shared, &provider);
@@ -289,7 +291,9 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let (provider, channel) = (ProviderKind::Codex, ChannelId::new(8_518_111));
     set_preferred(&pool, "online", 5, &[]).await;
     armed_tenure(&shared, &provider);
@@ -314,7 +318,9 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
 async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let provider = ProviderKind::Unsupported("tenure-stale".into());
     set_preferred(&pool, "online", 200, &[]).await;
     let mut observed = Vec::new();

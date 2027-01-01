@@ -14,7 +14,7 @@ use super::{
     skill_usage_analytics::{UsageAggregate, collect_skill_usage_summary_pg},
 };
 use crate::error::{AppError, AppResult};
-use crate::services::chat::formatting::skill_description;
+use crate::services::chat::prompt::text_trim::skill_description;
 use crate::services::skills_manifest_audit::{SkillRootKind, skill_roots};
 
 #[derive(Debug, serde::Serialize)]

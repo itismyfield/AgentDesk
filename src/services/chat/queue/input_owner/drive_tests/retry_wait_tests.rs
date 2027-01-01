@@ -1228,7 +1228,7 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
 #[tokio::test(start_paused = true)]
 async fn shutdown_between_grant_request_and_actor_turn_preserves_the_queue() {
     let _root = TestRuntimeRootGuard::with_isolated_config();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = 7_272_812;
     let registry = ChannelMailboxRegistry::default();
     let mailbox = owner(&registry, channel, 2).await;
@@ -1279,7 +1279,7 @@ async fn shutdown_between_grant_request_and_actor_turn_preserves_the_queue() {
     assert_eq!(after["items"][0]["message_id"], remaining);
     assert!(after["head_injection"].is_null());
 
-    let fresh = crate::services::chat::make_shared_data_for_tests();
+    let fresh = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let restarted = owner(&ChannelMailboxRegistry::default(), channel, 0).await;
     let delivered = seen.clone();
     run_pass(
@@ -1317,7 +1317,7 @@ async fn shutdown_between_grant_request_and_actor_turn_preserves_the_queue() {
 #[tokio::test(start_paused = true)]
 async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
     let _root = TestRuntimeRootGuard::with_isolated_config();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = 7_272_813;
     let mailbox = owner(&ChannelMailboxRegistry::default(), channel, 1).await;
     let (delivered, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -1390,7 +1390,7 @@ async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_global_stop_outlasting_the_readiness_cap_keeps_the_front_and_resume_delivers_it_once() {
     let _root = TestRuntimeRootGuard::with_isolated_config();
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = 7_272_814;
     let _on = owner_input::force_pre_key_hold_for_test(channel);
     let mailbox = owner(&ChannelMailboxRegistry::default(), channel, 1).await;

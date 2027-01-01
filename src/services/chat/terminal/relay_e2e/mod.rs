@@ -441,7 +441,8 @@ impl RelayE2eHarness {
                 &crate::config::Config::default(),
             )
         });
-        let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(pool);
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(pool);
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         if unbound {
             let generation = runtime_store::generation_path().unwrap();
@@ -716,7 +717,7 @@ impl RelayE2eHarness {
             .proxy(self.proxy.clone())
             .ratelimiter_disabled(true)
             .build();
-        let owner = crate::services::chat::make_shared_data_for_tests();
+        let owner = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let mut ctx = self.ctx.clone();
         ctx.http = Arc::new(http);
         owner
@@ -737,7 +738,7 @@ impl RelayE2eHarness {
 mod headless_turn_provider_tests {
     use super::*;
     use crate::domain::ids::{MessageId, UserId};
-    use crate::services::chat::{
+    use crate::services::chat::discord_fixture::{
         make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
     };
 

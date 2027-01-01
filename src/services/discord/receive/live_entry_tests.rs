@@ -491,7 +491,7 @@ async fn live_fixture(
         message.content = "DISPATCH: original live input".into();
     }
     message.author.bot = matches!(branch, Branch::AllowedBot);
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(message.author.id.get());
@@ -972,7 +972,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     use std::future::{pending, ready};
     use tokio::sync::{Barrier, mpsc, oneshot};
 
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let entries = &shared.dispatch.intake_dedup;
     let provider = ProviderKind::Claude;
     let parent = ChannelId::new(940_632_888_000_000);
@@ -1118,7 +1118,8 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     };
     crate::services::chat::mailbox_enqueue_intervention(&shared, &provider, parent, queued).await;
     let injected = MessageId::new(parent.get() + 6);
-    let inject_gate = super::busy_inject::test_support::open_gate(parent.get());
+    let inject_gate =
+        crate::services::chat::input::busy_send::test_support::open_gate(parent.get());
     crate::services::chat::runtime_store::dispatched::record_joined(&provider, parent, injected)
         .unwrap();
     for original in [active, merged, injected] {
@@ -1156,7 +1157,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
 async fn a_thread_message_runs_when_its_parent_queue_cannot_be_read() {
     use super::gate::{Arrival, admit_message_id, parent_owns_message};
 
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let provider = &shared.provider;
     let parent = ChannelId::new(940_632_889_000_000);
     let message = MessageId::new(parent.get() + 1);

@@ -33,7 +33,7 @@ async fn authorize(shared: &chat::SharedData) {
 #[tokio::test(flavor = "current_thread")]
 async fn sweep_skips_replied_commands_and_recovers_everything_else() {
     let root = scoped_runtime_root();
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Codex;
     let channel_id = ChannelId::new(4_655_301);
@@ -107,7 +107,7 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
 #[tokio::test(flavor = "current_thread")]
 async fn sweep_defers_a_command_when_own_identity_is_unknown() {
     let root = scoped_runtime_root();
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Codex;
     let channel_id = ChannelId::new(4_655_302);

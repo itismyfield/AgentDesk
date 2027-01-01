@@ -281,7 +281,10 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
     runtime.block_on(async {
         let pg = Pg::new().await;
         let _ready = admit_child_thread(parent, child, ClaudeTui);
-        let previous = chat::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
+        let previous =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pg.pool.clone(),
+            ));
         let hash = &previous.token_hash;
         let mut owner = test_support::owner(&child.to_string());
         owner.discord_token_hash = hash.clone();
@@ -368,7 +371,9 @@ async fn thread_starts_once(
         self, status::ThreadTurnRuntime, terminal::relay_e2e::discord_mock,
     };
 
-    let shared = chat::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pg.pool.clone()),
+    );
     {
         let mut settings = shared.settings.write().await;
         settings.allowed_channel_ids = vec![parent.get()];

@@ -946,7 +946,7 @@ impl<'a> SessionOutput<'a> {
     }
 
     fn configure(&mut self, data: &Value) {
-        if self.options.update(data) && self.prompting() {
+        if self.options.update(data) && (self.autonomous || self.prompting()) {
             self.select_model();
         }
     }

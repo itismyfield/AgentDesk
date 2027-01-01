@@ -18,7 +18,7 @@ async fn clear_after_attachment_take_wins_over_a_deferred_start() {
     use crate::services::chat::{actions::clear_channel_session_state, outbound::channel::turn_io};
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(930_700_000_000_203);
     let append = async |file: &'static str| {
         let mut core = shared.core.lock().await;
@@ -48,7 +48,7 @@ async fn temporary_attachment_failure_restores_only_session_files() {
     use crate::services::cluster::attachment_transfer::uploads::{
         AttachmentMessageIdentity, BundleRef, Upload,
     };
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(930_700_000_000_204);
     let attachment = Upload::Bundle(BundleRef {
         bundle_id: uuid::Uuid::new_v4(),
@@ -81,7 +81,7 @@ async fn temporary_attachment_failure_restores_only_session_files() {
 async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(8_091_301);
     let handle = shared.mailbox(channel);
     let context = shared.queue_persistence_context(&ProviderKind::Claude);
@@ -163,7 +163,7 @@ async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
 async fn a_race_lost_input_is_queued_once_without_a_placeholder() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(930_700_000_000_201);
     let handle = shared.mailbox(channel);
     let context = shared.queue_persistence_context(&ProviderKind::Claude);

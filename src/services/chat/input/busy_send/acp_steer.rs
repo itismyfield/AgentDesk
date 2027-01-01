@@ -17,7 +17,7 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer>
         return None;
     }
     let content = async {
-        let uploads = super::super::super::input_payload::prepare_busy_uploads(
+        let uploads = super::super::input_payload::prepare_busy_uploads(
             live.channel_id,
             live.uploads,
             shared.pg_pool.as_ref(),

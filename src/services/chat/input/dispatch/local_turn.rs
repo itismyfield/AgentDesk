@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::ids::{ChannelId, MessageId};
 
 pub(super) fn run<'a>(
     deps: &'a IntakeDeps<'_>,
@@ -54,7 +55,7 @@ pub async fn finish_admitted_local(
         return Ok(super::super::IntakeExecution::Deferred);
     }
     if !matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
-        crate::services::chat::button_cards::auto::received(
+        received(
             deps.shared.pg_pool.as_ref(),
             permit.channel_id,
             submission.request.user_msg_id,
@@ -106,4 +107,18 @@ pub async fn finish_admitted_local(
         return intake.live();
     }
     run(deps, submission).await
+}
+
+pub(in crate::services::chat) async fn received(
+    pool: Option<&sqlx::PgPool>,
+    channel: ChannelId,
+    input: MessageId,
+) {
+    if let Some(pool) = pool
+        && crate::domain::human_input::is_real_discord_message_id_value(input.get())
+        && let Err(error) =
+            crate::db::chat_cards::advance_answer(pool, channel.get(), input.created_at()).await
+    {
+        tracing::warn!(%channel,%error,"answer withdrawal failed");
+    }
 }

@@ -1050,7 +1050,10 @@ async fn compact_replaces_only_changed_discord_guide_once_pg() {
     let channel = ChannelId::new(id);
     session_runtime::remember_thread_parent_for_tests(channel, ChannelId::new(id - 1));
     let boot = async || {
-        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         shared.http.cached_bot_token.set("fixture".into()).unwrap();
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry.register("claude".into(), shared.clone()).await;
@@ -1397,8 +1400,21 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
                 .render(ChannelId::new(42), None, "/tmp", "full", false)
                 .unwrap()
                 .text;
-            assert!(prompt.contains("facts only, related questions in one call"));
-            assert!(!prompt.contains("one single-choice") && asks(provider, 42, false));
+            let forms = cfg!(unix);
+            let single = !forms && provider == &Claude;
+            assert_eq!(
+                prompt.contains("facts only, related questions in one call"),
+                forms
+            );
+            assert_eq!(
+                prompt.contains("facts only, one single-choice question per call"),
+                single
+            );
+            assert_eq!(
+                prompt.contains("Do NOT call AskUserQuestion"),
+                !forms && !single
+            );
+            assert_eq!(asks(provider, 42, false), forms || single);
         }
         assert!(!asks(&Antigravity, 42, false) && !asks(&Codex, 42, true));
         thread_host::note_live(42, None);

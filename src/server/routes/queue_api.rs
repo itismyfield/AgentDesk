@@ -377,7 +377,7 @@ mod cancel_queue_preserve_pg_tests {
             .await
             .unwrap();
 
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let (mailboxes, token) = shared.queue_fixture_parts();
         let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, token, None);
         let (path, namespace) =

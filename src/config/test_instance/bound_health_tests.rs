@@ -134,7 +134,7 @@ fn b2a_native_bound_health_child() {
                 registry
                     .register_worker(
                         "claude".into(),
-                        crate::services::chat::make_shared_data_for_tests(),
+                        crate::services::chat::discord_fixture::make_shared_data_for_tests(),
                     )
                     .await;
             }

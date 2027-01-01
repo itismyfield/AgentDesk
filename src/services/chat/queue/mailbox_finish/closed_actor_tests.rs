@@ -36,7 +36,7 @@ async fn queued_behind_purge<'a, T>(
 #[tokio::test]
 async fn refused_wrapper_request_runs_no_follow_up() {
     let provider = ProviderKind::Claude;
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let mut followed_up = Vec::new();
     for (index, case) in FollowUp::ALL.into_iter().enumerate() {
         let channel = ChannelId::new(5_951_601 + index as u64);
@@ -70,7 +70,7 @@ fn original(channel: ChannelId, id: u64) -> PendingQueueItem {
 #[tokio::test]
 async fn restitution_during_purge_lands_on_the_successor() {
     let provider = ProviderKind::Claude;
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(5_951_611);
     let old = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(&provider);
@@ -129,7 +129,7 @@ async fn restitution_during_purge_lands_on_the_successor() {
 #[tokio::test]
 async fn whole_queue_writes_keep_a_disk_only_queue() {
     let provider = ProviderKind::Claude;
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(5_951_651);
     let persistence = shared.queue_persistence_context(&provider);
     let (path, namespace) =
@@ -166,7 +166,7 @@ async fn whole_queue_writes_keep_a_disk_only_queue() {
 
 #[tokio::test]
 async fn unreadable_disk_queue_stops_whole_queue_writes() {
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let persistence = shared.queue_persistence_context(&provider);
     for (index, before) in [
@@ -204,7 +204,7 @@ async fn unreadable_disk_queue_stops_whole_queue_writes() {
 
 #[tokio::test]
 async fn refused_take_keeps_the_pending_catch_up_retry() {
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let channel = ChannelId::new(5_951_631);
     chat::catch_up::fixtures::arm_catch_up_retry_for_tests(&shared, channel, 1);
     let old = shared.mailbox(channel);

@@ -388,7 +388,7 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;
-    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
+    let _rest = crate::services::chat::state::test_rest::install(api.http.clone());
     (shared.http.cached_bot_token)
         .set("test-token".into())
         .unwrap();
@@ -478,7 +478,7 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
         ChannelId::new(1_479_671_303_340_000_000),
     );
     let api = Recorder::start_with(dispatch_api(thread, parent)).await;
-    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
+    let _rest = crate::services::chat::state::test_rest::install(api.http.clone());
     (shared.http.cached_bot_token)
         .set("test-token".into())
         .unwrap();
@@ -671,7 +671,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     let insert = crate::db::intake_outbox::insert_pending;
     let row = insert(&pool, &payload, 1, None).await.unwrap();
     let api = Recorder::start().await;
-    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
+    let _rest = crate::services::chat::state::test_rest::install(api.http.clone());
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut owner = shared_on(&pool).await;
     Arc::get_mut(&mut owner).unwrap().health_registry = std::sync::Arc::downgrade(&registry);

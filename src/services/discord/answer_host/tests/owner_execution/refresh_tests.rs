@@ -25,7 +25,8 @@ async fn assert_released_on_boot(shared: &SharedData, config: &crate::config::Co
     let _boot = cutover::test_override::force_boot(boot.clone());
     let pool = shared.pg_pool.as_ref().unwrap();
     binding::retire_released(pool).await.unwrap();
-    super::super::super::owner_execution::prepare(&shared.provider, Some(pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(&shared.provider, Some(pool))
+        .await;
     assert!(boot.child_retired(id));
     assert!(boot.execution(id).is_none());
 }
@@ -59,7 +60,9 @@ async fn unregistered_gateway(
     channel: u64,
 ) -> Arc<SharedData> {
     let mut shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            pool.clone(),
+        ));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.provider = ProviderKind::Claude;
     data.health_registry = Arc::downgrade(registry);
@@ -119,7 +122,11 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
     let ready = host::process_readiness();
     let config = TuiOConfig::default();
     let broken = closed_pool().await;
-    super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&broken)).await;
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &ProviderKind::Claude,
+        Some(&broken),
+    )
+    .await;
     assert!(snapshot.execution(channel).unwrap().permit.is_err());
     spawn(&shared, &ProviderKind::Claude, None, true);
     assert!(!ready.is_hosted(channel));
@@ -140,7 +147,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
             ))
             .is_ok()
     );
-    super::super::super::owner_cleanup::refresh_writers(
+    crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
         &broken_shared,
         &ProviderKind::Claude,
         Some(&config),
@@ -154,10 +161,14 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         for_input_placement("claude", channel).await,
         IntakeRoute::Hold(_)
     ));
-    super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::refresh(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     assert!(snapshot.execution(channel).is_none());
     gate.uncertain_for_test();
-    super::super::super::owner_cleanup::refresh_writers(
+    crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
         &shared,
         &ProviderKind::Claude,
         Some(&config),
@@ -168,7 +179,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         "Unknown lease cannot start a host"
     );
     gate.lost();
-    super::super::super::owner_cleanup::refresh_writers(
+    crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
         &shared,
         &ProviderKind::Claude,
         Some(&config),
@@ -178,7 +189,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
     gate.acquired();
     for role in ["worker", "standby"] {
         let (_registry, other) = runtime(&pool, ProviderKind::Claude, channel, role).await;
-        super::super::super::owner_cleanup::refresh_writers(
+        crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
             &other,
             &ProviderKind::Claude,
             Some(&config),
@@ -194,7 +205,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         let second = unregistered_gateway(&pool, &ambiguous, channel).await;
         ambiguous.register("claude".into(), second.clone()).await;
         for candidate in [&first, &second] {
-            super::super::super::owner_cleanup::refresh_writers(
+            crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
                 candidate,
                 &ProviderKind::Claude,
                 Some(&config),
@@ -207,7 +218,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         }
     }
     let unregistered = unregistered_gateway(&pool, &registry, channel).await;
-    super::super::super::owner_cleanup::refresh_writers(
+    crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
         &unregistered,
         &ProviderKind::Claude,
         Some(&config),
@@ -222,7 +233,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         ("restart_pending", &shared.restart.restart_pending),
     ] {
         flag.store(true, Ordering::SeqCst);
-        super::super::super::owner_cleanup::refresh_writers(
+        crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
             &shared,
             &ProviderKind::Claude,
             Some(&config),
@@ -235,7 +246,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         flag.store(false, Ordering::SeqCst);
     }
     shared.settings.write().await.allowed_channel_ids = vec![channel + 1];
-    super::super::super::owner_cleanup::refresh_writers(
+    crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
         &shared,
         &ProviderKind::Claude,
         Some(&config),
@@ -246,7 +257,12 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         "a gateway cannot start a channel outside its allowlist"
     );
     shared.settings.write().await.allowed_channel_ids = vec![channel];
-    super::super::super::owner_cleanup::refresh_writers(&shared, &ProviderKind::Claude, None).await;
+    crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
+        &shared,
+        &ProviderKind::Claude,
+        None,
+    )
+    .await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while for_input_placement("claude", channel).await != IntakeRoute::Gateway {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -258,7 +274,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         .hosted_by(channel)
         .expect("the recovered writer exists");
     for _ in 0..2 {
-        super::super::super::owner_cleanup::refresh_writers(
+        crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
             &shared,
             &ProviderKind::Claude,
             Some(&config),
@@ -342,7 +358,11 @@ async fn owner_host_resident_refresh_keeps_admission_during_slow_post_pg() {
         .await
         .unwrap();
     assert_eq!(discord.posts.lock().unwrap().len(), 1);
-    super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::refresh(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     let observed = snapshot.execution(channel).unwrap().permit.unwrap();
     assert!(Arc::ptr_eq(&gate, &observed.gate()));
     assert!(ready.accepts(channel));
@@ -362,7 +382,11 @@ async fn owner_host_resident_refresh_keeps_admission_during_slow_post_pg() {
     probe.close().await.unwrap();
     release.add_permits(1);
     assert!(matches!(post.await.unwrap(), PostOutcome::Created(_)));
-    super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::refresh(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     let recovered = snapshot.execution(channel).unwrap().permit.unwrap();
     assert!(
         Arc::ptr_eq(&gate, &recovered.gate()),
@@ -391,7 +415,11 @@ async fn owner_host_resident_refresh_keeps_admission_during_slow_post_pg() {
     sqlx::query("UPDATE intake_session_owners SET status='superseded' WHERE provider='claude' AND raw_channel_id=$1 AND status='active'").bind(channel.to_string()).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status) VALUES('claude',$1,'mac-b',1,'active')").bind(channel.to_string()).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
-    super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool)).await;
+    crate::services::chat::recovery::boot::owner_execution::refresh(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
     assert!(
         !ready.is_hosted(channel),
         "a changed identity must stop the old host and return its claim"
@@ -463,8 +491,12 @@ async fn owner_refresh_unmanaged_resident_readmits_after_transient_pg_failure_pg
     let hosted = ready.hosted_by(channel);
     assert!(hosted.is_some());
     assert!(!ready.hosted_under(channel, &crate::services::tui_o::ownership::gate("claude")));
-    let refresh =
-        || super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool));
+    let refresh = || {
+        crate::services::chat::recovery::boot::owner_execution::refresh(
+            &ProviderKind::Claude,
+            Some(&pool),
+        )
+    };
     let identity = OwnerIdentity::new("claude", &channel.to_string());
     let mut competing = pool.begin().await.unwrap();
     custody::lock(&mut competing, &identity).await.unwrap();
@@ -474,7 +506,11 @@ async fn owner_refresh_unmanaged_resident_readmits_after_transient_pg_failure_pg
     assert!(!ready.accepts(channel));
     competing.rollback().await.unwrap();
     let broken = closed_pool().await;
-    super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&broken)).await;
+    crate::services::chat::recovery::boot::owner_execution::refresh(
+        &ProviderKind::Claude,
+        Some(&broken),
+    )
+    .await;
     assert!(snapshot.execution(channel).unwrap().verified().is_none());
     assert!(matches!(
         for_input_placement("claude", channel).await,
@@ -512,8 +548,11 @@ async fn owner_refresh_unmanaged_resident_readmits_after_transient_pg_failure_pg
             IntakeRoute::Gateway
         );
         for _ in 0..failures {
-            super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&broken))
-                .await;
+            crate::services::chat::recovery::boot::owner_execution::refresh(
+                &ProviderKind::Claude,
+                Some(&broken),
+            )
+            .await;
             let view = snapshot.execution(channel).unwrap();
             assert!(view.permit.as_ref().unwrap_err().contains("closed pool"));
             assert!(view.verified().is_none());
@@ -561,8 +600,12 @@ async fn owner_refresh_foreign_executor_after_transient_failure_stays_suspended_
         .unwrap();
     let gate = permit.gate();
     snapshot.install_execution(channel, Some(Ok(permit)));
-    let refresh =
-        || super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool));
+    let refresh = || {
+        crate::services::chat::recovery::boot::owner_execution::refresh(
+            &ProviderKind::Claude,
+            Some(&pool),
+        )
+    };
     let mut competing = pool.begin().await.unwrap();
     custody::lock(
         &mut competing,
@@ -578,7 +621,11 @@ async fn owner_refresh_foreign_executor_after_transient_failure_stays_suspended_
     ));
     competing.rollback().await.unwrap();
     let broken = closed_pool().await;
-    super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&broken)).await;
+    crate::services::chat::recovery::boot::owner_execution::refresh(
+        &ProviderKind::Claude,
+        Some(&broken),
+    )
+    .await;
     assert_eq!(gate.current(), GatewayOwnership::Unknown);
     assert!(snapshot.execution(channel).unwrap().verified().is_some());
     let mut competing = pool.begin().await.unwrap();
@@ -831,7 +878,7 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
         }
         use crate::db::channel_home_preferences as homes;
         use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
-        use crate::services::chat::actions::node::choice;
+        use crate::services::chat::actions::node_choice;
         use crate::services::chat::external_sessions::{self, AdoptRequest, binding};
         use crate::services::chat::runtime_store::channel_prefs::end_terminal_move;
         use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
@@ -913,8 +960,11 @@ if test -d "$root/brain/{second}"; then exec 4<"$root/brain/{second}"; fi"#
             let refused = refused.unwrap_err();
             (refused.code, refused.detail)
         };
-        let nodes = choice::registry_nodes(Some(&pool)).await.unwrap();
-        let computer = format!("{} (mac-b)", choice::computer_name("mac-b", Some(&nodes)));
+        let nodes = node_choice::registry_nodes(Some(&pool)).await.unwrap();
+        let computer = format!(
+            "{} (mac-b)",
+            node_choice::computer_name("mac-b", Some(&nodes))
+        );
         let hosts = crate::config::session_hosts::force_for_test;
         let elsewhere = hosts(Some("mac-a"), &[(away, "mac-b")]);
         for asked in [None, Some(away.to_string()), Some("#away".into())] {

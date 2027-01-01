@@ -660,7 +660,9 @@ mod greeting {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool: sqlx::PgPool = db.connect_and_migrate().await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         let channel = ChannelId::new(CHANNEL);
         sqlx::raw_sql("CREATE FUNCTION report_layer() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN PERFORM pg_notify('manifest_8452', (SELECT turn_id FROM prompt_manifests WHERE id = NEW.manifest_id) || ':' || NEW.enabled::text); RETURN NEW; END; $$;

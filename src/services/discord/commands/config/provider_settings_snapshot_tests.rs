@@ -26,7 +26,7 @@ fn settings_owner_uses_installed_lease_ttl_pg() {
                 .execute(&pool).await.unwrap();
             sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status) VALUES ('snapshot-settings-session', 'codex', '734921', 'snapshot-settings-remote', 'idle')")
                 .execute(&pool).await.unwrap();
-            let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let channel = ChannelId::new(734921);
             let before = shared.check_settings_owner(&ProviderKind::Codex, channel).await.unwrap_err().to_string();
             assert!(before.contains("소유 기록이 남아 있어 설정을 바꾸지 않았어요."), "{before}");

@@ -1,13 +1,12 @@
-use crate::services::chat::formatting::tool_markdown::command_reason;
+use crate::services::chat::prompt::text_trim::command_reason;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
 
-use super::super::channel_settings::{
-    Change, EFFORT_REFUSED, SettingOutcome::*, SettingResult, notices, unchanged,
-};
-use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
+use super::channel_settings::SettingOutcome::*;
+use super::channel_settings::{Change, EFFORT_REFUSED, SettingResult, notices, unchanged};
+use super::provider_settings::{inherited_launch_role, resume_channel_labels};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedRecord, HostedState,
 };

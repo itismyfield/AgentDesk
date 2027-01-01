@@ -52,7 +52,7 @@ impl PromotionFixture {
             std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
         let mut runtimes = Vec::new();
         for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-            let mut runtime = crate::services::chat::make_shared_data_for_tests();
+            let mut runtime = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             let runtime_mut = std::sync::Arc::get_mut(&mut runtime)
                 .expect("fresh runtime is uniquely owned before registry install");
             runtime_mut.provider = provider.clone();
@@ -291,8 +291,8 @@ async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_
 async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runtimes() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
     STANDBY_PROMOTION.send_replace(StandbyPromotionState::InProgress);
-    let runtime_a = crate::services::chat::make_shared_data_for_tests();
-    let runtime_b = crate::services::chat::make_shared_data_for_tests();
+    let runtime_a = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+    let runtime_b = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let runtimes = vec![runtime_a.clone(), runtime_b.clone()];
     for runtime in &runtimes {
         runtime.restart.intake_worker_lifecycle.fence_admission();
@@ -565,7 +565,9 @@ async fn promotion_cancel_keeps_the_writer_incarnation_pg() {
         before,
         "a cancelled promotion keeps the writer"
     );
-    super::deferred_restart::rollback_deferred_restart(&fixture.shared());
+    crate::services::chat::recovery::boot::deferred_restart::rollback_deferred_restart(
+        &fixture.shared(),
+    );
     assert_eq!(incarnation(), before, "a deferred rollback keeps it too");
     for (_, writer) in writers.drain(..) {
         writer.abort();

@@ -273,7 +273,7 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
         let root = crate::config::runtime_root().expect("fixture runtime root");
         let nonce = super::gateway_lease_recovery::restart_file_nonce(&root, "restart_pending")
             .expect("self-fence publishes a restart request");
-        super::deferred_restart::identity_safe_dispose_restart_marker(&root, &nonce);
+        crate::services::chat::recovery::boot::deferred_restart::identity_safe_dispose_restart_marker(&root, &nonce);
         running = mock::backup_after_handback_grace(&fixture).await;
         let ready_at = running.events.ready_at.lock().unwrap().unwrap();
         println!(
@@ -338,8 +338,9 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
     let config_path = fixture._root.path().join("agentdesk.yaml");
     crate::config::save_to_path(&config_path, &preferred).unwrap();
     crate::config_live_reload::install(preferred);
-    let waiting_shared =
-        super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let waiting_shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(fixture.pool.clone()),
+    );
     let mut breaker = fixture.breaker();
     let waiting = tokio::spawn(async move {
         run_bot_acquire_gateway_lease(
@@ -367,8 +368,9 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
         "cancelled acquisition clears the heartbeat waiter"
     );
     home.unlock().await.unwrap();
-    let home_shared =
-        super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let home_shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+        fixture.pool.clone(),
+    ));
     let GatewayLeaseOutcome::Proceed(Some(acquired)) =
         fixture.acquire(&home_shared, &mut fixture.breaker()).await
     else {
@@ -454,7 +456,9 @@ async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
 impl Fixture {
     async fn preferred(&self) -> (Arc<SharedData>, GatewayLeaseAcquisition) {
         self.save_config(|config| config.cluster.instance_id = Some("home".into()));
-        let shared = super::super::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            self.pool.clone(),
+        ));
         let GatewayLeaseOutcome::Proceed(Some(acquired)) =
             self.acquire(&shared, &mut self.breaker()).await
         else {
@@ -508,8 +512,11 @@ async fn cancelled_deferred_restart_produces_zero_empty_handbacks_pg() {
     let fixture = Fixture::new().await;
     let (shared, acquired) = fixture.preferred().await;
     assert!(fixture.publish_waiter().await);
-    assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
-    super::deferred_restart::rollback_deferred_restart(&shared);
+    assert!(
+        crate::services::chat::recovery::boot::deferred_restart::begin_deferred_restart(&shared)
+            .is_some()
+    );
+    crate::services::chat::recovery::boot::deferred_restart::rollback_deferred_restart(&shared);
     acquired.lease.unlock().await.unwrap();
     fixture.publish_waiter().await;
     fixture.save_config(|_| {});
@@ -549,13 +556,18 @@ async fn concurrent_deferred_rollbacks_preserve_another_live_waiter_pg() {
     let fixture = Fixture::new().await;
     let (shared, acquired) = fixture.preferred().await;
     let survivor = GatewayWaiterGuard::new("claude");
-    assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
+    assert!(
+        crate::services::chat::recovery::boot::deferred_restart::begin_deferred_restart(&shared)
+            .is_some()
+    );
     let barrier = std::sync::Barrier::new(3);
     std::thread::scope(|scope| {
         for _ in 0..2 {
             scope.spawn(|| {
                 barrier.wait();
-                super::deferred_restart::rollback_deferred_restart(&shared);
+                crate::services::chat::recovery::boot::deferred_restart::rollback_deferred_restart(
+                    &shared,
+                );
             });
         }
         barrier.wait();
@@ -581,14 +593,19 @@ async fn deferred_rollback_racing_backend_exit_preserves_another_waiter_pg() {
     let (shared, acquired) = fixture.preferred().await;
     let mut running = Running::start(shared.clone(), acquired, Some(fixture.breaker())).await;
     let survivor = GatewayWaiterGuard::new("claude");
-    assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
+    assert!(
+        crate::services::chat::recovery::boot::deferred_restart::begin_deferred_restart(&shared)
+            .is_some()
+    );
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let handle = tokio::runtime::Handle::current();
     let rollback = std::thread::spawn({
         let barrier = barrier.clone();
         move || {
             handle.block_on(barrier.wait());
-            super::deferred_restart::rollback_deferred_restart(&shared);
+            crate::services::chat::recovery::boot::deferred_restart::rollback_deferred_restart(
+                &shared,
+            );
         }
     });
     barrier.wait().await;
@@ -835,11 +852,11 @@ async fn restart_proof_child() {
         fixture.save_config(|config| config.cluster.instance_id = Some("home".into()));
     }
     let shutdown_remaining = Arc::new(AtomicUsize::new(2));
-    let claude = super::super::make_shared_data_for_tests_with_barrier(
+    let claude = super::super::discord_fixture::make_shared_data_for_tests_with_barrier(
         Some(fixture.pool.clone()),
         shutdown_remaining.clone(),
     );
-    let codex = super::super::make_shared_data_for_tests_with_barrier(
+    let codex = super::super::discord_fixture::make_shared_data_for_tests_with_barrier(
         Some(fixture.pool.clone()),
         shutdown_remaining.clone(),
     );
@@ -914,7 +931,9 @@ async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg
     let expires = opened_at + config.suppress_secs;
     let (mut breaker, clock) = fixture.breaker_with_clock(opened_at);
     let cap = Duration::from_secs(10);
-    let shared = super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+        fixture.pool.clone(),
+    ));
     let GatewayLeaseOutcome::Proceed(Some(acquired)) = fixture.acquire(&shared, &mut breaker).await
     else {
         panic!("backup acquires the lease before the timed hold");
@@ -956,7 +975,9 @@ async fn restarted_standby_gives_a_waiting_preferred_node_the_grace_during_a_hol
     let fixture = Fixture::new().await;
     fixture.advertise(true).await;
     fixture.hold_handbacks_for(600);
-    let shared = super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+        fixture.pool.clone(),
+    ));
     let mut breaker = fixture.breaker();
     let started = Instant::now();
     let mut standby = Box::pin(fixture.acquire(&shared, &mut breaker));

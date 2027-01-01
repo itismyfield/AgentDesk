@@ -59,8 +59,8 @@ mod codex_direct_owner_tests;
 #[cfg(unix)]
 #[tokio::test]
 async fn one_child_edits_its_card_and_only_group_results_get_a_summary_pg() {
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     use crate::services::chat::{
-        make_shared_data_for_tests_with_storage,
         subagent_card::fixtures,
         test_fixtures::{discord_http::MockDiscord, rest_for_test},
     };

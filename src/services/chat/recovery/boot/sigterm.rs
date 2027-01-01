@@ -1,4 +1,4 @@
-use super::super::{Ordering, SharedData};
+use crate::services::chat::{Ordering, SharedData};
 #[cfg(unix)]
 use tokio::sync::watch;
 

@@ -1,8 +1,5 @@
-use super::super::*;
-use super::instance;
-#[cfg(any(test, feature = "test-support"))]
-use super::*;
 use crate::logging::pg_census;
+use crate::services::chat::*;
 use crate::services::tui_o::channel_policy::BootChannels;
 use crate::services::tui_o::{cutover, ownership::execution, writer::host};
 use futures::StreamExt as _;
@@ -379,7 +376,8 @@ impl Settled {
         let Some(channels) = local_channels(&snapshot, provider) else {
             return self.0.is_empty();
         };
-        let Ok(local) = instance::local_id(snapshot.configured_id(), Duration::ZERO).await else {
+        let Ok(local) = super::instance::local_id(snapshot.configured_id(), Duration::ZERO).await
+        else {
             return false;
         };
         if channels.len() != self.0.len()

@@ -60,7 +60,7 @@ mod held_once_tests {
     #[tokio::test]
     async fn hold_effects_run_once_per_writer_generation_even_when_the_writer_changes_mid_notice() {
         let (channel, message) = (100_000_008_458_300, 100_000_008_458_301_u64);
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let readiness = crate::services::tui_o::writer::host::process_readiness();
         let writer = readiness.claim_for_test(channel);
         let old_host = readiness.hosted_by(channel).unwrap();
@@ -78,7 +78,7 @@ mod held_once_tests {
             .user_agent(PORT_DISCOVERY_AGENT)
             .build()
             .unwrap();
-        let _rest = crate::services::chat::outbound::test_rest::install(http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(http.clone());
         shared.turn_view_reconciler.record_test_reactions(
             crate::services::chat::outbound::bot_http::test_outbound(http),
         );
@@ -206,12 +206,12 @@ mod held_once_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn dialog_posts_once_before_its_front_is_delivered_once() {
-        use crate::services::chat::outbound::test_rest::recording_mock;
         use crate::services::chat::queue::input_owner::drive::claim_turn;
         use crate::services::chat::queue::input_owner::ingress::Hold;
+        use crate::services::chat::state::test_rest::recording_mock;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         for (offset, (cause, detail, hold)) in [(Cause::Modal, "Modal", Hold::Modal)]
             .into_iter()
             .enumerate()
@@ -341,9 +341,9 @@ mod held_once_tests {
         use Evidence::{KeyAttempted, NoKey as Proven, Panicked, Rejected};
 
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let shared = crate::services::chat::make_shared_data_for_tests();
+        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         let (_, http) = failing_rest(|| {}).await;
-        let _rest = crate::services::chat::outbound::test_rest::install(http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(http.clone());
         shared.turn_view_reconciler.record_test_reactions(
             crate::services::chat::outbound::bot_http::test_outbound(http),
         );

@@ -1,26 +1,21 @@
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
 #[cfg(unix)]
 use crate::services::chat::outbound::channel::turn_io;
-use crate::services::chat::{SharedData, ids};
 #[cfg(unix)]
 use crate::services::session_host::surface_policy::uses_relay;
 
-#[cfg(unix)]
-#[path = "../../chat/actions/tui_passthrough/compact.rs"]
-pub mod compact;
-#[path = "../../chat/actions/tui_passthrough/effort.rs"]
-mod effort;
-#[path = "../../chat/actions/tui_passthrough/hosted_settings.rs"]
-pub mod hosted_settings;
 pub use super::channel_settings::notices::{
     COMPACT, live_session_required_notice, prompt_ready_timeout_notice,
 };
-pub(super) use effort::effort_save_notice;
+use crate::services::chat::actions::tui_effort::effort_save_notice;
 
 use super::super::{Error, formatting::Context};
 use super::config::feature_target;
 use super::effort_capability::DEFAULT_EFFORT;
+#[cfg(unix)]
+use super::tui_compact;
 
 fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
     provider
@@ -68,7 +63,7 @@ pub(in crate::services::chat) async fn cmd_compact(ctx: Context<'_>) -> Result<(
             .await
         }
         .await;
-        text_reply::say(ctx, compact::relay_notice(result)).await?;
+        text_reply::say(ctx, tui_compact::relay_notice(result)).await?;
         return Ok(());
     }
     let Some(channel_name) = channel_name else {
@@ -78,7 +73,7 @@ pub(in crate::services::chat) async fn cmd_compact(ctx: Context<'_>) -> Result<(
     ctx.defer().await?;
     let logical_name = effective_provider.build_tmux_session_name(&channel_name);
     #[cfg(unix)]
-    let notice = compact::notice(
+    let notice = tui_compact::notice(
         &ctx.data().shared,
         &effective_provider,
         ids::channel_id(ctx.channel_id()),
@@ -105,7 +100,7 @@ async fn autocomplete_effort(
     super::autocomplete::complete(ctx, partial, async {
         let (provider, _) = feature_target(ctx).await;
         let (shared, channel) = (&ctx.data().shared, ids::channel_id(ctx.channel_id()));
-        let levels = super::config::effort_entry_choices(shared, &provider, channel, partial);
+        let levels = super::effort::effort_entry_choices(shared, &provider, channel, partial);
         let levels = levels.await.into_iter();
         levels.map(|level| (level.clone(), level)).collect()
     })
@@ -138,7 +133,6 @@ pub(in crate::services::chat) async fn cmd_effort(
 }
 
 #[cfg(test)]
-#[path = "../../chat/actions/tui_passthrough/tests"]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
@@ -153,10 +147,8 @@ mod tests {
     #[tokio::test]
     async fn agy_compact_reaches_recorded_turn_admission() {
         use crate::domain::ids::{ChannelId, UserId};
-        use crate::services::chat::{
-            input::{self, HeadlessTurnReservation},
-            make_shared_data_for_tests,
-        };
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+        use crate::services::chat::input::{self, HeadlessTurnReservation};
         assert_eq!(provider_preflight_notice(&ProviderKind::Antigravity), None);
         let shared = make_shared_data_for_tests();
         let channel = ChannelId::new(1090701);
@@ -209,7 +201,6 @@ mod tests {
 
 #[cfg(test)]
 #[cfg(unix)]
-#[path = "../../chat/actions/tui_passthrough/host_guard_tests"]
 mod host_guard_tests {
     use super::*;
     use crate::services::chat::host_defer_gate::tests::{Case, postgres};
@@ -242,7 +233,8 @@ mod host_guard_tests {
                 .execute(&pool)
                 .await
                 .unwrap();
-            let notice = compact::notice(&shared, &provider, ChannelId::new(channel), &name).await;
+            let notice =
+                tui_compact::notice(&shared, &provider, ChannelId::new(channel), &name).await;
             assert!(
                 notice.starts_with("/compact를 전달하지 않았어요"),
                 "{case:?}: {notice}"
@@ -253,7 +245,7 @@ mod host_guard_tests {
             Some(&local),
             &[(remote_channel, "remote-node")],
         );
-        let notice = compact::notice(
+        let notice = tui_compact::notice(
             &shared,
             &provider,
             ChannelId::new(remote_channel),
@@ -268,7 +260,3 @@ mod host_guard_tests {
         db.drop().await;
     }
 }
-
-#[cfg(test)]
-#[path = "../../chat/actions/tui_passthrough/hosted_settings_tests.rs"]
-mod hosted_settings_tests;

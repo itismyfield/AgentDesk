@@ -284,7 +284,7 @@ pub fn context(cache: &RuntimeHttpCache) -> Option<&serenity::Context> {
 
 pub fn bot(cache: &RuntimeHttpCache) -> Option<Arc<serenity::http::Http>> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(http) = crate::services::chat::outbound::test_rest::current() {
+    if let Some(http) = crate::services::chat::state::test_rest::current() {
         return Some(http);
     }
     if let Some(ctx) = context(cache) {

@@ -1,9 +1,9 @@
 use super::*;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::services::chat::input::boot_probe::install_final_local_probe;
-use crate::services::chat::outbound::test_rest;
 use crate::services::chat::queue::input_admission::Admission;
 use crate::services::chat::queue::input_owner::ingress;
+use crate::services::chat::state::test_rest;
 use serde_json::json;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -39,7 +39,9 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
         .unwrap();
     let proxy = PgWireProxy::start(&fixture.database_url, Duration::ZERO).await;
     let pool = proxy.pool(4);
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     shared
         .http
         .cached_bot_token

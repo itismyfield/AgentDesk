@@ -41,7 +41,9 @@ async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_
     seed_worker(&pool, "offline-owner", "offline").await;
     sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status) VALUES ('offline-setting-owner', 'codex', '648670', 'offline-owner', 'idle')")
         .execute(&pool).await.unwrap();
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let channel = ChannelId::new(648670);
     let error = refused_fast_save(&shared, channel).await;
     let notice = error.to_string();
@@ -74,7 +76,9 @@ async fn truthful_active_intake_owner_without_session_is_refused_pg() {
     let (db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
     sqlx::query("INSERT INTO intake_session_owners (provider, raw_channel_id, owner_instance_id, generation) VALUES ('codex', '648671', 'intake-only-owner', 0)")
         .execute(&pool).await.unwrap();
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let channel = ChannelId::new(648671);
     let error = refused_fast_save(&shared, channel).await;
     assert!(

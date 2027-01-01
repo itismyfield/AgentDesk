@@ -45,9 +45,12 @@ pub mod channel_control;
 mod command_policy;
 #[path = "../../discord/commands/config.rs"]
 pub mod config;
+#[path = "config/channel.rs"]
+pub mod config_channel;
 pub mod control;
 #[path = "../../discord/commands/diagnostics/mod.rs"]
 pub mod diagnostics;
+pub mod effort;
 #[path = "../../discord/commands/fast_mode.rs"]
 mod fast_mode;
 #[path = "../../discord/commands/help.rs"]
@@ -56,16 +59,27 @@ mod help;
 mod model_picker;
 #[path = "../../discord/commands/model_ui.rs"]
 mod model_ui;
+pub mod move_node;
 #[path = "../../discord/commands/node.rs"]
 pub mod node;
+#[path = "node/choice.rs"]
+pub mod node_choice;
+#[path = "system_prompt.rs"]
+pub mod prompt_reconstruct;
+pub mod provider_settings;
 #[path = "../../discord/commands/receipt.rs"]
 mod receipt;
 #[path = "../../discord/commands/registration.rs"]
 pub(super) mod registration;
+pub mod reports;
 #[path = "../../discord/commands/restart.rs"]
 pub mod restart;
+#[cfg(unix)]
+pub mod restart_hosted;
+pub mod resume_key;
 #[path = "../../discord/commands/session.rs"]
 pub mod session;
+mod session_details;
 pub mod session_owner;
 #[path = "../../discord/commands/sidecar.rs"]
 mod sidecar;
@@ -79,6 +93,16 @@ pub mod text_command_match;
 pub mod text_commands;
 #[path = "../../discord/commands/tool_call.rs"]
 mod tool_call;
+#[cfg(unix)]
+#[path = "tui_passthrough/compact.rs"]
+pub mod tui_compact;
+#[path = "tui_passthrough/effort.rs"]
+mod tui_effort;
+#[path = "tui_passthrough/hosted_settings.rs"]
+pub mod tui_hosted_settings;
+#[cfg(test)]
+#[path = "tui_passthrough/hosted_settings_tests.rs"]
+mod tui_hosted_settings_tests;
 #[path = "../../discord/commands/tui_passthrough.rs"]
 pub mod tui_passthrough;
 #[path = "../../discord/commands/tuimode.rs"]
@@ -199,7 +223,7 @@ pub mod channel_settings {
     }
 
     pub(in crate::services::chat) fn save_failed(name: &str, error: std::io::Error) -> String {
-        let reason = crate::services::chat::formatting::tool_markdown::command_reason(error);
+        let reason = crate::services::chat::prompt::text_trim::command_reason(error);
         format!("{name} 저장하지 못했어요. {reason}")
     }
 
@@ -228,14 +252,14 @@ pub(in crate::services::chat) use super::models::{
     provider_supports_model_override, validate_model_input,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use config::{channel_model_and_effort, update_channel_effort};
+pub use crate::services::chat::actions::effort::{channel_model_and_effort, update_channel_effort};
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::services::chat::actions::reports::{build_health_report, build_status_report};
 pub use control::clear_audit::ClearCommand;
 #[cfg(any(test, feature = "test-support"))]
 pub use control::clear_channel_session_state;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use control::reset_channel_provider_state;
-#[cfg(any(test, feature = "test-support"))]
-pub use diagnostics::{build_health_report, build_status_report};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use session::session_choices;
 #[cfg(any(test, feature = "test-support"))]
@@ -246,13 +270,15 @@ pub(super) use super::models::effort_capability;
 pub mod effort_restart;
 
 #[cfg(unix)]
-pub(in crate::services::chat) use restart::hosted::resume as resume_hosted;
+pub(in crate::services::chat) use crate::services::chat::actions::restart_hosted::resume as resume_hosted;
 #[cfg(unix)]
-pub(in crate::services::chat) use restart::hosted::seed_permit as hosted_seed_permit;
+pub(in crate::services::chat) use crate::services::chat::actions::restart_hosted::seed_permit as hosted_seed_permit;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use crate::services::chat::actions::restart_hosted::{
+    probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,
+};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use restart::{SayProbe, restart_channel_probed_for_tests};
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use restart::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use restart::{restart_channel_for_tests, switch_mode_for_tests, switch_terminal_for_tests};
 #[cfg(all(any(test, feature = "test-support"), unix))]

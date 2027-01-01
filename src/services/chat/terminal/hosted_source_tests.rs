@@ -750,7 +750,7 @@ fn a_hosted_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg()
             .unwrap();
         std::io::Write::write_all(&mut file, format!("{row}\n").as_bytes()).unwrap();
     };
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     idle_polls_leave_the_hosted_source(hosted, &shared);
     polls(3);
     result("m1", "posted before the stop");
@@ -900,7 +900,8 @@ fn codex_restart_resolves_a_late_rollout_on_the_source_tick_pg() {
         };
         dedupe::release_hosted_execution(logical, &nonce);
         dedupe::reset_state_for_tests();
-        let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(None);
         if bound {
             hosted.rt.block_on(attach_restarted_hosted_source(
                 &hosted.pool,
@@ -1159,7 +1160,7 @@ fn a_codex_idle_poll_reads_the_admitted_hosted_source_as_no_drift_pg() {
         readiness: Arc::new(Readiness::default()),
     };
     let tasks = writer.block_on(async { start(ShadowProvider::Codex, true, parts) });
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     idle_polls_leave_the_hosted_source(hosted, &shared);
     polls(3);
     let at = chrono::Utc::now().to_rfc3339();

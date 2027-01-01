@@ -41,12 +41,12 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
     use crate::services::tui_o::store::ledger::{LedgerEntry, input_notices};
     let api = Recorder::start().await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let mut shared = super::super::make_shared_data_for_tests_with_storage(None);
+    let mut shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(None);
     Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
     let channel = ChannelId::new(74_190_290);
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("claude".into(), shared.clone()).await;
-    let _http = super::super::outbound::test_rest::install(api.http.clone());
+    let _http = super::super::state::test_rest::install(api.http.clone());
     let _confirmed = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
     let human = "terminal input the writer owns";
     let post = |raw: &'static str| {

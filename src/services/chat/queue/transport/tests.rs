@@ -22,7 +22,7 @@ impl MockRequests {
 
 #[tokio::test]
 async fn rest_worker_queue_transport_requires_credentials_but_not_gateway() {
-    let shared = make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     assert!(QueueTransport::from_runtime(&shared).is_none());
     shared
         .http
@@ -117,7 +117,7 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
         .await
         .map(|_| ())
     }
-    let shared = make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let (http, count, server) = mock_discord().await;
     let mut settings = shared.settings.read().await.clone();
     settings.allowed_channel_ids = vec![42002];
@@ -263,7 +263,7 @@ async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
 #[tokio::test]
 async fn rest_queue_routing_reads_each_channel_once_without_category_fetches() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let mut settings = shared.settings.read().await.clone();
     let (http, count, server) = mock_discord().await;
     for (channel, thread) in [
@@ -324,7 +324,7 @@ async fn rest_queue_routing_reads_each_channel_once_without_category_fetches() {
 
 #[tokio::test]
 async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot() {
-    let shared = make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let settings = shared.settings.read().await.clone();
     for hint in [None, Some(true), Some(false)] {
         let (partial_http, partial_count, partial_server) = mock_discord_with_failures(1).await;
@@ -394,7 +394,7 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
 #[tokio::test]
 async fn rest_queue_routing_uses_fresh_policy_with_empty_or_stale_gateway_cache() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let settings = shared.settings.read().await.clone();
     let empty = Arc::new(serenity::cache::Cache::new());
     let populated = Arc::new(serenity::cache::Cache::new());

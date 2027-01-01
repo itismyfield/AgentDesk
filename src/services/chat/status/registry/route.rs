@@ -35,7 +35,7 @@ async fn remote_channel_settings_route_keeps_thread_and_owner_boundaries() {
     let cli = stand_in(root.path(), &answer(true, true, true));
     let _bin = set("AGENTDESK_CLAUDE_PATH", &cli);
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let token = "settings-fixture";
     shared.http.cached_bot_token.set(token.into()).unwrap();
     shared.settings.write().await.allowed_channel_ids = vec![thread.get(), parent.get()];

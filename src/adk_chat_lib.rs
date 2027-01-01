@@ -229,6 +229,7 @@ pub mod services {
         mod dl_turn_presence_test_host;
         #[cfg(all(test, unix))]
         mod dl_turn_presence_unix_test_host;
+        use crate::services::chat::prompt::text_trim::truncate_str;
         pub use crate::services::turn_orchestrator::{
             FinishTurnResult, HeadlessTurnStartError, InterventionMode,
         };
@@ -244,7 +245,6 @@ pub mod services {
         pub use connect::routine_gateway_for_test;
         #[cfg(any(test, feature = "test-support"))]
         use formatting::Context;
-        use formatting::tool_markdown::truncate_str;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_finish::mailbox_finish_cancelled_turn;
         use mailbox_finish::{
@@ -301,7 +301,7 @@ pub mod services {
         pub use adk_runtime::services::session_notice;
         use adk_runtime::services::tui_task_card;
         #[cfg(any(test, feature = "test-support"))]
-        pub use input::test_fixture::{
+        pub use state::test_fixture::{
             make_shared_data_for_tests, make_shared_data_for_tests_with_barrier,
             make_shared_data_for_tests_with_storage,
         };
@@ -326,6 +326,9 @@ pub mod services {
         #[path = "../discord/connect.rs"]
         pub mod connect;
         pub mod decisions;
+        #[cfg(any(test, feature = "test-support"))]
+        #[path = "../discord/test_fixtures/shared_data.rs"]
+        pub mod discord_fixture;
         #[path = "../discord/discord_io.rs"]
         pub mod discord_io;
         #[path = "e2e/channels.rs"]

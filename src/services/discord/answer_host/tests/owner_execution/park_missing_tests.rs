@@ -157,7 +157,7 @@ async fn scenario(cleanup_first: bool) {
     )
     .await;
     let server = gateway_context(&shared, channel).await;
-    let _rest = crate::services::chat::outbound::test_rest::install(
+    let _rest = crate::services::chat::state::test_rest::install(
         crate::services::chat::outbound::bot_http::context(&shared.http)
             .unwrap()
             .http
@@ -170,7 +170,7 @@ async fn scenario(cleanup_first: bool) {
     gate.acquired();
     let tui_o = TuiOConfig::default();
     let refresh = || {
-        super::super::super::super::owner_cleanup::refresh_writers(
+        crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
             &shared,
             &ProviderKind::Claude,
             Some(&tui_o),
@@ -318,7 +318,7 @@ async fn restarted_rowless_claude_thread_without_its_transcript_takes_input_pg()
     state.add_thread(child, parent);
     let (proxy, gateway, _server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
-    let _rest = crate::services::chat::outbound::test_rest::install(context.http.clone());
+    let _rest = crate::services::chat::state::test_rest::install(context.http.clone());
     assert!(
         shared
             .http
@@ -330,8 +330,12 @@ async fn restarted_rowless_claude_thread_without_its_transcript_takes_input_pg()
     );
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(child);
     crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
-    super::super::super::super::owner_cleanup::refresh_writers(
+    crate::services::chat::recovery::boot::owner_execution::prepare(
+        &ProviderKind::Claude,
+        Some(&pool),
+    )
+    .await;
+    crate::services::chat::recovery::boot::owner_cleanup::refresh_writers(
         &shared,
         &ProviderKind::Claude,
         Some(&TuiOConfig::default()),
