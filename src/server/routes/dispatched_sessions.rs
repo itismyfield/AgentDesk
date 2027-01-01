@@ -79,7 +79,7 @@ pub async fn clear_session_id_by_key(
     let key = body
         .get("session_key")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| AppError::bad_request("session_key required"))?;
+        .ok_or_else(|| AppError::bad_request("초기화할 대화를 선택한 뒤 다시 시도해 주세요."))?;
     let pool = state
         .pg_pool_ref()
         .ok_or_else(|| AppError::database("postgres pool unavailable"))?;

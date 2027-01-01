@@ -17,6 +17,9 @@ use crate::services::agy_acp::relay::{
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::chat::agy_delivery::producer::hosted_screen;
 use crate::services::chat::agy_delivery::projection::AgyProjection;
+use crate::services::chat::agy_delivery::relay_tests::streams::{
+    Busy, send_people, switch_ai, wait_behind,
+};
 use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
 use crate::services::chat::runtime_store::channel_prefs::{change_surface, restore_direct_mode};
 use crate::services::claude_command::ClaudeBinary;
@@ -3587,6 +3590,171 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
             (true, 1, vec!["waiting".to_owned()], 1),
             "{posted:?}"
         );
+    });
+}
+
+pub(crate) fn agy_screen_takes_people(busy: Busy) {
+    use crate::db::agents::can_join_turn;
+    use crate::services::agy_acp::recorded_steering::active;
+    use crate::services::chat::external_sessions::binding::Window;
+    use crate::services::chat::state::test_rest;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+    use crate::services::turn_orchestrator::queued_head::root_test_support::{hydrate, queue};
+    use adk_test_support::test_support::wait::poll_within;
+    use std::io::Write;
+
+    let parent = CHANNEL - 1;
+    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+    end_switch(parent, true);
+    settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let request = rig.request("start");
+        let screen = prepared_screen(rig, &log, &request).await;
+        rig.gate = ownership::gate(rig.dialect.id());
+        rig.epoch = rig.gate.acquired();
+        let session = screen.selector.clone().unwrap();
+        let logs = rig
+            .root
+            .join(".gemini/antigravity-cli/brain")
+            .join(&session)
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("transcript_full.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let window = Window::initial(&path).await.unwrap();
+        window.store(&rig.pool, CHANNEL).await.unwrap();
+        let file = path.clone();
+        let step = move |index: u64, kind: &str, text: &str, tool: Option<&str>| {
+            let mut log = std::fs::File::options().append(true).open(&file).unwrap();
+            let call = tool
+                .map(|name| serde_json::json!({"name":name,"args":{"CommandLine":"agy -p child"}}));
+            let row = serde_json::json!({"step_index":index,"type":kind,"content":text,
+                "created_at":chrono::Utc::now(),"tool_calls":Vec::from_iter(call),
+                "source":if kind == "SYSTEM_MESSAGE" { "SYSTEM" } else { "MODEL" },
+                "status":if kind == "GENERIC" { "RUNNING" } else { "DONE" }});
+            writeln!(log, "{row}").unwrap();
+        };
+        let start = step.clone();
+        rig.world.lock().unwrap().program(
+            |screen| screen.report("idle"),
+            move |screen| {
+                if screen.typed.len() > 1 {
+                    return;
+                }
+                screen.report("working");
+                start(0, "USER_INPUT", "<USER_REQUEST>start</USER_REQUEST>", None);
+                start(1, "PLANNER_RESPONSE", "first card", Some("run_command"));
+                if busy == Busy::Subagents {
+                    let task = "Created At: now\nTool is running as a background task with task id: child\n";
+                    start(2, "GENERIC", task, None);
+                }
+            },
+        );
+        let (target, provider) = (ChannelId::new(CHANNEL), rig.dialect.provider());
+        let open = || {
+            let mut shared = rig.shared();
+            let own = Arc::get_mut(&mut shared).unwrap();
+            own.owner_wake = |_, _| {};
+            let reconciled = &own.restart.reconcile_done;
+            reconciled.store(true, std::sync::atomic::Ordering::Release);
+            shared
+        };
+        let mut shared = open();
+        let first = CHANNEL + 11;
+        let discord = MockDiscord::start_with(Arc::new(|_, path| {
+            path.ends_with("/messages")
+                .then(|| (200, serde_json::json!([])))
+        }))
+        .await;
+        let _http = test_rest::install(discord.http.clone());
+        crate::config_live_reload::install(crate::config::Config::default());
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+        if busy == Busy::Switched {
+            let http = (&*discord.http, session.as_str());
+            switch_ai(&rig.pool, CHANNEL, &provider, first, http).await;
+        }
+        let typed = || {
+            let world = rig.world.lock().unwrap();
+            world.sessions.last().unwrap().typed.clone()
+        };
+        let projection = AgyProjection(shared.clone());
+        let mut run = Box::pin(rig.produce_with(&request, screen, first, &projection));
+        tokio::select! {
+            result = &mut run => panic!("{result:?}"),
+            () = rig.posted("first card") => {}
+        }
+        let (waits, mut people) = wait_behind(&shared, CHANNEL, first, busy).await;
+        assert!(can_join_turn(&rig.pool, CHANNEL, provider.as_str()).await);
+        let join = async |shared: &Arc<crate::services::chat::SharedData>,
+                          people: &[(u64, String)]| {
+            let joined = async || {
+                (shared.runtime_ports.steer_waiting)(shared, target).await;
+                let (typed, left) = (typed(), queue(&shared.mailbox(target)).await);
+                let entered = typed.len() == 1 + people.len()
+                    && typed[1..]
+                        .iter()
+                        .zip(people)
+                        .all(|(typed, (_, text))| typed.contains(text.as_str()));
+                (entered && left == waits)
+                    .then_some(())
+                    .ok_or_else(|| format!("{busy:?}: waiting {left:?} typed {typed:?}"))
+            };
+            poll_within(
+                joined,
+                Duration::from_secs(5),
+                "every person reaches the running agy screen once, in order",
+            )
+            .await
+            .unwrap();
+            if busy == Busy::Subagents {
+                let ended = "<SYSTEM_MESSAGE>\n[Message] sender=child content=Task id \"child\" has completed:\nCommand exited with code 7.\n</SYSTEM_MESSAGE>";
+                step(3, "SYSTEM_MESSAGE", ended, None);
+            }
+            let asked = typed()[1..].join("\n");
+            let asked = format!("<USER_REQUEST>\n{asked}\n</USER_REQUEST>");
+            step(4, "USER_INPUT", &asked, None);
+            step(5, "PLANNER_RESPONSE", "joined answer", None);
+            let mut world = rig.world.lock().unwrap();
+            world.sessions.last_mut().unwrap().report("done");
+        };
+        if busy == Busy::Restarted {
+            drop(run);
+            rig.gate.lost();
+            let _boot = test_override::force_boot(typed_boot(CHANNEL));
+            rig.gate.acquired();
+            drop(projection);
+            shared = open();
+            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+            hydrate(&shared.mailbox(target), persistence, target).await;
+            people.extend(send_people(&shared, CHANNEL, first + 11..first + 14).await);
+            tokio::join!(rig.recover(), async {
+                while active(CHANNEL).is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                join(&shared, &people).await;
+            });
+        } else {
+            tokio::select! {
+                result = &mut run => panic!("the turn ended before the people joined: {result:?}"),
+                () = join(&shared, &people) => {}
+            }
+            let plan = run.await.unwrap();
+            assert!(rig.finish(&plan).await);
+        }
+        assert_eq!(typed().len(), 1 + people.len());
+        assert_eq!(
+            (posts_of(rig, "first card"), posts_of(rig, "joined answer")),
+            (1, 1)
+        );
+        let child_ended = usize::from(busy == Busy::Subagents);
+        assert_eq!(posts_of(rig, "✗"), child_ended, "the child's end is shown");
+        assert_eq!(queue(&shared.mailbox(target)).await, waits);
+        assert!(unfinished(&rig.root, CHANNEL).unwrap().is_empty());
+        rig.gate.lost();
+        note_live(CHANNEL, None);
     });
 }
 

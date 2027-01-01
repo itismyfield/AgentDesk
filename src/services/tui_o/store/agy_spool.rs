@@ -1,5 +1,7 @@
 use sha2::{Digest, Sha256};
 
+use crate::domain::human_input::{CARD_ORIGIN, RETAINED_RESEND_ORIGIN};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImessageSource(String, bool);
 
@@ -20,7 +22,13 @@ impl ImessageSource {
 
     pub fn from_card(origin: &str) -> Option<Self> {
         let parts: Vec<_> = origin.split(':').collect();
-        let ["a2ui" | "a2ui-modal", token, rev, index] = parts.as_slice() else {
+        let [
+            CARD_ORIGIN | RETAINED_RESEND_ORIGIN | "a2ui-modal",
+            token,
+            rev,
+            index,
+        ] = parts.as_slice()
+        else {
             return None;
         };
         if token.len() != 32

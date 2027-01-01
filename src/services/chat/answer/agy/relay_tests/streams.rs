@@ -2091,7 +2091,8 @@ fn agy_answer_after_restart_reaches_discord_once_pg() {
     restarted_turns(Restart::AgyQuestion);
 }
 
-use joined_turn::{Busy, screen_turn_takes_people, switch_ai, wait_behind};
+use joined_turn::screen_turn_takes_people;
+pub(crate) use joined_turn::{Busy, send_people, switch_ai, wait_behind};
 
 mod joined_turn {
     use super::{Arc, Path, TestPostgresDb, Value, admit_phone, json};
@@ -2132,14 +2133,14 @@ mod joined_turn {
     use std::{fs::File, io::Write, sync::atomic::Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum Busy {
+    pub(crate) enum Busy {
         RoutineFirst,
         Subagents,
         Restarted,
         Switched,
     }
 
-    pub(super) async fn switch_ai(
+    pub(crate) async fn switch_ai(
         pool: &sqlx::PgPool,
         channel: u64,
         provider: &ProviderKind,
@@ -2178,15 +2179,14 @@ mod joined_turn {
         assert!(!state["read"][new]["from"].is_null(), "{state}");
     }
 
-    pub(super) async fn wait_behind(
+    pub(crate) async fn wait_behind(
         shared: &Arc<SharedData>,
         channel: u64,
         first: u64,
         busy: Busy,
     ) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
         let target = ChannelId::new(channel);
-        let provider = &shared.provider;
-        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
+        let persistence = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
         hydrate(&shared.mailbox(target), persistence, target).await;
         let mut waits = Vec::new();
         if matches!(busy, Busy::RoutineFirst | Busy::Restarted) {
@@ -2206,16 +2206,36 @@ mod joined_turn {
                 .await
                 .unwrap();
         }
-        let texts = (first + 4..first + 11).map(|id| (id, format!("person {id}")));
+        send(shared, channel, waits.iter().skip(2).cloned()).await;
+        let people = send_people(shared, channel, first + 4..first + 11).await;
+        (waits, people)
+    }
+
+    pub(crate) async fn send_people(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        ids: std::ops::Range<u64>,
+    ) -> Vec<(u64, String)> {
         let mut people = Vec::new();
-        for (id, text) in waits.iter().skip(2).cloned().chain(texts) {
-            if id > first + 3 && id % 2 == 0 {
-                people.push((admit_phone(shared, channel, &text).await, text));
-                continue;
-            }
-            if id > first + 3 {
-                people.push((id, text.clone()));
-            }
+        for id in ids {
+            let text = format!("person {id}");
+            let sent = if id % 2 == 0 {
+                admit_phone(shared, channel, &text).await
+            } else {
+                send(shared, channel, std::iter::once((id, text.clone()))).await;
+                id
+            };
+            people.push((sent, text));
+        }
+        people
+    }
+
+    async fn send(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        texts: impl Iterator<Item = (u64, String)>,
+    ) {
+        for (id, text) in texts {
             let input = chat::mailbox_ops::soft_input(
                 id.into(),
                 7.into(),
@@ -2224,10 +2244,9 @@ mod joined_turn {
                 Some("discord"),
                 None,
             );
-            let queued = enqueue(shared, provider, target, &input).await;
+            let queued = enqueue(shared, &shared.provider, ChannelId::new(channel), &input).await;
             assert!(queued.unwrap().enqueued);
         }
-        (waits, people)
     }
 
     pub(super) fn screen_turn_takes_people(provider: ProviderKind, busy: Busy) {
@@ -2442,12 +2461,13 @@ mod joined_turn {
                     "arguments":"{}"}})
             });
         }
-        let (mut waits, people) = wait_behind(&shared, channel, first, busy).await;
+        let (mut waits, mut people) = wait_behind(&shared, channel, first, busy).await;
         if busy == Busy::Restarted {
             waits.rotate_right(1);
             shared = open(shared).await;
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
             hydrate(&shared.mailbox(target), persistence, target).await;
+            people.extend(send_people(&shared, channel, first + 11..first + 14).await);
             assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
         } else {
             b2b_active(&turn, &shared).await;
@@ -2500,19 +2520,12 @@ mod joined_turn {
 
 #[test]
 fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
+    use crate::services::chat::agy_delivery::recovery_tests::agy_screen_takes_people;
     let mut waited = Vec::new();
     for (dialect, screen) in Dialect::ALL
         .into_iter()
         .flat_map(|dialect| [(dialect, false), (dialect, true)])
     {
-        if dialect == Dialect::Agy && screen {
-            use crate::services::session_host::surface_policy::uses_relay;
-            assert!(
-                uses_relay(&dialect.provider(), CHANNEL),
-                "Antigravity has no screen mode in a channel"
-            );
-            continue;
-        }
         for busy in [
             Busy::RoutineFirst,
             Busy::Subagents,
@@ -2520,6 +2533,7 @@ fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
             Busy::Switched,
         ] {
             let row = || match screen {
+                true if dialect == Dialect::Agy => agy_screen_takes_people(busy),
                 true => screen_turn_takes_people(dialect.provider(), busy),
                 false => restarted_turns(Restart::Join(dialect, busy)),
             };
@@ -2761,7 +2775,7 @@ fn restarted_turns(restart: Restart) {
             assert!(dialect == Dialect::Agy || mode(&provider, channel) == Ok(wanted));
             let persistence =
                 || QueuePersistenceContext::new(&provider, &owner.discord_token_hash, None);
-            let (waits, people) = wait_behind(&shared, channel, first, busy).await;
+            let (waits, mut people) = wait_behind(&shared, channel, first, busy).await;
             assert!(can_join_turn(pool, channel, provider.as_str()).await);
             let steering = if dialect == Dialect::Agy {
                 "session/prompt"
@@ -2770,10 +2784,11 @@ fn restarted_turns(restart: Restart) {
             };
             let join_all = async |agent: &mut Agent,
                                   shared: &Arc<crate::services::chat::SharedData>,
-                                  prompt: u64| {
+                                  prompt: u64,
+                                  people: &[(u64, String)]| {
                 let mut open = vec![prompt];
                 let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                for (id, text) in &people {
+                for (id, text) in people {
                     let steer = tokio::select! {
                         biased;
                         frame = agent.frame() => frame,
@@ -2829,7 +2844,7 @@ fn restarted_turns(restart: Restart) {
                 if busy == Busy::Restarted {
                     gate.lost();
                 } else {
-                    join_all(agent, &shared, prompt).await;
+                    join_all(agent, &shared, prompt, &people).await;
                 }
                 prompt
             });
@@ -2840,6 +2855,7 @@ fn restarted_turns(restart: Restart) {
                 drop(shared);
                 shared = open();
                 hydrate(&shared.mailbox(target), persistence(), target).await;
+                people.extend(send_people(&shared, channel, first + 11..first + 14).await);
                 let wire = Wire::default();
                 let projection = AgyProjection(shared.clone());
                 let recovery = async {
@@ -2864,7 +2880,7 @@ fn restarted_turns(restart: Restart) {
                 };
                 tokio::join!(Box::pin(recovery), async {
                     until(|| active_for(channel, dialect.id()).is_some()).await;
-                    join_all(&mut stream.agent, &shared, prompt).await;
+                    join_all(&mut stream.agent, &shared, prompt, &people).await;
                 });
             } else {
                 done.unwrap();
