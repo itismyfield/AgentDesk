@@ -11,6 +11,7 @@ pub(crate) mod phases;
 pub mod pipelines;
 mod repeats;
 pub mod runs;
+pub mod session_seat;
 #[cfg(test)]
 mod tests;
 pub mod waiting;

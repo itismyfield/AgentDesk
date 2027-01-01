@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 29
-- Commands including nested subcommands: 56
+- Commands including nested subcommands: 58
 
 ## Global options
 
@@ -76,6 +76,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
 | [`agentdesk project run show`](#agentdesk-project-run-show) | Show the work, criteria, inputs, earlier failures and report form |  |
 | [`agentdesk project run submit`](#agentdesk-project-run-submit) | Submit the report |  |
+| [`agentdesk project run acquire`](#agentdesk-project-run-acquire) | Take a registered resource for this session, waiting until it is free |  |
+| [`agentdesk project run release`](#agentdesk-project-run-release) | Give back a resource this session took |  |
 | [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
 | [`agentdesk project artifact put`](#agentdesk-project-artifact-put) | Upload a file and print its hash |  |
 | [`agentdesk project item`](#agentdesk-project-item) | Change one item |  |
@@ -673,6 +675,8 @@ Subcommands:
 
 - `show` — Show the work, criteria, inputs, earlier failures and report form
 - `submit` — Submit the report
+- `acquire` — Take a registered resource for this session, waiting until it is free
+- `release` — Give back a resource this session took
 
 #### `agentdesk project run show`
 
@@ -696,6 +700,32 @@ Usage: `agentdesk project run submit [OPTIONS] <ID> <FILE>`
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
 | `--token <TOKEN>` | `String` |  | Token the assignment gave |
 | `<FILE>` | `String` |  | Report JSON path or - for stdin |
+
+#### `agentdesk project run acquire`
+
+Take a registered resource for this session, waiting until it is free
+
+Usage: `agentdesk project run acquire [OPTIONS] <ID> <RESOURCE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<ID>` | `Uuid` |  |  |
+| `<RESOURCE>` | `String` |  | Name registered under projects.resources |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `--token <TOKEN>` (required) | `String` |  | Token the assignment gave |
+
+#### `agentdesk project run release`
+
+Give back a resource this session took
+
+Usage: `agentdesk project run release [OPTIONS] <ID> <RESOURCE>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<ID>` | `Uuid` |  |  |
+| `<RESOURCE>` | `String` |  | Name registered under projects.resources |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+| `--token <TOKEN>` (required) | `String` |  | Token the assignment gave |
 
 ### `agentdesk project artifact`
 
