@@ -14,7 +14,7 @@ thread_local! {
 }
 
 pub fn supports_recovery(provider: &ProviderKind) -> bool {
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+    provider.supports_tui_hosting()
 }
 
 pub fn local(

@@ -30,9 +30,7 @@ pub fn guard(
         return None;
     };
     let provider = ProviderKind::from_str(&record.owner.provider)?;
-    if record.state != HostedState::Bound
-        || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-    {
+    if record.state != HostedState::Bound || !provider.supports_tui_hosting() {
         return None;
     }
     let end = registry::end_reader(record)?;

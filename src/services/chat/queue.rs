@@ -40,7 +40,7 @@ async fn waiting_native_owner(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Option<std::sync::Arc<super::native_owners::ChannelOwner>>, String> {
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if !provider.supports_tui_hosting() {
         return Ok(None);
     }
     let owners = shared.restart.native_channel_owners.get();

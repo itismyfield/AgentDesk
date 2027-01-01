@@ -49,11 +49,9 @@ pub fn observe_candidates(
 ) -> Result<Candidates, String> {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(channel, dormancy_hook_test_support::Site::Collect);
-    let shadow = match provider {
-        ProviderKind::Claude => ShadowProvider::Claude,
-        ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return Err("provider unsupported".into()),
-    };
+    let shadow = ShadowProvider::parse(provider.as_str())
+        .filter(|_| provider.is_supported())
+        .ok_or("provider unsupported")?;
     let mut names = Vec::new();
     if let Some(basis) = core {
         if basis.trim().is_empty() {

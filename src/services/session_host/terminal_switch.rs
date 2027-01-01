@@ -361,7 +361,7 @@ impl Switch {
     ) -> Result<Self, String> {
         let agy = *provider == ProviderKind::Antigravity
             && matches!(goal, Goal::Mode(..) | Goal::Engine(_, _, true));
-        if !agy && !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        if !agy && !provider.supports_tui_hosting() {
             let provider = provider.as_str();
             return Err(format!("{provider} 채널은 터미널 엔진을 쓰지 않아요"));
         }

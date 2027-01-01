@@ -113,10 +113,12 @@ pub async fn prepare_native_boot(shared: &Arc<SharedData>, provider: &ProviderKi
 
 #[cfg(unix)]
 async fn reconnect(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
-    let (Some(pool), ProviderKind::Claude | ProviderKind::Codex) = (&shared.pg_pool, provider)
-    else {
+    let Some(pool) = &shared.pg_pool else {
         return true;
     };
+    if !provider.supports_tui_hosting() {
+        return true;
+    }
     if let Some(owners) = shared.restart.native_channel_owners.get() {
         owners.restore_detached(pool).await;
     }
