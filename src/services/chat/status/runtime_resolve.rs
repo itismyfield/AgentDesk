@@ -386,13 +386,12 @@ mod direct_channel_candidate_tests {
         const PARENT: u64 = 11_360_001;
         const THREAD: u64 = 11_360_002;
         let config = |provider: &str| {
-            crate::config::Config {
-            agents: serde_yaml::from_str(&format!(
+            let mut config = crate::config::Config::default();
+            config.agents = serde_yaml::from_str(&format!(
                 "- {{id: moved, name: Moved, provider: {provider}, channels: {{{provider}: {{id: '{PARENT}'}}}}}}"
             ))
-            .unwrap(),
-            ..Default::default()
-        }
+            .unwrap();
+            config
         };
         let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _live = crate::config_live_reload::test_live_guard(lock);
