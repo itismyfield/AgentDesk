@@ -3,6 +3,12 @@ use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::domain::ids::ChannelId;
 use crate::services::chat::actions::config_channel::current_working_dir;
+use crate::services::chat::actions::effort::{
+    channel_model_and_effort, effort_entry_choices, update_channel_effort, validate_effort_entry,
+};
+use crate::services::chat::actions::provider_settings::{
+    update_channel_fast_mode, update_channel_model_override,
+};
 use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::models::launch::{channel_effort_level, turn_launch_settings};
 use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};

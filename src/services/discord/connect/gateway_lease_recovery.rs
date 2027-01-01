@@ -80,9 +80,7 @@ fn runtime_is_idle(shared: &SharedData) -> bool {
             == 0
 }
 
-pub(super) use crate::services::chat::recovery::boot::deferred_restart::{
-    publish_restart_terminal, restart_file_nonce,
-};
+pub(super) use crate::services::chat::recovery::boot::deferred_restart::restart_file_nonce;
 
 pub(super) fn try_create_restart_marker(
     root: &std::path::Path,

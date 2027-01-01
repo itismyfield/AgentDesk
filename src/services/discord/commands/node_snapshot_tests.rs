@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::provider::ProviderKind;
 
 #[test]
 fn node_choices_use_installed_lease_ttl_pg() {

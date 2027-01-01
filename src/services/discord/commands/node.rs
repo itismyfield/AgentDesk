@@ -9,14 +9,13 @@ use crate::services::chat::a2ui::{DiscordMessage, command::reply};
 use poise::serenity_prelude as serenity;
 use serde_json::json;
 
-use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::cluster::intake_router_hook::effective_intake_routing_config;
 
 use super::super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::super::{Data, Error, check_auth, formatting::Context};
-use super::{move_node, node_choice};
-use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
+use super::move_node;
+use crate::db::channel_home_preferences as homes;
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use uuid::Uuid;
 
@@ -274,6 +273,8 @@ async fn finish(
 #[path = "node/tests"]
 mod tests {
     use super::*;
+    use crate::domain::provider::ProviderKind;
+    use crate::services::chat::actions::node_choice;
 
     #[test]
     fn standalone_computer_has_a_name_without_a_worker_row() {

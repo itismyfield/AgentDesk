@@ -1,4 +1,3 @@
-use super::*;
 pub mod boot {
     pub mod commit_latch;
     pub mod deferred_restart;

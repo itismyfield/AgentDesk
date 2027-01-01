@@ -5,7 +5,6 @@ use poise::serenity_prelude as serenity;
 use std::path::Path;
 
 use crate::services::chat::settings::channel_upload_dir;
-use crate::services::cluster::attachment_transfer::uploads::Upload;
 #[path = "attachments/download.rs"]
 mod download;
 pub use super::super::dispatch::AttachmentDescriptor;

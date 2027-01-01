@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude as serenity;
 
 pub(in crate::services::chat) use super::super::models::launch::{
-    EffectiveModelSnapshot, effective_model_snapshot, model_grade_replaces_configured_effort,
-    model_picker_pending_to_override, resolve_model_for_turn,
+    EffectiveModelSnapshot, effective_model_snapshot, model_picker_pending_to_override,
+    resolve_model_for_turn,
 };
 use super::super::models::{
     SOURCE_PROVIDER_DEFAULT, is_auto_picker_value, is_default_picker_value,
@@ -153,14 +153,6 @@ mod provider_settings_host {
     mod thread_owner_tests;
 }
 use crate::services::chat::actions::config_channel::channel_target;
-#[cfg(test)]
-use crate::services::chat::actions::effort::{
-    channel_model_and_effort, effort_entry_choices, update_channel_effort, validate_effort_entry,
-};
-#[cfg(test)]
-use crate::services::chat::actions::provider_settings::{
-    update_channel_fast_mode, update_channel_model_override,
-};
 
 fn prune_model_picker_pending(shared: &Arc<SharedData>) {
     let now = Instant::now();
@@ -548,6 +540,7 @@ mod allowall_tests;
 #[path = "config/session_override_cluster_characterization_tests"]
 mod session_override_cluster_characterization_tests {
     use super::*;
+    use crate::services::chat::actions::provider_settings::update_channel_fast_mode;
 
     use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 

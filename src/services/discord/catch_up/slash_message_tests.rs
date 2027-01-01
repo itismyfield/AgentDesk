@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::chat;
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_skips_registered_human_slash_and_recovers_unknown() {

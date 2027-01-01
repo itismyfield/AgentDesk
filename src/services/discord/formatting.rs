@@ -9,9 +9,6 @@ pub type Context<'a> = poise::Context<'a, super::Data, Error>;
 
 #[allow(unused_imports)]
 pub use crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name};
-pub(crate) use crate::domain::tool_text::{
-    normalize_allowed_tools, redact_sensitive_for_placeholder,
-};
 
 #[path = "formatting/streaming_status.rs"]
 mod streaming_status;

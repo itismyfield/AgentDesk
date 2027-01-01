@@ -1,4 +1,3 @@
-use super::instance;
 use crate::logging::pg_census;
 use crate::services::chat::*;
 use crate::services::tui_o::channel_policy::BootChannels;

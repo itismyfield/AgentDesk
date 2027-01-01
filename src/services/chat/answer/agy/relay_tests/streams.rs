@@ -2090,7 +2090,6 @@ fn restarted_turns(restart: Restart) {
 #[tokio::test]
 async fn consecutive_autonomous_turns_are_each_published_once_pg() {
     use crate::domain::provider::ProviderKind;
-    use crate::services::chat;
     use crate::services::chat::agy_delivery::projection::AgyProjection;
     use crate::services::chat::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
