@@ -121,6 +121,13 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
         return reject(refused(why)).await;
     }
     let wanted = wanted_mode(mode);
+    if agy && wanted == Mode::Tui && !E2eCells::is_configured_cell(channel.get()) {
+        return reject(NOT_READY.into()).await;
+    }
+    let continues = agy && matches!(mode, TuiMode::On);
+    if continues && super::restart::keeps_old(data, channel).await {
+        return reject(STARTS_NEW.into()).await;
+    }
     let (gate, operation) = match gate.await {
         Ok(admission) => admission,
         Err(response) => return reject(response).await,
@@ -131,16 +138,14 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
         )
         .await;
     }
-    if agy && wanted == Mode::Tui && !E2eCells::is_configured_cell(channel.get()) {
-        return reject(NOT_READY.into()).await;
-    }
     let old = agy && super::restart::keeps_old(data, channel).await;
-    if old && matches!(mode, TuiMode::On) {
+    if old && continues {
         return reject(STARTS_NEW.into()).await;
     }
     let owner = (io, channel, actor.to_owned(), user);
     match admit(data, owner, (wanted, old)).await {
-        Ok(Some(switch)) => {
+        Ok(Some(mut switch)) => {
+            switch.order = id.parse().unwrap_or_default();
             let outcome = switch.outcome.clone();
             let by = (id.as_str(), command, actor);
             super::restart::run_switch(data, channel, (switch, Ok(gate)), by, say).await?;

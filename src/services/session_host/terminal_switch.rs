@@ -31,7 +31,7 @@ use crate::services::message_outbox::{
 };
 use crate::services::runtime_store::channel_prefs::{
     Asked, TerminalMove, asked_moves, begin_terminal_move, change_surface, clear_move_field,
-    end_terminal_move, restore_surfaces, terminal_moves, terminals,
+    end_asked_move, end_terminal_move, restore_surfaces, terminal_moves, terminals,
 };
 
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
@@ -189,9 +189,22 @@ async fn read_moves(
         let Some(host) = registered(&moved.host) else {
             continue;
         };
-        let stayed = live
-            .get(&(channel, moved.provider.clone()))
-            .is_some_and(|(now, mode)| *now != host || moved.mode.is_some_and(|m| m != *mode));
+        let now = live.get(&(channel, moved.provider.clone()));
+        if let Some(asked) = asked.get(&channel).filter(|a| a.changed && a.node == node)
+            && let Some(mode) = moved.mode.filter(|mode| now == Some(&(host, *mode)))
+            && only.is_none()
+            && original.is_none()
+        {
+            change_surface(pool, channel, |surface| {
+                (surface.mode, surface.applied) = (Some(mode), mode);
+            })
+            .await?;
+            end_asked_move(pool, channel, asked).await?;
+            saved.modes.insert(channel, Ok(Some(mode)));
+            continue;
+        }
+        let stayed =
+            now.is_some_and(|(now, mode)| *now != host || moved.mode.is_some_and(|m| m != *mode));
         if original.is_some() || !stayed {
             saved.moving.insert(channel, moved.on(host));
         } else if only.is_none() && (moved.mode.is_none() || !asked.contains_key(&channel)) {
@@ -233,6 +246,7 @@ pub struct Switch {
     told: Option<String>,
     was_screen: bool,
     new: bool,
+    pub order: u64,
     _order: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -463,6 +477,7 @@ impl Switch {
             told: looked.await.map_err(|error| error.to_string())??,
             was_screen,
             new: matches!(wanted, Some((Mode::Tui, true))),
+            order: 0,
             _order,
         })
     }
@@ -485,6 +500,7 @@ impl Switch {
             "provider": self.outcome.provider.as_str(),
             "at": Utc::now(),
             "new": self.new,
+            "order": self.order,
         });
         begin_terminal_move(&self.pool, self.outcome.channel, &saved).await?;
         Ok(Moving(self, moved))
