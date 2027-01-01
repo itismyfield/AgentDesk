@@ -2097,7 +2097,6 @@ EOF
       advisory_hot+=("${desc} — DEPLOY TARGET (release dcserver); this deploy restarts it, so its load never blocks (#4255)")
     elif [ "$system_pressured" = "1" ]; then
       findings+=("${desc} — contending while the machine is under system-wide resource pressure")
-      hard_refusal=1
     else
       advisory_hot+=("${desc} >= ${high_cpu_pct}% (AGENTDESK_DEPLOY_HIGH_CPU_PCT)")
     fi

@@ -131,16 +131,18 @@ async fn a_session_command_waits_for_its_computer_to_recover_pg() {
             .await;
         assert_eq!(run["node_id"], if explicit { node } else { THREADS });
         if !explicit {
-            sqlx::query("INSERT INTO sessions (session_key, agent_id, provider, thread_channel_id,
-                instance_id, status, last_heartbeat)
-                SELECT 'project-seat-thread', 'lab-agent', $1, $2, $3, 'idle',
-                MAX(started_at) - INTERVAL '1 second' FROM stage_runs")
-                .bind(&turn.provider)
-                .bind(turn.channel.to_string())
-                .bind(node)
-                .execute(&world.site.pool)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO sessions (session_key, agent_id, provider, thread_channel_id,
+                instance_id, status, active_turn_nonce, last_heartbeat)
+                VALUES ('project-seat-thread', 'lab-agent', $1, $2, $3, 'turn_active', 'active',
+                    (SELECT MAX(started_at) FROM stage_runs) - INTERVAL '1 second')",
+            )
+            .bind(&turn.provider)
+            .bind(turn.channel.to_string())
+            .bind(node)
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
             load_is(&world, world.node, 60, 20.0, 600_000).await;
         }
         load_is(&world, node, 5, 20.0, 600_000).await;
@@ -156,6 +158,12 @@ async fn a_session_command_waits_for_its_computer_to_recover_pg() {
             item["pending"]["text"],
             "컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"
         );
+        sqlx::query("UPDATE sessions SET status = 'idle', active_turn_nonce = NULL WHERE session_key = 'project-seat-thread'")
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        let idle = world.site.done("POST", &path, acquire.clone()).await;
+        assert_eq!(idle["held"], false);
 
         load_is(&world, node, 60, 20.0, 600_000).await;
         let command = turn.told("run submit").replace("run submit", "run acquire");
