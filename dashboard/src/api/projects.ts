@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ApiRequestError, request } from "./httpClient";
 import type * as Wire from "./generated/dashboardResponses";
 
@@ -26,6 +27,11 @@ async function everyPage<T>(read: (cursor: string | null) => Promise<{ rows: T[]
 
 export const listWorkspaces = async (signal?: AbortSignal) =>
   (await request("/api/workspaces", { ...QUIET, signal }, "ProjectWorkspacesResponse")).workspaces;
+
+const savedDirs = z.object({ worktree_dirs: z.record(z.string(), z.string()) });
+
+export const saveWorktreeDir = (workspace: string, node: string, dir: string | null) =>
+  request(`/api/workspaces/${encodeURIComponent(workspace)}`, { ...QUIET, method: "PATCH", body: JSON.stringify({ worktree_dirs: { [node]: dir } }) }, savedDirs);
 
 export const listUsers = async (signal?: AbortSignal) =>
   (await request("/api/users", { ...QUIET, signal }, "UserListResponse")).users;
