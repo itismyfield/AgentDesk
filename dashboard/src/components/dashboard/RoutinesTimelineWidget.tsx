@@ -45,7 +45,7 @@ function restartKey(routine: RoutineRecord): string | undefined {
 
 type ReturnTarget = { element: HTMLElement | null; routineId: string | null };
 
-export function RoutinesTimelineWidget({ t, localeTag, language, archive = false, autoOpenCreate = false, onAutoOpenConsumed }: { autoOpenCreate?: boolean; onAutoOpenConsumed?: () => void; archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
+export function RoutinesTimelineWidget({ t, localeTag, language, archive = false, autoOpenCreate = false, onAutoOpenConsumed, linkedId, onCloseLinked }: { linkedId?: string | null; onCloseLinked?: () => void; autoOpenCreate?: boolean; onAutoOpenConsumed?: () => void; archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
   const m = (ko: string, en: string, ja = en, zh = en) => t({ ko, en, ja, zh });
   const [scheduleFilter, setFilter] = useState<RoutineFilter>("all");
   const filter = archive ? "archive" : scheduleFilter;
@@ -59,7 +59,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [selection, setSelection] = useState<{ id: string; archive: boolean } | null>(null);
-  const selectedRoutineId = selection?.archive === archive ? selection.id : null;
+  const selectedRoutineId = selection?.archive === archive ? selection.id : !archive ? linkedId ?? null : null;
   const [selectedRuns, setSelectedRuns] = useState<RoutineRunRecord[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState(false);
@@ -210,6 +210,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     setSelection({ id: routineId, archive });
   };
   const closeDetail = () => {
+    if (linkedId) onCloseLinked?.();
     pendingFocus.current = returnTarget.current;
     setEditing(null);
     setSelection(null);

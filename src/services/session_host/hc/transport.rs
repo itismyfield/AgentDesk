@@ -11,6 +11,7 @@ use crate::services::process::{configure_child_process_group, output_within};
 use crate::services::session_host::call_failure::CallFailure;
 use crate::services::session_host::hosted::server_env::server_env;
 use crate::services::session_host::model::{HostError, HostRefusal};
+use crate::services::session_host::peer_read::limit_read_while_peer_open;
 
 pub(super) const READ_WAIT: Duration = Duration::from_secs(2);
 const WAKE_WAIT: Duration = Duration::from_secs(5);
@@ -131,10 +132,7 @@ impl Lines {
             if left.is_zero() {
                 return Err(HostError::Timeout);
             }
-            self.reader
-                .get_ref()
-                .set_read_timeout(Some(left))
-                .map_err(transport)?;
+            limit_read_while_peer_open(self.reader.get_ref(), left).map_err(transport)?;
             let taken = match self.reader.fill_buf() {
                 Ok([]) => return Err(HostError::Transport("core closed the connection".into())),
                 Ok(read) => {

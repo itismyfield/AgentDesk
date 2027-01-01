@@ -8,7 +8,7 @@
 1. 폰은 요청마다 도장(기기 서명)을 찍는다. 서버는 이 도장을 보고 "대시보드에 로그인한 그 주인"으로 알아본다.
 2. 폰 전용 주소를 기능마다 새로 만들지 않는다. 폰은 대시보드와 같은 주소를 쓴다.
 3. 폰이 할 수 있는 일은 코드 한 곳의 목록에 적는다. 목록에 없는 주소는 폰에서 모두 거절한다.
-4. 서버 관리, AI 권한 요청, 폴더 신뢰는 목록에 넣지 않는다.
+4. 서버 관리와 폴더 신뢰는 목록에 넣지 않는다. AI 권한 요청도 목록에 새 주소를 넣지 않고, 이미 있는 카드 주소로만 읽고 답한다.
 5. 도장에는 주소 뒤 조건(`?limit=20` 같은 것)도 들어간다. 지금 쓰는 앱은 조건을 보내지 않으므로 그대로 된다.
 6. 세 번에 나눠 연다: ① 대화 읽기 ② 글 보내기와 멈추기 ③ 모델, 결정, 자동 작업. 스위치를 내리면 바로 닫힌다.
 7. 폰을 해제하면 다음 요청부터 막히고, 열려 있던 실시간 연결도 1분 안에 끊긴다.
@@ -111,7 +111,7 @@ DeviceRoute { method, path, access: SelfVerified | Read | Talk | Manage, body_li
 - 기기 응답에는 `Cache-Control: private, no-store` 를 붙인다. 지금은 `user-session` 과 `mobile` 에만 붙는다(`web_surface.rs:63-77`).
 
 열지 않는 것: 설정, 클러스터, 온보딩, 계정과 제공자 인증, 에이전트 만들기·고치기·지우기, `GET /api/agents/{id}`(프롬프트 내용이 답에 있음, `routes/agents_crud.rs:95-99`), prompt-audit, Discord 원문, 결정 만들기(`/decision`, `/decisions*`), handoff, 채널 mode, internal, hook, 세션 종료, 화면 공유, users, user-session, projects, calendar, my-tasks.
-권한 요청과 폴더 신뢰는 읽거나 답하는 주소를 열지 않는다. 다만 대화 기록에는 도구 호출과 결과가 들어 있어(`src/db/session_transcripts/event.rs:8-18`) 대시보드 주인이 보는 만큼은 보인다.
+권한 요청은 카드 주소(`cards/sync`, `cards/{id}/press`)로 읽고 답할 수 있다. 권한 요청만을 위한 주소는 열지 않는다. 폴더 신뢰와 권한 확인 생략 동의는 카드 주소로도 읽거나 답할 수 없다. 또 대화 기록에는 도구 호출과 결과가 들어 있어(`src/db/session_transcripts/event.rs:8-18`) 대시보드 주인이 보는 만큼은 보인다.
 
 ## 4. 실시간 연결
 

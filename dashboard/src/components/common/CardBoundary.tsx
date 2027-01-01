@@ -5,6 +5,8 @@ import { retryFailedRoutes } from "../../app/staleChunkReload";
 
 interface CardBoundaryProps {
   name: string;
+  onRetry?: () => void;
+  resetKey?: unknown;
   isKo: boolean;
   className?: string;
   children: ReactNode;
@@ -21,7 +23,14 @@ export class CardBoundary extends Component<CardBoundaryProps, { failed: boolean
     console.error(`CardBoundary(${this.props.name}):`, error, info);
   }
 
-  private retry = () => this.setState({ failed: false }, retryFailedRoutes());
+  componentDidUpdate(previous: CardBoundaryProps, { failed }: { failed: boolean }) {
+    if (failed && previous.resetKey !== this.props.resetKey) this.setState({ failed: false });
+  }
+
+  private retry = () => {
+    this.props.onRetry?.();
+    this.setState({ failed: false }, retryFailedRoutes());
+  };
 
   render() {
     if (!this.state.failed) return this.props.children;
