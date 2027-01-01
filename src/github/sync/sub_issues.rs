@@ -77,18 +77,24 @@ const OBSERVE: &str = "WITH child AS (
            CASE WHEN c.number IS NULL OR i.pr_from_stage THEN i.pr_url ELSE c.pr_url END AS pr_url,
            CASE WHEN c.number IS NULL OR i.pr_from_stage THEN i.pr_number ELSE c.pr_number END AS pr_number,
            CASE WHEN c.number IS NOT NULL AND NOT i.pr_from_stage THEN c.pr_state
-                WHEN $4::jsonb ? i.pr_url THEN $4 ->> i.pr_url ELSE i.pr_state END AS pr_state
+                WHEN $4::jsonb ? i.pr_url THEN $4 ->> i.pr_url ELSE i.pr_state END AS pr_state,
+           i.pr_state AS was, i.pipeline_revision_id IS NOT NULL AS begun
     FROM project_items i LEFT JOIN child c ON c.repo = i.repo AND c.number = i.issue_number
     LEFT JOIN kv_meta k ON k.setting_name = $3 AND k.scope_key = i.repo
     LEFT JOIN github_open_issues o ON k.scope_key IS NOT NULL AND o.repo_id = i.repo AND o.issue_number = i.issue_number
-    WHERE i.project_id = $1 AND i.eval IS NULL)
+    WHERE i.project_id = $1 AND i.eval IS NULL),
+  observed AS (
   UPDATE project_items i
   SET (issue_title, issue_state, labels, assignees, pr_url, pr_number, pr_state, revision) =
       (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_number, s.pr_state, i.revision + 1)
   FROM seen s WHERE i.uid = s.uid AND
       (i.issue_title, i.issue_state, i.labels, i.assignees, i.pr_url, i.pr_state)
       IS DISTINCT FROM
-      (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_state)";
+      (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_state)
+  RETURNING i.uid, i.pr_url, i.pr_state, s.was, s.begun)
+  INSERT INTO project_events (project_id, item_uid, kind, actor, payload)
+  SELECT $1, uid, 'item_merged', $5, jsonb_build_object('url', pr_url) FROM observed
+  WHERE pr_state = 'merged' AND was IS DISTINCT FROM 'merged' AND (was IS NOT NULL OR begun)";
 const PARENT: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { id parent { id number } } } }";
 const ADOPT: &str = "mutation($parent: ID!, $child: ID!) {
@@ -445,6 +451,7 @@ pub(super) async fn save_project(
         .bind(Json(&observed))
         .bind(OPEN_ISSUES_REFRESHED_AT_KEY)
         .bind(pulls)
+        .bind(ACTOR)
         .execute(&mut *tx)
         .await?;
     runs::refresh_board_stages(&mut tx, workspaces, &project, ACTOR).await?;

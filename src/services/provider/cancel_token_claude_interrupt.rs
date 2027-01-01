@@ -20,11 +20,13 @@ pub struct HostedInterruptState {
     pub user_stop: AtomicBool,
     pub stop_sent: std::sync::OnceLock<std::time::Instant>,
     pub unanswered_stop: std::sync::OnceLock<(u64, u64)>,
+    pub release_unanswered: std::sync::OnceLock<ReleaseUnanswered>,
     pub turn_start: std::sync::OnceLock<HostedTurnStart>,
     pub(crate) own_start: Mutex<OwnStart>,
 }
 
 pub type LateStop = Box<dyn Fn() + Send>;
+pub type ReleaseUnanswered = Box<dyn Fn() + Send + Sync>;
 
 pub(crate) enum OwnStart {
     Unseen(Option<LateStop>),
@@ -330,6 +332,7 @@ impl CancelToken {
             user_stop: AtomicBool::new(false),
             stop_sent: std::sync::OnceLock::new(),
             unanswered_stop: std::sync::OnceLock::new(),
+            release_unanswered: std::sync::OnceLock::new(),
             turn_start: std::sync::OnceLock::new(),
             own_start: Mutex::new(OwnStart::Unseen(None)),
         });
