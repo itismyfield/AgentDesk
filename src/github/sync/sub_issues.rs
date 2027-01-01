@@ -95,6 +95,11 @@ const OBSERVE: &str = "WITH child AS (
   INSERT INTO project_events (project_id, item_uid, kind, actor, payload)
   SELECT $1, uid, 'item_merged', $5, jsonb_build_object('url', pr_url) FROM observed
   WHERE pr_state = 'merged' AND was IS DISTINCT FROM 'merged' AND (was IS NOT NULL OR begun)";
+const LISTED: &str = "SELECT COALESCE((
+    SELECT actor = $2 OR NOT COALESCE(payload #> '{changes,input}', payload -> 'input', '{}') ? 'target_files'
+    FROM project_events WHERE item_uid = $1
+        AND (kind = 'item_created' OR kind = 'item_changed' AND actor <> $2 AND payload -> 'changes' ? 'input')
+    ORDER BY seq DESC LIMIT 1), false)";
 const PARENT: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { id parent { id number } } } }";
 const ADOPT: &str = "mutation($parent: ID!, $child: ID!) {
@@ -563,7 +568,7 @@ async fn follow(
     Ok(ours)
 }
 
-fn changes(item: &Item, child: &Child) -> Map<String, Value> {
+fn changes(item: &Item, child: &Child, follows: bool) -> Map<String, Value> {
     let mut changes = Map::new();
     let mut input = item.spec.input.clone();
     if input["landing_metrics"].is_null()
@@ -571,11 +576,7 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     {
         input["landing_metrics"] = metrics;
     }
-    let files = input.get("target_files");
-    if item.pipeline_revision_id.is_none()
-        && (files.is_none() || files == issue_format::target_files(&item.spec.body).as_ref())
-        && let Some(fields) = input.as_object_mut()
-    {
+    if follows && let Some(fields) = input.as_object_mut() {
         match issue_format::target_files(&child.body) {
             Some(files) => fields.insert("target_files".to_owned(), files),
             None => fields.remove("target_files"),
@@ -609,7 +610,16 @@ async fn adopt(
     item: &Item,
     child: &Child,
 ) -> Result<()> {
-    let changes = changes(item, child);
+    let files = item.spec.input.get("target_files");
+    let follows = item.pipeline_revision_id.is_none()
+        && files != issue_format::target_files(&child.body).as_ref()
+        && (files.is_none()
+            || sqlx::query_scalar(LISTED)
+                .bind(item.uid)
+                .bind(ACTOR)
+                .fetch_one(&mut *conn)
+                .await?);
+    let changes = changes(item, child, follows);
     if !changes.is_empty() {
         let at = (&*item.project_id, &*item.id);
         control::patch(&mut *conn, workspaces, at, item.revision, changes, ACTOR).await?;

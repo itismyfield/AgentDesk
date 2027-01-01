@@ -702,11 +702,13 @@ async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
     let Some(repo) = &open.item.repo else {
         return Ok(true);
     };
+    let Some(files) = items::target_files(&open.case.spec.input)? else {
+        return Ok(true);
+    };
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7438))")
         .bind(repo)
         .execute(&mut *conn)
         .await?;
-    let files = items::target_files(&open.case.spec.input)?;
     let occupied: Vec<Json<Value>> = sqlx::query_scalar(
         "SELECT COALESCE(i.pinned_spec->'input', i.input) FROM project_items i
          WHERE i.repo = $1 AND i.uid <> $2 AND EXISTS (
@@ -728,10 +730,9 @@ async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
     .fetch_all(conn)
     .await?;
     for Json(input) in occupied {
-        match (&files, items::target_files(&input)?) {
-            (None, None) => continue,
-            (Some(a), Some(b)) if a.iter().all(|file| !b.contains(file)) => continue,
-            _ => return Ok(false),
+        let taken = items::target_files(&input)?.unwrap_or_default();
+        if files.iter().any(|file| taken.contains(file)) {
+            return Ok(false);
         }
     }
     Ok(true)

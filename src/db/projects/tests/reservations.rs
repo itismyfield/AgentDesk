@@ -37,13 +37,13 @@ async fn a_merged_item_deploys_while_another_edits_the_same_file_pg() {
 async fn deployment_frees_files_until_implementation_restarts_pg() {
     let mut lab = Lab::new().await;
     let files = json!({"target_files":["src/a.rs"]});
-    let inputs = [json!({}), files.clone(), files.clone(), files];
-    let [issue, a, b, c] = same_file_items(&mut lab, inputs).await;
-    let run = lab.start(issue, "make", "").await;
-    assert!(lab.plan(issue).await.1.is_empty());
-    assert!(lab.plan(a).await.1.is_empty());
-    assert!(lab.report(&run, made(json!({"doc":0}))).await.0);
-    lab.finish(a, "make", "", made(json!({"doc":1}))).await;
+    let inputs = [json!({}), files.clone(), files.clone(), files, json!({})];
+    let [unlisted, a, b, c, later] = same_file_items(&mut lab, inputs).await;
+    lab.start(unlisted, "make", "").await;
+    let run = lab.start(a, "make", "").await;
+    lab.start(later, "make", "").await;
+    assert!(lab.plan(b).await.1.is_empty());
+    assert!(lab.report(&run, made(json!({"doc":1}))).await.0);
     lab.finish(a, "merge", "", made(json!({"main":1}))).await;
     let ship = lab.start(a, "ship", "").await;
     assert_eq!(lab.plan(b).await.1.len(), 1);

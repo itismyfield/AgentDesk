@@ -110,6 +110,7 @@ pub struct IssueDraft {
     pub dod_summaries: BTreeMap<usize, String>,
     pub details: Vec<(&'static str, Vec<String>)>,
     pub labels: Vec<String>,
+    pub target_files: Vec<String>,
 }
 
 fn literal(text: &str) -> String {
@@ -209,6 +210,16 @@ impl IssueDraft {
                 details.join("\n\n")
             ));
         }
+        let mut files = String::new();
+        for (i, path) in self.target_files.iter().enumerate() {
+            let line = format!("- `{path}`");
+            if listed_path(&line) != Some(path) {
+                errors.push(format!(
+                    "target_files[{i}] {path:?} · 저장소 상대 파일 경로를 적으세요."
+                ));
+            }
+            files.push_str(&format!("\n{line}"));
+        }
         let mut labels: Vec<String> = Vec::new();
         let mut assigned = false;
         for label in self.labels.iter().map(|l| l.trim()) {
@@ -228,12 +239,15 @@ impl IssueDraft {
         if !errors.is_empty() {
             return Err(errors);
         }
-        let body = lines.join("\n");
+        let mut body = lines.join("\n");
         let parsed = read_criteria(&body, mode).map_err(|e| vec![format!("body · {e}")])?;
         if !parsed.is_some_and(|criteria| criteria.iter().map(|c| &c.text).eq(&self.dod)) {
             return Err(vec![
                 "dod · 본문에서 원문을 복원할 수 없습니다. 기준과 줄바꿈을 확인하세요.".into(),
             ]);
+        }
+        if !files.is_empty() {
+            body.push_str(&format!("\n\n{FILES}{files}"));
         }
         Ok(PreparedIssue {
             title,
@@ -406,7 +420,7 @@ pub(super) fn acceptance(body: &str) -> Result<Option<Vec<Criterion>>> {
     read_criteria(body, ReadMode::Sync)
 }
 
-pub(super) fn target_files(body: &str) -> Option<Value> {
+pub fn target_files(body: &str) -> Option<Value> {
     let doc = scan(body, ReadMode::Sync);
     let lines = doc.visible.iter().map(|(_, line)| line.trim());
     let paths: Vec<_> = lines
@@ -414,7 +428,6 @@ pub(super) fn target_files(body: &str) -> Option<Value> {
         .skip(1)
         .take_while(|line| !line.starts_with("## ") && !line.starts_with("# "))
         .filter_map(listed_path)
-        .filter(|path| items::target_files(&json!({"target_files": [path]})).is_ok())
         .collect();
     (!paths.is_empty()).then(|| json!(paths))
 }
@@ -425,15 +438,23 @@ fn listed_path(line: &str) -> Option<&str> {
         .find_map(|mark| line.strip_prefix(mark))?
         .trim();
     let (path, named) = match text.strip_prefix('`') {
-        Some(quoted) => {
-            let (path, rest) = quoted.split_once('`')?;
-            (path, rest.is_empty())
-        }
+        Some(quoted) => (quoted.split_once('`')?.0.trim(), true),
         None => (text, false),
     };
-    let shaped = named || path.contains('/') || path.contains('.');
-    let odd = path.contains(char::is_whitespace) || path.starts_with('~') || path.ends_with('.');
-    (shaped && !odd).then_some(path)
+    let mut words = path.split_whitespace();
+    let program = |word: &str| {
+        word.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+    };
+    let command = program(words.next()?) || words.clone().any(|word| word.starts_with("--"));
+    let shaped = match words.next_back() {
+        Some(last) => named && !command && last.contains(['/', '.']),
+        None => named || path.contains(['/', '.']),
+    };
+    let empty = ["없음", "none", "n/a"].contains(&&*path.to_lowercase());
+    let odd = empty || path.starts_with('~') || path.ends_with('.');
+    let valid = || items::target_files(&json!({"target_files": [path]})).is_ok();
+    (shaped && !odd && valid()).then_some(path)
 }
 
 fn read_criteria(body: &str, mode: ReadMode) -> Result<Option<Vec<Criterion>>> {
@@ -561,6 +582,22 @@ mod tests {
             let errors = draft(&unit.repeat(95)).prepare().unwrap_err();
             assert!(errors[0].contains("101자"));
         }
+        let mut listed = draft("보인다");
+        listed.target_files = vec!["src/A.rs".into(), "Makefile".into()];
+        let listed = listed.prepare().unwrap();
+        assert!(
+            listed
+                .body()
+                .ends_with("\n\n## 대상 파일\n- `src/A.rs`\n- `Makefile`")
+        );
+        assert_eq!(
+            target_files(listed.body()),
+            Some(json!(["src/A.rs", "Makefile"]))
+        );
+        assert_eq!(
+            acceptance(listed.body()).unwrap().unwrap()[0].text,
+            "보인다"
+        );
         let original = "원문\r\n```text\n- [ ] 예시\n</details>\n```\n조건 3개를 모두 지킨다.";
         let mut input = draft(original);
         input.dod_summaries.insert(1, "조건을 지킨다.".into());
@@ -652,6 +689,19 @@ mod tests {
             ),
             (
                 "## 대상 파일\n- 없음\n- 없음.\n- src/a.rs를 고친다 모두\n- `cargo test src/a.rs`\nsrc/b.rs",
+                Value::Null,
+            ),
+            (
+                "## 대상 파일\n- `Makefile` 빌드\n- `docs/설치 안내.md` 고침\n- `설치 안내.md`\n- `My Docs/a.md`",
+                json!([
+                    "Makefile",
+                    "docs/설치 안내.md",
+                    "설치 안내.md",
+                    "My Docs/a.md"
+                ]),
+            ),
+            (
+                "## 대상 파일\n- `없음`\n- `없음` 아직\n- `해당 없음`\n- N/A\n- `python3 scripts/a.py`\n- `scripts/a.py --all`\n- `scripts/a.py --to src/b.rs`",
                 Value::Null,
             ),
             ("## 대상 파일\n\n## DoD\n- [ ] src/a.rs", Value::Null),

@@ -592,7 +592,7 @@ async fn issue_file_lists_scope_reservations_until_work_starts_pg() {
         let mut item = site.item(&format!("issue-{number}")).await;
         item["input"]["target_files"].take()
     };
-    site.sql("UPDATE projects SET max_active_items = 9").await;
+    site.sql("UPDATE projects SET max_active_items = 99").await;
     let mut issues = vec![
         listed(
             11,
@@ -620,17 +620,15 @@ async fn issue_file_lists_scope_reservations_until_work_starts_pg() {
         "input": {"target_files": ["src/f.rs"]}
     });
     site.done("PATCH", &path(14), written).await;
-    let one = site.start(&path(15), "make").await.unwrap();
-    let two = site.start(&path(16), "make").await.unwrap();
-    for run in [one, two] {
-        site.settle(&run["id"], json!({"status":"ok","outputs":{"doc":1}}))
-            .await;
-    }
+    issues[3] = listed(14, "## 대상 파일\n- src/f.rs");
+    site.synced(&issues).await;
+    assert!(site.start(&path(15), "make").await.is_some());
     let first = site.start(&path(11), "make").await.unwrap();
     assert_eq!(site.start(&path(12), "make").await, None);
     let waiting = site.item("issue-12").await["status_reason"]["waiting"].take();
     assert_eq!(waiting[0]["reason"], "file_conflict", "{waiting}");
     assert!(site.start(&path(13), "make").await.is_some());
+    assert!(site.start(&path(16), "make").await.is_some());
 
     issues[0] = listed(11, "## 대상 파일\n- src/g.rs");
     issues[2] = listed(13, "목록을 지웠다");
@@ -657,6 +655,11 @@ async fn issue_file_lists_scope_reservations_until_work_starts_pg() {
     site.settle(&first["id"], json!({"status":"ok","outputs":{"doc":1}}))
         .await;
     assert!(site.start(&path(18), "make").await.is_some());
+    issues.push(listed(19, "## 대상 파일\n- src/j.rs\n- `Makefile` 빌드"));
+    issues.push(listed(20, "## 대상 파일\n- src/k.rs\n- `Makefile` 시험"));
+    site.synced(&issues).await;
+    assert!(site.start(&path(19), "make").await.is_some());
+    assert_eq!(site.start(&path(20), "make").await, None);
     site.close().await;
 }
 
