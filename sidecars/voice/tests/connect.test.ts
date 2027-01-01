@@ -3100,6 +3100,19 @@ test('voice_chat_searches_memory_before_admitting_it_does_not_know', async t => 
       assert.deepEqual([call.f.played, call.f.state.recallSignals[0]?.aborted], [[looking], false])
       return call
     }
+    for (const [name, recalled] of [['empty', empty], ['failed', () => new Response(null, { status: 504 })]] as const) await t.test(`${name} result arrives during the next utterance ` + setup.answer, async child => {
+      const { f, step, arrive } = await late(child, recalled())
+      await f.progress(2)
+      const blue = '문은 파란색이야.'
+      Object.assign(f.state, { answer: 'recall', reply: blue, recallWait: Promise.resolve(),
+        recalled: Response.json({ source: 'memento', fragments: [{ content: blue }] }) })
+      await f.begin('아니, 대문 색 기억해?')
+      await step(100)
+      await arrive()
+      await step(1000)
+      await f.drain()
+      assert.deepEqual(f.played, [looking, blue])
+    })
     await t.test('found in one second ' + setup.answer, async child => {
       const { f, step, arrive, recorded } = await wait(child)
       await step(1000)
