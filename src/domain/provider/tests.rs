@@ -72,11 +72,40 @@ fn terminal_kinds_round_trip_only_for_terminal_capable_providers() {
         assert_eq!(handoff.is_some(), expected.is_some());
         assert_eq!(handoff.and_then(RuntimeHandoffKind::provider), expected);
         assert_eq!(
+            provider.uses_structured_connection(),
+            provider == ProviderKind::Antigravity
+        );
+        assert_eq!(
             ShadowProvider::parse(provider.as_str()).map(ShadowProvider::provider),
             expected
         );
     }
     assert_eq!(RuntimeHandoffKind::LegacyTmuxWrapper.provider(), None);
+    assert_eq!(
+        RuntimeHandoffKind::LegacyTmuxWrapper.shadow_provider(),
+        None
+    );
+    for (raw, expected) in [
+        ("claude", Some(RuntimeHandoffKind::ClaudeTui)),
+        (" Claude\t", Some(RuntimeHandoffKind::ClaudeTui)),
+        ("codex", Some(RuntimeHandoffKind::CodexTui)),
+        ("\nCODEX ", Some(RuntimeHandoffKind::CodexTui)),
+        ("antigravity", None),
+        (" AGY ", None),
+        ("gemini", None),
+        ("opencode", None),
+        ("claude-code", None),
+        ("unregistered", None),
+        ("", None),
+    ] {
+        let kind = ProviderKind::from_str(raw).and_then(|provider| provider.terminal_kind());
+        assert_eq!(kind, expected, "{raw:?}");
+    }
+    for shadow in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        let kind = shadow.provider().terminal_kind().expect("terminal kind");
+        assert_eq!(kind.provider(), Some(shadow.provider()));
+        assert_eq!(kind.shadow_provider(), Some(shadow));
+    }
 }
 
 #[test]
