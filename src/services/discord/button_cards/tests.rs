@@ -5781,11 +5781,6 @@ async fn answer_buttons_60() {
             "rule_skip",
             "not_candidate",
         ),
-        (
-            "SECRET 맞나요?\n기록 1\n기록 2",
-            "not_question",
-            "not_closing",
-        ),
     ] {
         assert!(
             classify_answer(
@@ -5798,6 +5793,42 @@ async fn answer_buttons_60() {
             .is_none()
         );
         check("claude", "work", "classifier", result, reason);
+    }
+    for (prompt, label, expected) in [
+        (
+            "**정해 주실 것: 열쇠를 바꿀까요?**\n\n**다른 진행**\n- 기록 1\n- 기록 2\n\n이어서 하겠습니다.",
+            "예아니오",
+            vec!["네", "아니요"],
+        ),
+        (
+            "세 곳을 묶어 고치는 것을 추천합니다. 진행하라고 하시면 시작하겠습니다.",
+            "예아니오",
+            vec!["네", "아니요"],
+        ),
+        (
+            "1. **경고:** 원인 고치기\n2. **검색:** 시험하기\n\n하고 싶은 번호를 말씀해 주시면 시작할게요.\n\n알림도 확인했어요.\n모두 닫았어요.",
+            "목록",
+            vec!["경고: 원인 고치기", "검색: 시험하기"],
+        ),
+        (
+            "- **가져올 것 ①:** 열쇠 나누기\n- **안 맞는 것:** 자체 서버\n- **가져올 것 ②:** 지적 세기\n\n추천 순서는 ②, ①이에요. 진행할 번호를 알려 주시면 시작할게요.",
+            "목록",
+            vec!["①", "②"],
+        ),
+    ] {
+        let answers = classify_answer(agent, &ProviderKind::Claude, prompt, async |_| {
+            Ok(json!({"answer":label,"probabilities":{(label):0.9}}))
+        })
+        .await
+        .unwrap_or_else(|| panic!("{prompt}"));
+        let shown = auto::snapshot(&answers, chrono::Utc::now());
+        let labels: Vec<_> = shown["createSurface"]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|node| node["text"].as_str())
+            .collect();
+        assert_eq!(labels, expected, "{prompt}");
     }
 }
 

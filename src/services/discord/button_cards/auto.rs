@@ -4,7 +4,7 @@ use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 pub(in crate::services::chat) use cards::advance_answer as advance;
 use chrono::{DateTime, Utc};
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{collections::BTreeSet, sync::LazyLock};
 use tokio::time::{Duration, timeout};
 
 pub(in crate::services::chat) fn work(agent: &str) -> bool {
@@ -21,6 +21,7 @@ static ASK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:[?？]|까요|나요|습니까|어느 쪽|(?:골라|선택해|정해)\s*주세요|번호로 알려)")
         .unwrap()
 });
+static REQUEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"시면|해\s*주세요").unwrap());
 static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)[.)]\s+(.+)$").unwrap());
 
 pub(super) type Decision = (&'static str, &'static str, Option<Vec<String>>);
@@ -33,11 +34,11 @@ pub(super) fn excluded(text: &str) -> Option<Decision> {
         return Some(("rule_skip", "not_candidate", None));
     }
     let plain = MARKUP.replace_all(text, "");
-    match question(&plain) {
-        Some(_) => None,
-        None if ASK.is_match(&plain) => Some(("not_question", "not_closing", None)),
-        None => Some(("not_question", "no_question", None)),
-    }
+    (!ASK.is_match(&plain) && !REQUEST.is_match(&plain)).then_some((
+        "not_question",
+        "no_question",
+        None,
+    ))
 }
 
 pub(super) fn question(plain: &str) -> Option<&str> {
@@ -74,6 +75,17 @@ fn numbered(text: &str) -> Option<Vec<String>> {
     (2..=5).contains(&answers.len()).then_some(answers)
 }
 
+fn circled(text: &str) -> Option<Vec<String>> {
+    let plain = MARKUP.replace_all(text, "");
+    let marks: BTreeSet<char> = plain
+        .chars()
+        .filter(|mark| ('①'..='⑳').contains(mark))
+        .collect();
+    let sequential = marks.iter().copied().eq(('①'..='⑳').take(marks.len()));
+    (plain.contains("번호") && sequential && (2..=5).contains(&marks.len()))
+        .then(|| marks.into_iter().map(String::from).collect())
+}
+
 pub(super) fn record(agent: &str, provider: &str, (result, reason, _): &Decision) {
     let ai = match provider {
         "claude" | "codex" | "antigravity" => provider,
@@ -95,7 +107,7 @@ pub(super) async fn classify(
 ) -> Decision {
     let attach = |reason, items| ("attached", reason, Some(items));
     let yes_no = || attach("yes_no", vec!["네".into(), "아니요".into()]);
-    let list = || match numbered(text) {
+    let list = || match numbered(text).or_else(|| circled(text)) {
         Some(items) => attach("numbered", items),
         None => ("rule_skip", "missing_numbered", None),
     };
@@ -113,15 +125,22 @@ pub(super) async fn classify(
             Regex::new(r"(?:(?:골라|선택해)\s*주세요|번호로 알려(?:\s*주세요)?)[.!?？]?$").unwrap()
         });
         let plain = MARKUP.replace_all(text, "");
+        let Some(asked) = question(&plain) else {
+            let reason = if ASK.is_match(&plain) {
+                "not_closing"
+            } else {
+                "no_question"
+            };
+            return ("not_question", reason, None);
+        };
         let closing = plain.trim_end().ends_with(['?', '？']);
         let multiple = text.matches(['?', '？']).count() > 1;
-        return match question(&plain) {
+        return match asked {
             _ if DANGER.is_match(text) => ("rule_skip", "danger", None),
             _ if multiple => ("rule_skip", "many_questions", None),
-            None => ("not_question", "no_question", None),
-            Some(q) if PICK.is_match(q) || OPEN.is_match(q) => list(),
-            Some(_) if SINGLE.is_match(plain.trim()) => yes_no(),
-            Some(_) if closing => ("rule_skip", "not_single", None),
+            q if PICK.is_match(q) || OPEN.is_match(q) => list(),
+            _ if SINGLE.is_match(plain.trim()) => yes_no(),
+            _ if closing => ("rule_skip", "not_single", None),
             _ => ("not_question", "not_closing", None),
         };
     }
@@ -200,10 +219,11 @@ pub(super) fn snapshot(answers: &[String], start: DateTime<Utc>) -> Value {
     let mut nodes = vec![json!({"id":"root","component":"Row","children":
         (0..answers.len()).map(|i| format!("b{i}")).collect::<Vec<_>>()})];
     for (i, text) in answers.iter().enumerate() {
+        let text = text.replace("**", "");
         let label = if text.encode_utf16().count() > 80 {
             (i + 1).to_string()
         } else {
-            text.clone()
+            text
         };
         nodes.push(
             json!({"id":format!("b{i}"),"component":"Button","child":format!("t{i}"),
