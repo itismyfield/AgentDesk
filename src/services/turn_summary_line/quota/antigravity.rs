@@ -84,19 +84,6 @@ pub fn publish(account: Option<&str>, buckets: Option<&[Value]>, fetched: DateTi
     }
 }
 
-pub fn for_prompt(
-    account: Option<&str>,
-    model_id: Option<&str>,
-    now: DateTime<Utc>,
-) -> Option<Quota> {
-    CACHE
-        .try_read()
-        .ok()?
-        .antigravity
-        .as_ref()?
-        .for_prompt(account, model_id, now)
-}
-
 fn has_capacity(model: Option<&str>, danger: u64, now: DateTime<Utc>) -> bool {
     let Ok(cache) = CACHE.try_read() else {
         return false;

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Display;
 
 use serde::de::{DeserializeOwned, Deserializer, Error};
 use serde::{Deserialize, Serialize};
@@ -99,7 +100,7 @@ pub struct Judge {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "run takes {agent, brief}, {tool, with} or {decision: {ask, options, images?}}"
+    expecting = "run에는 {agent, brief}, {tool, with}, {decision: {ask, options, images?}} 가운데 하나만 적어 주세요."
 )]
 pub enum Work {
     Agent { agent: String, brief: String },
@@ -175,7 +176,10 @@ pub enum Op {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(
+    rename_all = "snake_case",
+    expecting = "criteria에는 acceptance를 적거나 id와 text가 있는 합격 기준 목록을 적어 주세요."
+)]
 pub enum Criteria {
     Acceptance,
     #[serde(untagged)]
@@ -192,7 +196,10 @@ pub struct Criterion {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(
+    rename_all = "snake_case",
+    expecting = "on_limit에는 best를 적거나, retry와 stop을 하나씩 넣고 accept는 많아야 하나만 넣어 주세요."
+)]
 pub enum OnLimit {
     Best,
     #[serde(untagged)]
@@ -284,7 +291,7 @@ pub fn digest(value: &impl Serialize) -> String {
 fn stages<'de, D: Deserializer<'de>>(source: D) -> Result<Vec<Stage>, D::Error> {
     let written = Vec::<Value>::deserialize(source)?;
     if !(1..=30).contains(&written.len()) {
-        return Err(D::Error::custom("a pipeline takes 1 to 30 stages"));
+        return Err(D::Error::custom("단계는 1개에서 30개까지 넣어 주세요."));
     }
     let stages: Result<_, _> = written.iter().map(Stage::read).collect();
     stages.map_err(D::Error::custom)
@@ -303,8 +310,53 @@ where
 }
 
 fn malformed(at: String, error: serde_json::Error) -> Problem {
-    let (code, detail) = ("malformed", error.to_string());
+    let (code, detail) = ("malformed", unreadable(&error.to_string()));
     Problem { at, code, detail }
+}
+
+fn unreadable(error: &str) -> String {
+    let mut quoted = error.split('`').skip(1).step_by(2);
+    let name = quoted.next().unwrap_or_default();
+    let known = quoted.collect::<Vec<_>>().join(", ");
+    if error.starts_with("missing field") {
+        format!("{name} 칸이 빠졌으니 채워 주세요.")
+    } else if error.starts_with("unknown field") {
+        format!("{name} 칸은 쓸 수 없으니 빼 주세요. 쓸 수 있는 칸: {known}")
+    } else if error.starts_with("unknown variant") {
+        format!("{name} 값은 쓸 수 없으니 바꿔 주세요. 쓸 수 있는 값: {known}")
+    } else if error.starts_with("invalid ") {
+        let (found, wanted) = error.split_once(", expected ").unwrap_or((error, ""));
+        let found = found.split_once(": ").map_or(found, |(_, found)| found);
+        let found = found.find(['`', '"']).map_or(found, |at| &found[at..]);
+        let found = match found.trim_matches(['`', '"']) {
+            "sequence" => "목록",
+            "map" => "묶음",
+            found => found,
+        };
+        let wanted = match wanted {
+            "a string" => "글",
+            "a sequence" => "목록",
+            "a boolean" => "true나 false",
+            "u32" | "usize" => "0 이상의 정수",
+            "f64" => "숫자",
+            _ => "정해진 형식의 값",
+        };
+        format!("{found} 값을 적은 자리에는 {wanted}만 쓸 수 있으니 바꿔 주세요.")
+    } else {
+        error.to_owned()
+    }
+}
+
+fn question_refusal(code: &str) -> &'static str {
+    match code {
+        "question_missing" => "사람에게 물을 말(ask)이 비었으니 적어 주세요.",
+        "options_must_be_two_to_five" => "선택지는 시안까지 합쳐 2개에서 5개로 맞춰 주세요.",
+        "option_names_must_be_distinct_words" => {
+            "선택지의 이름과 key는 번호가 아닌 말로 서로 다르게 적어 주세요."
+        }
+        "decision_too_long" => "물을 말과 선택지가 너무 기니 줄여 주세요.",
+        _ => "물을 말과 선택지를 다시 확인해 주세요.",
+    }
 }
 
 pub(super) fn option(key: &str, label: impl Into<String>, detail: impl Into<String>) -> AskOption {
@@ -319,7 +371,7 @@ pub(super) fn option(key: &str, label: impl Into<String>, detail: impl Into<Stri
 
 pub(super) fn stop() -> AskOption {
     let detail = "이 일감을 실패로 끝내고, 이 일감을 기다리는 일감도 시작하지 않아요. \
-        나중에 다시 열 수 있어요.";
+    나중에 다시 열 수 있어요.";
     option("stop", "중단", detail)
 }
 
@@ -346,7 +398,10 @@ pub(super) fn elements(value: &Value) -> Option<Vec<(String, &Value)>> {
 
 fn stage_levels<'de, D: Deserializer<'de>>(input: D) -> Result<Option<BTreeSet<String>>, D::Error> {
     #[derive(Deserialize)]
-    #[serde(untagged)]
+    #[serde(
+        untagged,
+        expecting = "level에는 난이도 하나나 난이도 목록을 적어 주세요."
+    )]
     enum Levels {
         One(String),
         Many(BTreeSet<String>),
@@ -354,9 +409,9 @@ fn stage_levels<'de, D: Deserializer<'de>>(input: D) -> Result<Option<BTreeSet<S
     match Option::<Levels>::deserialize(input)? {
         None => Ok(None),
         Some(Levels::One(level)) => Ok(Some(BTreeSet::from([level]))),
-        Some(Levels::Many(levels)) if levels.is_empty() => {
-            Err(D::Error::custom("empty stage level list"))
-        }
+        Some(Levels::Many(levels)) if levels.is_empty() => Err(D::Error::custom(
+            "난이도(level) 목록이 비었으니 난이도를 적거나 level을 빼 주세요.",
+        )),
         Some(Levels::Many(levels)) => Ok(Some(levels)),
     }
 }
@@ -419,13 +474,19 @@ impl Stage {
         let limited = stage.limit.values().all(|limit| (1..=10).contains(limit));
         let agent = stage.role().is_some();
         let tool = stage.tool().is_some();
-        let fits = match &stage.part {
-            Part::Maker(maker) => (agent || tool) && !maker.outputs.is_empty(),
-            Part::Judge(judge) => {
+        let (fits, parts) = match &stage.part {
+            Part::Maker(maker) => (
+                (agent || tool) && !maker.outputs.is_empty(),
+                "검사 단계가 아니면 에이전트나 도구가 맡고 \
+                결과물(outputs)을 하나 이상 적어 주세요.",
+            ),
+            Part::Judge(judge) => (
                 agent == judge.criteria.is_some()
                     && (agent || judge.skip_if.is_none())
-                    && (tool || judge.pass.is_empty())
-            }
+                    && (tool || judge.pass.is_empty()),
+                "검사 단계에서 criteria는 에이전트가 맡을 때 꼭 적고, \
+                skip_if는 에이전트, pass는 도구가 맡을 때만 적어 주세요.",
+            ),
         };
         let choices = stage.maker().is_none_or(|maker| {
             let listed = maker.on_limit.choices();
@@ -434,16 +495,29 @@ impl Stage {
             ends == [1, 1] && times(LimitChoice::Accept) <= 1
         });
         let rules = [
-            (named, "id takes 1 to 64 letters, digits, _ and -"),
-            (limited, "limit takes 1 to 10"),
-            (agent || stage.resource.is_none(), "resource needs an agent"),
-            (choices, "on_limit is best, or retry, stop and maybe accept"),
-            (stage.needs.len() <= 10, "needs takes up to 10 stages"),
-            ((1..=3).contains(&stage.drafts()), "candidates takes 1 to 3"),
             (
-                fits,
-                "outputs need an agent or a tool, pass a tool, criteria and skip_if an agent",
+                named,
+                "단계 id는 영문, 숫자, _, -만 써서 64자까지 적어 주세요.",
             ),
+            (limited, "시도 횟수(limit)는 1에서 10까지 적어 주세요."),
+            (
+                agent || stage.resource.is_none(),
+                "자원(resource)은 에이전트가 맡는 단계에만 적을 수 있으니 빼 주세요.",
+            ),
+            (
+                choices,
+                "on_limit에는 best를 적거나, retry와 stop을 하나씩 넣고 \
+                accept는 많아야 하나만 넣어 주세요.",
+            ),
+            (
+                stage.needs.len() <= 10,
+                "먼저 끝나야 하는 단계(needs)는 10개까지 적어 주세요.",
+            ),
+            (
+                (1..=3).contains(&stage.drafts()),
+                "시안 수(candidates)는 1에서 3까지 적어 주세요.",
+            ),
+            (fits, parts),
         ];
         if let Some((_, rule)) = rules.iter().find(|(kept, _)| !kept) {
             return Err(Error::custom(rule));
@@ -488,7 +562,8 @@ impl Stage {
     }
 
     pub fn implements(&self) -> bool {
-        matches!(self.run, Work::Agent { .. }) && self.commits()
+        let designs = self.id == "design" || matches!(self.role(), Some("design" | "designer"));
+        matches!(self.run, Work::Agent { .. }) && !designs && self.commits()
     }
 
     pub(super) fn takes_best(&self) -> bool {
@@ -759,9 +834,9 @@ struct Check<'a> {
 }
 
 impl Check<'_> {
-    fn flag(&mut self, broken: bool, field: &str, code: &'static str, detail: &str) {
+    fn flag(&mut self, broken: bool, field: &str, code: &'static str, detail: impl Display) {
         if broken {
-            let (at, detail) = (format!("{}{field}", self.at), detail.to_owned());
+            let (at, detail) = (format!("{}{field}", self.at), detail.to_string());
             self.problems.push(Problem { at, code, detail });
         }
     }
@@ -770,39 +845,90 @@ impl Check<'_> {
         let definition = self.definition;
         if let Some(last) = &definition.release_after {
             let missing = definition.stage(last).is_none();
-            self.flag(missing, "release_after", UNKNOWN, last);
+            self.flag(
+                missing,
+                "release_after",
+                UNKNOWN,
+                format_args!("release_after에 적은 {last} 단계가 없으니 있는 단계로 바꿔 주세요."),
+            );
         }
         let tools = definition.stages.iter().filter_map(Stage::tool);
         let mut tools = tools.filter_map(|call| self.catalog.tools.get(&call.tool));
         let paid = tools.any(|tool| tool.paid.is_some());
         let funded = definition.budget_usd.map_or(!paid, |usd| usd > 0.0);
-        self.flag(!funded, "budget_usd", "budget_missing", "above 0");
+        self.flag(
+            !funded,
+            "budget_usd",
+            "budget_missing",
+            "예산(budget_usd)은 0보다 크게 적고, 돈이 드는 도구를 쓰면 꼭 적어 주세요.",
+        );
     }
 
     fn candidate(&mut self, role: &str, by: &Candidate) {
         let provider = &by.provider;
         let Some(agent) = by.agent.as_ref().filter(|_| by.lane.is_none()) else {
-            return self.flag(true, "", "malformed", "an agent");
+            return self.flag(
+                true,
+                "",
+                "malformed",
+                "담당에는 에이전트(agent)를 꼭 적고 lane은 빼 주세요.",
+            );
         };
         let sized = by.model.is_some() || by.effort.is_some();
         let unsupported = sized && !self.definition.takes_model(role);
-        self.flag(unsupported, "", "model_needs_code_stage", agent);
+        self.flag(
+            unsupported,
+            "",
+            "model_needs_code_stage",
+            format_args!(
+                "{agent} 담당은 커밋을 내거나 검사하는 단계를 맡지 않으니 \
+                모델(model)과 강도(effort)를 빼 주세요."
+            ),
+        );
         for s in by.model.iter().chain(&by.effort) {
             let bad = s.is_empty() || s.starts_with('-') || s.contains(char::is_whitespace);
-            self.flag(bad, "", "malformed", agent);
+            self.flag(
+                bad,
+                "",
+                "malformed",
+                format_args!(
+                    "{agent} 담당의 모델(model)과 강도(effort)는 비우거나 띄어 \
+                    쓰거나 -로 시작하지 않게 적어 주세요."
+                ),
+            );
         }
         let thread = (agent.clone(), provider.clone());
         let missing = !self.catalog.threads.contains(&thread);
-        self.flag(missing, "", UNKNOWN, &format!("{agent}/{provider}"));
+        self.flag(
+            missing,
+            "",
+            UNKNOWN,
+            format_args!(
+                "{agent}/{provider} 담당은 등록되지 않았으니 등록된 담당으로 바꿔 주세요."
+            ),
+        );
     }
 
     fn stage(&mut self, stage: &Stage) {
         let definition = self.definition;
         let same = |other: &&Stage| other.id == stage.id;
         let repeated = definition.stages.iter().filter(same).count() > 1;
-        self.flag(repeated, "", "duplicate_name", &stage.id);
+        self.flag(
+            repeated,
+            "",
+            "duplicate_name",
+            format_args!(
+                "id가 {}인 단계가 둘 이상이니 서로 다르게 적어 주세요.",
+                stage.id
+            ),
+        );
         for need in &stage.needs {
-            self.flag(definition.stage(need).is_none(), ".needs", UNKNOWN, need);
+            self.flag(
+                definition.stage(need).is_none(),
+                ".needs",
+                UNKNOWN,
+                format_args!("먼저 끝나야 하는 {need} 단계가 없으니 있는 단계로 바꿔 주세요."),
+            );
         }
         let inputs = stage.needs.iter().map(|id| (".needs", id.as_str()));
         let judged = stage.judges().map(|id| (".judges", id));
@@ -810,22 +936,43 @@ impl Check<'_> {
         for (field, id) in inputs.chain(judged).chain(each) {
             let required = definition.stage(id).filter(|by| !by.optional());
             let missing = required.is_some_and(|by| by.level.is_some() && by.level != stage.level);
-            self.flag(missing, field, NOT_HERE, id);
+            self.flag(
+                missing,
+                field,
+                NOT_HERE,
+                format_args!(
+                    "{id} 단계는 정해진 난이도에서만 하니 두 단계의 \
+                    난이도(level)를 똑같이 맞추거나 {id} 단계에 optional을 켜 \
+                    주세요."
+                ),
+            );
         }
         let near = stage.needs.iter().filter_map(|need| definition.stage(need));
         let lists = near.chain([stage]).filter_map(|near| definition.each(near));
         let mixed = lists.collect::<BTreeSet<_>>().len() > 1;
-        self.flag(mixed, ".needs", NOT_HERE, "one each per join");
+        self.flag(
+            mixed,
+            ".needs",
+            NOT_HERE,
+            "이 단계와 앞 단계들의 each가 서로 다르니 하나로 맞춰 주세요.",
+        );
         match &stage.run {
             Work::Agent { agent, .. } => {
                 let empty = definition.roles.get(agent).is_none_or(Vec::is_empty);
-                self.flag(empty, ".run.agent", UNKNOWN, agent);
+                self.flag(
+                    empty,
+                    ".run.agent",
+                    UNKNOWN,
+                    format_args!("{agent} 역할을 맡을 담당이 없으니 담당을 골라 주세요."),
+                );
                 if let Some(name) = &stage.resource {
                     self.flag(
                         !self.catalog.resources.contains_key(name),
                         ".resource",
                         UNKNOWN,
-                        name,
+                        format_args!(
+                            "{name} 자원은 등록되지 않았으니 등록된 자원으로 바꿔 주세요."
+                        ),
                     );
                 }
             }
@@ -840,31 +987,87 @@ impl Check<'_> {
 
     fn call(&mut self, stage: &Stage, call: &ToolCall) {
         let Some(tool) = self.catalog.tools.get(&call.tool) else {
-            return self.flag(true, ".run.tool", UNKNOWN, &call.tool);
+            return self.flag(
+                true,
+                ".run.tool",
+                UNKNOWN,
+                format_args!(
+                    "{} 도구는 이 작업 공간에 없으니 있는 도구로 바꿔 주세요.",
+                    call.tool
+                ),
+            );
         };
         let per = tool.paid.as_ref().is_some_and(|price| price.per.is_some());
         let alone = per && self.definition.each(stage).is_none();
-        self.flag(alone, ".run.tool", NOT_HERE, "a per price needs each");
+        self.flag(
+            alone,
+            ".run.tool",
+            NOT_HERE,
+            format_args!(
+                "{} 도구는 항목마다 값을 매기니 each가 있는 단계에서 써 주세요.",
+                call.tool
+            ),
+        );
         for gate in stage.judge().into_iter().flat_map(|judge| &judge.pass) {
             let unknown = !tool.measures.contains(&gate.measure);
-            self.flag(unknown, ".pass", UNKNOWN, &gate.measure);
+            self.flag(
+                unknown,
+                ".pass",
+                UNKNOWN,
+                format_args!(
+                    "합격 조건의 {} 값은 {} 도구가 재지 않으니 다른 측정값을 골라 주세요.",
+                    gate.measure, call.tool
+                ),
+            );
         }
         for class in stage.on_fail.keys().filter(|class| *class != DEFAULT_CLASS) {
             let unknown = !tool.fail_classes.contains(class);
-            self.flag(unknown, ".on_fail", UNKNOWN, class);
+            self.flag(
+                unknown,
+                ".on_fail",
+                UNKNOWN,
+                format_args!(
+                    "{} 도구에는 {class} 실패가 없으니 on_fail에서 빼 주세요.",
+                    call.tool
+                ),
+            );
         }
         let batched = tool.batch_max.is_some_and(|most| most > 1);
         let early = batched && self.definition.early(stage).next().is_some();
-        self.flag(early, ".needs", NOT_HERE, "a batch waits for whole stages");
+        self.flag(
+            early,
+            ".needs",
+            NOT_HERE,
+            format_args!(
+                "묶어서 실행하는 {} 도구는 검사 하나만 기다릴 수 없으니 그 \
+                검사를 받는 단계를 기다리게 해 주세요.",
+                call.tool
+            ),
+        );
         self.params(".run.with", call, tool);
     }
 
     fn params(&mut self, at: &str, call: &ToolCall, tool: &Tool) {
         for (name, value) in &call.with {
             match tool.params.get(name) {
-                None => self.flag(true, at, UNKNOWN, name),
+                None => self.flag(
+                    true,
+                    at,
+                    UNKNOWN,
+                    format_args!("{} 도구에는 {name} 설정이 없으니 빼 주세요.", call.tool),
+                ),
                 Some(choices) if !choices.is_empty() && !choices.contains(value) => {
-                    self.flag(true, at, NOT_HERE, name)
+                    let known = choices.iter().map(Value::to_string);
+                    let known = known.collect::<Vec<_>>().join(", ");
+                    self.flag(
+                        true,
+                        at,
+                        NOT_HERE,
+                        format_args!(
+                            "{} 도구의 {name} 설정은 다음 값 가운데 하나로 바꿔 주세요: {known}",
+                            call.tool
+                        ),
+                    )
                 }
                 _ => (),
             }
@@ -881,7 +1084,12 @@ impl Check<'_> {
         };
         let each = maker.each.as_ref();
         let broken = each.is_some_and(|each| listed(each) != Some(true));
-        self.flag(broken, ".each", NOT_HERE, "a data list of a required stage");
+        self.flag(
+            broken,
+            ".each",
+            NOT_HERE,
+            "each에는 늘 한 번만 실행하는 단계의 data 결과물을 ‘단계.결과물’로 적어 주세요.",
+        );
         let mut picks = definition.judges_of(stage).filter(|by| by.tool().is_none());
         let picker = picks
             .next()
@@ -889,28 +1097,72 @@ impl Check<'_> {
         let picked = picker.is_some() && picks.next().is_none();
         let file = maker.outputs.values().eq([&OutputKind::File]);
         let broken = stage.drafts() > 1 && !(file && picked);
-        let rule = "2 or 3 need one file output and one agent or decision judge";
+        let rule = "시안을 여럿 만들려면 결과물은 파일(file) 하나로, 시안을 \
+        고를 에이전트나 사람 검사 단계는 같은 난이도에 하나만 \
+        두세요.";
         self.flag(broken, ".candidates", NOT_HERE, rule);
     }
 
     fn judge(&mut self, judge: &Judge) {
         let judged = self.definition.stage(&judge.judges);
-        self.flag(judged.is_none(), ".judges", UNKNOWN, &judge.judges);
+        self.flag(
+            judged.is_none(),
+            ".judges",
+            UNKNOWN,
+            format_args!(
+                "검사할 {} 단계가 없으니 있는 단계로 바꿔 주세요.",
+                judge.judges
+            ),
+        );
         let nested = judged.is_some_and(|judged| judged.maker().is_none());
-        self.flag(nested, ".judges", NOT_HERE, "a judge has no outputs");
+        self.flag(
+            nested,
+            ".judges",
+            NOT_HERE,
+            format_args!(
+                "{} 단계는 검사 단계라 결과물이 없으니 결과물을 내는 단계를 골라 주세요.",
+                judge.judges
+            ),
+        );
         if let Some(Criteria::Listed(listed)) = &judge.criteria {
             let ids: BTreeSet<_> = listed.iter().map(|criterion| &criterion.id).collect();
             let repeated = listed.is_empty() || ids.len() < listed.len();
-            self.flag(repeated, ".criteria", "malformed", "1 or more distinct ids");
+            self.flag(
+                repeated,
+                ".criteria",
+                "malformed",
+                "합격 기준(criteria)은 하나 이상 적고 id를 서로 다르게 해 주세요.",
+            );
         }
         if let Some(call) = &judge.skip_if {
             let tool = self.catalog.tools.get(&call.tool);
             let skips = tool.is_some_and(|tool| tool.measures.iter().any(|m| m == "skip"));
-            self.flag(!skips, ".skip_if", UNKNOWN, &call.tool);
+            self.flag(
+                !skips,
+                ".skip_if",
+                UNKNOWN,
+                format_args!(
+                    "{} 도구로는 건너뛸지 정할 수 없으니 skip 값을 재는 도구로 바꿔 주세요.",
+                    call.tool
+                ),
+            );
             let paid = tool.is_some_and(|tool| tool.paid.is_some());
-            self.flag(paid, ".skip_if", NOT_HERE, "a paid tool needs a stage");
+            self.flag(
+                paid,
+                ".skip_if",
+                NOT_HERE,
+                format_args!(
+                    "돈이 드는 {} 도구는 skip_if에 쓸 수 없으니 따로 단계를 만들어 주세요.",
+                    call.tool
+                ),
+            );
             let picks = judged.is_some_and(|judged| judged.drafts() > 1);
-            self.flag(picks, ".skip_if", NOT_HERE, "a picking judge always runs");
+            self.flag(
+                picks,
+                ".skip_if",
+                NOT_HERE,
+                "시안을 고르는 검사 단계는 건너뛸 수 없으니 skip_if를 빼 주세요.",
+            );
             if let Some(tool) = tool {
                 self.params(".skip_if.with", call, tool);
             }
@@ -921,12 +1173,21 @@ impl Check<'_> {
         let definition = self.definition;
         let mut targets = stage.on_fail.values();
         let keyed = targets.any(|target| definition.listed(stage, target));
-        self.flag(keyed, ".on_fail", NOT_HERE, "a decision names no elements");
+        self.flag(
+            keyed,
+            ".on_fail",
+            NOT_HERE,
+            "사람이 결정하는 단계는 each가 다른 단계로 되돌릴 수 없으니 on_fail을 바꿔 주세요.",
+        );
         let drafts = definition.made_by(stage).map_or(1, Stage::drafts);
         let mut written = question.options.iter();
         let passes = written.any(|option| option.result == ChoiceResult::Pass);
         let misplaced = passes == (drafts > 1);
-        let rule = "pass is for a single draft";
+        let rule = if passes {
+            "시안이 여럿이면 시안을 고르는 것이 통과이니 통과(pass) 선택지를 빼 주세요."
+        } else {
+            "통과(pass) 선택지가 없으니 하나 이상 넣어 주세요."
+        };
         self.flag(misplaced, ".run.decision", NOT_HERE, rule);
         let mut counts = if drafts > 1 { 1..=drafts } else { 0..=0 };
         let refused = counts.find_map(|count| {
@@ -935,26 +1196,50 @@ impl Check<'_> {
             refused(&question.ask, &question.options(names.iter()))
         });
         if let Some(code) = refused {
-            self.flag(true, ".run.decision", code, &question.ask);
+            self.flag(true, ".run.decision", code, question_refusal(code));
         }
         if let Some(images) = &question.images {
             let field = ".run.decision.images";
             let limited = (1..=4).contains(&images.len());
             if !limited || images.iter().collect::<BTreeSet<_>>().len() != images.len() {
-                return self.flag(true, field, "malformed", "1 to 4 distinct names");
+                return self.flag(
+                    true,
+                    field,
+                    "malformed",
+                    "사진은 서로 다른 이름으로 1장에서 4장까지 넣어 주세요.",
+                );
             }
             if let Some(maker) = definition.made_by(stage).and_then(Stage::maker) {
                 for name in images {
                     match maker.outputs.get(name) {
-                        None => self.flag(true, field, UNKNOWN, name),
-                        Some(kind) if *kind != OutputKind::File => {
-                            self.flag(true, field, NOT_HERE, name)
-                        }
+                        None => self.flag(
+                            true,
+                            field,
+                            UNKNOWN,
+                            format_args!(
+                                "검사할 단계에 {name} 결과물이 없으니 있는 파일 결과물로 \
+                                바꿔 주세요."
+                            ),
+                        ),
+                        Some(kind) if *kind != OutputKind::File => self.flag(
+                            true,
+                            field,
+                            NOT_HERE,
+                            format_args!(
+                                "{name} 결과물은 파일이 아니니 파일 결과물로 바꿔 주세요."
+                            ),
+                        ),
                         Some(_) => {
                             let bad = name.trim().is_empty()
                                 || name.contains('\0')
                                 || name.encode_utf16().count() > 1024;
-                            self.flag(bad, field, "malformed", "invalid image caption");
+                            self.flag(
+                                bad,
+                                field,
+                                "malformed",
+                                "사진으로 쓸 결과물 이름은 비우지 말고 1,024자 안에서 \
+                                보이는 글자로 적어 주세요.",
+                            );
                         }
                     }
                 }
@@ -1006,7 +1291,15 @@ impl Check<'_> {
             let before = dag::reachable(&start, &edges);
             for target in stage.on_fail.values().filter(|target| **target != stage.id) {
                 let ahead = !before.contains(&*format!("{target}!"));
-                self.flag(ahead, ".on_fail", NOT_HERE, "itself or an earlier stage");
+                self.flag(
+                    ahead,
+                    ".on_fail",
+                    NOT_HERE,
+                    format_args!(
+                        "실패하면 이 단계나 앞에서 결과물을 낸 단계로만 되돌릴 수 \
+                        있으니 on_fail의 {target} 단계를 바꿔 주세요."
+                    ),
+                );
             }
             self.subjects(stage);
         }
@@ -1026,6 +1319,7 @@ impl Check<'_> {
                 .chain([None])
                 .collect(),
         };
+        let leveled = levels.len() > 1;
         for level in levels {
             let pool = |role| definition.pool(role, level).into_iter();
             let subjects = |role| pool(role).map(Candidate::subject);
@@ -1040,11 +1334,22 @@ impl Check<'_> {
                     makers.push(made);
                 }
             }
-            let level = level.unwrap_or("no level");
+            let when = match level {
+                Some(level) => format!("난이도가 {level}인 일감은 "),
+                None if leveled => "난이도가 없는 일감은 ".to_owned(),
+                None => String::new(),
+            };
+            let named = subjects(role).map(|(agent, provider)| format!("{agent}/{provider}"));
+            let named = Vec::from_iter(named.collect::<BTreeSet<_>>()).join(", ");
+            let why = if named.is_empty() {
+                format!("{when}맡을 검사 담당이 없으니 난이도를 정하지 않은 담당을 넣어 주세요.")
+            } else {
+                format!("{when}검사 담당이 만든 담당({named})과 같으니 다른 담당을 골라 주세요.")
+            };
             let every = makers.iter().flatten().copied().collect();
             let able = makers.iter().filter(|made| !made.is_disjoint(&judges));
             let covered = judges.is_subset(&every) && judges.len() <= able.count();
-            self.flag(covered, ".run.agent", "judge_without_other_subject", level);
+            self.flag(covered, ".run.agent", "judge_without_other_subject", why);
         }
     }
 }

@@ -6,7 +6,9 @@ use uuid::Uuid;
 use super::{DecisionConclusion, Engine, agent, decision::asker};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::pipelines::{Change, proposals, save_locked};
-use crate::db::projects::{self, Project, ProjectError, evals, events, invalid, pipelines};
+use crate::db::projects::{
+    self, Project, ProjectError, conflict, evals, events, invalid, pipelines,
+};
 use crate::domain::pipeline::{Catalog, digest};
 
 pub async fn check(
@@ -33,6 +35,114 @@ pub async fn check(
     });
     let ok = issues.is_empty().then_some(());
     ok.ok_or_else(|| pipelines::refused(issues))
+}
+
+#[derive(serde::Deserialize)]
+struct DraftReply {
+    definition: Option<Value>,
+    missing: Option<Vec<String>>,
+}
+
+fn draft_definition(text: &str) -> Result<Value, ProjectError> {
+    let unread = || invalid("draft_invalid", "단계 정의를 읽지 못했어요.");
+    let reply: DraftReply = serde_json::from_str(text).map_err(|_| unread())?;
+    if let Some(def) = reply.definition.filter(Value::is_object) {
+        return Ok(def);
+    }
+    let named = |names: &Vec<String>| {
+        (1..=12).contains(&names.len())
+            && names
+                .iter()
+                .all(|n| !n.trim().is_empty() && n.chars().count() <= 100)
+    };
+    let names = reply.missing.filter(named).ok_or_else(unread)?;
+    Err(invalid(
+        "draft_missing",
+        format!("등록이 필요해요: {}", names.join(", ")),
+    ))
+}
+
+pub async fn draft(
+    pool: &PgPool,
+    bots: &dyn crate::services::routines::discord_port::RoutineBotHttpPort,
+    who: &str,
+    workspace: &str,
+    base: Option<(&str, i64)>,
+    data: Value,
+) -> Result<Value, ProjectError> {
+    use crate::db::turns::find_agent_input_receipt;
+    use crate::services::{agents::input_result, routines::discord_port::RoutineInputClaim};
+    use std::time::Duration;
+    const PROMPT: &str = include_str!("../../../prompts/project-stage-draft.md");
+    let failed = || conflict("draft_agent_failed", "담당의 답을 확인하지 못했어요.");
+    let route = agent::parent_of(pool, who, None)
+        .await
+        .map_err(|_| failed())?;
+    let origin = format!("project-draft:{}", Uuid::new_v4());
+    let live = std::sync::Arc::new(());
+    let guard = (
+        std::sync::Arc::downgrade(&live),
+        pool.clone(),
+        who.to_owned(),
+        route.clone(),
+        workspace.to_owned(),
+        base.map(|(id, n)| (id.to_owned(), n)),
+    );
+    let claim = RoutineInputClaim::new(move || {
+        let (live, pool, who, route, ws, base) = guard.clone();
+        Box::pin(async move {
+            let config = crate::config::snapshot().context("workspace unavailable")?;
+            let Some(space) = config.workspaces.get(&ws) else {
+                return Ok(false);
+            };
+            let same = if let Some((id, n)) = base {
+                let p = projects::find(&mut *pool.acquire().await?, &id).await?;
+                p.pipeline_revision == n && p.workspace_id == ws && asker(&config, &p) == who
+            } else {
+                space.decision_agent == who
+            };
+            Ok(same
+                && live.upgrade().is_some()
+                && agent::parent_of(&pool, &who, None).await? == route
+                && crate::db::global_stop::current(&pool).await?.is_none())
+        })
+    });
+    let prompt = format!("{PROMPT}\n{data}");
+    let target = (route.0.as_str(), route.1);
+    let run = async {
+        claim.check().await.map_err(|_| failed())?;
+        let thread = ("단계 초안", None, true);
+        let opened =
+            super::decision::review_turn(bots, target, thread, claim, origin.clone(), prompt);
+        let channels = [opened.await.map_err(|_| failed())?.to_string()];
+        loop {
+            let receipt = find_agent_input_receipt(pool, &origin, who, &channels).await;
+            if let Some(row) = receipt.map_err(|_| failed())? {
+                if row.channel_id != channels[0]
+                    || row.provider.as_ref() != Some(&route.0)
+                    || row.consumed_origin_ids.as_slice() != std::slice::from_ref(&origin)
+                    || row.terminal_outcome != "completed"
+                {
+                    return Err(failed());
+                }
+                let details = input_result::terminal_details(pool, &row, who)
+                    .await
+                    .map_err(|_| failed())?;
+                if !input_result::awaits_record(&row, &details) {
+                    let text = details
+                        .answer
+                        .filter(|a| details.status == "success" && a.text.len() <= 128 * 1024)
+                        .ok_or_else(failed)?
+                        .text;
+                    return draft_definition(&text);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(90), run)
+        .await
+        .map_err(|_| conflict("draft_timeout", "담당 응답 시간이 지났어요."))?
 }
 
 impl Engine {
@@ -151,7 +261,7 @@ impl Engine {
         let task = format!(
             r#"단계 정의를 점검하세요. 모든 제출에 "rule_review":"{project_id}"를 넣으세요. 독립 수정안은 최대 4개, 한 곳씩 교체하고 삭제는 null로 적으세요.
 {{"rule_review":"{project_id}","proposals":[{{"path":"/stages/1/run/brief","value":"새 설명","reason":"이유"}}]}}
-고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 일감마다 달라지는 완료 기준(sentence)을 제외하고 같은 실패가 두 번 이상이면 커밋을 내는 구현 단계의 설명 수정안 하나에 "group"으로 해당 groups의 번호(0부터)를 넣으세요. 새 일감 {}건에 시험해 그 실패가 다시 없을 때만 저장합니다.
+고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 일감마다 달라지는 완료 기준(sentence)을 제외하고 같은 실패가 두 번 이상이면 커밋을 내는 구현 단계의 설명 수정안 하나에 "group":0처럼 해당 groups의 번호 하나(0부터)를 숫자로 넣으세요. 새 일감 {}건에 시험해 그 실패가 다시 없을 때만 저장합니다.
 나머지는 과거 실행으로 개선이 확인된 제안만 자동 저장합니다. 판정 설명은 안마다 최대 8건을 한 번씩 비교합니다. 점검당 최대 32회, 유료 단계 실행 0회, 비용 상한 $0입니다.
 rule_approval_required가 오면 context.proposals의 각 key와 유지용 context.keep을 한 번씩 써서 decision을 제출하세요. 경로나 원문을 붙이지 말고 달라지는 점을 설명하세요. 사용자가 고른 안만 서버가 반영합니다.
 {review}
@@ -190,6 +300,19 @@ async fn save(
 ) -> Result<()> {
     let at = (p.pipeline_revision, false);
     save_locked(tx, p, at, def, change, why, &config.workspaces).await?;
+    Ok(())
+}
+
+pub fn check_group(changes: &Value, groups: &Value) -> Result<(), ProjectError> {
+    let known = groups.as_array().map_or(0, Vec::len);
+    let wrong = |edit: &Value| {
+        let group = &edit["group"];
+        !group.is_null() && !(0..known).any(|index| *group == index)
+    };
+    if changes.as_array().is_some_and(|all| all.iter().any(wrong)) {
+        let rule = r#"group에는 groups의 번호 하나만 0부터 숫자로 적으세요. 예: "group":0"#;
+        return Err(invalid("invalid_group", rule));
+    }
     Ok(())
 }
 

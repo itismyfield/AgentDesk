@@ -1993,9 +1993,10 @@ async fn named_agent_stages_wait_for_resources_without_blocking_other_items_pg()
     })
     .await;
     let server = world.serve(SOON);
-    for project in ["first", "next", "last"] {
+    for (i, project) in ["first", "next", "last"].into_iter().enumerate() {
         world
             .shaped(project, thread(), |body| {
+                body["project"]["umbrella_issue"] = json!(100 + i);
                 body["project"]["max_active_items"] = json!(1);
                 body["pipeline"]["stages"] = json!([
                     {"id":"named","name":"자원 작업","optional":true,"limit":1,
@@ -2008,6 +2009,7 @@ async fn named_agent_stages_wait_for_resources_without_blocking_other_items_pg()
     }
     world
         .shaped("tools", headless(), |body| {
+            body["project"]["umbrella_issue"] = json!(103);
             body["pipeline"]["stages"] = json!([
                 {"id":"land","name":"착지","run":{"tool":"land"},"outputs":{"main":"data"}}
             ]);

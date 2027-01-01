@@ -42,7 +42,7 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
+const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, timeline: null as object[] | null, items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -82,8 +82,19 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
     const item = server.items.find((known) => url.endsWith(`/${known.id}`));
     return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], ...server.detail } }] : [404, { error: "none" }];
   }
+  if (url === "/api/projects/pipeline/draft") {
+    await server.aiHold;
+    if (server.aiReply) return server.aiReply;
+    const definition = { roles: { reviewer: [roles.writer[0]] }, stages: [
+      { ...stages()[0], run: { agent: "reviewer", brief: "새 지시" }, timeout_min: 10 },
+      { id: "new", name: body.goal === "이전 요청" ? "늦은 응답" : "새 단계", run: { tool: "combine" }, needs: ["implement"] },
+    ] };
+    const draftOptions = { ...options(), roles: [...options().roles, { ...choice("reviewer", "검토"), models }] };
+    return [200, { definition, options: draftOptions, revision: body.expected_revision }];
+  }
   if (method === "PUT") {
     if (server.put) return server.put;
+    if (body.dry_run) return [200, { dry_run: true, revision: server.revision }];
     server.stages = body.definition.stages;
     server.revision += 1;
     return [200, { dry_run: false, revision: server.revision, new_definition_items: 0, old_definition_items: 1 }];
@@ -119,7 +130,7 @@ const show = (connected = true, entry = "/projects?id=p1") => act(async () => ro
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null });
+  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, timeline: null, items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -728,4 +739,86 @@ it("skips clock subscriptions for finished items and updates active elapsed minu
   expect(container.querySelector("time")?.textContent).toContain("1분");
   expect(container.querySelector("time")?.textContent).not.toContain("1분 미만");
   vi.restoreAllMocks();
+});
+
+it("keeps generated stage and role changes local until explicitly saved and refuses a stale revision", async () => {
+  await openGraph();
+  const goal = container.querySelector<HTMLTextAreaElement>('[name="pipeline_goal"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(goal, "검토를 먼저 해 주세요");
+    goal.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(button("초안 만들기"));
+  await settle();
+  expect(calls.find(c => c.path === "/api/projects/pipeline/draft")?.body).toMatchObject({ project_id: "p1", goal: "검토를 먼저 해 주세요", expected_revision: 3 });
+  expect(calls.filter(c => c.method === "PUT")).toHaveLength(0);
+  const preview = container.querySelector('[aria-label="초안 변경 내용"]')!;
+  expect(preview.textContent).toContain("새 단계");
+  expect(preview.textContent).toContain("리뷰");
+  expect(preview.textContent).toContain("시간 제한");
+  expect(preview.textContent).toContain("reviewer");
+  await click(card("implement"));
+  await fill("표시 이름", "수정한 초안");
+  await click(button("버리기"));
+  expect(container.querySelector('[aria-label="초안 변경 내용"]')).toBeNull();
+  expect(card("review").textContent).toContain("리뷰");
+  await click(button("초안 만들기"));
+  await settle();
+  server.revision = 4;
+  await act(async () => client.invalidateQueries({ queryKey: projectKey("p1") }));
+  await settle();
+  expect(button("저장").disabled).toBe(true);
+  expect(calls.filter(c => c.method === "PUT")).toHaveLength(0);
+});
+
+it("preserves goal on validation failure and saves a generated draft through a dry run on retry", async () => {
+  await openGraph();
+  const goal = container.querySelector<HTMLTextAreaElement>('[name="pipeline_goal"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(goal, "검토");
+    goal.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  server.aiReply = [403, { error: "연결 필요", context: { reason: "user_session_required" } }];
+  await click(button("초안 만들기"));
+  await settle();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("먼저 이 기기를 연결해 주세요");
+  expect(button("이 기기 연결")).toBeTruthy();
+  expect(goal.value).toBe("검토");
+  server.aiReply = [422, { error: "없는 도구", context: { problems: [{ at: "stages.review.run.tool", detail: "검사 도구를 찾을 수 없어요", code: "missing" }] } }];
+  await click(button("다시 시도"));
+  await settle();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("stages.review.run.tool");
+  expect(container.textContent).toContain("검사 도구를 찾을 수 없어요");
+  expect(goal.value).toBe("검토");
+  server.aiReply = null;
+  await click(button("다시 시도"));
+  await settle();
+  await click(button("저장"));
+  await settle();
+  expect(calls.filter(c => c.method === "PUT").map(c => [c.body.dry_run, c.body.expected_revision])).toEqual([[true, 3], [undefined, 3]]);
+});
+
+it("ignores an earlier response after explicit discard and a new request", async () => {
+  await openGraph();
+  const goal = container.querySelector<HTMLTextAreaElement>('[name="pipeline_goal"]')!;
+  const enterGoal = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(goal, value);
+    goal.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  let release!: () => void;
+  server.aiHold = new Promise<void>(resolve => { release = resolve; });
+  await enterGoal("이전 요청");
+  await click(button("초안 만들기"));
+  await settle();
+  await click(button("버리기"));
+  server.aiHold = null;
+  await enterGoal("새 요청");
+  await click(button("초안 만들기"));
+  await settle();
+  expect(card("new").textContent).toContain("새 단계");
+  await act(async () => release());
+  await settle();
+  expect(card("new").textContent).toContain("새 단계");
+  expect(container.textContent).not.toContain("늦은 응답");
+  expect(calls.filter(c => c.method === "PUT")).toHaveLength(0);
 });
