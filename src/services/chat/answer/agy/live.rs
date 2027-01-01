@@ -12,13 +12,13 @@ use super::plan::{
     DONE_SPLIT_VERSION, LOST_NOTICE, Piece, Plan, STEERING_NOTICE, UNCONFIRMED_NOTICE,
     UNREAD_NOTICE, hash,
 };
-use super::recovery::recorded_quota;
 use super::replay::{
     self, Error, Evidence, Post, Progress, Projection, Replay, SteeredInputs, Transport,
     abandon_image, guarded, post_recorded,
 };
 use super::translate::{ThoughtPiece, Translations};
 use crate::domain::provider_error::FailureCause;
+use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
     prompt_action,
@@ -1351,6 +1351,47 @@ enum Publication {
     Show,
     Hide,
     Skip,
+}
+
+async fn recorded_quota(
+    prompt: &RecordedPrompt,
+    source: Option<&TranscriptSource>,
+    projection: &impl Projection,
+) -> Option<Quota> {
+    let channel = prompt.ownership().0.destination.get();
+    let dialect = prompt.output.dialect;
+    let default_profile = source.is_some_and(|source| source.default_usage_profile);
+    let profile = source.and_then(|source| {
+        use adk_runtime::services::provider_auth_profile::DEFAULT_PROFILE_ID;
+        source
+            .usage_profile_id
+            .as_deref()
+            .or_else(|| default_profile.then_some(DEFAULT_PROFILE_ID))
+    });
+    if let Some(pool) = projection.usage_pool()
+        && match dialect {
+            Dialect::Agy => default_profile,
+            Dialect::Claude => true,
+            Dialect::Codex => profile.is_some(),
+        }
+        && crate::services::chat::runtime_store::usage_footer::enabled(Some(pool), channel).await
+    {
+        use crate::services::turn_summary_line::quota;
+
+        match dialect.streams() {
+            true => {
+                prompt
+                    .output
+                    .stream_quota((dialect.id(), profile), channel, chrono::Utc::now())
+            }
+            false => {
+                let model = prompt.output.model.as_ref().map(|model| model.id.as_str());
+                quota::antigravity::for_recorded_prompt(pool, model).await
+            }
+        }
+    } else {
+        None
+    }
 }
 
 fn publication(pinned: bool, hidden: Option<usize>, ordinal: usize, show: bool) -> Publication {
