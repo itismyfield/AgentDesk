@@ -2254,8 +2254,9 @@ fn restarted_turns(restart: Restart) {
                             &share(&wire),
                             &Delivery,
                             &projection,
-                        );
-                        if settled.await.unwrap() {
+                        )
+                        .await;
+                        if settled.unwrap() {
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(10)).await;
