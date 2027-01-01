@@ -13,7 +13,7 @@ use url::Url;
 
 use crate::services::claude_tui::hook_server::relay_receipts::{
     LIFETIME, QUESTION, RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER, RELAY_REQUEST_ID_HEADER,
-    RELAY_RESPOND_BY_HEADER, decision, identity, multiple, proof, selection,
+    RELAY_RESPOND_BY_HEADER, RESPONSE_BYTES, decision, identity, proof, selection,
 };
 use crate::services::claude_tui::memento_feedback;
 
@@ -146,10 +146,7 @@ where
         "codex" => std::env::var_os("AGENTDESK_BINDING_CONTEXT").is_some(),
         _ => false,
     };
-    if event == "PermissionRequest"
-        && (payload["tool_name"] != "AskUserQuestion" || multiple(&payload).is_some())
-        && waits_for_answer()
-    {
+    if event == "PermissionRequest" && waits_for_answer() {
         let body = live_permission(endpoint, provider, id, payload).unwrap_or_else(|| json!({}));
         return write_hook_stdout(output, &body.to_string());
     }
@@ -349,7 +346,9 @@ fn live_permission(endpoint: &str, provider: &str, session: &str, payload: Value
         let refused = matches!(response, Err(RelayFailure::Status(_)));
         match response {
             Ok(response) => {
-                match serde_json::from_reader::<_, Value>(response.into_reader().take(4096)) {
+                match serde_json::from_reader::<_, Value>(
+                    response.into_reader().take(RESPONSE_BYTES as u64),
+                ) {
                     Ok(body) => {
                         if request.payload["tool_name"] == "AskUserQuestion" {
                             let signed = blake3::Hash::from_hex(body["proof"].as_str()?).ok()?;
