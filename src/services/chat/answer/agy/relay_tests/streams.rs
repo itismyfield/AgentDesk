@@ -2480,7 +2480,7 @@ async fn codex_card_across_restart(reused: bool, observed: bool) {
         {
             stream.agent.update(child_state(&child, state)).await;
         }
-        stream.logged("end_turn\"}}").await;
+        stream.logged("end_turn\"}}}").await;
         for _ in 0..2 {
             tail.tick(&mock.http, channel, &log, restarted)
                 .await
