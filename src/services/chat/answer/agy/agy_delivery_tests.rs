@@ -1380,13 +1380,30 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     live.advance(0, &port, &Delivery).await.unwrap();
     assert_eq!(contents(&port), ["final card\n"]);
+    let saves = fault::watch(root);
+    for edit in 0..10 {
+        let text = format!("card {edit}");
+        live.queue(revision(&text), true, None).unwrap();
+        assert_eq!(
+            live.drain_all(&port, &Delivery).await.unwrap(),
+            Progress::Complete
+        );
+        assert_eq!(contents(&port), [text]);
+        if edit == 4 {
+            drop(live);
+            live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+        }
+    }
+    assert_eq!(saves.syncs().len(), 2 * 10);
+    drop(saves);
     assert_eq!(
         live.queue(revision("latest card"), true, None).unwrap(),
         Progress::More
     );
+    live.advance(0, &port, &Delivery).await.unwrap();
     drop(live);
     assert_eq!(port.calls.load(Ordering::Relaxed), 1);
-    assert_eq!(port.edits.load(Ordering::Relaxed), 1);
+    assert_eq!(port.edits.load(Ordering::Relaxed), 12);
     assert!(!idle_clear(root, 7, execution));
 
     let plan = Plan::record(
@@ -1459,7 +1476,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     assert_eq!(messages[0].content, "latest card");
     assert_eq!(messages[1].content, "final reply");
     assert_eq!(messages[2].content, "-# 완료");
-    assert_eq!(port.edits.load(Ordering::Relaxed), 2);
+    assert_eq!(port.edits.load(Ordering::Relaxed), 12);
 }
 
 #[tokio::test]

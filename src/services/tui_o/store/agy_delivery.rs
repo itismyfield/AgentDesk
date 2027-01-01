@@ -797,7 +797,12 @@ impl<'a> Journal<'a> {
         self.state.lease()
     }
 
-    pub fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+    fn updated(&self, f: impl FnOnce(&mut State)) -> Result<State, StoreError> {
+        if matches!(&self.backing, Backing::Recorded { failed: true }) {
+            return Err(StoreError::Rejected(
+                "reopen the recorded agy journal after an I/O error".into(),
+            ));
+        }
         let mut next = self.state.clone();
         f(&mut next);
         if let Some(live) = &next.live {
@@ -816,17 +821,22 @@ impl<'a> Journal<'a> {
         if !next.valid_live() {
             return Err(damage("invalid agy live receipt state"));
         }
+        Ok(next)
+    }
+
+    pub fn stage(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+        self.state = self.updated(f)?;
+        Ok(())
+    }
+
+    pub fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
+        let next = self.updated(f)?;
         let payload = serde_json::to_vec(&next)?;
         match &mut self.backing {
             Backing::Pane(store) => {
                 store.mutate(|_| Ok(durable::replace(&self.path, &payload)?))?
             }
             Backing::Recorded { failed } => {
-                if *failed {
-                    return Err(StoreError::Rejected(
-                        "reopen the recorded agy journal after an I/O error".into(),
-                    ));
-                }
                 if let Err(error) = durable::replace_private(&self.path, &payload) {
                     *failed = true;
                     return Err(error.into());
