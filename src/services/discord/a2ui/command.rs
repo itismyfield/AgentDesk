@@ -9,7 +9,7 @@ use crate::services::chat::{
 use poise::serenity_prelude as discord;
 use serde_json::json;
 
-pub(crate) fn route(id: &str) -> Option<&str> {
+pub fn route(id: &str) -> Option<&str> {
     let name = id.strip_prefix("agentdesk:")?.strip_suffix("-details")?;
     match name {
         "report" => Some("status"),

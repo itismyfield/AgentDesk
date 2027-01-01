@@ -26,7 +26,7 @@ pub async fn apply_queue_exit_feedback(
 
     queue_overflow_dlq::handle_queue_overflow(shared, channel_id, &queue_exit_events);
 
-    if shared.outbound().is_err() {
+    if shared.outbound(channel_id).is_err() {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(target: "agentdesk::services::discord",
             "  [{ts}] ⚠ QUEUE-FEEDBACK: skipped {} queue exit reaction(s) in channel {} (no Http source)",

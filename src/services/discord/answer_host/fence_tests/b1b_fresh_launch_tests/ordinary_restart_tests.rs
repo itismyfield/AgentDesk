@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::chat::actions::control::codex_clear_relaunch_tests::CanaryFixture;
+use crate::services::chat::input::test_fixture::canary::CanaryFixture;
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark, PieceOutcome};
 

@@ -109,7 +109,10 @@ pub async fn start_reserved_headless_turn_admitted(
         (settings.provider.clone(), settings.allowed_tools.clone())
     };
     let early_channel_name = super::intake_turn::session_channel_name(shared, channel_id).await;
-    let selected = owner.is_none().then(|| shared.turn_io()).flatten();
+    let selected = owner
+        .is_none()
+        .then(|| shared.turn_io(channel_id))
+        .flatten();
     let io = selected.as_ref().unwrap_or(gateway);
     let early_thread_parent =
         session_runtime::resolve_thread_parent_and_record(io, channel_id).await;

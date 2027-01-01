@@ -1891,8 +1891,8 @@ fn restarted_turns(restart: Restart) {
     use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     use crate::services::chat::{
         agy_delivery::{LiveReplay, TranscriptSource, record_custody_scan, unfinished},
-        connect::spawns::periodic_recovery_pass,
         outbound::answer_port::agy::recovery::{adopt_restarted_turns, recover_pending},
+        recovery::boot::periodic_recovery_pass,
         shared_state::ChannelOwners,
         task_supervisor::spawn_observed,
         test_fixtures::{

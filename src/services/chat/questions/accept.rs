@@ -28,10 +28,10 @@ pub(crate) struct ClosedThread;
 pub(crate) struct NotAllowed;
 
 impl SharedData {
-    pub(crate) fn choice_access(self: &Arc<Self>) -> Option<Access> {
+    pub(crate) fn choice_access(self: &Arc<Self>, channel: ChannelId) -> Option<Access> {
         Some(Access {
             shared: self.clone(),
-            io: self.turn_io()?,
+            io: self.turn_io(channel)?,
         })
     }
 }

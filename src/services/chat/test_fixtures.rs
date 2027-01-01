@@ -420,3 +420,11 @@ impl HostedReadyChannel {
         }
     }
 }
+
+#[cfg(unix)]
+pub use super::actions::config::{
+    ModelPickerAction, build_model_picker_components_from_snapshot, model_picker_auto_mode,
+    parse_model_picker_custom_id,
+};
+#[cfg(unix)]
+pub use super::model_picker_interaction::persist_model_picker_notice;

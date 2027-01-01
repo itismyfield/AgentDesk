@@ -117,7 +117,7 @@ pub(crate) async fn run(
     }
     let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     if let Some(registry) = &health_registry {
-        drop(crate::services::chat::connect::start_command_bot(
+        drop(adk_discord::connect::start_command_bot(
             registry,
             &cluster_runtime,
             pg_pool.clone(),

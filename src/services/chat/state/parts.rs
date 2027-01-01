@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::cards::{CardEnsureError, TaskCardEvent};
 use super::state::HealthRegistry;
-use crate::services::routines::discord_port::RoutineInputTarget;
+use crate::services::routines::discord_port::{OpenThread, RoutineInputTarget};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UtilityBotUserIdResolution {
     Resolved(u64),
@@ -101,6 +101,11 @@ pub struct RegistryPorts {
     pub init: fn(&HealthRegistry),
     pub reply: fn(&HealthRegistry, &crate::config::Config),
     pub identity: fn(&HealthRegistry, UtilityBotRole) -> PortFuture<'_, UtilityBotUserIdResolution>,
+    pub messenger: fn(ChannelId) -> RegistryMessenger,
+}
+
+#[derive(Clone, Copy)]
+pub struct RegistryMessenger {
     pub routine: for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
     pub channel: for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
     pub delete: DeleteMessagePort,
@@ -110,7 +115,7 @@ pub struct RegistryPorts {
 pub struct RoutineOwner {
     pub io: crate::services::chat::shared_state::TurnIo,
     pub owner: Arc<dyn Send + Sync>,
-    pub target: Box<dyn FnOnce() -> RoutineInputTarget + Send + Sync>,
+    pub target: Box<dyn FnOnce(Box<OpenThread>) -> RoutineInputTarget + Send + Sync>,
 }
 pub type NoticeSender =
     Box<dyn Fn(ChannelId, String) -> PortFuture<'static, Result<MessageId, String>> + Send + Sync>;
@@ -195,6 +200,12 @@ pub struct HistoryFloor {
 }
 
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
+type OpenThreadPort = for<'a> fn(
+    &'a RuntimeHttpCache,
+    ChannelId,
+    String,
+    ThreadOpen,
+) -> PortFuture<'a, Result<ChannelId, String>>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
 impl SharedData {
@@ -215,29 +226,36 @@ pub struct RuntimePorts {
     pub steer_waiting: fn(&Arc<SharedData>, ChannelId) -> PortFuture<'_, bool>,
     pub prepare_attachments: PrepareAttachmentsPort,
     pub routine_owner: fn(&RuntimeHttpCache) -> Option<RoutineOwner>,
-    pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
-    pub deliver_card: DeliverCardPort,
-    pub provider_sender: ProviderSenderPort,
     #[cfg(unix)]
     pub start_observing: fn(),
     #[cfg(unix)]
     pub observe: fn(&Arc<SharedData>, ChannelId, &std::path::Path),
+    pub auto_continue: BotPort<(ChannelId, u64, u64, String), Option<()>>,
+    pub messenger: fn(ChannelId) -> Messenger,
+}
+
+#[derive(Clone, Copy)]
+pub enum ThreadOpen {
+    Session,
+    Routine { private: bool, strict: bool },
+}
+
+#[derive(Clone, Copy)]
+pub struct Messenger {
+    pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
+    pub deliver_card: DeliverCardPort,
+    pub provider_sender: ProviderSenderPort,
     pub outbound: OutboundPort,
     pub channel: fn(&RuntimeHttpCache, bool) -> Option<TurnIo>,
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
     pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
     pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
     pub user_name: BotPort<UserId, Option<String>>,
-    pub auto_continue: BotPort<(ChannelId, u64, u64, String), Option<()>>,
     pub safety_refused: fn(&RuntimeHttpCache, u64, &str),
     pub archive_threads: fn(&RuntimeHttpCache, ChannelId),
     pub safety_reset: fn(u64) -> Option<PortFuture<'static, ()>>,
     pub typing: BotPort<ChannelId, Result<(), String>>,
-    pub open_thread: for<'a> fn(
-        &'a RuntimeHttpCache,
-        ChannelId,
-        String,
-    ) -> PortFuture<'a, Result<ChannelId, String>>,
+    pub open_thread: OpenThreadPort,
     pub close_thread: BotPort<ChannelId, Result<(), String>>,
 }
 
@@ -684,7 +702,7 @@ impl SharedData {
         (previous, next): (Option<&str>, Option<&str>),
     ) {
         if should_archive(provider, previous, next) {
-            (self.runtime_ports.archive_threads)(&self.http, channel);
+            (self.messenger(channel).archive_threads)(&self.http, channel);
         }
     }
 }

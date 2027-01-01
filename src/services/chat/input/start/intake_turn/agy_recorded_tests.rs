@@ -811,14 +811,13 @@ async fn stopped_join_inputs(
     use crate::domain::human_input::HumanInputDelivery;
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
     use crate::services::chat::input::busy_send::acp_steer;
-    use crate::services::chat::{
-        Data, connect::install_agy_imessage_writer, input, terminal::relay_e2e::discord_mock,
-    };
+    use crate::services::chat::{Data, input, terminal::relay_e2e::discord_mock};
     use crate::services::imsg_reply::{
         AdmissionBinding, AdmissionInput,
         agy_input::{self, ADMITTED_DELIVERY, Admitted},
     };
     use crate::services::tui_o::store::agy_spool::ImessageSource;
+    use adk_discord::connect::install_agy_imessage_writer;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},

@@ -1489,7 +1489,7 @@ async fn check_across_receivers(root: &Path, branch: Branch) {
         crate::config_live_reload::install(config);
     };
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let boot = ReconcileBarrier::inactive(registry.clone());
+    let boot = ReconcileBarrier::inactive(0, registry.clone());
     let counters = || ProcessLifecycleCounters::new(Arc::default(), Arc::default(), Arc::default());
     let transport = Transport::start().await;
     let other = Transport::start_for(discord_mock::BOT_ID + 1).await;

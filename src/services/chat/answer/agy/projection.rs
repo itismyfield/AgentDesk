@@ -226,7 +226,7 @@ impl Projection for AgyProjection {
         let channel = channel.map_err(|error| error.to_string())?;
         let here = record.location.as_ref().map(|at| at.host.as_str());
         let recorded = self.0.provider != ProviderKind::Antigravity || record.is_recorded();
-        if !recorded && let Some(io) = self.0.turn_io() {
+        if !recorded && let Some(io) = self.0.turn_io(ChannelId::new(channel)) {
             (io.replay.wake)(&self.0, channel);
         }
         let arrived = switching_to(channel, Mode::running(recorded));

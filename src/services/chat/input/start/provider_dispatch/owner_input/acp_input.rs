@@ -171,7 +171,7 @@ async fn queued_input(
     }
     match (InputOrigin::from_context(context), context) {
         (InputOrigin::Discord, None) => {
-            let name = queued_owner_name(shared, UserId::new(item.author_id)).await;
+            let name = queued_owner_name(shared, channel, UserId::new(item.author_id)).await;
             let body =
                 input_payload::busy_body(channel.get(), item, shared.pg_pool.as_ref()).await?;
             Ok(Some(input_payload::steering_frame(

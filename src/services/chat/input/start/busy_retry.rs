@@ -69,7 +69,7 @@ async fn note_busy_result_routed(
             continue;
         }
         let resolve = super::super::super::resolve_thread_parent;
-        let parent = match (result, parent, shared.gateway_io()) {
+        let parent = match (result, parent, shared.gateway_io(channel)) {
             (Err(_), None, Some(ctx))
                 if resolve_missing_parent
                     && !super::super::busy_send::queued_head_covers(channel, None) =>
