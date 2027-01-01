@@ -311,7 +311,7 @@ pub(super) async fn reconsider(
     {
         return Ok(());
     }
-    let needs = review["summary"].as_str().unwrap_or("앞 작업");
+    let needs = review["summary"].as_str().unwrap_or_default();
     let question = format!("{needs} — 이 대기를 풀고 진행할까요?");
     Ok(case.review_wait(question, review)?)
 }
@@ -358,14 +358,10 @@ pub(super) async fn apply(
             let change =
                 json!({"changes":{"depends_on":needs},"removed":review["needs"],"review":run.id});
             record(conn, item.at(), "item_changed", actor, change).await?;
-            *blocked = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM project_item_deps e
-                 JOIN project_items d ON d.uid = e.depends_on_uid
-                 WHERE e.item_uid = $1 AND d.released_at IS NULL)",
-            )
-            .bind(uid)
-            .fetch_one(conn)
-            .await?;
+            let left = "SELECT EXISTS (SELECT 1 FROM project_item_deps JOIN project_items d
+                ON d.uid = depends_on_uid WHERE item_uid = $1 AND d.released_at IS NULL)";
+            let left = sqlx::query_scalar(left).bind(uid);
+            *blocked = left.fetch_one(conn).await?;
             if *blocked {
                 item.status_reason = Some(json!({"blocked_by":needs}));
             } else if item.status == ItemStatus::Waiting {
