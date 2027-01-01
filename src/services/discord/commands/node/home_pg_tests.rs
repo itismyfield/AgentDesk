@@ -2116,11 +2116,32 @@ mod movement_tests {
         let owned_key = format!("claude/{TOKEN}/{NODE}:owned");
         test_support::seed_session_row_keyed(pool, &owned_key, owned, None).await;
         park_other_sessions(pool, "claude", &[empty], "mac-a").await;
+        let other_busy = parent + 35;
+        let other_idle = parent + 36;
+        sqlx::query("INSERT INTO sessions(session_key,provider,channel_id,instance_id,status) VALUES
+            ('busy-codex','codex',$1,'mac-a','turn_active'), ('legacy-idle','codex',$2,NULL,'idle')")
+            .bind(other_busy.to_string())
+            .bind(other_idle.to_string())
+            .execute(pool)
+            .await
+            .unwrap();
+        {
+            let _unresolved = force_boot(BootChannels::validate(&config).unwrap());
+            assert!(record_discord_channel_read(other_busy, Err("unavailable".into())).is_err());
+            let at = blocked(parent).await;
+            assert_eq!((at.channel, at.reason.as_str()), (other_busy, "answering"));
+        }
+        register_thread(parent, other_busy);
+        register_thread(parent, other_idle);
+        acquire(pool, other_busy, "mac-a").await;
+        let answering = detached_rows(pool, [other_busy, ended]).await;
         let result = move_node::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
             .await
             .unwrap();
         assert!(matches!(result, WriteOutcome::Applied(_)));
         assert_eq!(detached_rows(pool, [ambiguous, ended]).await, unowned);
+        assert_eq!(detached_rows(pool, [other_busy, ended]).await, answering);
+        placement(pool, &pick, other_idle, "mac-b").await;
         let raw = foreign.to_string();
         let mut after = detached_rows(pool, [foreign, ended]).await;
         assert_eq!(after.len(), before.len() + 1);

@@ -434,12 +434,10 @@ async fn check_idle(
          EXISTS(SELECT 1 FROM activity WHERE active_dispatch_id IS NOT NULL OR status='awaiting_bg'
            OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
            OR $3::text IS NOT NULL AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected'))
-           OR $4 AND NOT retain AND provider=$1 AND (host <> $3 OR status='idle' AND instance_id <> $3)
-           OR $3 IS NOT NULL AND provider<>$1 AND status='idle' AND location IS NULL
-             AND (host_state IS DISTINCT FROM 'bound' OR NULLIF(BTRIM(host),'') IS NULL)), ({ATTACHED}),
-         EXISTS(SELECT 1 FROM activity WHERE provider=$1 AND (status IN ('turn_active','working','awaiting_bg') OR active_dispatch_id IS NOT NULL))
+           OR $4 AND NOT retain AND provider=$1 AND (host <> $3 OR status='idle' AND instance_id <> $3)), ({ATTACHED}),
+         EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working','awaiting_bg') OR active_dispatch_id IS NOT NULL)
          OR EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
-           WHERE d.provider=$1 AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified'),
+           WHERE d.provider IN ('claude','codex','antigravity') AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified'),
          $3 IS NOT NULL AND (EXISTS(SELECT 1 FROM activity WHERE hosted_execution->'ownership' IS NOT NULL AND hosted_execution->>'state' IS DISTINCT FROM 'retired')
            OR EXISTS(SELECT 1 FROM external_threads WHERE thread_id=$2 AND bind_state IN ('registered','managed'))),
          ARRAY(SELECT node FROM locations WHERE retain) FROM decision"
@@ -481,7 +479,7 @@ async fn check_idle(
             .map_err(|_| blocked("queue_load"))?;
         match mailbox_idle(&mailbox, None, false).await {
             Ok(()) => {}
-            Err("cancel_token") if peer.provider == shared.provider => return stay(),
+            Err("cancel_token") => return stay(),
             Err("v2_queue") if moving && peer.provider == shared.provider => waiting = true,
             Err(why) => return Err(blocked(why).into()),
         }
@@ -489,7 +487,6 @@ async fn check_idle(
             channel.get(),
             peer.provider.as_str(),
         ) {
-            ensure!(peer.provider == shared.provider, blocked("answering"));
             return stay();
         }
         if old.is_some() {
