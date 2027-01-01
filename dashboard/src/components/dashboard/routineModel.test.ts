@@ -2,7 +2,7 @@ import { routineDefaults } from "../../../tests/routineDefaults";
 import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api";
 import type { TFunction } from "./model";
-import { skipReason, formatRelative, formatScheduleAbsolute, routineSchedule, runSummaryLabel, summarizeRoutineRunResult } from "./routineModel";
+import { skipReason, formatRelative, formatScheduleAbsolute, routineSchedule, runSummaryLabel, statusLabel, summarizeRoutineRunResult } from "./routineModel";
 
 const koT: TFunction = (translations) => translations.ko;
 const HOUR = 3_600_000;
@@ -85,6 +85,13 @@ describe("routine helpers", () => {
     expect(history(reason)).toBe("실행 조건에 맞는 항목을 찾지 못했어요");
     expect(history("not_detected: timed_out none")).toBe("실행 조건을 확인하지 못했어요");
     expect(history("same_detection")).toBe("새로 감지된 내용이 없어요");
+  });
+
+  it("shows an unreachable watch until it can be reached", () => {
+    const row = routineFixture({ id: "watch", name: "감시", last_result: "지금은 접속되지 않아요." });
+    expect(statusLabel(row, koT)).toBe("지금은 접속되지 않아요");
+    expect(statusLabel({ ...row, status: "paused" }, koT)).toBe("일시정지");
+    expect(statusLabel({ ...row, last_result: "check_not_met" }, koT)).toBe("켜짐");
   });
 
   it("keeps a missing historical reason separate from the latest skip", () => {

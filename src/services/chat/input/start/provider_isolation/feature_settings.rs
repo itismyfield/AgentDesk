@@ -4,11 +4,8 @@ pub fn native_fast_mode_override_for_turn(
     provider: &ProviderKind,
     channel_fast_mode_setting: Option<bool>,
 ) -> Option<bool> {
-    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        channel_fast_mode_setting
-    } else {
-        None
-    }
+    provider.session_feature(|f| f.fast).ok()?;
+    channel_fast_mode_setting
 }
 
 pub async fn feature_key(

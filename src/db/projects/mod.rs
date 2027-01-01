@@ -173,7 +173,7 @@ impl Project {
             let call = stage.and_then(|s| s.tool()).ok_or_else(|| bad("stage"))?;
             let tool = workspaces
                 .get(&self.workspace_id)
-                .and_then(|ws| ws.tools.get(&call.tool))
+                .and_then(|ws| ws.regular_tool(&call.tool))
                 .filter(|t| t.paid.is_none())
                 .ok_or_else(|| bad("stage"))?;
             let measure = text("measure")?;
@@ -304,10 +304,11 @@ impl Activity {
             "SELECT $2::bigint AS sessions, count(*) AS unsettled,
                 count(*) FILTER (WHERE r.state = 'unknown') AS unknown,
                 count(*) FILTER (WHERE r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL
-                                 AND r.handle IS NOT NULL) AS external,
+                                 AND r.handle IS NOT NULL
+                                 OR r.executor->>'type' = 'agent' AND r.node_id LIKE 'cloud:%' AND r.state <> 'reserved') AS external,
                 COALESCE(bool_or(r.kind = 'work' AND r.executor->>'type' = 'agent'
                  AND (r.state IN ('started', 'unknown') OR r.state = 'consumed' AND r.node_id IS NOT NULL
-                    AND r.check_after IS NULL AND r.evidence->>'error' IS NULL)), false) AS working
+                    AND (r.node_id LIKE 'cloud:%' OR r.check_after IS NULL AND r.evidence->>'error' IS NULL))), false) AS working
              FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
              WHERE i.project_id = $1 AND r.state <> 'settled'",
         ).bind(id).bind(sessions).fetch_one(conn).await?)

@@ -337,6 +337,7 @@ fn claude_login_contract_and_operating_golden() {
             agentdesk_exe: "/fixture/agentdesk".into(),
         };
         let settings = render_claude_hook_settings(&config);
+        assert_eq!(settings["hooks"]["PermissionDenied"][0]["matcher"], "*");
         if enabled {
             assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
             assert!(!settings.to_string().contains("forbidden-user-hook"));

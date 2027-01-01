@@ -401,13 +401,8 @@ async fn candidate_ready(
         return None;
     }
     let kind = provider.clone();
-    let resolution = tokio::task::spawn_blocking(move || match kind {
-        ProviderKind::Claude => adk_runtime::services::claude_command::ClaudeBinary::resolve()
-            .ok()
-            .map(|(_, binary)| binary),
-        ProviderKind::Codex => Some(platform::resolve_provider_binary("codex")),
-        ProviderKind::Antigravity => Some(platform::resolve_agy_binary()),
-        ProviderKind::Unsupported(_) => None,
+    let resolution = tokio::task::spawn_blocking(move || {
+        adk_runtime::services::provider::registry::resolve_login_binary(&kind)
     })
     .await
     .ok()??;
