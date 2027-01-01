@@ -232,7 +232,8 @@ fn answer<'a>(open: &'a Open, eval: &Value) -> Option<Option<&'a str>> {
     }
     let status = open.item.status_reason.as_ref();
     let waiting = status.map(|s| &s["waiting"][0]["reason"]);
-    let blocked = waiting.is_some_and(|w| !w.is_null() && *w != json!(WaitReason::AgentRunsFull));
+    let passing = [WaitReason::AgentRunsFull, WaitReason::NodeStrained].map(|why| json!(why));
+    let blocked = waiting.is_some_and(|w| !w.is_null() && !passing.contains(w));
     (errors >= TRIES || trial && blocked && !open.case.runs.iter().any(Run::open)).then_some(None)
 }
 

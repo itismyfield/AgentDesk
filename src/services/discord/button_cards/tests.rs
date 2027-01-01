@@ -2720,6 +2720,7 @@ fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
                 assert!(attach_command(&wrong).is_none());
             }
             assert_eq!(desk.posts(), 1);
+            assert!(!body.contains("<@77>"));
             if kind == HostKind::HerdrCore {
                 assert!(desk.press(1, &card, 0).await);
                 await_within(desk.keyed.notified(), WAIT_CAP).await;
@@ -2948,6 +2949,128 @@ fn codex_permission_buttons_answer_the_waiting_hook_once_pg() {
                 assert!(!earlier.is_finished());
                 earlier.abort();
             }
+            assert_eq!(desk.posts(), 1);
+            assert!(desk.keys().is_empty());
+            server.abort();
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_permission_notifies_the_owner_once_in_channels_and_threads_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id, parent) in [
+        (HostKind::HerdrCore, 86_032_501, Some(86_032_502)),
+        (HostKind::Rex, 86_032_503, None),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            let hook = desk.permission("Bash", json!({"tool_input":{"command":"touch note"}}));
+            let card = desk.shown(1).await;
+            assert!(desk.press(1, &card, 1).await);
+            await_within(hook, WAIT_CAP).await.unwrap();
+            desk.closed_with(1, "접수").await;
+            let sent = desk.sent.borrow().clone();
+            let notified: Vec<_> = sent
+                .iter()
+                .filter(|(.., body)| body["allowed_mentions"]["users"] == json!(["77"]))
+                .map(|(how, ..)| how.clone())
+                .collect();
+            assert_eq!(notified, [Method::POST]);
+            for (.., body) in &sent {
+                assert_eq!(body["components"].as_array().unwrap().len(), 1);
+                assert_eq!(body["components"][0]["components"][0]["content"], "<@77>");
+            }
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() {
+    use crate::services::claude_tui::hook_server;
+    use crate::services::session_host::HostKind;
+    use axum::response::IntoResponse;
+    use chrono::{Duration, Utc};
+    use tower::ServiceExt;
+    if relayed_permission() {
+        return;
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Case {
+        Running,
+        ExpiredWhileDown,
+        TimeLeftAfterRestart,
+        PressedFirst,
+    }
+    use Case::*;
+    for (kind, id, parent, case) in [
+        (HostKind::HerdrCore, 86_032_511, Some(86_032_512), Running),
+        (HostKind::Rex, 86_032_513, None, ExpiredWhileDown),
+        (HostKind::HerdrCore, 86_032_514, None, TimeLeftAfterRestart),
+        (HostKind::Rex, 86_032_515, None, PressedFirst),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            let down = Arc::new(Notify::new());
+            let gateway = down.clone();
+            let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+                let down = gateway.clone();
+                async move {
+                    let state = hook_server::HookServerState::new();
+                    let router = hook_server::hook_receiver_router_with_state(state);
+                    tokio::select! {
+                        () = down.notified() => Code::SERVICE_UNAVAILABLE.into_response(),
+                        response = router.oneshot(request) => response.unwrap(),
+                    }
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let request = json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":"touch note"}});
+            let hook = permission_hook(desk, endpoint, &request, None).await;
+            let card = desk.shown(1).await;
+            if case != Running {
+                desk.stop().await;
+                down.notify_waiters();
+            }
+            if case == PressedFirst {
+                assert!(desk.press(1, &card, 0).await);
+            }
+            let left = Duration::seconds(if matches!(case, Running | TimeLeftAfterRestart) {
+                3
+            } else {
+                -1
+            });
+            let deadline = Utc::now() + left;
+            sqlx::query(
+                "UPDATE kv_meta SET value=jsonb_set(value::jsonb,'{deadline}',to_jsonb($1::text))::text
+                 WHERE key LIKE 'session_choice:%' RETURNING pg_notify('adk_session_choice','')",
+            )
+            .bind(deadline.to_rfc3339())
+            .execute(desk.rig.pool())
+            .await
+            .unwrap();
+            if case != Running {
+                desk.serving = tokio::spawn(super::super::session_choice::follow(
+                    Arc::downgrade(&desk.rig.shared),
+                    ProviderKind::Claude,
+                ));
+            }
+            let output = await_within(hook.wait_with_output(), WAIT_CAP)
+                .await
+                .unwrap();
+            assert!(Utc::now() >= deadline);
+            let (behavior, result) = if case == PressedFirst {
+                ("allow", "접수")
+            } else {
+                ("deny", "10분 동안 누르지 않아 거절했어요.")
+            };
+            let reply = json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}});
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(stdout.matches(&reply.to_string()).count(), 1, "{stdout}");
+            desk.closed_with(1, result).await;
+            assert!(!desk.press(1, &card, 0).await);
             assert_eq!(desk.posts(), 1);
             assert!(desk.keys().is_empty());
             server.abort();
@@ -3928,6 +4051,12 @@ E
 }
 
 #[cfg(unix)]
+fn command_file(parts: &mut Value) -> &mut Value {
+    let parts = parts[0]["components"].as_array_mut().unwrap();
+    parts.iter_mut().find(|part| part["type"] == 13).unwrap()
+}
+
+#[cfg(unix)]
 #[test]
 fn an_incomplete_command_leaves_only_refusal_pg() {
     use crate::services::session_host::HostKind::HerdrCore;
@@ -3982,7 +4111,7 @@ fn an_incomplete_command_leaves_only_refusal_pg() {
                     }
                     BadFile(path, value) => {
                         let (_, _, parts) = http.upload.as_mut().unwrap();
-                        *parts[0]["components"][2].pointer_mut(path).unwrap() = value;
+                        *command_file(parts).pointer_mut(path).unwrap() = value;
                         true
                     }
                 }
@@ -4096,9 +4225,9 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         );
         assert!(card.to_string().contains("echo before TOKEN=***"));
         let mut minimal = upload;
-        let file = minimal.2[0]["components"][2].as_object_mut().unwrap();
-        file.remove("name");
-        file.remove("size");
+        let file = command_file(&mut minimal.2).as_object_mut().unwrap();
+        assert!(file.remove("name").is_some());
+        assert!(file.remove("size").is_some());
         desk.discord.lock().unwrap().upload = Some(minimal);
         assert!(desk.press(8, &card, 0).await);
         assert_eq!(
@@ -5714,7 +5843,7 @@ async fn classify_answer(
     agent: &str,
     provider: &ProviderKind,
     text: &str,
-    decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
+    decide: impl AsyncFn(&Value) -> Result<Value, String>,
 ) -> Option<Vec<String>> {
     let (answers, _) = attached_answer(agent, provider, text, decide).await?;
     Some(answers.into_iter().map(|(_, text)| text).collect())
@@ -5724,7 +5853,7 @@ async fn attached_answer(
     agent: &str,
     provider: &ProviderKind,
     text: &str,
-    decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
+    decide: impl AsyncFn(&Value) -> Result<Value, String>,
 ) -> Option<(Vec<auto::Choice>, Option<String>)> {
     let decision = match auto::excluded(text) {
         Some(skip) => skip,
@@ -5734,10 +5863,25 @@ async fn attached_answer(
     decision.2
 }
 
+fn verdict(body: &Value, kind: &str, offered: &[&str]) -> Result<Value, String> {
+    let options = body["options"].as_array().unwrap();
+    let plain = |s: &str| s.replace("**", "");
+    let wanted = plain(&offered.join(" / "));
+    let answer = if options[0][0] == "1" {
+        let found = options
+            .iter()
+            .find(|x| plain(x[1].as_str().unwrap()) == wanted);
+        found.map_or("없음", |x| x[0].as_str().unwrap())
+    } else {
+        kind
+    };
+    Ok(json!({"answer":answer,"probabilities":{(answer):0.9}}))
+}
+
 async fn answer_labels(
     agent: &str,
     text: &str,
-    decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
+    decide: impl AsyncFn(&Value) -> Result<Value, String>,
 ) -> Vec<String> {
     let (answers, _) = attached_answer(agent, &ProviderKind::Claude, text, decide)
         .await
@@ -5784,8 +5928,16 @@ async fn answer_buttons_60() {
             &text,
             async |body: &Value| {
                 assert_eq!(body["state"], text);
-                assert_eq!(body["options"].as_array().unwrap().len(), 5);
-                Ok(json!({"answer":label,"probabilities":{(label.clone()):probability}}))
+                let options = body["options"].as_array().unwrap();
+                let size = |x: &&Value| x[1].as_str().unwrap().matches(" / ").count();
+                let answer = match expected.as_str() {
+                    _ if options[0][0] != "1" => label.as_str(),
+                    "목록" => options.iter().max_by_key(size).unwrap()[0]
+                        .as_str()
+                        .unwrap(),
+                    _ => "없음",
+                };
+                Ok(json!({"answer":answer,"probabilities":{(answer):probability}}))
             },
         )
         .await;
@@ -5809,6 +5961,18 @@ async fn answer_buttons_60() {
     }
     assert_eq!(skipped, 20);
     assert!(hits >= 36);
+    let missed: Vec<(String, String, Vec<String>)> = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/answers_missed.json"
+    ))
+    .unwrap();
+    for (kind, text, offered) in missed {
+        let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
+        let got = classify_answer("ch-pd", &ProviderKind::Claude, &text, async |body| {
+            verdict(body, &kind, &offered)
+        })
+        .await;
+        assert_eq!(got.unwrap_or_default(), offered, "{text}");
+    }
     let (writer, _guard) = capture_decisions();
     let check = |ai: &str, kind: &str, route: &str, result: &str, reason: &str| {
         let log = String::from_utf8(std::mem::take(&mut *writer.0.lock().unwrap())).unwrap();
@@ -5831,8 +5995,10 @@ async fn answer_buttons_60() {
         ("SECRET", 0.9, "error", "invalid_reply"),
     ] {
         let reply = json!({"answer":label,"probabilities":{(label):probability},"raw":"SECRET"});
-        let buttons =
-            classify_answer(agent, &ProviderKind::Claude, text, async |_| Ok(reply)).await;
+        let buttons = classify_answer(agent, &ProviderKind::Claude, text, async |_| {
+            Ok(reply.clone())
+        })
+        .await;
         assert_eq!(buttons.is_some(), result == "attached");
         check("claude", "work", "classifier", result, reason);
     }
@@ -5841,7 +6007,7 @@ async fn answer_buttons_60() {
         (Ok(json!({"answer":"예아니오"})), "invalid_reply"),
     ] {
         assert!(
-            classify_answer(agent, &ProviderKind::Codex, text, async |_| reply)
+            classify_answer(agent, &ProviderKind::Codex, text, async |_| reply.clone())
                 .await
                 .is_none()
         );
@@ -5904,7 +6070,10 @@ async fn answer_buttons_60() {
     for agent in ["claude", "codex", "antigravity", "codex-e2e"] {
         let text = "SECRET 배포 순서를 확정해 주시면 이어서 하겠습니다.";
         let reply = json!({"answer":"예아니오","probabilities":{"예아니오":0.9}});
-        let got = classify_answer(agent, &ProviderKind::Codex, text, async |_| Ok(reply)).await;
+        let got = classify_answer(agent, &ProviderKind::Codex, text, async |_| {
+            Ok(reply.clone())
+        })
+        .await;
         assert_eq!(got.unwrap(), ["네", "아니요"]);
         check("codex", "test", "classifier", "attached", "yes_no");
         let text = "SECRET 파일을 삭제할까요?";
@@ -6012,35 +6181,112 @@ async fn answer_buttons_60() {
             "목록",
             vec!["오늘 배포", "내일 배포"],
         ),
+        (
+            "한 일\n- 원인 찾기\n- 시험 더하기\n\n오전에 배포할지 오후에 배포할지 알려 주세요.",
+            "목록",
+            vec!["오전", "오후"],
+        ),
+        (
+            "- 메모리\n  - 빠름\n- 디스크\n- 둘 다\n\n어느 쪽으로 할지 알려 주세요.",
+            "목록",
+            vec!["메모리", "디스크", "둘 다"],
+        ),
+        (
+            "1. 원인 찾기\n2. 시험 더하기\n\n캐시를 메모리와 디스크 중 어디에 둘지 정해 주세요.",
+            "목록",
+            vec!["메모리", "디스크"],
+        ),
+        (
+            "제주도 여행과 등산 중 어느 쪽이 좋을까요?",
+            "목록",
+            vec!["제주도 여행", "등산"],
+        ),
+        (
+            "작은 화면과 태블릿 중 어느 쪽이 좋을까요?",
+            "목록",
+            vec!["작은 화면", "태블릿"],
+        ),
+        (
+            "로컬 디스크와 메모리 중 어디에 둘지 정해 주세요.",
+            "목록",
+            vec!["로컬 디스크", "메모리"],
+        ),
+        (
+            "메모리, 디스크와 원격 중 어디에 둘지 정해 주세요.",
+            "목록",
+            vec!["메모리", "디스크", "원격"],
+        ),
+        (
+            "강릉과 전주 둘 중 어느 쪽으로 할까요?",
+            "목록",
+            vec!["강릉", "전주"],
+        ),
+        (
+            "'지금 방식 유지'와 '새 방식' 중에서 골라 주세요.\n\n참고로 빌드, 린트, 단위 시험, 통합 시험, 문서 확인, 배포 점검은 마쳤습니다.",
+            "목록",
+            vec!["지금 방식 유지", "새 방식"],
+        ),
+        (
+            "보관 기간은 7일과 30일 중 어느 쪽으로 할까요? 적용 대상, 안내 문구, 화면 이름, 시행 시점, 공지 채널, 담당자도 함께 알려 주시면 반영하겠습니다.",
+            "목록",
+            vec!["7일", "30일"],
+        ),
+        (
+            "**오전**에 배포할지 **오후**에 배포할지 알려 주세요.",
+            "목록",
+            vec!["오전", "오후"],
+        ),
+        (
+            "1. 조사 완료\n2. 문서 정리\n3. 시험 추가\n완료한 항목은 빼고 골라 주세요.",
+            "목록",
+            vec!["문서 정리", "시험 추가"],
+        ),
+        (
+            "1번 수정으로 끝낼까요? 아니면 캐시와 DB 중 어디를 먼저 볼까요?",
+            "목록",
+            vec!["캐시", "DB"],
+        ),
     ] {
-        let labels = answer_labels(agent, prompt, async |_| {
-            Ok(json!({"answer":label,"probabilities":{(label):0.9}}))
-        })
-        .await;
+        let labels =
+            answer_labels(agent, prompt, async |body| verdict(body, label, &expected)).await;
         assert_eq!(labels, expected, "{prompt}");
     }
-    for prompt in [
-        "- 원인 찾기\n- 시험 더하기\n\n오전에 배포할지 오후에 배포할지 알려 주세요.",
-        "한 일\n- 원인 찾기\n- 시험 더하기\n\n오전에 배포할지 오후에 배포할지 알려 주세요.",
-        "- 원인 찾기\n- 시험 더하기\n- 배포 시각을 정해 주세요.",
-        "1. 원인 찾기\n   - 기록 보기\n   - 시험 보기\n어느 쪽으로 할지 알려 주세요.",
-        "- 메모리\n  - 빠름\n- 디스크\n- 둘 다\n\n어느 쪽으로 할지 알려 주세요.",
-        "- 원인을 고쳤습니다\n- 시험을 더했습니다\n\n어느 쪽으로 할지 알려 주세요.",
-        "- [ ] 원인 찾기\n- [x] 시험 더하기\n\n어느 쪽으로 할지 알려 주세요.",
-        "1. 원인 찾기\n2. 시험 더하기\n\n캐시를 메모리와 디스크 중 어디에 둘지 정해 주세요.",
-        "제주도 여행과 등산 중 어느 쪽이 좋을까요?",
-        "가을 여행과 등산 중 어느 쪽이 좋을까요?",
-        "작은 화면과 태블릿 중 어느 쪽이 좋을까요?",
-        "- 오전\n- 오후\n시간을 골라 줘.\n\n- 소리\n- 진동\n알림을 골라 줘.",
-        "로컬 디스크와 메모리 중 어디에 둘지 정해 주세요.",
-        "메모리, 디스크와 원격 중 어디에 둘지 정해 주세요.",
+    for (prompt, listed) in [
+        (
+            "- 원인을 고쳤습니다\n- 시험을 더했습니다\n\n어느 쪽으로 할지 알려 주세요.",
+            ["원인을 고쳤습니다", "시험을 더했습니다"],
+        ),
+        (
+            "- [ ] 원인 찾기\n- [x] 시험 더하기\n\n어느 쪽으로 할지 알려 주세요.",
+            ["[ ] 원인 찾기", "[x] 시험 더하기"],
+        ),
+        (
+            "한 일\n- 기록 정리\n- 시험 추가\n\n다음 회의 방식을 골라 주세요.",
+            ["없는 보기", "지어낸 보기"],
+        ),
     ] {
-        let got = classify_answer(agent, &ProviderKind::Claude, prompt, async |_| {
-            Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+        let got = classify_answer(agent, &ProviderKind::Claude, prompt, async |body| {
+            verdict(body, "목록", &listed)
         })
         .await;
         assert_eq!(got, None, "{prompt}");
     }
+    let unsure = classify_answer(
+        agent,
+        &ProviderKind::Claude,
+        "- 오전\n- 오후\n시간을 골라 줘.\n\n- 소리\n- 진동\n알림을 골라 줘.",
+        async |body| {
+            let answer = if body["options"][0][0] == "1" {
+                "1"
+            } else {
+                "목록"
+            };
+            let sure = if answer == "1" { 0.57 } else { 0.9 };
+            Ok(json!({"answer":answer,"probabilities":{(answer):sure}}))
+        },
+    )
+    .await;
+    assert_eq!(unsure, None);
 }
 
 #[tokio::test]
@@ -6060,8 +6306,8 @@ async fn finished_item_is_not_a_choice() {
 #[tokio::test]
 async fn choose_a_time_instead_of_a_check_result() {
     let prompt = "점검 결과\n1. 빌드 성공\n2. 시험 통과\n\n시작 시각은 ① 오전, ② 오후입니다. 원하는 번호를 말씀해 주시면 예약하겠습니다.";
-    let items = classify_answer("ch-pd", &ProviderKind::Claude, prompt, async |_| {
-        Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+    let items = classify_answer("ch-pd", &ProviderKind::Claude, prompt, async |body| {
+        verdict(body, "목록", &["①", "②"])
     })
     .await;
     assert_eq!(items.unwrap(), ["①", "②"]);
@@ -6122,8 +6368,8 @@ async fn long_subset_keeps_original_numbers() {
 async fn a_self_answer_does_not_hide_the_pending_choice() {
     let text =
         "시험은 통과했나요?\n네, 전부 통과했습니다.\n배포 시각을 골라 주세요.\n1. 오전\n2. 오후";
-    let got = classify_answer("ch-pd", &ProviderKind::Claude, text, async |_| {
-        Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+    let got = classify_answer("ch-pd", &ProviderKind::Claude, text, async |body| {
+        verdict(body, "목록", &["오전", "오후"])
     })
     .await;
     assert_eq!(got.unwrap_or_default(), ["오전", "오후"]);
@@ -6197,8 +6443,8 @@ async fn instructions_after_a_question_are_not_the_request() {
         "다른 의견 있으시면 말씀해 주세요.",
     ] {
         let text = format!("배포 시각은 어느 쪽이 좋을까요?\n1. 오전\n2. 오후\n{note}");
-        let list = classify_answer("ch-pd", &ProviderKind::Claude, &text, async |_| {
-            Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+        let list = classify_answer("ch-pd", &ProviderKind::Claude, &text, async |body| {
+            verdict(body, "목록", &["오전", "오후"])
         })
         .await;
         assert_eq!(list.unwrap_or_default(), ["오전", "오후"], "{note}");

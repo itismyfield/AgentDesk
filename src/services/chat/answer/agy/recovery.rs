@@ -414,8 +414,9 @@ impl RecoveryScope<'_> {
 }
 
 pub(super) fn screen_record(record: &HostedExecution) -> bool {
-    record.owner.provider == ProviderKind::Antigravity.as_str()
-        && record.state == HostedState::Bound
+    ProviderKind::from_str(&record.owner.provider).is_some_and(|provider| {
+        provider.as_str() == record.owner.provider && !provider.supports_tui_hosting()
+    }) && record.state == HostedState::Bound
         && !record.is_recorded()
         && record.external().is_none()
         && !record.direct

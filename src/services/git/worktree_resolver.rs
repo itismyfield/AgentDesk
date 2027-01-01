@@ -113,7 +113,21 @@ pub fn project_tree(
         git_stdout_trimmed(dir, args).with_context(|| format!("git {} failed", args[0]))
     };
     let base = match base {
-        Some(base) => base.to_owned(),
+        Some(base) => {
+            let known = format!("{base}^{{commit}}");
+            if git(
+                &repo,
+                &["rev-parse", "--verify", "--end-of-options", &known],
+            )
+            .is_err()
+            {
+                let fetch = ["fetch", "--no-tags", "--end-of-options", "origin", base];
+                git(&repo, &fetch).with_context(|| {
+                    format!("앞 단계의 커밋 {base}을 origin에서 받지 못했습니다. 그 커밋을 만든 컴퓨터에서 올렸는지 확인해 주세요")
+                })?;
+            }
+            base.to_owned()
+        }
         None => upstream_base_ref(&repo, BaseRefUse::Project).map_err(anyhow::Error::msg)?,
     };
     let spec = format!("{base}^{{commit}}");

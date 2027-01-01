@@ -233,11 +233,11 @@ impl HealthRegistry {
     ) -> Option<HumanInputDelivery> {
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active_for};
         use crate::services::chat::input::{input_payload::steering_frame, offer_seat};
-        use crate::services::chat::queue::input_owner::origin::InputOrigin;
+        use crate::services::chat::queue::input_owner::origin::{InputOrigin, joins_text};
+        use crate::services::session_host::surface_policy::uses_relay;
 
-        if request.provider != super::ProviderKind::Antigravity
-            || request.text.trim().is_empty()
-            || crate::services::chat::actions::is_text_command(&request.text)
+        if !uses_relay(&request.provider, request.channel_id.get())
+            || !joins_text(&request.text)
             || !shared.live_input_ready(request.channel_id)
         {
             return None;
@@ -267,7 +267,7 @@ impl HealthRegistry {
         let turn_id = Some(crate::db::turns::discord_turn_id(channel, message));
         let name = format!("{}:{}", request.source, request.author_id);
         let input = steering_frame(&request.source, request.author_id, &name, &request.text);
-        match offer_seat(shared, (channel, &seat), pool, message, input).await {
+        match offer_seat(shared, (channel, &seat), pool, message, (input, None)).await {
             SteeringOffer::Joined => Some(HumanInputDelivery::Injected { turn_id }),
             SteeringOffer::Held => Some(HumanInputDelivery::Unconfirmed {
                 turn_id,

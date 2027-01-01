@@ -65,6 +65,10 @@ pub fn ordered(workspaces: &BTreeMap<String, WorkspaceConfig>) -> Vec<(&String, 
     listed
 }
 
+pub fn ops(workspaces: &BTreeMap<String, WorkspaceConfig>) -> Option<(&String, &WorkspaceConfig)> {
+    workspaces.iter().find(|(_, space)| space.ops_alerts)
+}
+
 pub(super) fn validate(
     projects: &ProjectsConfig,
     workspaces: &BTreeMap<String, WorkspaceConfig>,

@@ -57,7 +57,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk config validate`](#agentdesk-config-validate) | Check that a config file loads, without applying it or opening the database |  |
 | [`agentdesk config sync-mcp`](#agentdesk-config-sync-mcp) | Sync runtime MCP servers into provider config files |  |
 | [`agentdesk routine`](#agentdesk-routine) | 루틴을 등록합니다 |  |
-| [`agentdesk routine add`](#agentdesk-routine-add) | 한국어 이름과 한 줄 설명으로 루틴 등록 |  |
+| [`agentdesk routine add`](#agentdesk-routine-add) | 이름과 한 줄 설명으로 루틴 등록 |  |
 | [`agentdesk api`](#agentdesk-api) | Call any API endpoint (curl replacement) |  |
 | [`agentdesk dashboard`](#agentdesk-dashboard) | Open the dashboard, or print its address without a display |  |
 | [`agentdesk doctor`](#agentdesk-doctor) | Environment diagnostics |  |
@@ -489,11 +489,11 @@ Usage: `agentdesk routine <COMMAND>`
 
 Subcommands:
 
-- `add` — 한국어 이름과 한 줄 설명으로 루틴 등록
+- `add` — 이름과 한 줄 설명으로 루틴 등록
 
 ### `agentdesk routine add`
 
-한국어 이름과 한 줄 설명으로 루틴 등록
+이름과 한 줄 설명으로 루틴 등록
 
 Usage: `agentdesk routine add [OPTIONS]`
 
@@ -504,8 +504,8 @@ Usage: `agentdesk routine add [OPTIONS]`
 | `--agent-id <AGENT_ID>` | `String` |  |  |
 | `--requester-channel-id <REQUESTER_CHANNEL_ID>` | `String` |  | 부탁받은 채널이나 스레드 ID |
 | `--execution-mode <EXECUTION_MODE>` | `String` | `script` |  |
-| `--name <NAME>` | `String` |  | 한국어 이름 |
-| `--description <DESCRIPTION>` | `String` |  | 언제 무엇을 해 주는지 한국어 한 줄로 입력하세요 |
+| `--name <NAME>` | `String` |  | 이름 |
+| `--description <DESCRIPTION>` | `String` |  | 언제 무엇을 해 주는지 한 줄로 입력하세요 |
 | `--test` | flag |  | 시험용 루틴으로 등록합니다 |
 
 > 예) agentdesk routine add --script-ref terms.js --schedule '0 9 * * *' --execution-mode script --name '용어 정리' --description '매일 아침 9시에 새 용어 세 개와 뜻을 기록해요.'

@@ -221,6 +221,7 @@ macro_rules! listed {
                          WHEN r.state = 'reserved' AND r.evidence->>'waiting_resource' IS NOT NULL
                               OR r.state IN ('consumed','started')
                                  AND (r.evidence->>'waiting_until')::timestamptz > clock_timestamp() THEN 'resource'
+                         WHEN r.state = 'reserved' AND r.evidence->'node_strained' = 'true' THEN 'node_strained'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
                          WHEN stage.is_review
                               AND (r.state = 'reserved' OR r.state = 'consumed' AND r.started_at IS NULL)
