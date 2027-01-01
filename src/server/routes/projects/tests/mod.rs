@@ -1744,7 +1744,7 @@ async fn a_failed_split_item_asks_once_while_the_others_go_on_pg() {
     let question = &asked[0]["input"]["ask"];
     assert_eq!(
         question["question"],
-        "따로 하는 일이(가) 실패했어요. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요."
+        "‘큰 이슈’에서 나눈 일감이 멈췄어요: ‘따로 하는 일’ 실패. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요."
     );
     let labels: Vec<_> = question["options"].as_array().unwrap().iter().collect();
     let labels: Vec<_> = labels

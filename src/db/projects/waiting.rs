@@ -235,7 +235,7 @@ async fn dependency(
                THEN concat_ws(' · ', i.hold_text, i.hold_condition->>'required_result')
                ELSE coalesce(e.payload->'changes',e.payload)->'required_results'->>d.id END,
                CASE d.status WHEN 'failed' THEN '실패' WHEN 'cancelled' THEN '취소' END), ', ' ORDER BY d.id))
-             || CASE WHEN $3 THEN jsonb_build_object('split', string_agg(d.title || '이(가) ' ||
+             || CASE WHEN $3 THEN jsonb_build_object('split', string_agg('‘' || d.title || '’ ' ||
                CASE d.status WHEN 'failed' THEN '실패' ELSE '취소' END, ', ' ORDER BY d.id)) ELSE '{}' END
            FROM project_items d WHERE (d.released_at IS NULL OR $3 AND d.id = ANY($4))
              AND d.status IN ('failed','cancelled')
@@ -346,7 +346,8 @@ pub(super) async fn reconsider(
         Some(lost) => {
             let lost: String = lost.chars().take(600).collect();
             format!(
-                "{lost}했어요. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요."
+                "‘{}’에서 나눈 일감이 멈췄어요: {lost}. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요.",
+                item.title
             )
         }
         None => format!("{needs} — 이 대기를 풀고 진행할까요?"),
@@ -385,17 +386,18 @@ pub(super) async fn apply(
         item.revision += 1;
     } else if !keep {
         if let Some(condition) = item.hold_condition.take() {
-            write_hold(conn, item, json!({"condition":condition,"to":null}), actor).await?;
+            let change = json!({"condition":condition,"to":null,"removed":review["needs"],"review":run.id,"blocked":*blocked});
+            write_hold(conn, item, change, actor).await?;
         } else {
             needs.retain(|id| review["needs"].get(id).is_none());
             items::depend(conn, item, true, needs).await?;
-            let changes = json!({"depends_on":needs,"required_results":review["results"]});
-            let change = json!({"changes":changes,"removed":review["needs"],"review":run.id});
-            record(conn, item.at(), "item_changed", actor, change).await?;
             let left = "SELECT EXISTS (SELECT 1 FROM project_item_deps JOIN project_items d
                 ON d.uid = depends_on_uid WHERE item_uid = $1 AND d.released_at IS NULL)";
             let left = sqlx::query_scalar(left).bind(uid);
-            *blocked = left.fetch_one(conn).await?;
+            *blocked = left.fetch_one(&mut *conn).await?;
+            let changes = json!({"depends_on":needs,"required_results":review["results"]});
+            let change = json!({"changes":changes,"removed":review["needs"],"review":run.id,"blocked":*blocked});
+            record(conn, item.at(), "item_changed", actor, change).await?;
             if *blocked {
                 item.status_reason = Some(json!({"blocked_by":needs}));
             } else if item.status == ItemStatus::Waiting {

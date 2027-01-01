@@ -1,5 +1,5 @@
 use super::{
-    BACKGROUND_COMMAND, TaskNotification, decode_entities_once, extract_pr_urls,
+    BACKGROUND_COMMAND, TaskNotification, WORKFLOW, decode_entities_once, extract_pr_urls,
     format_duration_ms, render_result_preview, sanitize_oneline, status_icon,
 };
 
@@ -96,7 +96,7 @@ fn named_title(icon: &'static str, summary: &str) -> Option<(&'static str, Strin
     let subject = match kind {
         BACKGROUND_COMMAND => "",
         "Agent" | "Background agent" => "에이전트 ",
-        "Dynamic workflow" => "워크플로 ",
+        WORKFLOW => "워크플로 ",
         _ => return None,
     };
     let action = match (icon, ending) {
