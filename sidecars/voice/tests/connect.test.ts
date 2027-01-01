@@ -2867,7 +2867,73 @@ test('voice_mixed_history_keeps_confirmed_assignees_after_cancellation', async t
   Object.assign(f.state, { answer: 'chat', reply: '회의록은 helper한테 맡겼고 일정은 archive한테 맡겼어.' })
   await f.say('누가 맡았어?')
   await f.drain()
+  assert.match(f.played.at(-1)!, /회의록.*오비서/)
+  assert.match(f.played.at(-1)!, /일정.*서고지기/)
+})
+
+test('voice_mixed_history_does_not_claim_both_requests_were_accepted', async t => {
+  const f = await room(t)
+  await f.say('helper한테 회의록 찾아 줘')
+  f.state.handoffStatus = 422
+  await f.say('archive한테 일정 찾아 줘')
+  await f.drain()
+  Object.assign(f.state, { answer: 'chat', reply: '둘 다 맡겼어.' })
+  await f.say('누가 맡았어?')
+  await f.drain()
+  const answer = f.played.at(-1)!
+  assert.doesNotMatch(answer, /둘 다 맡겼어/)
+  assert.match(answer, /회의록.*오비서/)
+  assert.match(answer, /일정.*맡기지 못했어/)
+})
+
+test('voice_mixed_history_preserves_mail_answers_after_cancellation', async t => {
+  const f = await room(t)
+  f.state.route = 'unlisted'
+  await f.say('먼구름한테 종이배 찾아 줘')
+  await f.say('취소')
+  f.state.route = ''
+  await f.say('archive한테 일정 찾아 줘')
+  await f.drain()
+  f.settle(f.state.handoffs[0], '안내 메일은 어제 보냈어.')
+  await f.poll()
+  await f.drain()
+  Object.assign(f.state, { answer: 'chat', reply: '응, 안내 메일은 어제 보냈어.' })
+  await f.say('안내 메일은 나갔대?')
+  await f.drain()
   assert.equal(f.played.at(-1), f.state.reply)
+})
+
+test('voice_mixed_history_names_the_pending_request', async t => {
+  const f = await room(t)
+  await f.say('helper한테 회의록 찾아 줘')
+  f.state.handoffStatus = 503
+  await f.say('archive한테 일정 찾아 줘')
+  await f.drain()
+  Object.assign(f.state, { answer: 'chat', reply: '둘 다 맡겼어.' })
+  await f.say('누가 맡았어?')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /회의록.*오비서.*일정.*접수를 확인/)
+})
+
+test('voice_mixed_history_keeps_a_later_refusal', async t => {
+  const f = await room(t)
+  await f.say('helper한테 회의록 찾아 줘')
+  await f.drain()
+  f.settle(f.state.handoffs[0], '회의록 두 건을 찾았어.')
+  await f.poll()
+  await f.drain()
+  f.state.handoffStatus = 422
+  await f.say('archive한테 회의록 찾아 줘')
+  await f.drain()
+  f.state.answer = 'chat'
+  f.state.compose = tasks => tasks.some(task => task.state === 'failed') ? '거절됐어.' : '끝났어.'
+  await f.say('회의록 왜 못 했어?')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /거절/)
+  f.state.answer = 'status'
+  await f.say('회의록 어떻게 됐어?')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /어떤 일/)
 })
 
 test('voice_mixed_history_explains_the_completed_retry_after_refusal', async t => {
@@ -2882,9 +2948,19 @@ test('voice_mixed_history_explains_the_completed_retry_after_refusal', async t =
   await f.drain()
   f.state.answer = 'chat'
   f.state.compose = tasks => 'archive한테 맡긴 결과야. ' + tasks.find(task => task.state === 'done')?.result
-  await f.say('회의록 결과를 설명해 줘')
+  for (const question of ['회의록 결과를 설명해 줘', '회의록 검색 결과를 설명해 줘', '회의록 내용을 설명해 줘']) {
+    await f.say(question)
+    await f.drain()
+    assert.equal(f.played.at(-1), 'archive한테 맡긴 결과야. 회의록 두 건을 찾았어.', question)
+  }
+  await f.say('회의록 검색 1번 결과를 설명해 줘')
   await f.drain()
-  assert.equal(f.played.at(-1), 'archive한테 맡긴 결과야. 회의록 두 건을 찾았어.')
+  assert.match(f.played.at(-1)!, /맡기지 못했어/)
+  for (const question of ['회의록 검색은 왜 거절됐어?', '오비서한테 맡긴 회의록 검색은 어떻게 됐어?']) {
+    await f.say(question)
+    await f.drain()
+    assert.match(f.played.at(-1)!, /거절/, question)
+  }
 })
 
 test('voice_interrupting_stop_keeps_the_unsent_notice', async t => {
