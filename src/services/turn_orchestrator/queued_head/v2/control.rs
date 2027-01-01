@@ -174,6 +174,7 @@ enum ClaimEnd {
     Terminal(TerminalOutcome),
     BindingMismatch(String),
     HandOff,
+    Transfer,
 }
 
 use ClaimEnd::Terminal;
@@ -324,6 +325,10 @@ impl Owner {
         self.take_claimed(claimed, followers, ClaimEnd::HandOff)
     }
 
+    pub fn transfer_claimed(&mut self, claimed: (&Front, u64)) -> Result<(), BeforeEffect> {
+        self.take_claimed(claimed, 0, ClaimEnd::Transfer)
+    }
+
     fn take_claimed(
         &mut self,
         (front, number): (&Front, u64),
@@ -345,8 +350,14 @@ impl Owner {
                 Some(crate::services::imsg_reply::agy_input::MISMATCH),
             ),
             Terminal(outcome) => next.owe_queued(0..taken, outcome, at),
-            ClaimEnd::HandOff => {
-                source_admission::settle_handed_off(&mut next, taken, at);
+            ClaimEnd::HandOff | ClaimEnd::Transfer => {
+                if matches!(end, ClaimEnd::Transfer) {
+                    for bind in &next.items[0].entry.binds {
+                        next.admission_receipts.retain(|r| r != &bind.receipt);
+                    }
+                } else {
+                    source_admission::settle_handed_off(&mut next, taken, at);
+                }
                 let members: Vec<_> = next.items[..taken].iter().map(sources::identity).collect();
                 next.deliver_hold_notices(&members);
             }
