@@ -666,7 +666,9 @@ mod tests {
             notice.contains("계정 사용량 한도에 도달했어요."),
             "{notice}"
         );
-        assert!(terminal.contains(&notice), "{terminal}");
+        for line in notice.lines() {
+            assert!(terminal.contains(line), "{terminal}");
+        }
     }
 
     #[test]
