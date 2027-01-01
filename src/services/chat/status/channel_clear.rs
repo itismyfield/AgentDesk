@@ -5,7 +5,9 @@ use crate::services::chat::actions::{
     ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
 };
-use crate::services::chat::models::settings::set_model;
+use crate::services::chat::models::{
+    launch::channel_overrides, selectable_models, settings::set_model,
+};
 use crate::services::chat::queue::input_owner::ingress;
 use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::chat::shared_state::TurnIo;
@@ -25,6 +27,15 @@ pub struct ChannelClearOutcome {
     pub provider: String,
     pub notice: String,
     pub notice_message_id: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ChannelSettingsView {
+    channel_id: ChannelId,
+    provider: String,
+    model: Option<String>,
+    effort: Option<String>,
+    available_models: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -182,6 +193,36 @@ impl HealthRegistry {
             .await
             .map_err(|e| ChannelClearError::Runtime(e.to_string()))?;
         Ok((data.provider, result, notice.into_inner().unwrap()))
+    }
+
+    pub async fn read_channel_settings(
+        &self,
+        channel: ChannelId,
+    ) -> Result<ChannelSettingsView, ChannelClearError> {
+        let (_, data) = self.settings_runtime(channel).await?;
+        let (model, effort) = {
+            let settings = data.shared.settings.read().await;
+            channel_overrides(
+                channel,
+                &data.shared.overrides.model_overrides,
+                &settings.channel_effort_levels,
+            )
+        };
+        let provider = data.provider.as_str().to_owned();
+        let available_models = tokio::task::spawn_blocking(move || {
+            selectable_models(&data.provider)
+                .map(|entry| entry.value.into_owned())
+                .collect()
+        })
+        .await
+        .map_err(|_| ChannelClearError::Runtime("model catalog unavailable".into()))?;
+        Ok(ChannelSettingsView {
+            channel_id: channel,
+            provider,
+            model,
+            effort,
+            available_models,
+        })
     }
 
     pub async fn channel_settings(
