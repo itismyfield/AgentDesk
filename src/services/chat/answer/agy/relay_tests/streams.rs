@@ -1768,10 +1768,13 @@ fn restarted_turns(restart: Restart) {
             use crate::domain::ids::ChannelId;
             use crate::services::chat::{
                 agy_delivery::{projection::AgyProjection, recover_custody},
-                runtime_store::dispatched,
+                mailbox_ops::soft_input,
+                queue::input_owner::ingress::enqueue,
+                runtime_store::channel_prefs::{change_surface, restore_direct_mode},
                 state::test_rest,
             };
-            use crate::services::tui_input::human_frame;
+            use crate::services::session_host::thread_host::Mode;
+            use crate::services::turn_orchestrator::test_support::queue_item;
             use crate::services::turn_orchestrator::{
                 QueuePersistenceContext,
                 queued_head::root_test_support::{hydrate, queue},
@@ -1780,7 +1783,6 @@ fn restarted_turns(restart: Restart) {
             let target = ChannelId::new(channel);
             let message = key.id.get() + 1;
             let body = "followup";
-            let frame = human_frame::idle("user", "7", body);
             let discord = MockDiscord::channel_with_first_post_error(channel, false).await;
             let _http = test_rest::install(discord.http.clone());
             let mut config = crate::config::Config::default();
@@ -1792,7 +1794,36 @@ fn restarted_turns(restart: Restart) {
             let persistence = || {
                 QueuePersistenceContext::new(&dialect.provider(), &owner.discord_token_hash, None)
             };
+            change_surface(pool, channel, |saved| saved.mode = Some(Mode::Stream))
+                .await
+                .unwrap();
+            restore_direct_mode(pool, channel).await.unwrap();
+            shared
+                .restart
+                .reconcile_done
+                .store(true, std::sync::atomic::Ordering::Release);
             hydrate(&shared.mailbox(target), persistence(), target).await;
+            let routine = message + 1;
+            shared
+                .mailbox(target)
+                .v2_admit_ticket_with_context(
+                    queue_item(channel, routine, 1, 5, "routine".to_owned()),
+                    "routine".into(),
+                    json!({"origin":"headless","source":"wake-watch",
+                        "metadata":{"routine_id":"fixture"}}),
+                )
+                .await
+                .unwrap();
+            let person = soft_input(
+                message.into(),
+                7.into(),
+                body.into(),
+                None,
+                Some("discord"),
+                None,
+            );
+            let queued = enqueue(&shared, &shared.provider, target, &person).await;
+            assert!(queued.unwrap().enqueued);
             let token = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
             let request = stream.relay.request(Some(&token));
             let drive = prompt_recorded(
@@ -1808,26 +1839,28 @@ fn restarted_turns(restart: Restart) {
                 call["status"] = json!("in_progress");
                 agent.update(call.clone()).await;
                 running.notified().await;
-                let seat = active(channel).unwrap();
-                let offer = seat.offer(
-                    pool,
-                    &shared.token_hash,
-                    message,
-                    (frame, None),
-                    |act| {
-                        act();
-                        true
-                    },
-                    dispatched::record_joined,
+                let mut offer = (shared.runtime_ports.steer_waiting)(&shared, target);
+                let steer = tokio::select! {
+                    early = &mut offer => panic!("a person behind a routine was not steered: {early}"),
+                    frame = agent.frame() => frame,
+                };
+                assert_eq!(steer["method"], "_session/steering");
+                assert!(steer.to_string().contains(body), "{steer}");
+                agent
+                    .reply(steer["id"].clone(), json!({"outcome":"injected"}))
+                    .await;
+                assert!(offer.await);
+                assert_eq!(
+                    queue(&shared.mailbox(target)).await,
+                    [(routine, "routine".to_owned())]
                 );
-                let (joined, ()) = tokio::join!(offer, async {
-                    let steer = agent.frame().await;
-                    assert_eq!(steer["method"], "_session/steering");
-                    agent
-                        .reply(steer["id"].clone(), json!({"outcome":"injected"}))
-                        .await;
-                });
-                assert_eq!(joined, SteeringOffer::Joined);
+                let cancelled = crate::services::chat::queue::mailbox_cancel_queued_primary_message(
+                    &shared,
+                    &shared.provider,
+                    target,
+                    routine.into(),
+                );
+                assert!(cancelled.await.removed.is_some());
                 agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"})).await;
                 match generation {
                     Generation::Quiet => (),
