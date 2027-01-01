@@ -85,7 +85,7 @@ mod observation_values;
 mod observations;
 mod once;
 pub use once::INPUT_LOCK;
-use once::routine_input_origin;
+pub(super) use once::routine_input_origin;
 mod pause_resume;
 mod records;
 mod recovery;

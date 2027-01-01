@@ -328,7 +328,7 @@ impl CommandBot {
             .or_else(|| self.leader().then_some(here));
         let selected = match name {
             "allowall" => provider,
-            "help" | "node" | "sidecar" | "model" => primary,
+            "help" | "node" | "sidecar" | "model" | "find" => primary,
             _ => {
                 let target = self.execution_node(data, channel, gateway).await;
                 let shared = event.as_autocomplete().is_none()
@@ -558,7 +558,7 @@ impl CommandBot {
             return;
         }
         let private = match c.data.name.as_str() {
-            "sidecar" | "usage-footer" => true,
+            "sidecar" | "usage-footer" | "find" => true,
             "skill" => !args.iter().any(|arg| {
                 arg.name == "skill"
                     && matches!(

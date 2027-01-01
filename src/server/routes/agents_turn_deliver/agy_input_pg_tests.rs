@@ -641,9 +641,8 @@ fn agy_human_input_after_turn_and_queued_handoff_pg() {
                     assert_eq!(fixture.request(denied).await.0, StatusCode::FORBIDDEN);
                     assert_eq!(fixture.request(input.clone()).await, (status, reply));
                     assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 1);
-                } else {
-                    assert_eq!(sent.0, 200);
                 }
+                assert_eq!(sent.0, 200, "{source}");
                 assert!(queue_texts(&fixture.shared, id).await.is_empty());
             }
             fixture.finish().await;

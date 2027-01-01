@@ -212,6 +212,7 @@ pub async fn start_agent_turn(
         not_echoed(0, "empty_prompt");
         return Err(fail(StatusCode::BAD_REQUEST, "prompt is required"));
     }
+    let declared = refuse_decision_source(body.source.as_deref(), body.metadata.as_ref());
     let metadata =
         start_metadata(body.metadata, body.origin_id, body.dm_user_id).and_then(|metadata| {
             if body.new_session && metadata_origin_id(metadata.as_ref()).is_none() {
@@ -222,7 +223,9 @@ pub async fn start_agent_turn(
         });
     let invalid_target = |_: &Reply| not_echoed(0, "invalid_target_or_metadata");
     let metadata = metadata.inspect_err(invalid_target)?;
-    if let Some(refused) = refuse_decision_source(body.source.as_deref(), metadata.as_ref()) {
+    if let Some(refused) =
+        declared.or_else(|| refuse_decision_source(body.source.as_deref(), metadata.as_ref()))
+    {
         return Err(refused);
     }
 
@@ -426,6 +429,7 @@ mod live_transcript_tests;
 mod transcripts;
 pub use transcripts::{
     LiveTurns, agent_live_transcripts, agent_transcript_detail, agent_transcripts,
+    search_transcripts,
 };
 
 #[derive(Debug, Deserialize)]

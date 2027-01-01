@@ -174,6 +174,18 @@ export function getAgentConversation(
   );
 }
 
+export type { TranscriptHit as ConversationHit, TranscriptSearchPage as ConversationSearchPage } from "./generated/dashboardResponses";
+
+export function searchConversations(
+  search: { word: string; agentId: string | null; limit: number; before: string | null },
+  signal?: AbortSignal,
+): Promise<Wire.TranscriptSearchPage> {
+  const query = new URLSearchParams({ q: search.word, limit: String(search.limit) });
+  if (search.agentId) query.set("agent_id", search.agentId);
+  if (search.before) query.set("before", search.before);
+  return request(`/api/transcripts?${query}`, { signal, suppressErrorToast: true, maxRetries: 0 }, "TranscriptSearchPage");
+}
+
 export function getAgentTurnRecord(agentId: string, turnId: string, signal?: AbortSignal): Promise<SessionTranscript> {
   return request(
     `/api/agents/${encodeURIComponent(agentId)}/transcripts/${encodeURIComponent(turnId)}`,

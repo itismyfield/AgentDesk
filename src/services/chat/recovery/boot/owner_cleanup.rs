@@ -204,19 +204,11 @@ async fn settle_external(shared: Arc<SharedData>, pool: sqlx::PgPool, provider: 
 async fn local_control(shared: &SharedData, provider: &ProviderKind) {
     loop {
         time::sleep(TICK).await;
-        let marker_provider = match provider {
-            ProviderKind::Claude => Some("claude"),
-            ProviderKind::Codex => Some("codex"),
-            _ => None,
-        };
-        if let Some(marker_provider) = marker_provider
+        if let Ok(entry) = provider.descriptor()
+            && entry.supports_tui_hosting
             && let Some(root) = crate::config::runtime_root()
         {
-            drop(failure_sweep::sweep_due(
-                root,
-                marker_provider,
-                chrono::Utc::now(),
-            ));
+            drop(failure_sweep::sweep_due(root, entry.id, chrono::Utc::now()));
         }
         publish_routing_owner(shared, provider).await;
     }

@@ -1,4 +1,4 @@
-use super::prompt::{Answer, Prompt};
+use super::prompt::{Answer, Prompt, refusal_line};
 use crate::config::session_hosts::local_node;
 use crate::db::chat_cards::app::AppCard;
 use crate::db::postgres::shared_config;
@@ -310,6 +310,10 @@ impl Card {
         if let Some(line) = line {
             children.push(json!("line"));
             nodes.push(text("line", line));
+        }
+        if let Some(end) = self.deadline.filter(|_| !app && self.state == State::Open) {
+            children.push(json!("until"));
+            nodes.push(text("until", &refusal_line(end.timestamp())));
         }
         for (row, choices) in self.prompt.choices.chunks(5).enumerate() {
             let mut buttons = Vec::new();

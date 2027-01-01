@@ -192,33 +192,51 @@ enum AutoTier {
     Highest,
 }
 
-const AUTO_DIFFICULTIES: [(&str, &str, AutoTier, Option<&str>); 4] = [
+type AutoDifficulty = (
+    &'static str,
+    &'static str,
+    AutoTier,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+const AUTO_DIFFICULTIES: [AutoDifficulty; 4] = [
     (
         "하",
         "짧은 사실 확인이나 간단한 일상 요청",
         AutoTier::Middle,
         Some("low"),
+        None,
     ),
     (
         "중",
         "일반 업무, 요약, 범위가 분명한 수정",
         AutoTier::Middle,
         Some("medium"),
+        None,
     ),
     (
         "상",
         "여러 구성 요소의 분석·구현이나 복잡한 추론",
         AutoTier::Highest,
         Some("high"),
+        None,
     ),
     (
         "극상",
         "고난도 설계, 원인이 불명확한 장애나 어려운 검증",
         AutoTier::Highest,
         None,
+        Some("claude"),
     ),
 ];
 const AUTO_USUAL_DIFFICULTY: &str = AUTO_DIFFICULTIES[1].0;
+
+pub fn auto_first_companies() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    AUTO_DIFFICULTIES
+        .iter()
+        .map(|(difficulty, .., first)| (*difficulty, *first))
+}
 
 fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
     let Ok(entry) = provider.descriptor() else {

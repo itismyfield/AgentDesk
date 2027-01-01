@@ -3040,6 +3040,13 @@ fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() 
             let request = json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":"touch note"}});
             let hook = permission_hook(desk, endpoint, &request, None).await;
             let card = desk.shown(1).await;
+            let end = sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
+                "SELECT (value::jsonb->>'deadline')::timestamptz FROM kv_meta
+                 WHERE key LIKE 'session_choice:%'",
+            );
+            let end = end.fetch_one(desk.rig.pool()).await.unwrap().timestamp();
+            let until = format!("<t:{end}:T>까지 누르지 않으면 자동으로 거절해요.");
+            assert!(card.to_string().contains(&until), "{card}");
             if case != Running {
                 desk.stop().await;
                 down.notify_waiters();
@@ -3083,6 +3090,95 @@ fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() 
             assert!(!desk.press(1, &card, 0).await);
             assert_eq!(desk.posts(), 1);
             assert!(desk.keys().is_empty());
+            server.abort();
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_permission_claude_ended_closes_its_card_and_shows_the_next_one_pg() {
+    use crate::services::claude_tui::hook_server;
+    use crate::services::session_host::HostKind;
+    use axum::response::IntoResponse;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tower::ServiceExt;
+    if relayed_permission() {
+        return;
+    }
+    for (kind, id, parent, ended_while_down) in [
+        (HostKind::HerdrCore, 86_032_521, Some(86_032_522), false),
+        (HostKind::Rex, 86_032_523, None, true),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            let (down, lost) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
+            let gateway = (down.clone(), lost.clone());
+            let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+                let (down, lost) = gateway.clone();
+                async move {
+                    if down.load(Ordering::SeqCst) {
+                        return Code::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let state = hook_server::HookServerState::new();
+                    let router = hook_server::hook_receiver_router_with_state(state);
+                    tokio::select! {
+                        () = lost.notified() => Code::SERVICE_UNAVAILABLE.into_response(),
+                        response = router.oneshot(request) => response.unwrap(),
+                    }
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let call = json!({"tool_input":{"command":"mkdir third"}});
+            let request = json!({"prompt_id":"turn","tool_name":"Bash",
+                "tool_input":{"command":"mkdir third"}});
+            let hook = permission_hook(desk, endpoint.clone(), &request, None).await;
+            let card = desk.shown(1).await;
+            if ended_while_down {
+                desk.stop().await;
+                down.store(true, Ordering::SeqCst);
+                lost.notify_waiters();
+            }
+            desk.hook("PermissionDenied", "Bash", Some("t1"), call)
+                .await;
+            if ended_while_down {
+                down.store(false, Ordering::SeqCst);
+                desk.serving = tokio::spawn(super::super::session_choice::follow(
+                    Arc::downgrade(&desk.rig.shared),
+                    ProviderKind::Claude,
+                ));
+            }
+            desk.closed_with(1, "시간이 지나 실행하지 않았어요.").await;
+            assert!(!desk.press(1, &card, 0).await);
+            let output = await_within(hook.wait_with_output(), WAIT_CAP)
+                .await
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(!stdout.contains("behavior"), "{stdout}");
+            let next = desk.permission("Bash", json!({"tool_input":{"command":"mkdir fourth"}}));
+            let card = desk.shown(2).await;
+            assert!(desk.press(2, &card, 1).await);
+            assert_eq!(
+                next.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+                "deny"
+            );
+            let call = json!({"prompt_id":"turn","tool_name":"Bash",
+                "tool_input":{"command":"mkdir fifth"}});
+            let late = permission_hook(desk, endpoint, &call, None).await;
+            desk.shown(3).await;
+            let (nonce, (seq, request, _)) = hook_server::permission("claude", id, None).unwrap();
+            let written = hook_server::decide(&nonce, seq, &request, json!("allow"));
+            let ended = hook_server::HookEventKind::PermissionDenied;
+            hook_server::note_choice_hook(&nonce, &ended, &call, chrono::Utc::now());
+            assert_eq!(written.unwrap().recv().await, None);
+            let output = await_within(late.wait_with_output(), WAIT_CAP)
+                .await
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(!stdout.contains("behavior"), "{stdout}");
+            desk.closed_with(3, "시간이 지나 실행하지 않았어요.").await;
+            assert_eq!(desk.posts(), 3);
             server.abort();
         });
     }
