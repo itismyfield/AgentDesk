@@ -17,6 +17,7 @@ use adk_runtime::services::provider_auth_profile::ProviderAuthOverlay;
 use adk_runtime::services::turn_summary_line::quota::antigravity;
 use regex::Regex;
 use serde_json::json;
+use std::cmp::Reverse;
 use std::sync::LazyLock;
 use tokio::time::{Duration, Instant, timeout_at};
 
@@ -144,9 +145,17 @@ fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> O
     let (.., tier, strength) = AUTO_DIFFICULTIES
         .iter()
         .find(|(name, ..)| *name == difficulty)?;
+    let newest = |model: &str| {
+        let version: Vec<u32> = model
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter_map(|part| part.parse().ok())
+            .collect();
+        Reverse((version.is_empty(), version))
+    };
     let named = |tier| {
         rows.iter()
-            .find(|[_, model, _]| in_auto_tier(provider, tier, model))
+            .filter(|[_, model, _]| in_auto_tier(provider, tier, model))
+            .min_by_key(|[_, model, _]| newest(model))
     };
     let other = match tier {
         AutoTier::Highest => AutoTier::Middle,
@@ -442,7 +451,15 @@ async fn choose(
     let channel = input.channel;
     let catalog = tokio::task::spawn_blocking(move || candidates(channel, &providers));
     let gate = installed().map(|gate| gate.as_ref());
-    let level = difficulty(gate, input.agent, input.text, deadline - SAVE_MARGIN).await;
+    let settle = deadline - SAVE_MARGIN;
+    let recheck = futures::future::join_all(verified.into_iter().map(|(p, profile)| async move {
+        let current = timeout_at(settle, candidate_profile(registry, input, &p, danger)).await;
+        current
+            .map_or(true, |current| current.as_ref() == Some(&profile))
+            .then_some((p, profile))
+    }));
+    let (level, verified) =
+        tokio::join!(difficulty(gate, input.agent, input.text, settle), recheck);
     let judged_ms = started.elapsed().as_millis();
     let at_limit = |p: &ProviderKind, model: &str| {
         *p == ProviderKind::Antigravity
@@ -451,6 +468,7 @@ async fn choose(
     let rows = catalog.await.ok()?;
     let mut picks: Vec<_> = verified
         .into_iter()
+        .flatten()
         .filter_map(|(provider, profile)| {
             let offered: Vec<_> = rows
                 .iter()
@@ -461,38 +479,33 @@ async fn choose(
             Some((provider, profile, model, effort))
         })
         .collect();
-    while !picks.is_empty() {
-        let leads: Vec<_> = picks
-            .iter()
-            .map(|(provider, profile, model, _)| (provider.clone(), lead(provider, profile, model)))
-            .collect();
-        let (at, basis) = company(&leads, &pick.provider);
-        let (provider, profile, model, effort) = picks.remove(at);
-        if candidate_profile(registry, input, &provider, danger).await != Some(profile)
-            || at_limit(&provider, &model)
-        {
-            continue;
-        }
-        tracing::info!(
-            provider = provider.as_str(),
-            model,
-            effort,
-            level,
-            basis,
-            ?leads,
-            verified_ms,
-            judged_ms,
-            total_ms = started.elapsed().as_millis(),
-            "auto conversation choice"
-        );
-        return Some(ChannelAssignment {
-            provider,
-            model,
-            effort,
-            reason: format!("selected:{level}:{basis}"),
-        });
+    if picks.is_empty() {
+        return None;
     }
-    None
+    let leads: Vec<_> = picks
+        .iter()
+        .map(|(provider, profile, model, _)| (provider.clone(), lead(provider, profile, model)))
+        .collect();
+    let (at, basis) = company(&leads, &pick.provider);
+    let (provider, _, model, effort) = picks.swap_remove(at);
+    tracing::info!(
+        provider = provider.as_str(),
+        model,
+        effort,
+        level,
+        basis,
+        ?leads,
+        verified_ms,
+        judged_ms,
+        total_ms = started.elapsed().as_millis(),
+        "auto conversation choice"
+    );
+    Some(ChannelAssignment {
+        provider,
+        model,
+        effort,
+        reason: format!("selected:{level}:{basis}"),
+    })
 }
 
 async fn select_or_usual(

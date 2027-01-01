@@ -347,7 +347,7 @@ fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
     let claude = offer(&Claude, &["fable", "opus", "sonnet"], &effort::LEVELS[..5]);
     let codex = offer(
         &Codex,
-        &["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"],
+        &["gpt-6-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.2-sol"],
         &effort::LEVELS,
     );
     let agy: Vec<Candidate> = ["neon-low", "neon-high", "neon-xhigh", "carbon-medium"]
