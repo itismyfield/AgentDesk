@@ -182,12 +182,14 @@ pub async fn holds_message(
     channel_id: u64,
     user_msg_id: u64,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
+    let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM intake_outbox
-          WHERE provider = $1 AND channel_id = $2 AND user_msg_id = $3
-            AND (status IN ('pending','claimed','accepted','spawned') OR routing_state = 'held')
-            AND routing_state IS DISTINCT FROM 'superseded')",
-    )
+          WHERE provider = $1 AND channel_id = $2
+            AND (user_msg_id = $3 OR $3 = ANY(replay_source_message_ids))
+            AND (status IN ({open}) OR routing_state = 'held')
+            AND routing_state IS DISTINCT FROM 'superseded')"
+    )))
     .bind(provider)
     .bind(channel_id.to_string())
     .bind(user_msg_id.to_string())

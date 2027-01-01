@@ -430,6 +430,10 @@ impl SharedData {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("card delivery unanswered: {0}")]
+pub(in crate::services::chat) struct Unanswered(String);
+
 pub(in crate::services::chat) async fn delivery(
     pool: &PgPool,
     token: &str,
@@ -498,9 +502,10 @@ pub(in crate::services::chat) async fn deliver(
             let path = format!("/api/agents/{agent}/turn/deliver");
             let post = crate::services::chat::local_api::post_card_input(&path, &body);
             let sent = async {
-                let response = post.await?;
+                let response = post.await.map_err(Unanswered)?;
                 let status = response.status().as_u16();
-                let result: Value = response.json().await?;
+                let result = response.json::<Value>().await;
+                let result = result.map_err(|error| Unanswered(error.to_string()))?;
                 if result["remote"] != true {
                     for previous in ["pending", "unknown"] {
                         settle(pool, &body, status, &result, previous).await?;

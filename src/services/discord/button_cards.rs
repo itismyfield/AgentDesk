@@ -515,10 +515,11 @@ async fn resend_press(
     let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
         return Ok(closed());
     };
-    let (_, model) = Box::pin(original_input(&http, channel, message, Some(data))).await?;
+    let (_, mut model) = Box::pin(original_input(&http, channel, message, Some(data))).await?;
+    model["source"] = json!(message.id.to_string());
     let token = menu_token(press);
     let provider = data.provider.as_str();
-    let place = (channel.get(), parent.map(ChannelId::get), message.id.get());
+    let place = (channel.get(), parent.map(ChannelId::get), press);
     publish_button(
         pool,
         &token,
@@ -533,7 +534,7 @@ async fn resend_press(
         revision: 0,
         index: 0,
         channel,
-        message: ids::message_id(message.id),
+        message: press.into(),
     };
     let Some(mut card) = receipt::open(pool, at, provider, bound).await? else {
         return Ok(closed());
@@ -543,14 +544,15 @@ async fn resend_press(
     match receipt::accept(pool, By::Discord(user), card, Input::Button).await? {
         Receipt::Recorded(token) => {
             let sent = Box::pin(data.shared.deliver_card_answer(pool, &token)).await;
-            if let Err(error) = sent {
+            let unanswered = sent.is_err_and(|error| {
                 tracing::warn!(%error, "menu resend delivery deferred");
-            }
+                error.is::<receipt::Unanswered>()
+            });
             let (state, refused) = receipt::delivery(pool, &token).await?;
             Ok(match state.as_str() {
                 "confirmed" => "다시 보냈어요.".into(),
-                "pending" => SENDS_LATER.into(),
-                "unknown" => UNCONFIRMED_NOTICE.into(),
+                "pending" if !unanswered => SENDS_LATER.into(),
+                "pending" | "unknown" => UNCONFIRMED_NOTICE.into(),
                 _ => refused.unwrap_or_else(closed),
             })
         }

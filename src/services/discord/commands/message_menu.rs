@@ -322,7 +322,7 @@ async fn submit(
     }
     let answer = match due {
         Some(due) => press.schedule(data, id, due).await,
-        None => press.hand_off(data, id, text).await,
+        None => press.hand_off(data, id, text, *modal.id.created_at()).await,
     };
     finish(ctx, event.1, answer).await
 }
@@ -651,7 +651,13 @@ impl Press {
         }
     }
 
-    async fn hand_off(&self, data: &Data, id: u64, note: &str) -> String {
+    async fn hand_off(
+        &self,
+        data: &Data,
+        id: u64,
+        note: &str,
+        pressed_at: DateTime<Utc>,
+    ) -> String {
         let (Some(from), Some(agent)) = (self.owner(), self.agent.as_deref()) else {
             return UNBOUND.into();
         };
@@ -676,7 +682,7 @@ impl Press {
             "prompt": prompt, "source": NAME, "origin_id": format!("{NAME}-{id}"),
             "delegation": true, "expect_reply": false,
         });
-        match local_api::hand_off(agent, &body).await {
+        match local_api::hand_off(agent, &body, pressed_at).await {
             Ok(answer) => match sent_to(&answer) {
                 Some(channel) => format!("<#{channel}>에 보냈어요."),
                 None => format!("{agent}에게 보냈어요."),

@@ -191,12 +191,12 @@ pub async fn resent(
     sqlx::query_as(
         "SELECT c.delivery_state,o.admitted_turn_id FROM discord_chat_cards c
          LEFT JOIN imsg_reply_obligations o ON o.origin_id=c.pending_origin
-         WHERE c.channel_id=$1 AND (c.card_message_id=$2 OR c.card_token=$3)
+         WHERE c.channel_id=$1 AND (c.card_token=$3 OR c.snapshot#>>'{createSurface,dataModel,source}'=$2)
          AND c.pending_origin IS NOT NULL
          AND (c.expires_at>clock_timestamp() OR c.delivery_state='confirmed')",
     )
     .bind(channel as i64)
-    .bind(message as i64)
+    .bind(message.to_string())
     .bind(token)
     .fetch_all(pool)
     .await

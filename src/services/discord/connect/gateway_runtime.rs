@@ -474,13 +474,20 @@ impl CommandBot {
         let deadline = actions::autocomplete::interaction_deadline(Some(event.id()));
         let here = gateway_holder::gateway_instance_tag(self.cluster.instance_id());
         if let Some(opener) = picker.filter(|target| *target != here) {
-            if name == message_menu::NAME
-                && self.leader()
-                && tokio::time::timeout_at(deadline.into(), self.receiving(event, opener)).await
-                    == Ok(false)
-            {
-                self.answer_interaction(ctx, event, message_menu::PRESS_AGAIN)
-                    .await;
+            if name == message_menu::NAME && self.leader() {
+                let receiving = async {
+                    match self.receiving(event, opener).await {
+                        Ok(receiving) => receiving,
+                        Err(error) => {
+                            tracing::warn!(%error, "menu opener lookup failed");
+                            std::future::pending().await
+                        }
+                    }
+                };
+                if tokio::time::timeout_at(deadline.into(), receiving).await != Ok(true) {
+                    self.answer_interaction(ctx, event, message_menu::PRESS_AGAIN)
+                        .await;
+                }
             }
             return;
         }
@@ -530,15 +537,13 @@ impl CommandBot {
         self.answer_interaction(ctx, event, notice).await;
     }
 
-    async fn receiving(&self, event: &Interaction, opener: &str) -> bool {
-        let Ok(nodes) =
-            crate::services::chat::actions::node_choice::registry_nodes(self.pool.as_ref()).await
-        else {
-            return true;
-        };
-        command_receivers(&nodes, event)
+    async fn receiving(&self, event: &Interaction, opener: &str) -> Result<bool, String> {
+        let nodes =
+            crate::services::chat::actions::node_choice::registry_nodes(self.pool.as_ref()).await;
+        let nodes = nodes.map_err(|error| error.to_string())?;
+        Ok(command_receivers(&nodes, event)
             .iter()
-            .any(|id| gateway_holder::gateway_instance_tag(id) == opener)
+            .any(|id| gateway_holder::gateway_instance_tag(id) == opener))
     }
 
     async fn answer_interaction(&self, ctx: &serenity::Context, event: &Interaction, notice: &str) {
