@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod finished;
 mod live_owners;
 
 use anyhow::Result;
@@ -94,12 +95,7 @@ async fn collect_child_directories_off_runtime(root: PathBuf) -> Result<Vec<Path
 async fn run_inner(worktrees_root: &Path, pool: &PgPool) -> Result<SweepReport> {
     let mut report = SweepReport::default();
 
-    let root = worktrees_root.to_path_buf();
-    if !run_blocking_filesystem(move || root.exists()).await? {
-        return Ok(report);
-    }
-
-    let active_cwds = match fetch_resumable_cwds(pool).await {
+    let mut active_cwds = match fetch_resumable_cwds(pool).await {
         Ok(set) => set,
         Err(error) => {
             tracing::warn!(
@@ -114,6 +110,9 @@ async fn run_inner(worktrees_root: &Path, pool: &PgPool) -> Result<SweepReport> 
     report.active_cwd_count = active_cwds.len() as u64;
 
     let live_paths = collect_live_host_paths(Some(pool)).await?;
+    if let Some(live) = &live_paths {
+        active_cwds.extend(finished::sweep(pool, worktrees_root, live, &mut report).await?);
+    }
     sweep_with_owners(worktrees_root, report, &active_cwds, live_paths).await
 }
 
@@ -212,6 +211,7 @@ fn cleanup_managed_candidate(path: &Path) -> RemovalResult {
         let result = crate::services::git::cleanup_managed_worktree(
             &repo_root.to_string_lossy(),
             &path.to_string_lossy(),
+            crate::services::git::KeptUntil::Mainline,
         );
         return result.preserved.map_or(Ok(()), |reason| {
             Err(RemovalFailure {
@@ -889,6 +889,7 @@ mod managed_root_recursion_tests {
             let cleanup = crate::services::git::cleanup_managed_worktree(
                 repo.to_str().unwrap(),
                 wt.to_str().unwrap(),
+                crate::services::git::KeptUntil::Mainline,
             );
             assert_eq!(
                 cleanup.removed,
@@ -915,6 +916,7 @@ mod managed_root_recursion_tests {
             let cleanup = crate::services::git::cleanup_managed_worktree(
                 repo.to_str().unwrap(),
                 wt.to_str().unwrap(),
+                crate::services::git::KeptUntil::Mainline,
             );
             assert_eq!(cleanup.removed, 0);
             assert_eq!(cleanup.preserved, Some("cwd_query_failed"));
@@ -930,6 +932,7 @@ mod managed_root_recursion_tests {
             let cleanup = crate::services::git::cleanup_managed_worktree(
                 repo.to_str().unwrap(),
                 wt.to_str().unwrap(),
+                crate::services::git::KeptUntil::Mainline,
             );
             assert_eq!(
                 cleanup.removed, 0,

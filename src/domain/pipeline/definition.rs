@@ -237,6 +237,8 @@ pub struct WorkspaceConfig {
     pub tools_dir: String,
     #[serde(default)]
     pub nodes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worktree_dirs: BTreeMap<String, String>,
     #[serde(default)]
     pub tools: BTreeMap<String, Tool>,
     #[serde(default)]

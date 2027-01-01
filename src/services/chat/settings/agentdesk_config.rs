@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use crate::domain::ids::ChannelId;
@@ -191,6 +191,30 @@ impl AgentDefinitionEdit {
         }
         Ok(())
     }
+}
+
+pub fn save_worktree_dirs(
+    workspace: &str,
+    dirs: BTreeMap<String, Option<String>>,
+) -> Result<bool, String> {
+    let (_, _saving) = super::settings::lock_bot_settings().map_err(|error| error.to_string())?;
+    let (mut config, path) = AgentDefinitionEdit::load()?;
+    let Some(saved) = config.workspaces.get_mut(workspace) else {
+        return Ok(false);
+    };
+    for (node, dir) in dirs {
+        match dir {
+            Some(dir) => saved.worktree_dirs.insert(node, dir),
+            None => saved.worktree_dirs.remove(&node),
+        };
+    }
+    crate::config::validate_config(&config)
+        .and_then(|()| crate::config::save_to_path(&path, &config))
+        .map_err(|error| format!("write config '{}': {error}", path.display()))?;
+    if crate::config_live_reload::current().is_some() {
+        crate::config_live_reload::install(config);
+    }
+    Ok(true)
 }
 
 pub fn ensure_agent_setup_config(

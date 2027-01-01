@@ -22,7 +22,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::utils::format::safe_prefix;
 
-const ACTOR: &str = "project-engine";
+pub(crate) const ACTOR: &str = "project-engine";
 const IDLE_MINUTES: i64 = 10;
 const WHY_LIMIT: usize = 1024;
 
