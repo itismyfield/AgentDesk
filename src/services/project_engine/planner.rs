@@ -819,7 +819,7 @@ impl Engine {
         };
         for open in opened {
             if open.project.live() || open.item.eval.is_some() {
-                for by in open.case.definition.roles.values().flatten() {
+                for by in open.case.definition.candidates() {
                     let (agent, provider) = by.subject();
                     let key = (agent.to_owned(), provider.to_owned());
                     if let std::collections::btree_map::Entry::Vacant(route) =
@@ -916,11 +916,19 @@ impl Engine {
                 }
             }
             let pipeline = &open.case.definition;
-            for (role, candidates) in &pipeline.roles {
-                let makes = pipeline
-                    .stages
-                    .iter()
-                    .any(|stage| stage.role() == Some(role.as_str()) && stage.judges().is_none());
+            let stages = &pipeline.stages;
+            let shared = pipeline.roles.iter().map(|(role, listed)| {
+                let makes = stages.iter().any(|stage| {
+                    stage.role() == Some(role.as_str())
+                        && stage.candidates().is_none()
+                        && stage.judges().is_none()
+                });
+                (makes, listed.as_slice())
+            });
+            let own = stages
+                .iter()
+                .filter_map(|stage| Some((stage.judges().is_none(), stage.candidates()?)));
+            for (makes, candidates) in shared.chain(own) {
                 for by in candidates {
                     let key = (&open.project.id, &by.provider);
                     let missing = match room.login(open, by, makes) {

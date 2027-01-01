@@ -483,14 +483,13 @@ async fn stages_offer_keep_and_run_their_own_agents_to_the_end_pg() {
         .shaped("code", thread(), |body| {
             world::commits(body);
             let pipeline = &mut body["pipeline"];
-            pipeline["roles"]["reviewer"] = json!([{"agent": "loose", "provider": "claude"}]);
-            pipeline["roles"]["closer"] = json!([thread()]);
+            pipeline["roles"]["reviewer"] = json!([{"agent": "judge", "provider": "codex"}]);
             let stages = pipeline["stages"].as_array_mut().unwrap();
             stages.truncate(3);
             stages[1] = json!({
                 "id": "check", "name": "검증", "judges": "make", "criteria": "acceptance",
                 "run": {"agent": "reviewer", "brief": "검사한다"}});
-            stages[2]["run"] = json!({"agent": "closer", "brief": "정리한다"});
+            stages[2]["run"] = json!({"agent": "writer", "brief": "정리한다"});
         })
         .await;
 
@@ -518,17 +517,17 @@ async fn stages_offer_keep_and_run_their_own_agents_to_the_end_pg() {
         let mut models = role["models"].as_array().unwrap().iter();
         models.find(|by| by["by"]["agent"] == agent).unwrap()["by"].clone()
     };
-    for (role, agent) in [
-        ("writer", "lab-agent"),
-        ("reviewer", "judge"),
-        ("closer", "loose"),
-    ] {
-        definition["roles"][role] = json!([pick(role, agent)]);
+    definition["roles"] = json!({"writer": [pick("writer", "lab-agent")]});
+    for (index, role, agent) in [(1, "reviewer", "judge"), (2, "writer", "loose")] {
+        definition["stages"][index]["run"]["candidates"] = json!([pick(role, agent)]);
     }
     let save = json!({"definition": definition, "expected_revision": 1, "reason": "담당 교체"});
     world.site.done("PUT", path, save).await;
-    let kept = world.site.get(path).await["pipeline"]["definition"].take();
-    assert_eq!(kept, definition);
+    let mut shown = world.site.get(path).await;
+    assert_eq!(shown["pipeline"]["definition"].take(), definition);
+    let roles = shown["options"]["roles"].as_array().unwrap().iter();
+    let roles: Vec<_> = roles.map(|by| by["value"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["writer", "reviewer"]);
 
     let repo = world.repository();
     let server = world.serve(SOON);
@@ -602,18 +601,25 @@ async fn saving_names_the_stage_and_agent_that_cannot_take_work_pg() {
         ("loose", "nothing", "쓸 수 없는 AI예요"),
         ("absent", "claude", "등록한 에이전트가 아니에요"),
     ] {
-        let mut changed = definition.clone();
-        changed["roles"]["writer"] = json!([{"agent": agent, "provider": provider}]);
+        let picked = json!([{"agent": agent, "provider": provider}]);
+        let mut shared = definition.clone();
+        shared["roles"]["writer"] = picked.clone();
+        let mut own = definition.clone();
+        own["stages"][0]["run"]["candidates"] = picked;
         let mut made = super::world::draft("other", thread());
-        made["pipeline"] = changed.clone();
-        let save = json!({"definition": changed, "expected_revision": 1, "reason": "교체"});
-        for (method, path, body) in [("PUT", path, save), ("POST", "/projects", made)] {
+        made["pipeline"] = shared.clone();
+        let save = |by: Value| json!({"definition": by, "expected_revision": 1, "reason": "교체"});
+        for (method, path, body, at) in [
+            ("PUT", path, save(shared), "roles.writer[0]"),
+            ("POST", "/projects", made, "roles.writer[0]"),
+            ("PUT", path, save(own), "stages.make.run.candidates[0]"),
+        ] {
             let refused = world.site.send(method, path, body).await;
             let refused = refused.refused(422, "pipeline_invalid");
             let [problem] = &refused["context"]["problems"].as_array().unwrap()[..] else {
                 panic!("{refused}")
             };
-            assert_eq!(problem["at"], "roles.writer[0]");
+            assert_eq!(problem["at"], at);
             assert_eq!(problem["code"], "unknown_name");
             let detail = problem["detail"].as_str().unwrap();
             for part in ["구현 단계", &format!("{agent}/{provider}"), why] {
@@ -2014,14 +2020,32 @@ async fn a_branch_conflicting_with_main_resumes_in_its_writer_session_pg() {
 async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
+    world.channels(json!({"codex":"4343"})).await;
     let judged = |body: &mut Value| {
         world::commits(body);
-        body["pipeline"]["roles"]["reviewer"] = json!([{"agent":"loose","provider":"claude"}]);
+        body["pipeline"]["roles"]["reviewer"] = json!([codex()]);
         body["pipeline"]["stages"][1] = json!({
             "id":"check","name":"심사","judges":"make","criteria":"acceptance",
             "run":{"agent":"reviewer","brief":"검사한다"}});
     };
     world.shaped("code", thread(), judged).await;
+    let same = json!([{"agent":"loose","provider":"claude"}]);
+    let path = "/projects/code/pipeline";
+    let mut changed = world.site.get(path).await["pipeline"]["definition"].take();
+    changed["roles"]["reviewer"] = same.clone();
+    let save = json!({"definition":changed,"expected_revision":1,"reason":"교체"});
+    let refused = world.site.send("PUT", path, save).await;
+    let refused = refused.refused(422, "pipeline_invalid");
+    let problem = &refused["context"]["problems"][0];
+    assert_eq!(problem["code"], "judge_without_other_subject");
+    sqlx::query(
+        "UPDATE project_pipeline_revisions
+         SET definition = jsonb_set(definition, '{roles,reviewer}', $1)",
+    )
+    .bind(&same)
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
     let server = world.serve(SOON);
     world.add("code", "fix", "초안").await;
     let turn = world.turn().await;

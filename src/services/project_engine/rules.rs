@@ -25,7 +25,7 @@ pub async fn check(
     let agents = agents.into_iter().map(|(id, by)| (id, by.into()));
     let agents: BTreeMap<String, AgentProviderChannels> = agents.collect();
     let mut threads = BTreeMap::new();
-    for by in def.roles.values().flatten() {
+    for by in def.candidates() {
         let Some(who) = &by.agent else { continue };
         let found = match agents.get(who) {
             Some(channels) => agent::registered_parent(channels, who, Some(&by.provider))
