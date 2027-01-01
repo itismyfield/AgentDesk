@@ -332,11 +332,11 @@ impl Case {
         let i = self.index(id)?;
         let run = &mut self.runs[i];
         if review.is_object()
-            && review["failed"] != true
+            && review["needs"].is_null()
             && let Some(ask) = &mut run.input.ask
         {
             ask.options
-                .push(option("wait", "기다리기", "필요한 결과나 시각을 기다려요."));
+                .push(option("wait", "기다리기", "정한 시각을 기다려요."));
         }
         run.evidence = json!({"waiting_condition":true,"hold_review":review});
         Ok(())

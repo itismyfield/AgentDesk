@@ -753,7 +753,7 @@ pub async fn plan(
         .clone_from(&open.item.hold_condition);
     open.before.revision = open.item.revision;
     if seat.only.is_none() && open.project.live() && open.item.eval.is_none() {
-        waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked, seat.seat).await?;
+        waiting::reconsider(&mut tx, &open.item, &mut open.case, open.blocked).await?;
     }
     let plan = if impossible {
         open.wait_on_item(W::HoldImpossible, None, false)
