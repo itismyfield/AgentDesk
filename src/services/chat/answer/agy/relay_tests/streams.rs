@@ -1109,6 +1109,7 @@ async fn autonomous_reply_survives_the_first_history_failure() {
                 .count(),
             1
         );
+        until(|| *wire.turn_posts.lock().unwrap() == [(CHANNEL, None)]).await;
         stream.restart().await;
     })
     .await;
@@ -4142,6 +4143,26 @@ async fn unprompted_compaction_ends_silently_and_the_next_input_runs_once() {
         })
         .await;
     }
+}
+
+#[tokio::test]
+async fn stopped_unprompted_compaction_still_ends_silently() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Claude).await;
+        let wire = Wire::default();
+        stream.watch(&wire);
+        stream.agent.update(compaction_started()).await;
+        until(|| !stream.journals().is_empty()).await;
+        while autonomous::stop_for(CHANNEL, "claude").await.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (&mut stream.relay.running).await.unwrap().unwrap();
+        until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
+        let (body, footer, _) = stream.sealed().expect("sealed silently");
+        assert_eq!((body.as_str(), footer.as_str()), ("", ""));
+        assert!(contents(&wire).is_empty());
+    })
+    .await;
 }
 
 #[tokio::test]

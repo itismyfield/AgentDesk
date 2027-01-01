@@ -649,6 +649,31 @@ mod tests {
     }
 
     #[test]
+    fn claude_rate_limit_gives_the_same_notice_in_both_connections() {
+        use crate::domain::provider_error::claude_failure;
+        use crate::services::turn_summary_line::{Footer, failure_notice, render};
+
+        let text = "API Error: Server is temporarily limiting requests (not your usage limit)";
+        let record = serde_json::json!({"type": "assistant", "isApiErrorMessage": true,
+            "error": "rate_limit", "message": {"content": [{"type": "text", "text": text}]}});
+        let terminal = render(claude_failure(&record).unwrap().into(), Footer::default());
+        let error = RpcError {
+            code: -32603,
+            message: text.into(),
+            data: serde_json::json!({"errorKind": "rate_limit"}),
+            exact: true,
+        };
+        let failure = prompt_failure(Dialect::Claude, "", None, Err(&error), None);
+        let cause = failure.map_or(FailureCause::Other, |failure| failure.cause());
+        let notice = failure_notice(cause, None);
+        assert!(
+            notice.contains("계정 사용량 한도에 도달했어요."),
+            "{notice}"
+        );
+        assert!(terminal.contains(&notice), "{terminal}");
+    }
+
+    #[test]
     fn an_error_step_the_prompt_added_fails_an_end_turn() {
         let profile = tempfile::tempdir().unwrap();
         let path = steps_log(profile.path(), 0..=10);
