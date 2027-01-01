@@ -2,7 +2,7 @@
 mod tests {
     use super::super::*;
     use crate::config::TestRuntimeRootGuard;
-    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use axum::{
         Json, Router,
         extract::Path as RoutePath,
@@ -45,7 +45,7 @@ mod tests {
     async fn flush_success_and_rollback_settle_without_discord_posts() {
         let root = TestRuntimeRootGuard::with_isolated_config();
         let (http, posts) = mock_discord().await;
-        let _rest = crate::services::chat::outbound::test_rest::install(http);
+        let _rest = crate::services::chat::state::test_rest::install(http);
         let shared = make_shared_data_for_tests();
         let reports = root.path().join("runtime/discord_restart_reports");
         for (channel_id, state) in [

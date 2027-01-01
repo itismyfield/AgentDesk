@@ -157,7 +157,10 @@ impl Fixture {
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool,
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
         Arc::get_mut(&mut shared).unwrap().owner_wake = |_, _| {};
         shared.settings.write().await.provider = ProviderKind::Codex;
@@ -625,7 +628,7 @@ async fn missing_workspace_notifies_once_then_starts_the_next_message_pg() {
     }))
     .await;
     f.http = api.http.clone();
-    let _rest = chat::outbound::test_rest::install(api.http.clone());
+    let _rest = crate::services::chat::state::test_rest::install(api.http.clone());
     let mut starts = chat::input::boot_probe::observe_turn_starts();
     let waiting = vec!["held-file".into()];
     {
@@ -776,7 +779,7 @@ async fn recovered_and_forwarded_inputs_start_in_the_attached_folder_pg() {
                 "channels":{"codex":{"id":"8093310","workspace":f.root.path(),"thread_inherit":true}}
             }]),
         );
-        let _rest = chat::outbound::test_rest::install(f.http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
         let context = (&pool, &f.provider, f.shared.token_hash.as_str());
         attach_conversation(context, id, &folder).await;
         let channel = f.channel;
@@ -851,7 +854,9 @@ async fn routed_owner_starts_once_despite_catch_up_and_a_second_reader_pg() {
                 reader.as_ref(),
             )
         });
-        f.shared = chat::make_shared_data_for_tests_with_storage(f.shared.pg_pool.clone());
+        f.shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+            f.shared.pg_pool.clone(),
+        );
         let other = Arc::get_mut(&mut f.shared).unwrap();
         other.provider = f.provider.clone();
         other.token_hash = reader.into();
@@ -937,10 +942,9 @@ fn routed_original() -> Intervention {
 
 async fn move_thread_back(f: &Fixture, parent: u64, local: &str) {
     use crate::domain::host_observation::HostKind::HerdrCore;
-    use crate::services::chat::actions::{
-        control::IdleClear,
-        node::{choice::NodePickerPending, movement},
-    };
+    use crate::services::chat::actions::control::IdleClear;
+    use crate::services::chat::actions::move_node;
+    use crate::services::chat::actions::node_choice::NodePickerPending;
     use crate::services::cluster::node_registry::force_kill::Authority;
     use crate::services::session_host::registry::session_core_rig_tests::boot_config;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
@@ -993,7 +997,7 @@ async fn move_thread_back(f: &Fixture, parent: u64, local: &str) {
         updated_at: Instant::now(),
     };
     let io = chat::outbound::channel::turn_io(&f.http);
-    let result = movement::apply(
+    let result = move_node::apply(
         IdleClear(&io, &f.shared),
         &pick,
         Some(local),

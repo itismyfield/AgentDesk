@@ -1,0 +1,1 @@
+adk-chat src/services/chat/input/boot_native_tests.rs services::chat::connect::queued_recovery::native_input::tests::shared_boot_hold_is_visible_and_released_across_threads adk-chat src/services/discord/connect/boot_native_tests.rs services::chat::connect::boot_native_tests::shared_boot_hold_is_visible_and_released_across_threads

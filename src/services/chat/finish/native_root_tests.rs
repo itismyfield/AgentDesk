@@ -1442,9 +1442,8 @@ pub(in crate::services::chat) async fn bound_thread_exchange(
 
 #[tokio::test]
 async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection_pg() {
-    use crate::services::chat::{
-        actions::node::movement::verify_family, outbound::ports::IdleClear,
-    };
+    use crate::services::chat::actions::move_node::verify_family;
+    use crate::services::chat::outbound::ports::IdleClear;
     use crate::services::turn_orchestrator::native_settlement::NativeControlResult::{
         InterruptAccepted, Unconfirmed,
     };
@@ -1464,8 +1463,7 @@ async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection
     ] {
         let parent = crate::test_support::synthetic_channel_id();
         let channel = crate::test_support::synthetic_channel_id();
-        let _discord =
-            crate::services::chat::outbound::test_rest::recording_mock(7000, channel).await;
+        let _discord = crate::services::chat::state::test_rest::recording_mock(7000, channel).await;
         let shared =
             with_root_routes(receipt_boot(&pool, &root, provider.clone(), 1, channel).await);
         let (first, id, owner) = registered_primary(&shared, &root, channel, "stopped").await;

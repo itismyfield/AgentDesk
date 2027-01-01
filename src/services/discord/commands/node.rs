@@ -9,13 +9,13 @@ use crate::services::chat::a2ui::{DiscordMessage, command::reply};
 use poise::serenity_prelude as serenity;
 use serde_json::json;
 
-use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::cluster::intake_router_hook::effective_intake_routing_config;
 
 use super::super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::super::{Data, Error, check_auth, formatting::Context};
-use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
+use super::move_node;
+use crate::db::channel_home_preferences as homes;
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use uuid::Uuid;
 
@@ -31,13 +31,8 @@ fn prune_node_picker_pending() {
     NODE_PICKER_PENDING.retain(|_, entry| entry.0.updated_at.elapsed() <= NODE_PICKER_TTL);
 }
 
-#[path = "../../chat/actions/node/choice.rs"]
-pub mod choice;
-#[path = "../../chat/actions/move_node.rs"]
-pub mod movement;
+use crate::services::chat::actions::node_choice::*;
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, MoveInput};
-pub(in crate::services::chat) use choice::channel_node_override;
-use choice::*;
 
 pub(in crate::services::chat) fn is_node_picker_custom_id(custom_id: &str) -> bool {
     custom_id == NODE_PICKER_CUSTOM_ID || node_picker_target(custom_id).is_some()
@@ -108,7 +103,7 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
         Some(pool) => homes::read(pool, &identity).await.ok(),
         None => None,
     };
-    let running = crate::services::chat::actions::diagnostics::reports::diagnostic_keys(
+    let running = crate::services::chat::actions::reports::diagnostic_keys(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
         super::super::mailbox_probe::observed_channel_turn(shared, channel_id).await,
@@ -272,10 +267,10 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
     };
     let result = async {
         if let Some((_, input)) = &confirmation {
-            movement::cancel(runtime, &pending, input).await?;
+            move_node::cancel(runtime, &pending, input).await?;
             cancelled = format!("{}을 취소했어요. ", label(input));
         }
-        movement::apply(runtime, &pending, home, node.direct, &mut cleared).await
+        move_node::apply(runtime, &pending, home, node.direct, &mut cleared).await
     }
     .await;
     let content = match result {
@@ -325,9 +320,9 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
                 Some("v2_queue" | "answering")
                     if confirmation.is_some() && cancelled.is_empty() =>
                 {
-                    movement::message("changed")
+                    move_node::message("changed")
                 }
-                Some(reason) => movement::message(reason),
+                Some(reason) => move_node::message(reason),
                 None => UNCLEAR,
             };
             let notice = "일부 대화가 종료됐을 수 있어요. ";
@@ -388,13 +383,15 @@ async fn edit_card(
 #[path = "node/tests"]
 mod tests {
     use super::*;
+    use crate::domain::provider::ProviderKind;
+    use crate::services::chat::actions::node_choice;
 
     #[test]
     fn standalone_computer_has_a_name_without_a_worker_row() {
         crate::services::platform::shell::with_hostname_for_test("desk.local", || {
-            assert_eq!(choice::computer_name("single-node", Some(&[])), "desk");
+            assert_eq!(node_choice::computer_name("single-node", Some(&[])), "desk");
             assert_eq!(
-                choice::computer_name("missing-worker", Some(&[])),
+                node_choice::computer_name("missing-worker", Some(&[])),
                 "이름 확인 불가"
             );
         });

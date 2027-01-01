@@ -2,13 +2,9 @@ use super::super::a2ui::command::reply;
 use super::super::{Error, formatting::Context};
 use crate::services::chat::ids;
 
-#[path = "../../../chat/actions/reports.rs"]
-pub mod reports;
-#[path = "../../../chat/actions/session_details.rs"]
-mod session_details;
 #[cfg(test)]
 mod report_tests {
-    pub(in crate::services::chat) use super::reports::*;
+    pub(in crate::services::chat) use crate::services::chat::actions::reports::*;
     #[cfg(test)]
     use crate::services::chat::{ChannelId, Intervention, ProviderKind, runtime_store};
     #[cfg(test)]
@@ -78,7 +74,7 @@ mod report_tests {
             use serde_json::json;
 
             let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-            let shared = crate::services::chat::make_shared_data_for_tests();
+            let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel = ChannelId::new(7_273_091);
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
@@ -159,7 +155,9 @@ mod report_tests {
 
 mod status_all;
 
-pub use reports::{build_health_report, build_queue_report, build_status_report};
+use crate::services::chat::actions::reports::{
+    build_health_report, build_queue_report, build_status_report,
+};
 
 #[doc = "서버 전체 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "health")]

@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use super::super::config::provider_settings::feature_settings_parent;
+use super::super::provider_settings::feature_settings_parent;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::shared_state::TurnIo;

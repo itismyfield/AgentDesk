@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -325,6 +326,80 @@ class ModuleLayerBaseTests(AuditRepoCase):
             self.git(root, "checkout", "-q", "--detach", base)
             with self.assertRaisesRegex(GateError, r"unresolvable commit: HEAD\^1"):
                 resolve_base(root, env)
+
+
+class DiscordBoundaryAuditTests(AuditRepoCase):
+    def run_boundary(self, files: dict[str, str]) -> tuple[int, str]:
+        base = {
+            "Cargo.toml": '[package]\nname = "agentdesk"\nversion = "0.1.0"\n\n'
+                          '[workspace]\nmembers = [".", "crates/*"]\n\n'
+                          '[workspace.dependencies]\nchat_sdk = { package = "serenity", version = "0.12" }\n\n'
+                          '[dependencies]\nserenity = "0.12"\n',
+            "crates/adk-chat/Cargo.toml": '[package]\nname = "adk-chat"\nversion = "0.1.0"\n\n'
+                                          '[dependencies]\npoise = "0.7"\n',
+            "crates/adk-chat/src/lib.rs": "",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__", "rust_test_relocations"))
+            self.git(root, "init", "-q", "-b", "main")
+            self.write(root, {**self.BASE_FILES, **base})
+            self.git(root, "add", "-A")
+            self.git(root, "commit", "-q", "-m", "base")
+            self.write(root, files)
+            env = {name: value for name, value in os.environ.items() if not name.startswith("GITHUB_")}
+            env["MODULE_LAYER_BASE_REF"] = self.git(root, "rev-parse", "HEAD")
+            result = subprocess.run(
+                [sys.executable, "scripts/audit_maintainability.py", "--check"],
+                cwd=root, env=env, capture_output=True, text=True,
+            )
+        return result.returncode, result.stderr
+
+    def test_sdk_dependency_outside_allowed_manifests_is_rejected(self) -> None:
+        cases = {
+            "normal": ('[dependencies]\nserenity = "0.12"\n', "`serenity` declared in dependencies as `serenity`"),
+            "dev": ('[dev-dependencies]\npoise = "0.7"\n', "`poise` declared in dev-dependencies as `poise`"),
+            "target": ('[target."cfg(unix)".dependencies]\nserenity = "0.12"\n',
+                       "`serenity` declared in dependencies as `serenity`"),
+            "renamed": ('[dependencies]\nsdk = { package = "serenity", version = "0.12" }\n',
+                        "`serenity` declared in dependencies as `sdk`"),
+            "shared": ("[dependencies]\nchat_sdk.workspace = true\n",
+                       "`serenity` declared in dependencies as `chat_sdk`"),
+        }
+        files = {}
+        for name, (declaration, _) in {**cases, "clean": ('[dependencies]\nserde = "1"\n', "")}.items():
+            files[f"crates/{name}/Cargo.toml"] = (
+                f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n{declaration}'
+            )
+            files[f"crates/{name}/src/lib.rs"] = ""
+        rc, output = self.run_boundary(files)
+        self.assertEqual(rc, 1, output)
+        for name, (_, message) in cases.items():
+            self.assertIn(f"crates/{name}/Cargo.toml: Discord SDK {message}", output)
+        self.assertEqual(output.count("Discord SDK `"), len(cases), output)
+
+    def test_raw_discord_http_outside_discord_crate_is_rejected(self) -> None:
+        source = (
+            "pub async fn probe() {\n"
+            "    let client = build_discord_reqwest_client();\n"
+            "    let base = discord_api_base_url();\n"
+            '    let url = discord_api_url(&base, "/users/@me");\n'
+            "    let port = HttpOutbound::new(client, url, base);\n"
+            "    let literal = HttpOutbound { client, token, discord_api_base };\n"
+            "}\n"
+        )
+        rejected = ("src/services/chat/probe.rs", "crates/adk-chat/src/probe.rs")
+        allowed = (
+            "src/services/discord/probe.rs",
+            "src/services/discord_http.rs",
+            "src/server/routes/discord.rs",
+        )
+        rc, output = self.run_boundary({name: source for name in (*rejected, *allowed)})
+        self.assertEqual(rc, 1, output)
+        for path in rejected:
+            for line in (2, 3, 4, 5, 6):
+                self.assertIn(f"{path}:{line}: raw Discord HTTP outside src/services/discord", output)
+        self.assertEqual(output.count("raw Discord HTTP outside"), 10, output)
 
 
 class UnwrapPanicAuditTests(AuditRepoCase):

@@ -15,8 +15,8 @@ async fn hard_stop_lookup_counts_the_v2_owner_waiting_input() {
     let provider = ProviderKind::Claude;
     for (channel, waiting) in [(4_800_901, true), (4_800_902, false)] {
         let channel = ChannelId::new(channel);
-        let sibling = crate::services::chat::make_shared_data_for_tests();
-        let owner = crate::services::chat::make_shared_data_for_tests();
+        let sibling = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+        let owner = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         v2_attempted_front(&owner, &provider, channel, waiting).await;
         let registry = crate::services::chat::outbound::registry::new_registry();
         registry

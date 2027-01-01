@@ -21,7 +21,8 @@ fn resume_without_a_channel_name_does_not_blame_the_workspace() {
         .build()
         .expect("resume action runtime");
     runtime.block_on(async {
-        let shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(None);
         let owner = UserId::new(42);
         shared.settings.write().await.owner_user_id = Some(owner.get());
         let data = crate::services::chat::Data {

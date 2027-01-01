@@ -51,7 +51,9 @@ async fn decision_forum_message_stops_at_the_gate_before_agent_intake_pg() {
     let pool = db.connect_and_migrate().await;
     let ready = ForumState::Ready(FORUM.to_string());
     store(&pool, GUILD, 1, "decision", &ready).await.unwrap();
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let (_, gateway_url, gateway) =
         discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -299,7 +301,7 @@ fn remote_mailbox_case() {
         publish_runtime_registry(&registry);
         crate::services::chat::outbound::bot_http::clients(&registry).set_utility_bot_user_id_for_tests(UtilityBotRole::Command, command).await;
         crate::services::chat::outbound::bot_http::clients(&registry).set_utility_bot_http_for_tests(UtilityBotRole::Notify, ctx.http.clone()).await;
-        let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
         {
             let mut settings = shared.settings.write().await;

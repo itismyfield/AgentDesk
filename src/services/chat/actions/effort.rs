@@ -1,4 +1,4 @@
-use super::super::effort_capability::{DEFAULT_EFFORT, for_model};
+use super::effort_capability::{DEFAULT_EFFORT, for_model};
 use super::provider_settings::session_endpoint;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
@@ -11,7 +11,7 @@ use std::io;
 use std::sync::Arc;
 
 pub fn check_saved_model(
-    settings: &super::super::super::DiscordBotSettings,
+    settings: &crate::services::chat::DiscordBotSettings,
     channel: crate::domain::ids::ChannelId,
     provider: &ProviderKind,
     (model, cwd): (Option<&str>, Option<&std::path::Path>),
@@ -20,7 +20,7 @@ pub fn check_saved_model(
     if !resetting
         && matches!(provider, ProviderKind::Codex)
         && let Some(model) = model
-        && let Ok(home) = super::super::effort_capability::codex_home(channel)
+        && let Ok(home) = super::effort_capability::codex_home(channel)
         && crate::services::chat::models::effort::codex_excludes(model, home.as_deref())
     {
         return Err(io::Error::new(
@@ -82,7 +82,7 @@ async fn read_entry_capability<T: Send + 'static>(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
-    read: impl FnOnce(&super::super::effort_capability::Capability) -> T + Send + 'static,
+    read: impl FnOnce(&super::effort_capability::Capability) -> T + Send + 'static,
 ) -> Result<T, String> {
     check_entry(shared, provider, channel)
         .await
@@ -106,8 +106,7 @@ pub async fn effort_entry_choices(
     typed: &str,
 ) -> Vec<String> {
     let prefix = typed.trim().to_lowercase();
-    let read =
-        move |capability: &super::super::effort_capability::Capability| capability.choices(&prefix);
+    let read = move |capability: &super::effort_capability::Capability| capability.choices(&prefix);
     read_entry_capability(shared, provider, channel, read)
         .await
         .unwrap_or_default()
@@ -155,7 +154,7 @@ pub async fn update_channel_effort(
     } else {
         if !EFFORT_LEVELS.contains(&level) {
             return Err(io::Error::other(
-                super::super::channel_settings::notices::unsupported_effort(level),
+                super::channel_settings::notices::unsupported_effort(level),
             ));
         }
         let explicit = shared

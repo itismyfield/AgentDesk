@@ -453,7 +453,7 @@ pub async fn register_bot_auth_for_tests(
     allowed_user_ids: Vec<u64>,
     allow_all_users: bool,
 ) {
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = owner_user_id;

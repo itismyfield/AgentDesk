@@ -72,7 +72,7 @@ pub async fn ask(
             .await
             .ok_or_else(unavailable)?;
         body.recipient = Some(
-            publication::resolve_recipient(&bot, recipient)
+            crate::services::chat::status::routine_ports::resolve_recipient(&bot, recipient)
                 .await
                 .map_err(|reason| {
                     if reason == "decision_bot_unavailable" {

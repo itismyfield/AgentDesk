@@ -8,7 +8,6 @@ use poise::serenity_prelude::CreateAutocompleteResponse;
 
 use super::super::super::formatting::Context;
 use super::super::autocomplete::{authorized, complete, query_deadline};
-use super::resume_key::resume_key;
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::db::dispatched_sessions::{
@@ -16,6 +15,7 @@ use crate::db::dispatched_sessions::{
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
+use crate::services::chat::actions::resume_key::resume_key;
 #[cfg(unix)]
 use crate::services::chat::previous_provider_session::canonical_lookup;
 use crate::services::session_resume::catalog;

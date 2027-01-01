@@ -107,7 +107,8 @@ impl Rig {
     }
 
     async fn second_bot(&self) -> Arc<SharedData> {
-        let shared = chat::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let shared =
+            chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
         shared.settings.write().await.owner_user_id = Some(OWNER);
         let ctx = bot_http::context(&self.shared.http).unwrap().clone();
         assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());

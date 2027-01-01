@@ -87,7 +87,10 @@ mod route_claim_tests {
         )
         .await;
         crate::services::chat::local_api::init(api.port, None);
-        let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool,
+            ));
         let fixture = Arc::get_mut(&mut shared).unwrap();
         fixture.api_port = api.port;
         fixture.provider = ProviderKind::Codex;
@@ -144,7 +147,7 @@ mod route_claim_tests {
             let pool = db.connect_and_migrate().await;
             let (shared, api) = runtime(channel, alternate, root.path(), pool).await;
             let _control = chat::e2e_channels::TestControlGuard::set(true, [channel.get()]);
-            let _rest = chat::outbound::test_rest::install(api.http.clone());
+            let _rest = crate::services::chat::state::test_rest::install(api.http.clone());
             let deps = IntakeDeps {
                 io: crate::services::chat::outbound::channel::turn_io(&api.http),
                 cache: None,

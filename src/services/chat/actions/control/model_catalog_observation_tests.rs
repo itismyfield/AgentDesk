@@ -3,9 +3,10 @@ use std::path::Path;
 use crate::config::TestRuntimeRootGuard;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::actions::model_ui::build_model_picker_option_specs;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::models::record_current_claude_model_answer;
 use crate::services::chat::models::with_test_claude_catalog_sources;
-use crate::services::chat::{ChannelId, SharedData, make_shared_data_for_tests};
+use crate::services::chat::{ChannelId, SharedData};
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 
 const SESSION: &str = "80360000-0000-4000-8000-000000000001";

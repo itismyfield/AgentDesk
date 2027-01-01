@@ -1,6 +1,4 @@
-use super::super::super::receive::busy_inject::payload_tests::{
-    deliver_fresh_prompt, send_fresh_prompt,
-};
+use super::super::super::busy_send::payload_tests::{deliver_fresh_prompt, send_fresh_prompt};
 use super::super::serenity;
 use super::*;
 use crate::domain::ids::{ChannelId, UserId};
@@ -47,7 +45,7 @@ async fn queued_agy_follow_up_quotes_late_claude_result_on_next_turn_pg() {
 }
 
 async fn queue_follow_up(shared: &Arc<SharedData>, channel: ChannelId, first: MessageId) {
-    use super::super::super::receive::busy_inject::payload_tests;
+    use super::super::super::busy_send::payload_tests;
     use crate::db::agents::{channel_snapshot, visible};
     use crate::services::chat::test_fixtures::discord_http::message_json;
     let pool = shared.pg_pool.as_ref().unwrap();
@@ -91,7 +89,7 @@ async fn check_follow_up(shared: &Arc<SharedData>, channel: ChannelId) {
     .await;
     let queued = owned_inputs(shared, channel).await;
     assert_eq!(queued, [FOLLOW_UP]);
-    use super::super::super::receive::busy_inject::payload_tests;
+    use super::super::super::busy_send::payload_tests;
     let next = payload_tests::unread_context(shared, channel, queued[0], Some(&discord.http)).await;
     assert_eq!(next.matches(RESULT).count(), 1);
 }
@@ -375,7 +373,7 @@ async fn recover_live(
     header: &crate::services::agy_acp::relay::Header,
     logical: u64,
 ) {
-    use super::super::super::receive::busy_inject::payload_tests::AcpSink;
+    use super::super::super::busy_send::payload_tests::AcpSink;
     use crate::services::agy_acp::recorded_steering::active;
     use crate::services::agy_acp::relay::{launch::recover_prompt, output::recorded_prompt};
     use crate::services::chat::agy_delivery::{recover_custody, unfinished};
@@ -479,7 +477,7 @@ enum Front {
 }
 
 async fn unlaunched_front(state: Front, bound: bool) {
-    use super::super::super::receive::busy_inject::payload_tests::AcpSink;
+    use super::super::super::busy_send::payload_tests::AcpSink;
     use crate::db::dispatched_session_canonical_identity::{
         CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
     };
@@ -489,13 +487,13 @@ async fn unlaunched_front(state: Front, bound: bool) {
     use crate::services::agy_acp::{
         lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
     };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     use crate::services::chat::{
         actions::control::clear_idle_direct,
         agy_delivery::{
             LiveReplay, SettledInput, boot_recovery::scan_journal_custody, settled_input,
         },
         input::replay_admission::discord_input,
-        make_shared_data_for_tests_with_storage,
         outbound::registry::new_registry,
         queue::input_owner::drive,
     };
@@ -812,7 +810,7 @@ async fn stopped_join_inputs(
     use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission_for_source};
     use crate::domain::human_input::HumanInputDelivery;
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
-    use crate::services::chat::input::receive::busy_inject::acp_steer;
+    use crate::services::chat::input::busy_send::acp_steer;
     use crate::services::chat::{
         Data, connect::install_agy_imessage_writer, input, terminal::relay_e2e::discord_mock,
     };
@@ -1012,7 +1010,7 @@ async fn recorded_sealed_exit(
     completion: Option<(u64, &[&str])>,
     restart_live: Option<u64>,
 ) {
-    use super::super::super::receive::busy_inject::payload_tests;
+    use super::super::super::busy_send::payload_tests;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
         install_pending_pg, load_hosted_execution_pg, test_support,
@@ -1026,8 +1024,9 @@ async fn recorded_sealed_exit(
         idle_clear, recover_custody,
     };
     use crate::services::chat::catch_up::classification_order_tests::injected_catch_up_tests::assert_bot_recovery;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     use crate::services::chat::{
-        increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
+        increment_global_active, mailbox_try_start_turn,
         queue::{input_owner::ingress, mailbox_try_start_turn_behind_queue as start_next},
         runtime_store::{
             allocate_and_publish_process_generation_for_tests as boot, process_generation,
@@ -2041,10 +2040,8 @@ async fn corrupt_delivery_journal_is_not_a_free_previous_turn_wait() {
 }
 
 async fn check_capped_setup(failure: Option<&str>) {
-    use crate::services::chat::{
-        make_shared_data_for_tests,
-        queue::{input_owner::ingress, retained_notice},
-    };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+    use crate::services::chat::queue::{input_owner::ingress, retained_notice};
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let mut shared = make_shared_data_for_tests();
     let provider = ProviderKind::Antigravity;
@@ -2209,7 +2206,7 @@ async fn inputs_waiting_out_a_long_previous_turn_keep_their_budget_and_run_in_or
 
 #[tokio::test(flavor = "current_thread")]
 async fn previous_turn_handback_does_not_restart_resend_dedup_window() {
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     let channel = ChannelId::new(10196001);
     let first = MessageId::new(10196011);
@@ -2321,7 +2318,9 @@ fn official_channels(run: impl AsyncFn(&Arc<SharedData>, ChannelId, &FakeCore)) 
             restore_choices(&pool).await.unwrap();
             record_custody_scan(host.root.path(), [id]);
             let mut shared =
-                crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    Some(pool.clone()),
+                );
             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
             shared.restart.reconcile_done.store(true, Ordering::Release);
             run(&shared, ChannelId::new(id), &core).await;
@@ -2584,8 +2583,8 @@ async fn check_owned_waiting_inputs() {
     use super::super::OwnerTurn;
     use crate::db::turns::TerminalOutcome;
     use crate::services::chat::agy_delivery::SettledInput;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use crate::services::chat::{
-        make_shared_data_for_tests,
         queue::input_owner::{
             admission::{Admission, admit_with_context},
             ingress::{adopt, original},
@@ -2766,12 +2765,10 @@ async fn check_owned_waiting_inputs() {
 #[tokio::test(flavor = "current_thread")]
 async fn text_left_in_v2_across_a_restart_runs_before_the_new_message_once_each() {
     use super::super::OwnerTurn;
-    use crate::services::chat::{
-        make_shared_data_for_tests,
-        queue::input_owner::{
-            admission::Admission,
-            ingress::{adopt, original},
-        },
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+    use crate::services::chat::queue::input_owner::{
+        admission::Admission,
+        ingress::{adopt, original},
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Antigravity;
@@ -2827,9 +2824,8 @@ async fn unsettled_input(
     outbox: Option<i64>,
     pool: Option<sqlx::PgPool>,
 ) -> (Arc<SharedData>, ExecutionContext, Arc<CancelToken>) {
-    use crate::services::chat::{
-        increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
-    };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::{increment_global_active, mailbox_try_start_turn};
     let mut shared = make_shared_data_for_tests_with_storage(pool);
     let provider = ProviderKind::Antigravity;
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
@@ -2876,7 +2872,7 @@ fn kicks_at(channel: ChannelId) -> (tokio::sync::mpsc::UnboundedReceiver<()>, im
 async fn input_behind_a_capped_agy_setup_runs_next() {
     let channel = ChannelId::new(10_196_911);
     let (capped, waiting) = (MessageId::new(10_196_921), MessageId::new(10_196_922));
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     admit_fixture(&shared, channel, capped, "capped").await;
     admit_fixture(&shared, channel, waiting, "next").await;
@@ -2924,7 +2920,9 @@ async fn held_input_waits_for_its_unbound_session_row_pg() {
         let channel = ChannelId::new(10_196_941 + index as u64);
         let message = MessageId::new(10_196_951 + index as u64);
         let mut shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
         admit_fixture(&shared, channel, message, "preserved input").await;
         let owner = HostedOwner {
@@ -3377,7 +3375,7 @@ fn direct_relay_clear_settles_the_answer_and_forgets_the_old_session_pg() {
 }
 
 async fn clear_after_footer(overlap: FooterOverlap) {
-    use super::super::super::receive::busy_inject::payload_tests::AcpSink;
+    use super::super::super::busy_send::payload_tests::AcpSink;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::chat::agy_delivery::{
         DONE_FOOTER, Plan, QueueEvidence, recorded_resume_selector,
@@ -3446,7 +3444,9 @@ async fn clear_after_footer(overlap: FooterOverlap) {
         );
         let provider = ProviderKind::Antigravity;
         let mut shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         map_channel(&shared, channel, "clear-after-agy-footer").await;
         let key = build_adk_session_key(&shared, channel, &provider, None)
@@ -3695,7 +3695,7 @@ async fn clear_active_prompt(
     normal_first: bool,
     complete_joined: bool,
 ) {
-    use super::super::super::receive::busy_inject::payload_tests::AcpSink;
+    use super::super::super::busy_send::payload_tests::AcpSink;
     use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
     use crate::services::agy_acp::relay::{
         Action, Controller, Direction, Header, Relay, output, steering_tests,
@@ -3875,7 +3875,7 @@ async fn clear_active_prompt(
     let discord =
         crate::services::chat::test_fixtures::discord_http::MockDiscord::channel(channel.get())
             .await;
-    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+    let _http = crate::services::chat::state::test_rest::install(discord.http.clone());
     let http = offline_http();
     shared
         .turn_view_reconciler
@@ -4143,7 +4143,7 @@ async fn clear_during_reaction(
     execution: uuid::Uuid,
     key: &str,
 ) {
-    use super::super::super::receive::busy_inject::payload_tests::AcpSink;
+    use super::super::super::busy_send::payload_tests::AcpSink;
     use crate::services::chat::agy_delivery::{
         DONE_FOOTER, Plan, record_custody_scan, recorded_resume_selector,
     };
@@ -4277,7 +4277,7 @@ async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_chan
     use crate::services::chat::agy_delivery::{LiveReplay, close_for_clear, record_custody_scan};
     use crate::services::tui_o::store::agy_delivery::running_input;
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     let (channel, message) = (ChannelId::new(833_900_601), MessageId::new(833_900_611));
     let gate = Arc::new(OwnershipGate::default());
@@ -4318,7 +4318,7 @@ async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_chan
 #[tokio::test(flavor = "current_thread")]
 async fn unsent_silent_discord_turn_releases_the_next_queued_input() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     let channel = ChannelId::new(833_900_710);
     let inputs = [833_900_811, 833_900_812].map(MessageId::new);
@@ -4393,7 +4393,8 @@ async fn failed_start(
     use crate::services::agy_acp::{plan::RecordedStdio, relay::launch::RelayLaunch};
     use crate::services::chat::agy_delivery::LiveReplay;
     let storage = (!matches!(stage, FailedStage::PoolMissing)).then(|| pool.clone());
-    let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(storage);
+    let mut shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(storage);
     let runtime = Arc::get_mut(&mut shared).unwrap();
     runtime.provider = ProviderKind::Antigravity;
     runtime.owner_wake = |_, _| {};

@@ -229,7 +229,7 @@ mod duplicate_repair_interleaving_tests {
         let _root = crate::config::TestRuntimeRootGuard::new();
         const QUEUED_GENERATION: u64 = 71;
         const RESTARTED_GENERATION: u64 = 72;
-        let mut shared = crate::services::chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)
             .expect("unshared test state")
             .restart

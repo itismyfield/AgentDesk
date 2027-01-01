@@ -1,9 +1,10 @@
-use super::super::super::prompt::{ChannelContext, build_system_prompt_with_manifest};
-use super::super::super::{DispatchProfile, prompt::PromptProfiles, settings};
 use crate::domain::ids::{ChannelId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::Data;
 use crate::services::chat::Error;
+use crate::services::chat::prompt::PromptProfiles;
+use crate::services::chat::prompt::{ChannelContext, build_system_prompt_with_manifest};
+use crate::services::chat::{DispatchProfile, settings};
 
 pub struct PromptBinding {
     pub role: Option<settings::RoleBinding>,
@@ -52,14 +53,14 @@ pub async fn build(
         workspace,
         memory_channel,
     } = prompt_binding(channel, name.as_deref(), parent.as_ref());
-    let path = super::super::config::channel::current_working_dir(shared, channel)
+    let path = super::config_channel::current_working_dir(shared, channel)
         .await
         .or(workspace)
         .ok_or("현재 세션의 작업 폴더가 없어요.")?;
     let memory = settings::memory_settings_for_binding(role.as_ref());
     let shared_knowledge =
         if profile == DispatchProfile::Full && matches!(provider, ProviderKind::Claude) {
-            super::super::super::shared_memory::load_shared_knowledge()
+            crate::services::chat::shared_memory::load_shared_knowledge()
         } else {
             None
         };

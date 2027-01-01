@@ -32,7 +32,9 @@ async fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg
 
 fn shared_for(rig: &Rig) -> Arc<crate::services::chat::SharedData> {
     let mut shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            rig.pool.clone(),
+        ));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.token_hash = rig.record().owner.discord_token_hash;
     data.provider = rig.provider.clone();

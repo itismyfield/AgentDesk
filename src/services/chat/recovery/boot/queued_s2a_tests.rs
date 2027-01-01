@@ -1,6 +1,4 @@
 use super::*;
-use crate::services::chat::{make_shared_data_for_tests, runtime_store};
-use std::fs;
 use std::io::Write;
 use std::sync::Mutex;
 
@@ -26,7 +24,7 @@ fn s2a_actual_boot_reports_quarantined_channels_with_no_restorable_queue() {
         .unwrap();
     let shared = {
         let _entered = runtime.enter();
-        crate::services::chat::make_shared_data_for_tests()
+        crate::services::chat::discord_fixture::make_shared_data_for_tests()
     };
     let provider = ProviderKind::Claude;
     let dir = crate::services::chat::runtime_store::discord_pending_queue_root()
@@ -96,7 +94,7 @@ async fn owner_file(
     std::path::PathBuf,
 ) {
     let channel = ChannelId::new(channel);
-    let context = super::super::queue_dispatch::persistence_context;
+    let context = crate::services::chat::queue_dispatch::persistence_context;
     let persistence = context(shared, &shared.provider, channel);
     let queue = crate::services::turn_orchestrator::v2_queue(&persistence, channel);
     let (path, namespace) = queue.unwrap();
@@ -159,7 +157,7 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         .unwrap();
     let (shared, previous) = {
         let _entered = runtime.enter();
-        let make = crate::services::chat::make_shared_data_for_tests;
+        let make = crate::services::chat::discord_fixture::make_shared_data_for_tests;
         (make(), make())
     };
     let provider = shared.provider.clone();
@@ -190,7 +188,7 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
             files.push(path);
         }
         let channel = ChannelId::new(cleared);
-        let persistence = super::super::queue_dispatch::persistence_context;
+        let persistence = crate::services::chat::queue_dispatch::persistence_context;
         let persistence = persistence(&previous, &provider, channel);
         let handle = previous.mailbox(channel);
         handle
@@ -299,7 +297,7 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
             assert_eq!(std::fs::read(&files[skipped]).unwrap(), before[skipped]);
         }
         let channel = ChannelId::new(drained);
-        let context = super::super::queue_dispatch::persistence_context;
+        let context = crate::services::chat::queue_dispatch::persistence_context;
         let persistence = context(&shared, &provider, channel);
         let handle = shared.mailbox(channel);
         handle
@@ -356,7 +354,7 @@ async fn antigravity_boot_keeps_native_settlement_and_the_waiting_input() {
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
 
     let root = crate::config::TestRuntimeRootGuard::new();
-    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Antigravity;
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     let native = ChannelId::new(6_813_361);

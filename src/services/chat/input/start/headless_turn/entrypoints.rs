@@ -90,7 +90,8 @@ pub(in crate::services::chat::input::start) async fn planned_session_key(
     metadata: Option<&serde_json::Value>,
     cold_parent: Option<&str>,
 ) -> Option<String> {
-    use crate::services::chat::{actions::session::resume_key::resume_key, session_locator};
+    use crate::services::chat::actions::resume_key::resume_key;
+    use crate::services::chat::session_locator;
     let Some(name) = hint.filter(|name| !name.trim().is_empty()) else {
         return resume_key(shared, channel, provider).await;
     };

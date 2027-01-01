@@ -1137,7 +1137,7 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                     cutover::boot_snapshot()
                         .unwrap()
                         .install_execution(f.channel, None);
-                    crate::services::chat::connect::owner_execution::prepare(
+                    crate::services::chat::recovery::boot::owner_execution::prepare(
                         &ProviderKind::Claude,
                         f.shared.pg_pool.as_ref(),
                     )
@@ -1915,7 +1915,7 @@ async fn move_on_input(f: &Fixture, parent: u64, revision: i64, target: &str) ->
 }
 
 async fn check_owner_returns(f: &mut Fixture, parent: u64) {
-    use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::recovery::boot::owner_execution;
     let provider = &f.shared.provider;
     let pool = f.shared.pg_pool.as_ref().unwrap();
     let name = provider.as_str();
@@ -2041,7 +2041,7 @@ async fn i9307_owner_change_thread_posts_once_on_each_return_pg() {
 
 #[tokio::test]
 async fn i9307_owner_change_recovers_withheld_reply_once_pg() {
-    use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::recovery::boot::owner_execution;
     use crate::services::tui_o::shadow::{UnitKey, UnitKind};
     use crate::services::tui_o::writer::{
         deliver::{ChannelWriter, Step},

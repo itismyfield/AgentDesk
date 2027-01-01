@@ -186,12 +186,10 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use adk_chat::services::chat::{
-        make_shared_data_for_tests_with_storage,
-        stop::{
-            CommandStop, begin_user_stop,
-            judged_stop::{ChannelStop, begin_slash_stop},
-        },
+    use adk_chat::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use adk_chat::services::chat::stop::{
+        CommandStop, begin_user_stop,
+        judged_stop::{ChannelStop, begin_slash_stop},
     };
     use serde_json::json;
     use std::{num::NonZeroU64, path::Path, process::Stdio};

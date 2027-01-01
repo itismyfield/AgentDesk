@@ -476,7 +476,8 @@ async fn doctor_accepts_live_direct_turn_without_a_core_pg() {
     record.expected.as_mut().unwrap().root =
         crate::services::session_host::test_support::current_process_stamp();
     test_support::insert_session(&pool, &record).await;
-    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut shared =
+        chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     Arc::get_mut(&mut shared)
         .unwrap()
         .set_token_hash_for_test(&owner.discord_token_hash);
@@ -500,7 +501,8 @@ async fn doctor_accepts_live_direct_turn_without_a_core_pg() {
         crate::db::pg_wire_proxy::PgWireProxy::start(&db.database_url, std::time::Duration::ZERO)
             .await;
     slow.stall("AS revision");
-    let mut other = chat::make_shared_data_for_tests_with_storage(Some(slow.pool(8)));
+    let mut other =
+        chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(slow.pool(8)));
     Arc::get_mut(&mut other)
         .unwrap()
         .set_token_hash_for_test(&owner.discord_token_hash);
@@ -558,7 +560,8 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
             std::time::Duration::ZERO,
         )
         .await;
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(proxy.pool(8)));
+        let mut shared =
+            chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(proxy.pool(8)));
         Arc::get_mut(&mut shared)
             .unwrap()
             .set_token_hash_for_test(&record.owner.discord_token_hash);
@@ -760,7 +763,7 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     let pool = proxy.pool(8);
     proxy.stall("DISTINCT ON (thread_channel_id)");
     let registry = std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     registry
         .register("claude".to_string(), shared.clone())
         .await;
@@ -961,7 +964,7 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         .build()
         .unwrap();
     let registry = std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     main.block_on(registry.register_worker("claude".to_string(), shared.clone()));
     let nameless_turn = crate::services::chat::host_teardown_gate::test_support::nameless_turn;
     parked.block_on(nameless_turn(&shared, ChannelId::new(6_871_400_001)));

@@ -1,6 +1,6 @@
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::formatting::tool_markdown::{format_tool_input, truncate_str};
+use crate::services::chat::prompt::text_trim::{format_tool_input, truncate_str};
 use crate::services::chat::provider_error_text::{
     ProviderProseDiagnostic, classify_provider_prose_diagnostic, is_prompt_too_long_message,
 };

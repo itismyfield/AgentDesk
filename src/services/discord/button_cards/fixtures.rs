@@ -213,7 +213,8 @@ pub use desk::*;
 mod desk {
     use super::*;
     use crate::services::chat::{
-        adk_session, make_shared_data_for_tests_with_storage, outbound, session_choice, watch,
+        adk_session, discord_fixture::make_shared_data_for_tests_with_storage, session_choice,
+        watch,
     };
     use crate::services::session_host::registry::session_core_rig_tests::CoreSession;
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -420,7 +421,7 @@ mod desk {
             }));
             let discord = Arc::new(Mutex::new(Reply::default()));
             let (sent, http, server) = desk_discord(id, parent, discord.clone()).await;
-            let _rest = outbound::test_rest::install(http.clone());
+            let _rest = crate::services::chat::state::test_rest::install(http.clone());
             let mut desk = Desk {
                 serving: tokio::spawn(session_choice::follow(
                     Arc::downgrade(&rig.shared),

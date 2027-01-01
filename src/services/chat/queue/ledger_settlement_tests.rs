@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::chat::outbound::completed_turn_ledger;
+use crate::services::chat::finish::done_ledger;
 use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, SourceMessageQueuedGeneration};
 
@@ -163,8 +163,8 @@ async fn absent_or_unreadable_ledger_settles_nothing() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, b"{").unwrap();
     for channel in [absent, corrupt] {
-        assert!(completed_turn_ledger::read_ledger(&provider, channel).is_none());
-        assert!(completed_turn_ledger::settled_user_msg_ids(&provider, channel).is_empty());
+        assert!(done_ledger::read_ledger(&provider, channel).is_none());
+        assert!(done_ledger::settled_user_msg_ids(&provider, channel).is_empty());
     }
 }
 

@@ -161,7 +161,8 @@ pub(super) async fn admit_message_id(
     if *entry.get() != stamp {
         return Arrival::Changed;
     }
-    let taken = owns || !super::busy_inject::thread_may_take(provider, parent, message);
+    let taken = owns
+        || !crate::services::chat::input::busy_send::thread_may_take(provider, parent, message);
     entry.insert((now, true, session_runtime::read_deadline()));
     if taken {
         Arrival::ParentOwns
