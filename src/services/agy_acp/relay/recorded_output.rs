@@ -1114,10 +1114,18 @@ impl Segments {
     }
 
     pub fn advance(&mut self, relay_gone: bool) -> std::io::Result<()> {
+        self.advance_observed(relay_gone, None)
+    }
+
+    pub fn advance_observed(
+        &mut self,
+        relay_gone: bool,
+        observed_ms: Option<i64>,
+    ) -> std::io::Result<()> {
         let end = self.prefix.durable_end()?;
         self.swap_output();
         while let Some(entry) = self.prefix.next_until(end)? {
-            self.fold(&entry)?;
+            self.fold(&entry, observed_ms)?;
         }
         if relay_gone && !self.ended {
             self.finish(end, None);
@@ -1187,7 +1195,7 @@ impl Segments {
             }
     }
 
-    fn fold(&mut self, entry: &Entry) -> std::io::Result<()> {
+    fn fold(&mut self, entry: &Entry, observed_ms: Option<i64>) -> std::io::Result<()> {
         let mut over = false;
         match &entry.record {
             Record::Intent { body, .. } if body["kind"] == AUTONOMOUS_STOP => self.stopping = true,
@@ -1300,7 +1308,7 @@ impl Segments {
         };
         self.session.observe_entry(entry, phase);
         if over {
-            self.close(entry.span.end, OVER, entry.observed_ms);
+            self.close(entry.span.end, OVER, entry.observed_ms.or(observed_ms));
         }
         Ok(())
     }
