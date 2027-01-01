@@ -40,7 +40,7 @@ async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> 
     result
 }
 
-pub(in crate::services::chat) async fn prepare(shared: &SharedData) -> bool {
+pub(crate) async fn prepare(shared: &SharedData) -> bool {
     let Some(http) = crate::services::chat::outbound::bot_http::bot(&shared.http) else {
         return false;
     };
@@ -75,12 +75,13 @@ pub(super) async fn open(
     #[cfg(any(test, feature = "test-support"))]
     let http = host.rest.clone().unwrap_or(http);
     let bot = identity(permit.identity.provider(), &http).await?;
-    let mut port = GatewayPort::new(http, bot).with_owner_scope(Scope {
-        pool: permit.pool.clone(),
-        provider: permit.identity.provider().into(),
-        execution: Some((permit.executor.clone(), permit.generation)),
-    });
-    port.runtime = Arc::downgrade(&host.shared);
+    let port = GatewayPort::new(http, bot)
+        .with_runtime(&host.shared)
+        .with_owner_scope(Scope {
+            pool: permit.pool.clone(),
+            provider: permit.identity.provider().into(),
+            execution: Some((permit.executor.clone(), permit.generation)),
+        });
     Ok(Arc::new(port))
 }
 

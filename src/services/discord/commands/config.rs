@@ -22,7 +22,7 @@ use crate::domain::provider::ProviderKind;
 
 const MODEL_PICKER_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::services::chat) enum ModelPickerAction {
+pub enum ModelPickerAction {
     Select(Option<ProviderKind>),
     Auto,
     Submit,
@@ -220,7 +220,7 @@ impl ModelPickerAction {
     }
 }
 
-pub(in crate::services::chat) fn parse_model_picker_custom_id(
+pub fn parse_model_picker_custom_id(
     custom_id: &str,
     fallback_channel_id: ChannelId,
 ) -> Option<(ModelPickerAction, ChannelId)> {
@@ -254,13 +254,13 @@ pub(in crate::services::chat) fn parse_model_picker_custom_id(
 }
 
 #[derive(Default)]
-pub(in crate::services::chat) struct ModelPickerAutoMode {
+pub struct ModelPickerAutoMode {
     pub enabled: Option<bool>,
     pub selectable: bool,
     pub assigned_model: Option<String>,
 }
 
-pub(in crate::services::chat) async fn model_picker_auto_mode(
+pub async fn model_picker_auto_mode(
     pool: Option<&sqlx::PgPool>,
     channel: ChannelId,
 ) -> ModelPickerAutoMode {
@@ -426,7 +426,7 @@ fn picker_menu_ids_identify_the_provider_and_keep_the_target_channel() {
     assert!(parse_model_picker_custom_id("agentdesk:model-picker:42:unknown", channel).is_none());
 }
 
-pub(in crate::services::chat) async fn build_model_picker_components_from_snapshot(
+pub async fn build_model_picker_components_from_snapshot(
     snapshot: EffectiveModelSnapshot,
     target_channel_id: ChannelId,
     provider: ProviderKind,

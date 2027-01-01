@@ -73,7 +73,7 @@ mod access {
         if channel_name.is_some() && parent.as_ref().is_some_and(|(_, name)| name.is_some()) {
             return Ok((channel_name, parent, false));
         }
-        let Some(io) = shared.turn_io() else {
+        let Some(io) = shared.turn_io(channel) else {
             return Ok((channel_name, parent, false));
         };
         let refuse = || String::from("디스코드 채널과 스레드의 부모 채널을 확인하지 못했어요.");

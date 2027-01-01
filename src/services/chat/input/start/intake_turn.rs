@@ -1074,8 +1074,11 @@ impl TurnStart<'_> {
                     && session.session_id.is_none()
                     && agy_resume.is_none() =>
             {
-                (shared.runtime_ports.thread_starter)(&shared.http, (*parent, channel, message))
-                    .await
+                (shared.messenger(*parent).thread_starter)(
+                    &shared.http,
+                    (*parent, channel, message),
+                )
+                .await
             }
             _ => None,
         };

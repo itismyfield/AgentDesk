@@ -49,7 +49,7 @@ pub(crate) fn message_from_raw(raw: &str) -> Result<MessageId, IdError> {
         .map_err(|error| IdError::InvalidMessage(format!("{raw}: {error}")))
 }
 
-pub(crate) fn is_actual_thread_kind(kind: ChannelType) -> bool {
+pub fn is_actual_thread_kind(kind: ChannelType) -> bool {
     matches!(
         kind,
         ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread

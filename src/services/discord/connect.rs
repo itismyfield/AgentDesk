@@ -1,4 +1,4 @@
-use super::catch_up::boot_catch_up;
+use super::boot_catch_up;
 use crate::services::chat::outbound::bot_http;
 use poise::serenity_prelude as serenity;
 
@@ -41,6 +41,7 @@ use self::gateway_lease_recovery::spawn_standby_gateway_retry;
 use self::gateway_runtime::run_bot_start_gateway_runtime;
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 use super::input::{boot::run_bot_maybe_spawn_intake_worker, boot_native};
+use super::recovery::boot::register_standby_and_settle_reconcile;
 use super::recovery::boot::shared_data::{
     ProcessLifecycleCounters, RuntimeServices, run_bot_build_shared_data,
 };
@@ -337,7 +338,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
         super::watch::supervisor::spawn(shared.clone(), provider.clone());
     }
     #[cfg(unix)]
-    super::session_choice::spawn(&shared, &provider);
+    super::spawn_session_choice(&shared, &provider);
 
     if !modules.gateway {
         health_registry
@@ -347,7 +348,8 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
         run_bot_spawn_sigterm_handler(&shared, provider.clone());
         answer_host::spawn_execution(&shared, &provider, Some(tui_o));
         spawns::run_bot_spawn_recorded_recovery(&shared).await;
-        queued::restore_worker_queues(&shared, &provider).await;
+        let connected = super::outbound::bot_http::bot(&shared.http).is_some();
+        queued::restore_worker_queues(&shared, &provider, connected).await;
         run_bot_maybe_spawn_intake_worker(&shared, &provider);
         reconcile.arrive(Some(&provider)).await;
         return;
@@ -411,7 +413,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     .await;
 }
 
-pub(in crate::services::chat) async fn start_standby_runtime(
+pub(crate) async fn start_standby_runtime(
     health_registry: &Arc<status::HealthRegistry>,
     provider: &ProviderKind,
     shared: &Arc<SharedData>,
@@ -436,20 +438,6 @@ pub(in crate::services::chat) async fn start_standby_runtime(
     .await;
 }
 
-pub(in crate::services::chat) async fn register_standby_and_settle_reconcile(
-    health_registry: &Arc<status::HealthRegistry>,
-    provider: &ProviderKind,
-    shared: &Arc<SharedData>,
-    start_runtime: impl FnOnce(),
-) {
-    health_registry
-        .register_standby(provider.as_str().to_string(), shared.clone())
-        .await;
-    start_runtime();
-    queued::restore_standby_queues(shared, provider).await;
-    mark_reconcile_complete(shared);
-}
-
 #[cfg(test)]
 #[path = "connect/bootstrap_tests"]
 mod bootstrap_tests {
@@ -458,8 +446,8 @@ mod bootstrap_tests {
     #[tokio::test]
     pub(super) async fn standby_registration_settles_the_reconcile_obligation() {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+        let registry = Arc::new(crate::new_registry());
+        let shared = crate::discord_fixture::make_shared_data_for_tests();
         shared
             .restart
             .reconcile_done
@@ -472,7 +460,7 @@ mod bootstrap_tests {
             shared.restart.reconcile_done.load(Ordering::Acquire),
             "standby must settle its reconcile: nothing downstream of this branch calls mark_reconcile_complete"
         );
-        assert_eq!(registry.registered_provider_count().await, 1);
+        assert_eq!(registry.provider_runtimes().await.len(), 1);
         let snapshot = serde_json::to_value(
             crate::services::chat::status::build_health_snapshot(&registry).await,
         )
@@ -505,23 +493,21 @@ mod restart_lifecycle_characterization_tests {
     fn build_shared_with_injected_shutdown_remaining(
         shutdown_remaining: &Arc<AtomicUsize>,
     ) -> Arc<SharedData> {
-        let health_registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let health_registry = Arc::new(crate::new_registry());
         run_bot_build_shared_data(
             DiscordBotSettings::default(),
             &ProviderKind::Claude,
-            RuntimeServices {
-                initial_skills: Vec::new(),
-                token_hash: "s3-restart-characterization-token-hash".to_string(),
-                api_port: 9,
-                health_registry,
-                live_intakes: Arc::default(),
-                pg_pool: None,
-            },
-            ProcessLifecycleCounters {
-                global_active: Arc::new(AtomicUsize::new(0)),
-                global_finalizing: Arc::new(AtomicUsize::new(0)),
-                shutdown_remaining: shutdown_remaining.clone(),
-            },
+            RuntimeServices::new(
+                Vec::new(),
+                "s3-restart-characterization-token-hash".to_string(),
+                &ReconcileBarrier::inactive(9, health_registry),
+                None,
+            ),
+            ProcessLifecycleCounters::new(
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicUsize::new(0)),
+                shutdown_remaining.clone(),
+            ),
             &[],
         )
     }

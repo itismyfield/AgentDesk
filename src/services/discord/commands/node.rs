@@ -34,11 +34,11 @@ fn prune_node_picker_pending() {
 use crate::services::chat::actions::node_choice::*;
 use crate::services::turn_orchestrator::native_settlement::{IdleBlock, MoveInput};
 
-pub(in crate::services::chat) fn is_node_picker_custom_id(custom_id: &str) -> bool {
+pub fn is_node_picker_custom_id(custom_id: &str) -> bool {
     custom_id == NODE_PICKER_CUSTOM_ID || node_picker_target(custom_id).is_some()
 }
 
-pub(in crate::services::chat) fn node_picker_target(custom_id: &str) -> Option<&str> {
+pub fn node_picker_target(custom_id: &str) -> Option<&str> {
     custom_id
         .strip_prefix(NODE_PICKER_CUSTOM_ID)?
         .strip_prefix(':')?

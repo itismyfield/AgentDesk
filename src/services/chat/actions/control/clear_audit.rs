@@ -249,7 +249,7 @@ mod command {
                 let Ok(target) = shared.channel_runtime(channel, &p).await else {
                     continue;
                 };
-                let Some(port) = target.shared.turn_io() else {
+                let Some(port) = target.shared.turn_io(channel) else {
                     continue;
                 };
                 if !target.shared.accepts_command(user).await

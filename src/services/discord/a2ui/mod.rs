@@ -1,6 +1,6 @@
 pub(crate) mod blocks;
 mod chart;
-pub(crate) mod command;
+pub mod command;
 mod fallback;
 mod render;
 #[cfg(test)]

@@ -1,18 +1,4 @@
-pub mod boot {
-    pub mod commit_latch;
-    pub mod deferred_restart;
-    pub mod instance;
-    pub mod orphans;
-    pub mod owner_cleanup;
-    pub mod owner_execution;
-    pub mod queued;
-    pub mod queued_held;
-    pub mod restored_state;
-    pub mod session_gc;
-    pub mod shared_data;
-    pub mod sigterm;
-    pub mod startup_doctor;
-}
+pub mod boot;
 #[cfg(unix)]
 pub mod codex_marker;
 #[cfg(unix)]
