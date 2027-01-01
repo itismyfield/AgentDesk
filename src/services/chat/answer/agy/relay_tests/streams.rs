@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::turns::TerminalOutcome;
+use crate::services::agent_protocol::choice::ChoiceRequest;
 use crate::services::agy_acp::recorded_steering::{SteeringOffer, cancel_recovered};
 use crate::services::agy_acp::relay::{Steered, steering_outcome};
 use crate::services::agy_acp::relay::{retire_quiet, sealed_quiet};
@@ -1332,9 +1333,8 @@ async fn every_answerable_form_returns_its_own_fields_and_values() {
         let secret = form(None, Value::Null, json!({
             "api_key":{"type":"string"},"env":{"type":"string","enum":["dev"]}}));
         let option = |kind: &str, id: &str| json!({"kind":kind,"optionId":id,"name":id});
-        let scope = ("session/request_permission", json!({
-            "toolCall":{"toolCallId":"scope","kind":"other","rawInput":{"cwd":"/tmp","permissions":{
-                "network":{"enabled":true},"fileSystem":{"read":null,"write":["/srv/data"]}}}},
+        let scope = |input: Value| ("session/request_permission", json!({
+            "toolCall":{"toolCallId":"scope","kind":"other","rawInput":input},
             "options":[option("allow_once","allow_permissions_turn"),
                 option("allow_once","allow_permissions_turn_strict_auto_review"),
                 option("allow_always","allow_permissions_session"),
@@ -1345,6 +1345,20 @@ async fn every_answerable_form_returns_its_own_fields_and_values() {
             "toolCall":{"toolCallId":"elicitation-e1","kind":"fetch",
                 "rawInput":{"serverName":"files","description":"Connect","url":url}},
             "options":[option("allow_once","accept"),option("reject_once","decline"),option("reject_once","cancel")]}));
+        let granted = |network: Value, path: &str| scope(json!({"cwd":"/tmp","permissions":{
+            "network":network,"fileSystem":{"read":null,"write":[path]}}}));
+        let message_secret = form(None, Value::Null, json!({"value":{"type":"string","title":"Value"}}));
+        let message_secret = {
+            let (method, mut params) = message_secret;
+            params["message"] = "Enter your API key and password".into();
+            (method, params)
+        };
+        let side_secret = form(None, Value::Null, json!({
+            "env":{"type":"string","enum":["dev","prod"]},
+            "env_custom":{"type":"string","title":"API Key"}}));
+        let union = form(None, Value::Null, json!({"target":{"title":"Target","anyOf":[
+            {"type":"string","title":"URL"},{"type":"integer","title":"ID"}]}}));
+        let refused = json!({"outcome":{"outcome":"selected","optionId":"reject_permissions"}});
         let accept = |content: Value| json!({"action":"accept","content":content});
         let cancel = json!({"action":"cancel"});
         let steps = [(json!({"written":"many"}), false), (json!({"written":"3"}), true),
@@ -1358,14 +1372,22 @@ async fn every_answerable_form_returns_its_own_fields_and_values() {
             ("timed", Dialect::Codex, timed(600_000), vec![(json!("Blue"), true)],
                 accept(json!({"color":"Blue"}))),
             ("late", Dialect::Codex, timed(0), vec![], cancel.clone()),
-            ("scope", Dialect::Codex, scope, vec![(json!("allow"), true)],
+            ("scope", Dialect::Codex, granted(json!({"enabled":true}), "/srv/data"), vec![(json!("allow"), true)],
                 json!({"outcome":{"outcome":"selected","optionId":"allow_permissions_turn"}})),
+            ("hidden network", Dialect::Codex, granted(json!({"allowedDomains":["example.com"]}), "/srv/data"),
+                vec![(json!("deny"), true)], refused.clone()),
+            ("masked path", Dialect::Codex, granted(Value::Null, "/srv/token=abc123/out"),
+                vec![(json!("deny"), true)], refused.clone()),
+            ("missing scope", Dialect::Codex, scope(json!({})), vec![(json!("deny"), true)], refused),
             ("link", Dialect::Claude, link, vec![(json!("allow"), true)], json!({"action":"accept"})),
             ("server link", Dialect::Codex, server_link, vec![(json!("allow"), true)],
                 json!({"outcome":{"outcome":"selected","optionId":"accept"}})),
             ("several", Dialect::Agy, several,
                 vec![(json!({"written":"teal"}), true), (json!("l"), true)],
                 accept(json!({"color_other":"teal","size":"l"}))),
+            ("message secret", Dialect::Claude, message_secret, vec![], cancel.clone()),
+            ("side secret", Dialect::Codex, side_secret, vec![], cancel.clone()),
+            ("union", Dialect::Claude, union, vec![], cancel.clone()),
             ("secret", Dialect::Claude, secret, vec![], cancel),
         ] {
             let mut stream = Stream::start(dialect).await;
@@ -1379,6 +1401,9 @@ async fn every_answerable_form_returns_its_own_fields_and_values() {
                     until(|| asked().is_some()).await;
                     let turn = asked().unwrap();
                     turn.permission_shown();
+                    if let Some((_, _, ChoiceRequest::Approval { allow, .. })) = &turn.question {
+                        assert_eq!(allow.is_some(), picked == "allow", "{name}");
+                    }
                     let mut written = turn.pick(picked.clone(), || {}).expect(name);
                     assert!(turn.pick(picked, || {}).is_none(), "{name}");
                     assert_eq!(written.recv().await, Some(accepted), "{name}");

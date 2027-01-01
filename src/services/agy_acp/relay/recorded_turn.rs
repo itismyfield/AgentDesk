@@ -487,7 +487,7 @@ impl TurnDisplay {
         {
             turn.lane_shown = turn.lane_shown.map(|_| true);
             let renewed = Instant::now() + Duration::from_secs(90);
-            turn.card_deadline = Some(turn.answer_by.map_or(renewed, |end| end.min(renewed)));
+            turn.card_deadline = Some(renewed);
         }
     }
 
@@ -500,7 +500,7 @@ impl TurnDisplay {
             || turn.question.is_none()
             || turn.question != self.question
             || turn.picked.is_some()
-            || turn.card_deadline.is_some_and(|end| Instant::now() >= end)
+            || turn.overdue()
             || !turn.live_form(true)
             || turn.gateway.borrow().epoch() != Some(turn.epoch)
         {
@@ -514,6 +514,11 @@ impl TurnDisplay {
             wake();
         }
         Some(written)
+    }
+
+    fn overdue(&self) -> bool {
+        let ends = self.card_deadline.into_iter().chain(self.answer_by);
+        ends.min().is_some_and(|end| Instant::now() >= end)
     }
 
     fn take_question(&mut self) -> Option<(String, ChoiceRequest, Option<Selection>)> {
@@ -540,7 +545,6 @@ impl TurnDisplay {
         dialect: Dialect,
     ) -> Option<Option<FormReply>> {
         let (header, epoch) = source;
-        let permission = permission || wire::opens_link(p);
         let mut entries = DISPLAYS.lock().ok()?;
         let turn = entries
             .get_mut(&header.destination)?
@@ -558,11 +562,7 @@ impl TurnDisplay {
             dialect.delivers_later(p)
         };
         let live = active && turn.live_form(asynchronous);
-        if live
-            && turn.question.is_some()
-            && turn.picked.is_none()
-            && turn.card_deadline.is_none_or(|end| Instant::now() < end)
-        {
+        if live && turn.question.is_some() && turn.picked.is_none() && !turn.overdue() {
             return Some(None);
         }
         if !live || turn.question.is_some() {
@@ -601,17 +601,17 @@ impl TurnDisplay {
             let questions = dialect.questions(p)?;
             let at = questions.iter().position(|q| q.key == key)?;
             if questions[at].answer(&label).is_none() {
-                turn.ask(cause, &questions[at], p)?;
+                let asked = turn.ask(cause, &questions[at], p);
                 let _ = notify.try_send(false);
-                return Some(None);
+                return asked.map(|()| None);
             }
             let mut picked = turn.answers_to(cause);
             picked.insert(key, label);
             if let Some(next) = questions.get(at + 1) {
                 turn.answers = Some((cause, picked));
-                turn.ask(cause, next, p)?;
-                let _ = notify.try_send(true);
-                return Some(None);
+                let asked = turn.ask(cause, next, p);
+                let _ = notify.try_send(asked.is_some());
+                return asked.map(|()| None);
             }
             let content: Answers = questions
                 .iter()
@@ -655,7 +655,7 @@ impl TurnDisplay {
         let show_by = (self.lane_shown.is_some() || self.dialect == Dialect::Claude)
             .then(|| now + QUESTION_SHOW_WITHIN);
         self.answer_by = answer_by;
-        self.card_deadline = show_by.into_iter().chain(answer_by).min();
+        self.card_deadline = show_by;
         self.question = Some((cause, asked.key.clone(), asked.request.clone()));
         CHOICE_REQUESTS.send_modify(|_| {});
         Some(())
@@ -2846,7 +2846,7 @@ impl Driver<'_> {
         params: &Value,
         after: u64,
     ) -> Result<bool, String> {
-        let permission = method == "session/request_permission";
+        let permission = wire::asks_permission(method, params);
         let session = self.session.as_deref();
         let matches = session.is_some_and(|s| params["sessionId"] == s);
         let active = matches && !self.cancelling && !cancel_requested(self.cancel);
@@ -2859,12 +2859,13 @@ impl Driver<'_> {
         let plan = wire::plan_exit(params).filter(|_| !lane);
         let source = (&self.header, self.authority.1);
         let reply = match method {
-            "session/request_permission"
-                if plan.is_none()
-                    && (self.prompt_reader.is_some() || after != 0)
-                    && params["options"].as_array().is_some_and(|o| !o.is_empty()) =>
-            {
-                TurnDisplay::form(source, cause, params, active, true, self.dialect)
+            _ if permission => {
+                let offered = wire::opens_link(params)
+                    || params["options"].as_array().is_some_and(|o| !o.is_empty());
+                let open = plan.is_none() && (self.prompt_reader.is_some() || after != 0);
+                (open && offered)
+                    .then(|| TurnDisplay::form(source, cause, params, active, true, self.dialect))
+                    .flatten()
             }
             "elicitation/create" => TurnDisplay::form(
                 source,
@@ -2886,9 +2887,9 @@ impl Driver<'_> {
                     answer
                         .as_ref()
                         .map(|(value, _)| value.clone())
-                        .unwrap_or_else(|| wire::permission_outcome(plan))
+                        .unwrap_or_else(|| wire::approval_outcome(params, plan))
                 } else {
-                    wire::permission_outcome(None)
+                    wire::approval_outcome(params, None)
                 };
                 rpc::response(id, outcome)
             } else if let Some((answer, _)) = &answer {

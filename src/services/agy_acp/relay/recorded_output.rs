@@ -51,6 +51,7 @@ fn finish_reply(
 }
 
 fn reply_notice(
+    dialect: Dialect,
     method: &str,
     params: &Value,
     action: &journal::Action,
@@ -64,16 +65,24 @@ fn reply_notice(
         {
             Some(REFUSAL.into())
         }
+        "elicitation/create"
+            if wire::opens_link(params) && (action.expired() || result["action"] == "cancel") =>
+        {
+            Some(REFUSAL.into())
+        }
         "elicitation/create" if result["action"] == "cancel" && params["sessionId"] == session => {
+            let why = if dialect.questions(params).is_some() {
+                "이 질문의 답을 받지 못해 양식을 취소했어요. 필요하면 대화에서 다시 물어보도록 요청해 주세요."
+            } else {
+                "이 질문은 카드로 답할 수 없어 양식을 취소했어요. 비밀번호, 로그인, 결제가 필요하면 실행 컴퓨터에서 직접 해 주세요. 그 밖의 질문은 대화에서 다시 물어보도록 요청해 주세요."
+            };
             let message = params["message"]
                 .as_str()
                 .filter(|s| s.chars().count() <= 900)
                 .map(super::notice_text)
                 .map(|text| format!("\n{text}"))
                 .unwrap_or_default();
-            Some(format!(
-                "\n이 질문은 카드로 답을 받지 못해 양식을 취소했어요. 비밀번호, 로그인, 결제가 필요하면 실행 컴퓨터에서 직접 해 주세요. 그 밖의 질문은 대화에서 다시 물어보도록 요청해 주세요.{message}\n"
-            ))
+            Some(format!("\n{why}{message}\n"))
         }
         _ => None,
     }
@@ -837,17 +846,24 @@ impl Fold {
                         return Err(invalid("agy recovered reply changed its cause"));
                     }
                     use crate::services::agent_protocol::choice::ChoiceRequest;
-                    let denied = if method == "session/request_permission"
+                    let denied = if wire::asks_permission(&method, &params)
                         && params["sessionId"] == prompt.session
                         && let ChoiceRequest::Approval { deny: Some(id), .. } =
                             wire::approval(&params)
                         && let Ok(reply) = serde_json::from_slice::<Value>(&action.raw)
                     {
-                        !action.expired() && reply["result"] == wire::permission_outcome(Some(&id))
+                        !action.expired()
+                            && reply["result"] == wire::approval_outcome(&params, Some(&id))
                     } else {
                         false
                     };
-                    if let Some(notice) = reply_notice(&method, &params, action, &prompt.session) {
+                    if let Some(notice) = reply_notice(
+                        self.session.turn.dialect,
+                        &method,
+                        &params,
+                        action,
+                        &prompt.session,
+                    ) {
                         self.session.turn.body.push_str(&notice);
                     }
                     self.replies.insert(
@@ -1216,7 +1232,7 @@ impl Segments {
                             },
                         );
                     } else if let Some(notice) =
-                        reply_notice(&method, &params, action, self.session())
+                        reply_notice(self.dialect(), &method, &params, action, self.session())
                         && self.requests.is_empty()
                         && self.foreground.is_some()
                     {

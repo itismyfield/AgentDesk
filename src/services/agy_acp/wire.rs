@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use super::dialect::Dialect;
 use crate::domain::memory::{ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_START};
+use crate::domain::message_split::discord_message_units;
 use crate::domain::tool_summary::CardText;
 use crate::domain::tool_text::CardChanges;
 use crate::services::agent_protocol::choice::ChoiceRequest;
@@ -209,7 +210,7 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
 }
 
 const LINK_BYTES: usize = 900;
-const SCOPE_CHARS: usize = 240;
+const SCOPE_UNITS: usize = 300;
 pub(super) const COMMAND_KEYS: [&str; 4] =
     ["CommandLine", "command_line", "commandLine", "command"];
 pub(super) const CWD_KEYS: [&str; 5] = [
@@ -332,12 +333,24 @@ pub(super) fn opens_link(p: &Value) -> bool {
     p["mode"] == "url"
 }
 
+pub(super) fn asks_permission(method: &str, p: &Value) -> bool {
+    method == "session/request_permission" || method == "elicitation/create" && opens_link(p)
+}
+
 pub(super) fn approval_outcome(p: &Value, option: Option<&str>) -> Value {
     if opens_link(p) {
         json!({"action": option.unwrap_or("cancel")})
     } else {
         permission_outcome(option)
     }
+}
+
+fn shown_whole(text: &str) -> bool {
+    let mut changes = CardChanges::default();
+    let shown = CardText::Permission.render(text, &mut changes);
+    changes.unchanged_except_home()
+        && shown.split_whitespace().collect::<Vec<_>>().join(" ") == shown
+        && discord_message_units(&shown) <= SCOPE_UNITS
 }
 
 fn link_approval(
@@ -349,7 +362,8 @@ fn link_approval(
         || "연결 프로그램이 알려 주지 않음".to_owned(),
         |name| name.chars().take(80).collect(),
     );
-    let whole = (url.starts_with("https://") || url.starts_with("http://"))
+    let whole = server.chars().all(|c| !c.is_control())
+        && (url.starts_with("https://") || url.starts_with("http://"))
         && url.len() <= LINK_BYTES
         && url.bytes().all(|byte| byte.is_ascii_graphic())
         && CardText::Permission.render(url, &mut CardChanges::default()) == url;
@@ -371,11 +385,15 @@ fn permission_scope(asked: &Value) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for (key, value) in asked.as_object()?.iter().filter(|(_, v)| !v.is_null()) {
         match key.as_str() {
-            "network" => match &value["enabled"] {
-                Value::Bool(true) => parts.push("네트워크 연결".into()),
-                Value::Bool(false) | Value::Null => {}
-                _ => return None,
-            },
+            "network" => {
+                for (key, value) in value.as_object()?.iter().filter(|(_, v)| !v.is_null()) {
+                    match (key.as_str(), value.as_bool()) {
+                        ("enabled", Some(true)) => parts.push("네트워크 연결".into()),
+                        ("enabled", Some(false)) => {}
+                        _ => return None,
+                    }
+                }
+            }
             "fileSystem" => {
                 for (access, paths) in value.as_object()?.iter().filter(|(_, v)| !v.is_null()) {
                     if access == "globScanMaxDepth" {
@@ -411,8 +429,7 @@ fn permission_scope(asked: &Value) -> Option<String> {
             _ => return None,
         }
     }
-    let scope = parts.join(", ");
-    (!scope.is_empty() && scope.chars().count() <= SCOPE_CHARS).then_some(scope)
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 pub(super) fn with_deadline(mut params: Value, observed_ms: Option<i64>) -> Value {
@@ -464,7 +481,10 @@ pub(super) fn approval(p: &Value) -> ChoiceRequest {
             deny,
         );
     }
-    let asks_scope = raw.get("permissions").is_some();
+    let asks_scope = raw.get("permissions").is_some()
+        || allow
+            .as_deref()
+            .is_some_and(|id| id.starts_with("allow_permissions"));
     let scope = permission_scope(&raw["permissions"]);
     let unique = |keys: &[&str]| {
         let mut values = keys.iter().filter_map(|key| raw.get(*key));
@@ -483,16 +503,25 @@ pub(super) fn approval(p: &Value) -> ChoiceRequest {
         .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
         .filter(|name| kind != "execute" || *name == "Bash")
         .unwrap_or(kind);
-    ChoiceRequest::approval(
+    let mut request = ChoiceRequest::approval(
         name,
         &input,
         "",
         raw["justification"]
             .as_str()
             .or_else(|| p["permission_reason"].as_str()),
-        allow.filter(|_| !asks_scope || scope.is_some()),
+        allow,
         deny,
-    )
+    );
+    if let ChoiceRequest::Approval {
+        description, allow, ..
+    } = &mut request
+        && asks_scope
+        && (scope.is_none() || !description.as_deref().is_some_and(shown_whole))
+    {
+        *allow = None;
+    }
+    request
 }
 
 #[cfg(test)]

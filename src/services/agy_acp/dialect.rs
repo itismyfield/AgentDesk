@@ -35,7 +35,7 @@ const OTHER_ANSWER: &str = "None of the above";
 const CHOICES: [&str; 3] = ["oneOf", "anyOf", "enum"];
 
 static DIRECT_ONLY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)pass ?(?:word|code|phrase)|passwd|secret|credential|token|(?:api|private) ?key|\b(?:otp|pin|cvv|cvc)\b|card ?number|\bpay(?:ment)?\b|billing|\b(?:log|sign) ?in\b|비밀번호|암호|인증 ?번호|카드 ?번호|결제|로그인").unwrap()
+    Regex::new(r"(?i)pass ?(?:word|code|phrase)|passwd|secret|credential|\btoken\b|(?:access|auth|api|bearer|refresh|session|bot) ?tokens?\b|(?:api|private|access) ?keys?\b|\b(?:otp|pin|cvv|cvc)\b|card ?number|\bpay(?:ments?)?\b|billing|\b(?:log|sign) ?in\b|비밀번호|암호|인증 ?번호|카드 ?번호|결제|로그인").unwrap()
 });
 
 pub(super) struct Asked {
@@ -248,23 +248,37 @@ impl Dialect {
         self != Self::Claude || !self.asks_itself(params)
     }
 
-    fn direct_only(self, params: &Value, name: &str, field: &Value) -> bool {
+    fn direct_only(self, params: &Value, name: &str, field: &Value, note: bool) -> bool {
         let marked = &field["_meta"]["codex"]["isSecret"];
-        if secret(field) || self == Self::Codex && self.asks_itself(params) && marked.is_null() {
+        let own = self.asks_itself(params);
+        if secret(field) || self == Self::Codex && own && !note && marked.is_null() {
             return true;
         }
         let typed = field["type"] != "array" && options(field).next().is_none();
-        let words = [
-            name,
-            field["title"].as_str().unwrap_or_default(),
-            field["description"].as_str().unwrap_or_default(),
+        let mut words = vec![
+            Some(name),
+            field["title"].as_str(),
+            field["description"].as_str(),
         ];
+        if !own {
+            words.push(params["message"].as_str());
+            for it in options(field).chain(options(&field["items"])) {
+                let texts = [it, &it["const"], &it["title"], &it["description"]];
+                words.extend(texts.map(Value::as_str));
+            }
+        }
         marked.is_null()
-            && (typed || !self.asks_itself(params))
-            && DIRECT_ONLY.is_match(&words.join(" ").replace(['_', '-'], " "))
+            && (typed || !own)
+            && words
+                .into_iter()
+                .flatten()
+                .any(|text| DIRECT_ONLY.is_match(&text.replace(['_', '-'], " ")))
     }
 
-    fn note_owner<'a>(self, schema: &'a Value, name: &'a str, field: &'a Value) -> Option<&'a str> {
+    fn note_owner<'a>(self, params: &'a Value, name: &'a str, field: &'a Value) -> Option<&'a str> {
+        if !self.asks_itself(params) {
+            return None;
+        }
         let codex = &field["_meta"]["codex"];
         if codex["role"] == "user_note" {
             return codex["questionId"].as_str();
@@ -272,13 +286,8 @@ impl Dialect {
         let owner = ["_other", "_custom"]
             .iter()
             .find_map(|suffix| name.strip_suffix(suffix))?;
-        let asked = &schema["properties"][owner];
-        let required = schema["required"]
-            .as_array()
-            .is_some_and(|names| names.iter().any(|name| name == owner));
-        (field["type"] == "string"
-            && (options(asked).next().is_some() || asked["type"] == "array")
-            && (self == Self::Agy || !required))
+        let asked = &params["requestedSchema"]["properties"][owner];
+        (field["type"] == "string" && (options(asked).next().is_some() || asked["type"] == "array"))
             .then_some(owner)
     }
 
@@ -287,17 +296,18 @@ impl Dialect {
         let fields = schema["properties"].as_object()?;
         let (notes, asked): (Vec<_>, Vec<_>) = fields
             .iter()
-            .map(|(name, field)| (name, field, self.note_owner(schema, name, field)))
+            .map(|(name, field)| (name, field, self.note_owner(params, name, field)))
             .partition(|(_, _, owner)| owner.is_some());
         let required = match &schema["required"] {
             Value::Null => true,
             Value::Array(names) => names
                 .iter()
-                .all(|name| name.as_str().is_some_and(|name| fields.contains_key(name))),
+                .all(|name| asked.iter().any(|(key, _, _)| name == key.as_str())),
             _ => false,
         };
-        let owned = notes.iter().all(|(_, note, owner)| {
-            !secret(note) && asked.iter().any(|q| Some(q.0.as_str()) == *owner)
+        let owned = notes.iter().all(|(name, note, owner)| {
+            !self.direct_only(params, name, note, true)
+                && asked.iter().any(|q| Some(q.0.as_str()) == *owner)
         });
         let limited = !params["_meta"]["codex"]["autoResolutionMs"].is_null();
         if params["mode"] != "form"
@@ -307,7 +317,7 @@ impl Dialect {
             || limited && answer_by(params).is_none()
             || asked
                 .iter()
-                .any(|(name, field, _)| self.direct_only(params, name, field))
+                .any(|(name, field, _)| self.direct_only(params, name, field, false))
         {
             return None;
         }
@@ -385,7 +395,7 @@ impl Dialect {
         };
         *written |= noted;
         title.insert_str(0, place.as_deref().unwrap_or_default());
-        if matches!(field["type"].as_str(), Some("integer" | "number")) {
+        if *written && matches!(field["type"].as_str(), Some("integer" | "number")) {
             title.push_str("\n숫자로 적어 주세요.");
         }
         if let Some(at) = answer_by(params) {
@@ -557,10 +567,13 @@ fn named_values(field: &mut Value) -> Vec<(String, Value)> {
         let Some(title) = it["title"].as_str().filter(|name| !name.trim().is_empty()) else {
             return Vec::new();
         };
+        let Some(value) = it.get("const").filter(|value| !value.is_null()) else {
+            return Vec::new();
+        };
         if named.iter().any(|(name, _)| name == title) {
             return Vec::new();
         }
-        named.push((title.to_owned(), it["const"].clone()));
+        named.push((title.to_owned(), value.clone()));
     }
     for key in CHOICES {
         let listed = source.get_mut(key).and_then(Value::as_array_mut);
