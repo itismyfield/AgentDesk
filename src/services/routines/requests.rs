@@ -816,10 +816,15 @@ impl<'a> Routines<'a> {
         Ok(())
     }
 
-    pub async fn resume(&self, routine_id: &str, body: ResumeRoutineBody) -> RequestResult<()> {
+    pub async fn resume(
+        &self,
+        routine_id: &str,
+        body: ResumeRoutineBody,
+        caller: RoutineRequester,
+    ) -> RequestResult<()> {
         if !self
             .store
-            .resume_routine(routine_id, body.next_due_at)
+            .resume_paused(routine_id, None, body.next_due_at, caller)
             .await
             .map_err(definition_failure)?
         {

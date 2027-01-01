@@ -34,9 +34,7 @@ enum LogDedupe {
 struct RoutineLogSubject<'a> {
     store: Option<&'a RoutineStore>,
     attention: AttentionTarget,
-    routine_id: &'a str,
-    routine_name: &'a str,
-    agent_id: Option<&'a str>,
+    routine: &'a RoutineRecord,
     thread_id: Option<&'a str>,
 }
 
@@ -54,9 +52,7 @@ impl<'a> RoutineLogSubject<'a> {
         Self {
             store: thread.then_some(store),
             attention,
-            routine_id: &routine.id,
-            routine_name: presentation::public_name(routine),
-            agent_id: routine.agent_id.as_deref(),
+            routine,
             thread_id: id.filter(|_| thread),
         }
     }
@@ -194,9 +190,11 @@ impl RoutineDiscordLogger {
         let Some(target) = self.resolve_routine_log_target(&subject).await? else {
             return Ok(false);
         };
+        let hint = presentation::resume_hint(subject.routine, &target.target);
+        let content = format!("{content}{hint}");
         let message = OutboxMessage {
             target: &target.target,
-            content,
+            content: &content,
             bot: match dedupe {
                 LogDedupe::AlertTtl(_) => crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT,
                 LogDedupe::Standard | LogDedupe::Persistent => &target.bot,
@@ -225,7 +223,13 @@ impl RoutineDiscordLogger {
         subject: &RoutineLogSubject<'_>,
     ) -> Result<Option<RoutineLogTarget>, String> {
         let thread = subject.thread_id.and_then(parse_channel_id);
-        let Some(agent) = subject.agent_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        let Some(agent) = subject
+            .routine
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
             return Ok(
                 thread.map(|id| RoutineLogTarget::new(id, UtilityBotRole::Notify.alias().into()))
             );
@@ -238,15 +242,16 @@ impl RoutineDiscordLogger {
                 .await
             {
                 Ok(target) => return Ok(Some(target)),
-                Err(error) => tracing::warn!(routine_id=subject.routine_id, agent, %error,
+                Err(error) => tracing::warn!(routine_id=subject.routine.id.as_str(), agent, %error,
                     "routine discord thread setup failed; falling back to agent primary channel"),
             }
         }
         let (channel_id, provider) =
             if thread.is_some() || subject.attention == AttentionTarget::Channel {
-                let (_, route, _) = routine_thread_route(&self.pool, subject.routine_id, agent)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let (_, route, _) =
+                    routine_thread_route(&self.pool, subject.routine.id.as_str(), agent)
+                        .await
+                        .map_err(|e| e.to_string())?;
                 let id = match thread {
                     Some(id) => id,
                     None => log_channel_id(agent, &route.channel)?,
@@ -282,7 +287,7 @@ impl RoutineDiscordLogger {
         subject: &RoutineLogSubject<'_>,
         agent_id: &str,
     ) -> Result<RoutineLogTarget> {
-        let routine_id = subject.routine_id;
+        let routine_id = subject.routine.id.as_str();
         let (choice, route, channels) =
             routine_thread_route(&self.pool, routine_id, agent_id).await?;
         let provider = &route.provider;
@@ -312,7 +317,7 @@ impl RoutineDiscordLogger {
             provider.as_str(),
             agent_id,
             parent_channel_id,
-            &routine_thread_title(subject.routine_name, agent_id),
+            &routine_thread_title(presentation::public_name(subject.routine), agent_id),
         )
         .await?;
         store

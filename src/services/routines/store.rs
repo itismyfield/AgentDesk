@@ -13,7 +13,7 @@ macro_rules! display_name {
 macro_rules! requester_scope {
     () => {
         " ($1::text IS NULL OR (requester_channel_id=$1 AND requester_agent_id=$2 AND agent_id=$2
-                               AND requester_user_id IS NOT DISTINCT FROM $3)) "
+                               AND (requester_user_id IS NOT DISTINCT FROM $3 OR ($4 AND requester_user_id IS NULL)))) "
     };
 }
 
@@ -43,6 +43,7 @@ macro_rules! routine_select {
             " AS name, d.value::jsonb->>'description' AS description,
              COALESCE(d.value::jsonb->'is_test' = 'true'::jsonb, false) AS is_test,
              status, execution_strategy, execution_mode, schedule, next_due_at, ", rest_until!(), " AS user_stopped_until,
+             CASE WHEN requester_agent_id = agent_id THEN requester_channel_id END AS resume_channel_id,
              CASE WHEN requester_channel_id = runner #>> '{$adk,input_thread_id}'
                        OR runner #>> '{$adk,requested_in_thread}' = 'true'
                   THEN requester_channel_id END AS requester_thread_id,

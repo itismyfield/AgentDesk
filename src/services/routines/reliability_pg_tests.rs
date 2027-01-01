@@ -596,7 +596,7 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         let stopped = notices.last().unwrap();
         let heading = format!("### 날씨 / {}...\n실행에 실패했어요.\n", "가".repeat(75));
         assert!(stopped.starts_with(&heading), "{stopped}");
-        assert!(stopped.ends_with("멈췄어요.\n이 채널에 다시 켜 달라고 쓰면 돼요."));
+        assert!(stopped.ends_with("멈췄어요."));
         assert!(stopped.contains("실패 이유: 예약 조건을"));
     }
     pool.close().await;

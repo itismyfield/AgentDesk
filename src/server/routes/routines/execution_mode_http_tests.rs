@@ -472,14 +472,20 @@ async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() 
                 .await
         );
     };
-    start(8484191, 101).await;
+
     let body = json!({"agent_id":"prompt-agent","requester_channel_id":thread.to_string(),
         "prompt":"private","next_due_at":chrono::Utc::now()+chrono::Duration::hours(1)});
+    let mut outside = body.clone();
+    outside["prompt"] = json!("outside turn");
+    let (status, unowned) = prompt_request(&app, &outside).await;
+    assert_eq!(status, StatusCode::CREATED, "{unowned}");
+    let unowned = unowned["routine"]["id"].as_str().unwrap();
+    start(8484191, 101).await;
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["routine"]["id"].as_str().unwrap();
     let scope = format!("?agent_id=prompt-agent&caller_channel_id={thread}");
-    let change = async |verb: &str| {
+    let change = async |id: &str, verb: &str| {
         let path = format!("/api/routines/{id}/{verb}{scope}");
         conditional_request(&app, "POST", &path, "127.0.0.1:1", "{}")
             .await
@@ -506,10 +512,29 @@ async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() 
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list["routines"], json!([]));
-    assert_eq!(change("pause").await, StatusCode::NOT_FOUND);
-    assert_eq!(change("detach").await, StatusCode::CONFLICT);
+    assert_eq!(change(id, "pause").await, StatusCode::NOT_FOUND);
+    assert_eq!(change(id, "detach").await, StatusCode::CONFLICT);
     finish().await;
-    start(8484191, 103).await;
+    shared.settings.write().await.owner_user_id = Some(8484193);
+    start(8484193, 103).await;
+    let (_, _, visible) = conditional_request(
+        &app,
+        "GET",
+        &format!("/api/routines{scope}"),
+        "127.0.0.1:1",
+        "",
+    )
+    .await;
+    assert_eq!(
+        visible["routines"].as_array().unwrap().len(),
+        1,
+        "{visible}"
+    );
+    assert_eq!(visible["routines"][0]["id"], unowned);
+    assert_eq!(change(unowned, "pause").await, StatusCode::OK);
+    finish().await;
+    start(8484191, 104).await;
+    assert_eq!(change(unowned, "resume").await, StatusCode::NOT_FOUND);
     let (_, _, owner) = conditional_request(
         &app,
         "GET",
@@ -520,8 +545,13 @@ async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() 
     .await;
     assert_eq!(owner["routines"][0]["id"], id);
     assert_eq!(owner["routines"][0]["status"], "enabled");
-    assert_eq!(change("pause").await, StatusCode::OK);
-    assert_eq!(change("detach").await, StatusCode::OK);
+    assert_eq!(change(id, "pause").await, StatusCode::OK);
+    assert_eq!(change(id, "resume").await, StatusCode::OK);
+    assert_eq!(change(id, "detach").await, StatusCode::OK);
+    finish().await;
+    start(8484193, 105).await;
+    assert_eq!(change(unowned, "resume").await, StatusCode::OK);
+    assert_eq!(change(unowned, "detach").await, StatusCode::OK);
     pool.close().await;
     db.drop().await;
 }
@@ -1950,11 +1980,20 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
         "pause" => pause_routine(s, axum::extract::Query(Default::default()), p)
             .await
             .map(ok),
-        "resume" => resume_routine(s, p, Json(Default::default())).await.map(ok),
+        "resume" => resume_routine(
+            s,
+            axum::extract::Query(Default::default()),
+            p,
+            Json(Default::default()),
+        )
+        .await
+        .map(ok),
         "resume_at" => {
             let due = json!({"next_due_at": "2999-01-01T00:00:00Z"});
             let body = Json(serde_json::from_value(due).unwrap());
-            resume_routine(s, p, body).await.map(ok)
+            resume_routine(s, axum::extract::Query(Default::default()), p, body)
+                .await
+                .map(ok)
         }
         "detach" => detach_routine(s, axum::extract::Query(Default::default()), p)
             .await
