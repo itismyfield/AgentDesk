@@ -4172,3 +4172,120 @@ async fn idle_guard_unanswered_dependency_is_asked_again_after_resume_pg() {
     assert_eq!(item["item"]["depends_on"], json!([]));
     world.site.close().await;
 }
+
+#[tokio::test]
+async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_pg() {
+    use crate::db::projects::notices;
+    const QUIET: &str = "UPDATE stage_runs SET started_at = started_at - INTERVAL '1 hour',
+        evidence = jsonb_set(evidence, '{called_at}', to_jsonb(NOW() - INTERVAL '11 minutes')) WHERE id = $1";
+    for wake in [false, true] {
+        let mut world = World::open().await;
+        let server = world.serve(SOON);
+        let asks = |body: &mut Value| body["project"]["wake_owner"] = json!(wake);
+        world.shaped("code", thread(), asks).await;
+        world.add("code", "old", "초안").await;
+        let first = world.turn().await;
+        let run = world
+            .until(&first.run(), "run", |r| r["state"] == "started")
+            .await;
+        drop(server);
+        assert!(item_lines(&world).await.is_empty() && world.quiet());
+
+        let report =
+            |reason: &str| json!({"status": "pending", "reason": reason, "check_after_s": 600});
+        world.report(&first, report("빌드 중")).await;
+        let item = world.site.get("/projects/code/items/old").await["item"].take();
+        let status = world.site.get("/projects/code/status").await;
+        assert_eq!(status["items"][0]["progress"], item["progress"]);
+        assert_eq!(item["progress"]["reason"], "빌드 중");
+        for field in ["started_at", "last_moved_at", "next_check_at"] {
+            at(&item["progress"][field]);
+        }
+        let shown = crate::cli::project::format_status(&status).unwrap();
+        assert!(shown.contains("진행 중 이유 빌드 중"), "{shown}");
+
+        world.sql(QUIET, &run).await;
+        let stalled = async || {
+            let mut conn = world.site.pool.acquire().await.unwrap();
+            let found = notices::pending(&mut conn, "code", 10).await.unwrap();
+            found.iter().any(|notice| notice.what == "stalled")
+        };
+        assert!(!stalled().await, "the next check is still ahead");
+        world.report(&first, report("사용자 답변을 기다려요")).await;
+        let unchecked = "UPDATE stage_runs SET check_after = NULL WHERE id = $1";
+        world.sql(unchecked, &run).await;
+        assert!(!stalled().await, "a person has to answer");
+        world.report(&first, report("빌드 중")).await;
+        world
+            .sql(
+                "UPDATE stage_runs SET check_after = NULL, state = 'reserved',
+                 evidence = evidence || '{\"waiting_resource\":\"write\"}' WHERE id = $1",
+                &run,
+            )
+            .await;
+        assert!(!stalled().await, "the resource is taken");
+        world
+            .sql(
+                "UPDATE stage_runs SET state = 'started', evidence = evidence - 'waiting_resource' WHERE id = $1",
+                &run,
+            )
+            .await;
+
+        for round in 1..=2 {
+            let lines = item_lines(&world).await;
+            assert_eq!(lines.len(), round, "{lines:?}");
+            assert!(lines.iter().all(|line| line.contains("움직이지 않아요")));
+            if wake {
+                let turn = world.turn().await;
+                assert_eq!((turn.channel, turn.parent), (4242, 4242));
+                assert!(turn.origin.starts_with("project-wake:"));
+            }
+            assert_eq!(item_lines(&world).await, lines);
+            assert!(world.quiet());
+            let moved = "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{called_at}', to_jsonb(NOW())) WHERE id = $1";
+            world.sql(moved, &run).await;
+            assert_eq!(item_lines(&world).await, lines);
+            let again = "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{called_at}', to_jsonb(NOW() - INTERVAL '15 minutes')) WHERE id = $1";
+            world.sql(again, &run).await;
+        }
+        world.site.close().await;
+    }
+}
+
+#[tokio::test]
+async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_pg() {
+    for wake in [false, true] {
+        let mut world = World::open().await;
+        let server = world.serve(FALLBACK);
+        world
+            .shaped("code", headless(), |body| {
+                strict(body);
+                body["pipeline"]["stages"][0]["limit"] = json!(2);
+                body["project"]["wake_owner"] = json!(wake);
+            })
+            .await;
+        world.add("code", "fine", "초안").await;
+        assert_eq!(world.steps("code", "fine").await, PASSED);
+        assert!(item_lines(&world).await.is_empty() && world.quiet());
+        world.add("code", "stuck", "제목").await;
+        let question = world.question("code", "stuck").await;
+        drop(server);
+        sqlx::query("UPDATE decision_requests SET created_at = created_at - INTERVAL '2 minutes'")
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        let lines = item_lines(&world).await;
+        let told = |words: &str| lines.iter().filter(|line| line.contains(words)).count();
+        let words = ["다시 하고 있어요", "실패해 멈췄어요", "사람의 답을"];
+        assert_eq!((lines.len(), words.map(told)), (3, [1, 1, 1]), "{lines:?}");
+        if wake {
+            let turn = world.turn().await;
+            assert_eq!((turn.channel, turn.parent), (4242, 4242));
+        }
+        world.decide(&question, Some("stop")).await;
+        assert_eq!(item_lines(&world).await, lines);
+        world.status("code", "stuck", "failed").await;
+        assert!(world.quiet());
+        world.site.close().await;
+    }
+}

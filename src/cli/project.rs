@@ -21,7 +21,9 @@ pub(crate) struct ProjectArgs {
 
 #[derive(Subcommand)]
 enum ProjectCommand {
-    #[command(about = "Show each item's current stage, elapsed time, reason and decision link")]
+    #[command(
+        about = "Show each item's current stage, elapsed time, last move, reason, next check and decision link"
+    )]
     Status {
         project: String,
         #[arg(long)]
@@ -146,6 +148,18 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
         }
         text
     };
+    let at = |value: &Value| {
+        let at = value
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+        at.map_or_else(
+            || "-".to_owned(),
+            |at| {
+                let at = at.with_timezone(&chrono_tz::Asia::Seoul);
+                at.format("%m-%d %H:%M").to_string()
+            },
+        )
+    };
     let items = reply["items"]
         .as_array()
         .ok_or("project status: invalid response")?;
@@ -181,6 +195,16 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
             brief(&item["blocked_reason"]),
             clean(&item["decision_url"])
         ));
+        let progress = &item["progress"];
+        if progress.is_object() {
+            lines.push(format!(
+                "  단계 시작 {} | 마지막 움직임 {} | 진행 중 이유 {} | 다음 확인 {} (KST)",
+                at(&progress["started_at"]),
+                at(&progress["last_moved_at"]),
+                brief(&progress["reason"]),
+                at(&progress["next_check_at"])
+            ));
+        }
     }
     Ok(lines.join("\n") + "\n")
 }

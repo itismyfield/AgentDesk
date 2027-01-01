@@ -73,8 +73,35 @@ macro_rules! stop_line {
 }
 pub(super) use stop_line;
 
+macro_rules! moved_at {
+    () => {
+        "GREATEST(r.started_at, (r.evidence->>'called_at')::timestamptz, (SELECT max(s.last_heartbeat) FROM sessions s
+             WHERE s.channel_id = r.evidence->>'thread_id'))"
+    };
+}
+pub(super) use moved_at;
+
+macro_rules! progress {
+    () => {
+        concat!(
+            "LEFT JOIN LATERAL (
+             SELECT jsonb_build_object('started_at', r.started_at, 'last_moved_at', ",
+            $crate::db::projects::phases::moved_at!(),
+            ",
+                 'reason', CASE WHEN r.verdict->'report'->>'status' = 'pending'
+                     THEN NULLIF(r.verdict->'report'->>'reason', '') END,
+                 'next_check_at', r.check_after) AS progress
+             FROM stage_runs r
+             WHERE r.item_uid = i.uid AND r.state <> 'settled' AND r.revoked_at IS NULL
+               AND r.executor->>'type' <> 'decision'
+             ORDER BY r.started_at NULLS LAST, r.reserved_at, r.id LIMIT 1) work ON true"
+        )
+    };
+}
+pub(super) use progress;
+
 macro_rules! listed {
-    ($labels:literal, $rest:literal) => {
+    ($labels:literal, $($rest:expr),+ $(,)?) => {
         concat!(
             "WITH approvals AS (
                  SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id, d.created_at, r.stage_id,
@@ -268,7 +295,7 @@ macro_rules! listed {
                          'round', 0,
                          'kind', COALESCE(pause, 'running'))) END AS phases
                  FROM placed) ",
-            $rest
+            $($rest),+
         )
     };
 }

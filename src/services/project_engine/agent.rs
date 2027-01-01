@@ -1045,6 +1045,7 @@ impl Engine {
         };
         mark(&self.pool, config, &run, |run, now| {
             run.evidence["turn_id"] = json!(turn.turn_id);
+            run.evidence["called_at"] = json!(now);
             run.evidence["told"] = json!(told);
             run.evidence["error"] = Value::Null;
             run.evidence["error_at"] = Value::Null;
