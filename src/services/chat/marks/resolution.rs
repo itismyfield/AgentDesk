@@ -373,8 +373,7 @@ impl TurnViewReconciler {
                 .await;
             (view.identity, delivery)
         } else {
-            let Some(identity) = self.resolve_identity(shared, target.kind, identity, source)
-            else {
+            let Some(identity) = self.resolve_identity(shared, target, identity, source) else {
                 display_result(target, desired, "identity_unavailable");
                 return (TurnViewDelivery::Failed, None);
             };

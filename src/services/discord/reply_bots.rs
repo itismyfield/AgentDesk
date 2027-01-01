@@ -2,7 +2,7 @@ use crate::config::Config;
 use crate::services::chat::outbound::bot_http::{BotHandles, UtilityBotClient};
 use std::collections::{BTreeMap, HashMap};
 
-pub(in crate::services::chat) fn init_utility_bots(bots: &BotHandles) {
+pub fn init_utility_bots(bots: &BotHandles) {
     let mut clients = HashMap::new();
     for runtime in &bots.utility_bots {
         let bot_name = runtime.role.alias();
@@ -16,7 +16,7 @@ pub(in crate::services::chat) fn init_utility_bots(bots: &BotHandles) {
     }
 }
 
-pub(in crate::services::chat) fn init_reply_bots(bots: &BotHandles, config: &Config) {
+pub fn init_reply_bots(bots: &BotHandles, config: &Config) {
     bots.reply_bots.get_or_init(|| {
         let mut by_token = HashMap::new();
         for runtime in &bots.utility_bots {

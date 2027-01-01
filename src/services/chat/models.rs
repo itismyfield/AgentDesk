@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, provider_catalog};
 use crate::services::agy_acp::relay::launch::last_model_options;
 
 pub mod auto;
@@ -196,6 +196,53 @@ pub fn selectable_models(provider: &ProviderKind) -> impl Iterator<Item = ModelC
     })
 }
 
+#[derive(Clone, Copy)]
+enum AutoTier {
+    Middle,
+    Highest,
+}
+
+const AUTO_DIFFICULTIES: [(&str, &str, AutoTier, Option<&str>); 4] = [
+    (
+        "하",
+        "짧은 사실 확인이나 간단한 일상 요청",
+        AutoTier::Middle,
+        Some("low"),
+    ),
+    (
+        "중",
+        "일반 업무, 요약, 범위가 분명한 수정",
+        AutoTier::Middle,
+        Some("medium"),
+    ),
+    (
+        "상",
+        "여러 구성 요소의 분석·구현이나 복잡한 추론",
+        AutoTier::Highest,
+        Some("high"),
+    ),
+    (
+        "극상",
+        "고난도 설계, 원인이 불명확한 장애나 어려운 검증",
+        AutoTier::Highest,
+        None,
+    ),
+];
+const AUTO_USUAL_DIFFICULTY: &str = AUTO_DIFFICULTIES[1].0;
+
+fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
+    let Ok(entry) = provider.descriptor() else {
+        return false;
+    };
+    let families = match tier {
+        AutoTier::Middle => entry.model_tiers.middle,
+        AutoTier::Highest => entry.model_tiers.highest,
+    };
+    model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| families.iter().any(|name| part.eq_ignore_ascii_case(name)))
+}
+
 fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
     known_models(provider).into_iter().filter(|entry| {
         is_valid_discord_select_option_value(&entry.value)
@@ -204,8 +251,9 @@ fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntr
             && !entry.value.contains(char::is_control)
             && ![&entry.value, &entry.label].iter().any(|name| {
                 let name = name.to_ascii_lowercase();
-                ["haiku", "luna", "helium"]
-                    .into_iter()
+                provider_catalog()
+                    .iter()
+                    .flat_map(|entry| entry.model_tiers.lowest)
                     .any(|family| name.contains(family))
             })
     })

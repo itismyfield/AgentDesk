@@ -2,6 +2,8 @@
 
 AgentDesk connects Discord to AI coding tools on your computer so you can give an agent work and read its reply in the same conversation.
 
+<img src="docs/assets/task-reply.gif" width="338" alt="A Discord thread where a request to plan a picnic gets a three-point reply from AgentDesk about nine seconds later.">
+
 - Ask Claude Code, Codex, or Antigravity a question in Discord.
 - Give agents different roles and workspaces.
 - Use `/stop` in the conversation to ask the agent to stop.

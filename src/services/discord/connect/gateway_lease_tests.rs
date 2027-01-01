@@ -52,9 +52,8 @@ async fn expired_gateway_reacquire_keeps_the_keepalive_running_pg() {
     crate::config_live_reload::install(config);
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
-        Some(pool.clone()),
-    );
+    let shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     tenure_gate::begin(&shared, Some("preferred"));
     let provider = ProviderKind::Unsupported("gateway-reacquire-expiry-test".into());
     let lease = AdvisoryLockLease::try_acquire_named_expiring(
@@ -168,9 +167,8 @@ async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_i
     crate::config_live_reload::install(config);
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
-        Some(pool.clone()),
-    );
+    let shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
     let token = "discord_preferred_wait_retry_fixture";
     let mut held = try_acquire_discord_gateway_lease(&pool, token, &provider)
@@ -280,16 +278,12 @@ mod gateway_admission {
 
     async fn startup(pool: &sqlx::PgPool) -> (Arc<SharedData>, GatewayLeaseOutcome) {
         let shared =
-            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
+            crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let outcome = run_bot_acquire_gateway_lease(
             &shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::inactive(Arc::new(
-                crate::services::chat::outbound::registry::new_registry(),
-            )),
+            &ReconcileBarrier::inactive(0, Arc::new(crate::new_registry())),
             &mut observability_breaker(),
         )
         .await;
@@ -374,7 +368,7 @@ mod gateway_admission {
         const CHILD: &str = "ADK_TEST_GATEWAY_RESTART_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let test = concat!(
-                "services::chat::connect::gateway_lease::tests::gateway_admission::",
+                "connect::gateway_lease::tests::gateway_admission::",
                 "restarting_capable_peer_keeps_unready_standby_from_taking_gateway_pg",
             );
             let child = tokio::process::Command::new(std::env::current_exe().unwrap())
@@ -501,11 +495,10 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
         .unwrap()
         .expect("the admitted owner grants execution");
 
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
-        Some(pool.clone()),
-    );
+    let shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel_id = ChannelId::new(channel);
-    let session = crate::services::chat::DiscordSession {
+    let session = crate::services::chat::session_runtime::DiscordSession {
         session_id: Some("native-session".into()),
         memento_context_loaded: false,
         selector_generation: 0,
@@ -590,7 +583,7 @@ async fn fence_after_disconnect(direct: &sqlx::PgPool, missing: bool) {
         .connect_with((*options).clone())
         .await
         .unwrap();
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+    let shared = crate::discord_fixture::make_shared_data_for_tests_with_storage(
         (!missing).then(|| pool.clone()),
     );
     let (_capture, reader) = observability_capture();
@@ -709,8 +702,8 @@ fn test_shard_manager() -> Arc<serenity::gateway::ShardManager> {
 #[path = "gateway_lease_tests/preferred_holder"]
 mod preferred_holder {
     use super::*;
+    use crate::connect::gateway_lease_recovery::gateway_lease_application_name_for;
     use crate::db::postgres::AdvisoryLockLease;
-    use crate::services::chat::connect::gateway_lease_recovery::gateway_lease_application_name_for;
 
     const TOKEN: &str = "discord_7465737467617465";
     const HOME_PID: u32 = 4242;
@@ -732,9 +725,7 @@ mod preferred_holder {
         .execute(pool)
         .await
         .unwrap();
-        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-            pool.clone(),
-        ))
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()))
     }
 
     async fn hold(pool: &sqlx::PgPool, token: &str, node: &str, pid: u32) -> AdvisoryLockLease {
@@ -756,9 +747,7 @@ mod preferred_holder {
             shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::inactive(Arc::new(
-                crate::services::chat::outbound::registry::new_registry(),
-            )),
+            &ReconcileBarrier::inactive(0, Arc::new(crate::new_registry())),
             &mut GatewayHandbackBreaker::for_owner("claude", TOKEN),
         )
         .await

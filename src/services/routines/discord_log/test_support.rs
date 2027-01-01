@@ -88,7 +88,11 @@ mod tests {
                 panic!("log fallback must not start an agent turn")
             }
 
-            fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+            fn resolve<'a>(
+                &'a self,
+                bot: &'a str,
+                _channel: u64,
+            ) -> BoxFuture<'a, RoutineBotHttpResult> {
                 Box::pin(async move {
                     self.0.lock().unwrap().push(bot.to_string());
                     if bot == "notify" {
@@ -110,17 +114,19 @@ mod tests {
         let bot_http = NotifyOnly(Default::default());
         let candidates = routine_log_bot_candidates(Some("codex"), Some("maker"));
         assert_eq!(
-            resolve_available_log_bot(None, &candidates).await.unwrap(),
+            resolve_available_log_bot(None, &candidates, 101)
+                .await
+                .unwrap(),
             "codex"
         );
         assert_eq!(
-            resolve_available_log_bot(None, &[]).await.unwrap_err(),
+            resolve_available_log_bot(None, &[], 101).await.unwrap_err(),
             "no routine discord log bot candidates"
         );
         assert!(bot_http.0.lock().unwrap().is_empty());
 
         assert_eq!(
-            resolve_available_log_bot(Some(&bot_http), &candidates)
+            resolve_available_log_bot(Some(&bot_http), &candidates, 101)
                 .await
                 .unwrap(),
             "notify"
@@ -128,13 +134,13 @@ mod tests {
         assert_eq!(*bot_http.0.lock().unwrap(), ["codex", "maker", "notify"]);
 
         bot_http.0.lock().unwrap().clear();
-        let thread_http = resolve_routine_thread_http(&bot_http, "codex", "codex")
+        let thread_http = resolve_routine_thread_http(&bot_http, "codex", "codex", 101)
             .await
             .unwrap();
         assert_eq!(thread_http.bot, "notify");
         assert_eq!(*bot_http.0.lock().unwrap(), ["codex", "notify"]);
 
-        let error = resolve_available_log_bot(Some(&bot_http), &candidates[..2])
+        let error = resolve_available_log_bot(Some(&bot_http), &candidates[..2], 101)
             .await
             .unwrap_err();
         assert_eq!(

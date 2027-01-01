@@ -8,7 +8,7 @@ use crate::services::turn_orchestrator::QueuePersistenceContext;
 #[cfg(unix)]
 #[tokio::test]
 async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+    let shared = crate::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(6_325_607);
     shared.last_message_ids.insert(channel, 99);
@@ -74,7 +74,7 @@ async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
 #[cfg(unix)]
 #[tokio::test]
 async fn c2_sigterm_preserves_owner_queue_and_checkpoints_through_both_drains() {
-    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+    let shared = crate::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(6_325_591);
     let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);

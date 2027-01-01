@@ -82,6 +82,11 @@ impl GatewayPort {
         Ok(Self::new(http.clone(), bot.id.get()).with_owner_scope(scope))
     }
 
+    pub fn with_runtime(mut self, shared: &Arc<super::super::SharedData>) -> Self {
+        self.runtime = Arc::downgrade(shared);
+        self
+    }
+
     pub fn with_owner_scope(mut self, scope: output::Scope) -> Self {
         self.owner = Some(scope);
         self

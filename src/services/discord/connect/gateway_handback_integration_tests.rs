@@ -139,9 +139,7 @@ impl Fixture {
             shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::inactive(Arc::new(
-                crate::services::chat::outbound::registry::new_registry(),
-            )),
+            &ReconcileBarrier::inactive(0, Arc::new(crate::new_registry())),
             breaker,
         )
         .await
@@ -220,9 +218,7 @@ impl Running {
                 &ProviderKind::Claude,
                 acquired.waiter,
                 lease_task,
-                ReconcileBarrier::inactive(Arc::new(
-                    crate::services::chat::outbound::registry::new_registry(),
-                )),
+                ReconcileBarrier::inactive(0, Arc::new(crate::new_registry())),
             )
             .await;
         });
@@ -338,18 +334,15 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
     let config_path = fixture._root.path().join("agentdesk.yaml");
     crate::config::save_to_path(&config_path, &preferred).unwrap();
     crate::config_live_reload::install(preferred);
-    let waiting_shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(
-        Some(fixture.pool.clone()),
-    );
+    let waiting_shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
     let mut breaker = fixture.breaker();
     let waiting = tokio::spawn(async move {
         run_bot_acquire_gateway_lease(
             &waiting_shared,
             TOKEN,
             &ProviderKind::Claude,
-            &ReconcileBarrier::inactive(Arc::new(
-                crate::services::chat::outbound::registry::new_registry(),
-            )),
+            &ReconcileBarrier::inactive(0, Arc::new(crate::new_registry())),
             &mut breaker,
         )
         .await
@@ -368,9 +361,8 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
         "cancelled acquisition clears the heartbeat waiter"
     );
     home.unlock().await.unwrap();
-    let home_shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-        fixture.pool.clone(),
-    ));
+    let home_shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
     let GatewayLeaseOutcome::Proceed(Some(acquired)) =
         fixture.acquire(&home_shared, &mut fixture.breaker()).await
     else {
@@ -456,7 +448,7 @@ async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
 impl Fixture {
     async fn preferred(&self) -> (Arc<SharedData>, GatewayLeaseAcquisition) {
         self.save_config(|config| config.cluster.instance_id = Some("home".into()));
-        let shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+        let shared = crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(
             self.pool.clone(),
         ));
         let GatewayLeaseOutcome::Proceed(Some(acquired)) =
@@ -649,7 +641,7 @@ async fn handback_health(registry: &status::HealthRegistry) -> Vec<String> {
 async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_deletion_pg() {
     if std::env::var_os("AGENTDESK_HANDBACK_HEALTH_CHILD").is_none() {
         let name = concat!(
-            "services::chat::connect::gateway_handback_integration_tests::",
+            "connect::gateway_handback_integration_tests::",
             "handback_health_restores_legacy_manual_state_and_clears_after_observed_deletion_pg"
         );
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -675,7 +667,7 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
     let mut running = fixture.backup().await;
     let shared = &running.shared;
     shared.restart.reconcile_done.store(true, Ordering::SeqCst);
-    let registry = crate::services::chat::outbound::registry::new_registry();
+    let registry = crate::new_registry();
     registry.register("claude".into(), shared.clone()).await;
     let baseline = serde_json::to_value(status::build_health_snapshot(&registry).await).unwrap();
     assert_eq!(baseline["status"], "healthy", "{baseline}");
@@ -772,7 +764,7 @@ async fn restart_proof_from_child(yielding: bool) -> String {
         .unwrap();
     let proof_root = tempfile::tempdir().unwrap();
     let test_name = concat!(
-        "services::chat::connect::gateway_handback_integration_tests::",
+        "connect::gateway_handback_integration_tests::",
         "restart_proof_child"
     );
     let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
@@ -852,15 +844,15 @@ async fn restart_proof_child() {
         fixture.save_config(|config| config.cluster.instance_id = Some("home".into()));
     }
     let shutdown_remaining = Arc::new(AtomicUsize::new(2));
-    let claude = super::super::discord_fixture::make_shared_data_for_tests_with_barrier(
+    let claude = crate::discord_fixture::make_shared_data_for_tests_with_barrier(
         Some(fixture.pool.clone()),
         shutdown_remaining.clone(),
     );
-    let codex = super::super::discord_fixture::make_shared_data_for_tests_with_barrier(
+    let codex = crate::discord_fixture::make_shared_data_for_tests_with_barrier(
         Some(fixture.pool.clone()),
         shutdown_remaining.clone(),
     );
-    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let registry = Arc::new(crate::new_registry());
     registry
         .register("claude".to_string(), claude.clone())
         .await;
@@ -872,7 +864,7 @@ async fn restart_proof_child() {
             &codex_for_wait,
             TOKEN,
             &ProviderKind::Codex,
-            &ReconcileBarrier::inactive(registry_for_wait.clone()),
+            &ReconcileBarrier::inactive(0, registry_for_wait.clone()),
             &mut breaker,
         )
         .await;
@@ -931,9 +923,8 @@ async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg
     let expires = opened_at + config.suppress_secs;
     let (mut breaker, clock) = fixture.breaker_with_clock(opened_at);
     let cap = Duration::from_secs(10);
-    let shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-        fixture.pool.clone(),
-    ));
+    let shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
     let GatewayLeaseOutcome::Proceed(Some(acquired)) = fixture.acquire(&shared, &mut breaker).await
     else {
         panic!("backup acquires the lease before the timed hold");
@@ -975,9 +966,8 @@ async fn restarted_standby_gives_a_waiting_preferred_node_the_grace_during_a_hol
     let fixture = Fixture::new().await;
     fixture.advertise(true).await;
     fixture.hold_handbacks_for(600);
-    let shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-        fixture.pool.clone(),
-    ));
+    let shared =
+        crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
     let mut breaker = fixture.breaker();
     let started = Instant::now();
     let mut standby = Box::pin(fixture.acquire(&shared, &mut breaker));

@@ -812,8 +812,7 @@ impl TurnOutput {
                     tool.merge(call, data);
                     tool.merge_stream(&call, data);
                     tool.compaction |= wire::starts_compaction(data);
-                    tool.background |=
-                        data["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched";
+                    tool.background |= wire::launches_subagent(data);
                     if tool.background
                         && let Some(text) = data["content"][0]["content"]["text"].as_str()
                         && let Some((_, rest)) = text.split_once("agentId: ")

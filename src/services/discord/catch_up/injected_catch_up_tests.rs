@@ -287,8 +287,7 @@ pub async fn assert_bot_recovery(message: &serenity::Message, with_followup: boo
     assert_eq!(checkpoint(&shared, channel), Some(newest.get()));
 }
 
-#[cfg(test)]
-pub(in crate::services::chat) async fn history_sweep_for_tests(
+pub async fn history_sweep_for_tests(
     root: &std::path::Path,
     shared: &Arc<chat::SharedData>,
     provider: &ProviderKind,
@@ -306,8 +305,7 @@ pub(in crate::services::chat) async fn history_sweep_for_tests(
     (message, queued_sources(shared, channel_id).await)
 }
 
-#[cfg(test)]
-pub(in crate::services::chat) fn live_intervention_for_tests(id: MessageId) -> Intervention {
+pub fn live_intervention_for_tests(id: MessageId) -> Intervention {
     queued_intervention(id, 0)
 }
 

@@ -1,4 +1,6 @@
 use super::*;
+use crate::services::chat::formatting::Context;
+use crate::services::chat::session_runtime::DiscordSession;
 use crate::services::chat::terminal::relay_e2e::discord_mock;
 use crate::services::cluster::node_registry::{
     ClusterRuntime, register_boot_for_tests, register_intake_worker_provider,
@@ -226,7 +228,7 @@ impl Rig {
 
     async fn command_bot(&self, data: &Data) -> CommandBot {
         let node = self.node.unwrap();
-        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let registry = Arc::new(crate::new_registry());
         let _ = data.shared.http.cached_bot_token.set(data.token.clone());
         registry
             .register_standby("claude".into(), data.shared.clone())
@@ -456,7 +458,7 @@ fn isolated(work: impl std::future::Future<Output = ()>) {
 }
 
 fn data(provider: ProviderKind) -> Data {
-    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+    let mut shared = crate::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     Data {
         shared,
@@ -784,7 +786,7 @@ async fn hosted_session_catalog() {
         )
         .unwrap();
     }
-    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let registry = Arc::new(crate::new_registry());
     let shared = command_runtime_with_registry(pool.clone(), &registry, ProviderKind::Claude);
     registry.register("claude".into(), shared.clone()).await;
     let data = Data {
@@ -1118,9 +1120,9 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         let pool = database.connect_and_migrate().await;
         let rig = Rig::new_for_channel("example-cdx").await;
         let data = Data {
-            shared: crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
-                Some(pool.clone()),
-            ),
+            shared: crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            )),
             ..data(ProviderKind::Codex)
         };
         data.shared.settings.write().await.owner_user_id = Some(42);
@@ -1461,7 +1463,7 @@ async fn agy_launch_after_effort_low(data: &Data, channel: ChannelId) -> [Option
 #[test]
 fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
     use crate::services::chat::actions::channel_model_and_effort;
-    use crate::services::chat::model_picker_interaction::persist_model_picker_notice;
+    use crate::services::chat::test_fixtures::persist_model_picker_notice;
 
     effort_fixture(async {
         let data = data(ProviderKind::Antigravity);
@@ -1555,9 +1557,7 @@ fn bind_command_channel(channel: Value) {
 fn command_data(pool: sqlx::PgPool) -> Data {
     bind_command_channel(json!({"id": COMMAND_CHANNEL.to_string()}));
     Data {
-        shared: crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
-            Some(pool),
-        ),
+        shared: crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool)),
         ..data(ProviderKind::Claude)
     }
 }
@@ -1593,8 +1593,7 @@ async fn hold_message_gateway(data: &Data, node: &str) -> crate::db::postgres::A
     config.cluster.instance_id = Some(node.into());
     crate::config_live_reload::install(config);
     let pool = data.shared.pg_pool.as_ref().unwrap();
-    let lease =
-        crate::services::chat::routine_gateway_for_test(pool, &data.shared.token_hash).await;
+    let lease = crate::connect::routine_gateway_for_test(pool, &data.shared.token_hash).await;
     crate::config_live_reload::install((*shared_by_both_nodes).clone());
     lease
 }
@@ -1653,7 +1652,7 @@ fn node_picker_returns_only_to_the_opener_after_gateway_handoff_pg() {
             .unwrap(),
         );
         let standby = CommandBot::new(
-            Arc::new(crate::services::chat::outbound::registry::new_registry()),
+            Arc::new(crate::new_registry()),
             ClusterRuntime::test_node("desk-A", true),
             serenity::GuildId::new(COMMAND_GUILD),
             Some(pool.clone()),
@@ -2235,8 +2234,7 @@ fn command_runtime_with_registry(
     registry: &Arc<status::HealthRegistry>,
     provider: ProviderKind,
 ) -> Arc<SharedData> {
-    let mut shared =
-        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool));
+    let mut shared = crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.provider = provider.clone();
     data.settings.get_mut().provider = provider;
@@ -2253,7 +2251,7 @@ async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRe
         None,
     )
     .await;
-    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let registry = Arc::new(crate::new_registry());
     let mut receiver = command_data(pool.clone());
     let mut config = (*crate::config_live_reload::current().unwrap()).clone();
     config.discord.channel_ai_switch = vec!["commands".into()];
@@ -2404,7 +2402,7 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
             .unwrap();
         channel_ai(&pool, id, id, &Claude, None).await.unwrap();
         channel_ai(&pool, id + 1, id, &Claude, None).await.unwrap();
-        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let registry = Arc::new(crate::new_registry());
         let old = command_runtime_with_registry(pool.clone(), &registry, Claude);
         let new = command_runtime_with_registry(pool.clone(), &registry, Codex);
         new.settings.write().await.owner_user_id = Some(7);
@@ -2704,7 +2702,7 @@ fn default_change_finishes_when_the_previous_bot_is_gone_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         change_command_default(&pool, true).await;
-        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let registry = Arc::new(crate::new_registry());
         let codex = command_runtime_with_registry(pool.clone(), &registry, Codex);
         registry.register("codex".into(), codex.clone()).await;
         let gate = crate::services::tui_o::ownership::gate("codex");
@@ -2777,8 +2775,9 @@ fn recorded_reply_switch_wakes_the_next_ai_without_blocking_ownership_pg() {
         use crate::domain::ids::{MessageId, UserId};
         use crate::domain::provider::ProviderKind::{Claude, Codex};
         use crate::services::chat::{
-            agy_delivery::recovery_tests::finish_switch_reply, increment_global_active,
-            mailbox_try_start_turn, queue::waiting_inputs::list_waiting_inputs,
+            agy_delivery::recovery_ports::delivery_fixture::finish_switch_reply,
+            increment_global_active, mailbox_try_start_turn,
+            queue::waiting_inputs::list_waiting_inputs,
         };
         use crate::services::provider::CancelToken;
         use crate::services::turn_orchestrator::test_support::queue_item;
@@ -3115,9 +3114,10 @@ fn data_choose_before_first_message_inherits_parent_pg() {
         use crate::db::agents::{channel_selection, finish_switch};
         use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
         use crate::services::channel_roles::config_projection::remember_thread_parent;
-        use crate::services::chat::actions::config::{
-            ModelPickerAction, build_model_picker_components_from_snapshot,
-            effective_model_snapshot, model_picker_auto_mode, parse_model_picker_custom_id,
+        use crate::services::chat::models::launch::effective_model_snapshot;
+        use crate::services::chat::test_fixtures::{
+            ModelPickerAction, build_model_picker_components_from_snapshot, model_picker_auto_mode,
+            parse_model_picker_custom_id,
         };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -3184,14 +3184,15 @@ fn data_choose_before_first_message_inherits_parent_pg() {
 #[test]
 fn split_gateway_receiver_completes_remote_provider_switch_pg() {
     isolated(async {
+        use crate::connect as boot;
         use crate::db::agents::{channel_ai, channel_selection, finish_switch};
         use crate::domain::provider::ProviderKind::{Claude, Codex};
-        use crate::services::chat::{self, connect as boot};
+        use crate::services::chat;
         use chat::queue::cancel_backstop_test_support::KickoffCompletion;
         const WORKER: &str = "ADK_TEST_SPLIT_SWITCH_DB";
         let id = COMMAND_CHANNEL + 132;
         let channel = ChannelId::new(id);
-        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let registry = Arc::new(crate::new_registry());
         bind_command_channel(json!({"id": COMMAND_CHANNEL.to_string(), "tui_hosting":false}));
         let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let cap = Duration::from_secs(2);
@@ -3200,9 +3201,14 @@ fn split_gateway_receiver_completes_remote_provider_switch_pg() {
                 .await
                 .unwrap();
             let worker = command_runtime_with_registry(pool.clone(), &registry, Codex);
-            boot::register_standby_and_settle_reconcile(&registry, &Codex, &worker, || {
-                boot::spawns::run_bot_spawn_execution_runtime_tasks(&worker, &Codex);
-            })
+            chat::recovery::boot::register_standby_and_settle_reconcile(
+                &registry,
+                &Codex,
+                &worker,
+                || {
+                    boot::spawns::run_bot_spawn_execution_runtime_tasks(&worker, &Codex);
+                },
+            )
             .await;
             channel_ai(&pool, id, COMMAND_CHANNEL, &Codex, Some(&Claude))
                 .await
