@@ -240,7 +240,13 @@ async fn dependency(
            FROM project_items d WHERE (d.released_at IS NULL OR $3 AND d.id = ANY($4))
              AND d.status IN ('failed','cancelled')
              AND CASE WHEN $2 THEN d.uid=(i.hold_condition->>'uid')::uuid AND d.project_id=i.project_id
-               ELSE d.uid IN (SELECT depends_on_uid FROM project_item_deps WHERE item_uid=i.uid) END
+               ELSE d.uid IN (SELECT depends_on_uid FROM project_item_deps WHERE item_uid=i.uid)
+                 AND NOT EXISTS (SELECT 1 FROM project_item_deps mine
+                   JOIN project_item_deps its USING (item_uid) JOIN stage_runs r USING (item_uid)
+                   JOIN project_items p ON p.uid=r.item_uid
+                   WHERE mine.depends_on_uid=i.uid AND its.depends_on_uid=d.uid
+                     AND p.status NOT IN ('done','cancelled')
+                     AND r.evidence->'split' ?& ARRAY[i.id,d.id]) END
            HAVING count(*) > 0) END
          FROM project_items i LEFT JOIN LATERAL (
            SELECT seq, payload FROM project_events WHERE item_uid=i.uid AND

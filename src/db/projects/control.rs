@@ -169,7 +169,7 @@ impl Action {
                 return Ok(open.case.halt(true));
             }
             Self::Redo { stage, key, reason } => {
-                open.case.redo(stage, key, reason)?;
+                open.redo(stage, key, reason)?;
             }
             Self::Reopen { .. } if open.item.over() => {
                 let back = [ItemStatus::Draft, ItemStatus::Running];

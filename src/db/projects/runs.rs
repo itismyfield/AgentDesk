@@ -276,6 +276,15 @@ impl Open {
             && !self.item.over()
     }
 
+    pub(super) fn redo(&mut self, stage: &str, key: &str, reason: &str) -> Result<()> {
+        let split = self.case.split().is_some_and(|run| run.stage_id == stage);
+        self.case.redo(stage, key, reason)?;
+        if split {
+            self.item.released_at = None;
+        }
+        Ok(())
+    }
+
     pub(super) fn startable(&self) -> bool {
         self.item.hold_condition.is_none() && self.startable_without_hold()
     }

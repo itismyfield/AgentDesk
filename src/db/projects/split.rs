@@ -296,8 +296,7 @@ pub(super) async fn again(
         let gone = listed(&gone);
         reason.push(format!("취소한 일감(같은 id로 넣으면 다시 열림): {gone}"));
     }
-    open.case.redo(&stage, "", &reason.join("\n"))?;
-    Ok(())
+    open.redo(&stage, "", &reason.join("\n"))
 }
 
 fn live(open: &Open) -> impl Iterator<Item = &Child> {
