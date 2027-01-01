@@ -16,17 +16,6 @@ use crate::services::routines::discord_port::RoutineInputClaim;
 
 const WAKE_LIMIT: Duration = Duration::from_secs(15);
 
-fn shown(text: &str) -> Option<String> {
-    let masked = crate::utils::redact::redact_known_secrets(text);
-    crate::domain::tool_summary::safe_section(&masked)
-        .map(|text| work::short_title(&text.split_whitespace().collect::<Vec<_>>().join(" ")))
-        .filter(|text| !text.is_empty())
-}
-
-pub(super) fn shown_title(title: &str) -> String {
-    shown(title).unwrap_or_else(|| "제목 표시 생략".into())
-}
-
 fn removed(notice: &Notice) -> String {
     let needs = notice.removed.iter().flat_map(|needs| &needs.0);
     let shown = needs.map(|(title, status)| {
@@ -34,7 +23,7 @@ fn removed(notice: &Notice) -> String {
             "failed" => "실패",
             _ => "취소",
         };
-        format!("‘{}’({why})", shown_title(title))
+        format!("‘{}’({why})", work::shown_title(title))
     });
     shown.collect::<Vec<_>>().join(", ")
 }
@@ -59,14 +48,14 @@ fn line(project: &str, notice: &Notice) -> String {
         }
         _ => format!("{stage} 단계에서 실패했어요"),
     };
-    let title = shown_title(&notice.title);
+    let title = work::shown_title(&notice.title);
     let place = notice.place.as_deref().unwrap_or("프로젝트 화면");
     let why = notice
         .wait_reason
         .as_ref()
         .map_or_else(String::new, |reason| format!(" {}.", reason.0.label()));
     let back = notice.returned.as_ref().map_or_else(String::new, |by| {
-        let reason = shown(&by.0.reason).unwrap_or_else(|| "이유 표시 생략".into());
+        let reason = work::shown(&by.0.reason).unwrap_or_else(|| "이유 표시 생략".into());
         format!(" 마지막으로 되돌아온 이유: ‘{reason}’.")
     });
     format!("{project} 프로젝트의 ‘{title}’ 일감이 {happened}.{why}{back} 볼 곳: {place}")
