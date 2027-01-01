@@ -202,7 +202,15 @@ enum AutoTier {
     Highest,
 }
 
-const AUTO_DIFFICULTIES: [(&str, &str, AutoTier, Option<&str>, Option<ProviderKind>); 4] = [
+type AutoDifficulty = (
+    &'static str,
+    &'static str,
+    AutoTier,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+const AUTO_DIFFICULTIES: [AutoDifficulty; 4] = [
     (
         "하",
         "짧은 사실 확인이나 간단한 일상 요청",
@@ -229,7 +237,7 @@ const AUTO_DIFFICULTIES: [(&str, &str, AutoTier, Option<&str>, Option<ProviderKi
         "고난도 설계, 원인이 불명확한 장애나 어려운 검증",
         AutoTier::Highest,
         None,
-        None,
+        Some("claude"),
     ),
 ];
 const AUTO_USUAL_DIFFICULTY: &str = AUTO_DIFFICULTIES[1].0;

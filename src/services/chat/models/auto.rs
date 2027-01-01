@@ -190,13 +190,16 @@ fn company(
     usual: &ProviderKind,
     difficulty: &str,
 ) -> (usize, &'static str) {
-    let position =
-        |wanted: &ProviderKind| leads.iter().position(|(provider, _)| provider == wanted);
     let first = AUTO_DIFFICULTIES
         .iter()
         .find(|(name, ..)| *name == difficulty)
-        .and_then(|(.., first)| position(first.as_ref()?));
-    let usual = position(usual);
+        .and_then(|(.., first)| *first)
+        .and_then(|first| {
+            leads
+                .iter()
+                .position(|(provider, _)| provider.as_str() == first)
+        });
+    let usual = leads.iter().position(|(provider, _)| provider == usual);
     let most = leads
         .iter()
         .enumerate()
