@@ -1985,6 +1985,9 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
             }
         }
     }
+    for generation in [Generation::Quiet, Generation::Partial] {
+        restarted_turns(Restart::CancelledFirst(generation));
+    }
 }
 
 #[test]
@@ -2466,6 +2469,7 @@ enum Generation {
 #[derive(Clone, Copy)]
 enum Restart {
     Stop(Dialect, Generation, bool, bool),
+    CancelledFirst(Generation),
     Join(Dialect, Busy),
     Sweep,
     Adopt,
@@ -2563,8 +2567,10 @@ fn restarted_turns(restart: Restart) {
         let woken = matches!(restart, Restart::Woken);
         let stop = match restart {
             Restart::Stop(_, generation, replace, leaving) => Some((generation, replace, leaving)),
+            Restart::CancelledFirst(generation) => Some((generation, true, false)),
             _ => None,
         };
+        let cancelled_first = matches!(restart, Restart::CancelledFirst(_));
         let mut stream = Stream::start_on(dialect, channel, root).await;
         let join = match restart {
             Restart::Join(_, busy) => Some(busy),
@@ -2577,7 +2583,7 @@ fn restarted_turns(restart: Restart) {
         if let Some((generation, replace, leaving)) = stop {
             let offset = 4 * generation as u64
                 + 2 * u64::from(replace)
-                + 16 * u64::from(leaving)
+                + 16 * u64::from(leaving || cancelled_first)
                 + 32 * dialect as u64;
             stream.relay.key.id = NonZeroU64::new(940_000_008_834_000 + offset).unwrap();
         } else if join.is_some() {
@@ -2996,13 +3002,22 @@ fn restarted_turns(restart: Restart) {
                     }
                     Generation::Partial => agent.say("partial answer").await,
                 }
+                let cancelled = json!({"stopReason":"cancelled"});
+                if cancelled_first {
+                    agent.reply(steer["id"].clone(), cancelled.clone()).await;
+                    let source = (stream.relay.launch.dir(), stream.relay.launch.header(), key);
+                    let recorded = steering_outcome(source, message, Duration::from_secs(10)).await;
+                    assert!(!matches!(
+                        recorded.unwrap(),
+                        Steered::Silent | Steered::Absent
+                    ));
+                }
                 token.publish_cancel("explicit_stop");
                 assert_eq!(agent.frame().await["method"], "session/cancel");
                 if dialect == Dialect::Codex {
                     write_stopped_rollout(root, &stream.relay, &steer, generation);
                 }
-                let cancelled = json!({"stopReason":"cancelled"});
-                if dialect != Dialect::Agy {
+                if dialect != Dialect::Agy || cancelled_first {
                     agent.reply(prompt, cancelled).await;
                 } else if replace {
                     agent.reply(prompt, cancelled.clone()).await;
@@ -3374,7 +3389,10 @@ fn restarted_turns(restart: Restart) {
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let agy = matches!(
         restart,
-        Restart::AgyQuestion | Restart::Join(Dialect::Agy, ..) | Restart::Stop(Dialect::Agy, ..)
+        Restart::AgyQuestion
+            | Restart::CancelledFirst(_)
+            | Restart::Join(Dialect::Agy, ..)
+            | Restart::Stop(Dialect::Agy, ..)
     );
     let adopt = matches!(
         restart,
