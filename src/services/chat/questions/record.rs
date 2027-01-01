@@ -286,10 +286,13 @@ impl Card {
             body.push_str("\n명령 앞부분만 보여요. 전체 명령은 첨부 파일에서 확인해 주세요.");
         }
         if let Some(end) = self.ends_at.filter(|_| !app && self.state == State::Open) {
-            body.push_str(&format!(
-                "\n<t:{}:T>까지 누르지 않으면 Claude가 실행하지 않고 넘어가요.",
-                end.timestamp()
-            ));
+            let end = end.timestamp().to_string();
+            let line = [
+                "\n<t:",
+                &end,
+                ":T>까지 누르지 않으면 Claude가 실행하지 않고 넘어가요.",
+            ];
+            body.extend(line);
         }
         let mut nodes = vec![text("text", &body)];
         let line = if app {
