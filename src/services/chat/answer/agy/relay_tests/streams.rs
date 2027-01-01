@@ -1109,7 +1109,7 @@ async fn autonomous_reply_survives_the_first_history_failure() {
                 .count(),
             1
         );
-        until(|| *wire.turn_posts.lock().unwrap() == [(CHANNEL, None)]).await;
+        assert_eq!(*wire.turn_posts.lock().unwrap(), [(CHANNEL, None)]);
         stream.restart().await;
     })
     .await;
