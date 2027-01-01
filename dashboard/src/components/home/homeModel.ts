@@ -11,7 +11,7 @@ import { detectTurnLoop, formatLoopSummary, stepsFromLiveTurnEvents, type LoopFi
 import { aggregateDegradedReasons } from "../../lib/healthReasons";
 import { plainLine } from "../../lib/plainLine";
 import { withInferredLinkedAgents } from "../../contexts/session-overlay";
-import type { Agent, DispatchedSession } from "../../types";
+import type { Agent, DispatchedSession, RunningTool } from "../../types";
 import type { PersonaState } from "../AgentPersona";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { coerceTimestampMs } from "../agent-manager/kanban-utils";
@@ -238,6 +238,7 @@ export function agentLine({ state, seenAt, unlinkedSession, stalled }: HomeAgent
 export type HomeTurn = Pick<AgentTurnResponse, "status" | "started_at" | "updated_at" | "provider" | "current_tool_line"> & {
   session_key?: string | null;
   tool_events?: Parameters<typeof stepsFromLiveTurnEvents>[0];
+  live_tool?: RunningTool;
 };
 
 export interface MonitorView {
@@ -264,10 +265,11 @@ const TOOL_WORDS: Record<AgentMonitorStepKind, [string, string]> = {
 };
 
 function doingNow(turn: HomeTurn, tr: Tr): Pick<MonitorView, "kind" | "label"> {
-  if (!turn.current_tool_line) return { kind: "think", label: tr(...TOOL_WORDS.think) };
+  const live = turn.live_tool;
+  if (live ? !live.name : !turn.current_tool_line) return { kind: "think", label: tr(...TOOL_WORDS.think) };
   const tools = turn.tool_events?.filter((event) => event.kind === "tool");
-  const tool = tools?.filter((event) => event.status === "running").at(-1)?.tool_name ?? tools?.at(-1)?.tool_name ?? turn.current_tool_line;
-  const kind = TOOL_KINDS.find(([pattern]) => pattern.test(tool))?.[1];
+  const tool = live?.name ?? tools?.filter((event) => event.status === "running").at(-1)?.tool_name ?? tools?.at(-1)?.tool_name ?? turn.current_tool_line;
+  const kind = TOOL_KINDS.find(([pattern]) => tool && pattern.test(tool))?.[1];
   return kind ? { kind, label: tr(...TOOL_WORDS[kind]) } : { kind: "think", label: tr("도구 쓰는 중", "Using a tool") };
 }
 
@@ -321,10 +323,11 @@ export function monitorView(turn: HomeTurn | undefined, entry: HomeAgent, tr: Tr
     };
   }
   if (turn.status === "idle") return null;
-  const updated = coerceTimestampMs(turn.updated_at);
+  const live = turn.live_tool;
+  const updated = coerceTimestampMs(live ? live.started_at : turn.updated_at);
   const turnStart = coerceTimestampMs(turn.started_at);
-  const running = turn.tool_events?.some((event) => event.status === "running");
-  const started = turn.current_tool_line && running && updated !== null && turnStart !== null && updated >= turnStart ? updated : turnStart;
+  const running = live ? live.name : turn.current_tool_line && turn.tool_events?.some((event) => event.status === "running");
+  const started = running && updated !== null && (turnStart === null || updated >= turnStart) ? updated : turnStart;
   const plausible = started !== null && started <= now + CLOCK_AHEAD_MS && (updated === null || started <= updated + CLOCK_AHEAD_MS) && now - started <= CLOCK_MAX_MS;
   const steps = mapTurnSteps(turn);
   const loop = detectTurnLoop(stepsFromLiveTurnEvents(turn.tool_events));
