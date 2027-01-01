@@ -3398,6 +3398,112 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
     db.drop().await;
 }
 
+#[test]
+fn answer_time_starts_at_its_own_first_request_after_failed_setup_and_media_retry() {
+    use crate::services::agy_acp::relay::{
+        Action, Direction, Header, Record, output, steering_tests::fixture_log_observed,
+    };
+    use serde_json::json;
+    let second = chrono::Utc::now().timestamp() - 600;
+    let at = |offset: i64| chrono::DateTime::from_timestamp(second + offset, 0).unwrap();
+    let transcript = TranscriptSource {
+        resumed: Vec::new(),
+        typing_bot: None,
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        started_at: at(0).to_rfc3339(),
+        prompt_context: None,
+        channel_context: true,
+        default_usage_profile: true,
+        usage_profile_id: None,
+    };
+    let status = json!({"kind":"recorded_setup","method":"session/status"});
+    let prompt = "session/prompt";
+    for retried in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("relay");
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let key = turn_lease(7, 200).key;
+        let action_key = output::prompt_action(key);
+        let sessions = [Uuid::new_v4(), Uuid::new_v4()].map(|id| id.to_string());
+        fixture_log_observed(&dir, &header, |append| {
+            let raw = |value| format!("{value}\n").into_bytes();
+            let mut send = |(epoch, id, offset): (u64, u64, i64),
+                            (action_key, body): (String, serde_json::Value),
+                            (method, session): (&str, &str),
+                            reply: serde_json::Value| {
+                let cause = append(Record::Intent { epoch, body }, None).start;
+                let action = Action {
+                    key: action_key,
+                    cause,
+                    members: Vec::new(),
+                    direction: Direction::Request,
+                    rpc_id: Some(id.into()),
+                    raw: raw(json!({"jsonrpc":"2.0","id":id,"method":method,"params":{
+                        "sessionId":session,"prompt":[{"type":"text","text":"original"}]}})),
+                };
+                let observed = at(offset).timestamp_millis();
+                let sent = append(Record::Accepted { epoch, action }, Some(observed));
+                append(
+                    Record::WriteResult {
+                        accepted_start: sent.start,
+                        complete: true,
+                        unsent: false,
+                    },
+                    None,
+                );
+                let mut frame = json!({"jsonrpc":"2.0","id":id});
+                let field = if reply["code"].is_null() {
+                    "result"
+                } else {
+                    "error"
+                };
+                frame[field] = reply;
+                append(
+                    Record::Inbound {
+                        tool_images: Default::default(),
+                        terminal_at: Some(at(100)),
+                        raw: raw(frame),
+                    },
+                    None,
+                );
+            };
+            let [first, second] = [&sessions[0], &sessions[1]];
+            let setup = |id: u64| (format!("setup:{id}"), status.clone());
+            let open = || json!({"status":"open"});
+            let done = || json!({"stopReason":"end_turn"});
+            send((1, 1, 5), setup(1), ("session/status", first), open());
+            send((2, 2, 60), setup(2), ("session/status", first), open());
+            let asked = (action_key.clone(), output::prompt_intent(key));
+            if retried {
+                let refused =
+                    json!({"code":-32000,"message":"request inline media budget exceeded"});
+                send((2, 3, 62), asked, (prompt, first), refused);
+                send((2, 4, 80), setup(4), ("session/status", second), open());
+                let mut body = output::prompt_intent(key);
+                body["kind"] = json!("inline_media_recovery");
+                let again = (format!("{action_key}:media"), body);
+                send((2, 5, 90), again, (prompt, second), done());
+            } else {
+                send((2, 3, 62), asked, (prompt, first), done());
+            }
+            append(Record::Seal, None);
+        });
+        let answer = output::recorded_prompt(&dir, &header, key)
+            .unwrap()
+            .unwrap();
+        let accepted = if retried { 90 } else { 62 };
+        assert_eq!(answer.accepted_ms, Some(at(accepted).timestamp_millis()));
+        let (times, _) = answer
+            .closing(root.path(), Some(transcript.clone()))
+            .unwrap();
+        assert_eq!(times, Some((at(60), at(100))), "retried={retried}");
+    }
+}
+
 fn recorded_fixture_log(
     root: &Path,
     header: &crate::services::agy_acp::relay::Header,

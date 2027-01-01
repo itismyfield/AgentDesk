@@ -194,7 +194,7 @@ pub struct RecordedPrompt {
     pub unproven: BTreeMap<u64, String>,
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
-    requested_ms: Vec<i64>,
+    launched_ms: Option<i64>,
     pub parent_action: Option<String>,
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
@@ -217,11 +217,8 @@ impl RecordedPrompt {
         own: Option<TranscriptSource>,
     ) -> Result<(Option<AnswerTimes>, Option<TranscriptSource>), StoreError> {
         let sent = own.as_ref().and_then(transcript_start);
-        let launched = sent.and_then(|sent| {
-            let sent = sent.timestamp_millis();
-            self.requested_ms.iter().copied().find(|ms| *ms >= sent)
-        });
-        let started = launched
+        let started = self
+            .launched_ms
             .or(self.accepted_ms)
             .and_then(chrono::DateTime::from_timestamp_millis)
             .or(sent);
@@ -305,7 +302,7 @@ impl RecordedPrompt {
             unproven: BTreeMap::new(),
             declined: BTreeMap::new(),
             accepted_ms: None,
-            requested_ms: Vec::new(),
+            launched_ms: None,
             parent_action: None,
             unconfirmed: false,
             explicit_stop: None,
@@ -591,17 +588,11 @@ impl PromptReader {
                         )
                     };
                     reader.prefix.replay_before(entry.span.start, |earlier| {
-                        if let Record::Accepted { action, .. } = &earlier.record
+                        if let Record::Accepted { epoch: of, action } = &earlier.record
+                            && of == epoch
                             && action.direction == Direction::Request
                         {
-                            if action.key != action_key
-                                && (action.key.starts_with("foreground-prompt:")
-                                    || action.key.starts_with("steering-prompt:"))
-                            {
-                                prompt.requested_ms.clear();
-                            } else {
-                                prompt.requested_ms.extend(earlier.observed_ms);
-                            }
+                            prompt.launched_ms = prompt.launched_ms.or(earlier.observed_ms);
                         }
                         fold.observe(&mut prompt, &earlier)
                     })?;
