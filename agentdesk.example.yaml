@@ -234,7 +234,6 @@ session_hosts:
     endpoints: {}
     default_endpoint: null
     channels: {}
-  tmux_channels: []
 
 github:
   repos:

@@ -235,7 +235,8 @@ mod tests {
 
     #[test]
     fn dead_frontier_fires_on_an_unmeasured_tail_only_with_an_independent_witness() {
-        let cases: Vec<(&str, Option<u64>, bool, bool, bool, bool)> = vec![
+        type Case = (&'static str, Option<u64>, bool, bool, bool, bool);
+        let cases: Vec<Case> = vec![
             (
                 "measured waiting tail under a live owning watcher: the pre-S3 path, unchanged",
                 Some(128),

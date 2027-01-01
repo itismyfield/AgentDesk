@@ -501,7 +501,7 @@ pub enum Committed {
 }
 
 enum Planned {
-    Append(BindingEvent, bool, Option<DateTime<Utc>>),
+    Append(Box<BindingEvent>, bool, Option<DateTime<Utc>>),
     Keep(Committed),
 }
 
@@ -1072,7 +1072,7 @@ impl Writer {
                 event.evidence.received_at = start.event.evidence.received_at;
             }
         }
-        Planned::Append(event, verified, published_at)
+        Planned::Append(Box::new(event), verified, published_at)
     }
 
     fn append(
