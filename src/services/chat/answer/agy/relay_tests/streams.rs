@@ -2687,11 +2687,69 @@ async fn tool_photo_is_attached_once_whether_inline_or_by_path() {
     }
 }
 
+fn compaction_started() -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": "compaction", "kind": "think",
+        "title": "Compact conversation", "status": "in_progress",
+        "_meta": {"jetbrains": {"air": {"contextCompaction": {"version": 1}}}}})
+}
+
+#[tokio::test]
+async fn unprompted_compaction_ends_silently_and_the_next_input_runs_once() {
+    for status in ["completed", "failed"] {
+        within(async {
+            let mut stream = Stream::settled(Dialect::Claude).await;
+            let wire = Wire::default();
+            stream.watch(&wire);
+            stream.agent.update(compaction_started()).await;
+            until(|| !stream.journals().is_empty()).await;
+            stream.restart().await;
+            stream.watch(&wire);
+            stream
+                .agent
+                .update(json!({"sessionUpdate": "tool_call_update",
+                    "toolCallId": "compaction", "status": status,
+                    "_meta": {"jetbrains": {"air": {"contextCompaction": {"version": 1}}}}}))
+                .await;
+            stream
+                .agent
+                .update(
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "compaction",
+                    "_meta": {"jetbrains": {"air": {"contextCompaction": {"version": 1,
+                        "trigger": "idle", "preTokens": 200_000, "postTokens": 9_000,
+                        "durationMs": 51_015}}}}}),
+                )
+                .await;
+            stream
+                .agent
+                .update(json!({"sessionUpdate": "usage_update", "used": 9_000, "size": 1_000_000}))
+                .await;
+            until(|| stream.sealed().is_some()).await;
+            let (body, footer, _) = stream.sealed().unwrap();
+            assert_eq!((body.as_str(), footer.as_str()), ("", ""), "{status}");
+            assert!(contents(&wire).is_empty(), "{status}");
+
+            let request = stream.next();
+            let key = request.key;
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.followup().await;
+                    agent.say("after").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(snapshot(&stream.relay, key).output.body, "after");
+            assert_eq!(stream.relay.params("session/prompt").len(), 2);
+            stream.restart().await;
+        })
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn compaction_reports_done_cancelled_or_failed() {
-    let failed = json!({"sessionUpdate": "tool_call", "toolCallId": "compaction", "kind": "think",
-        "title": "Compact conversation", "status": "failed",
-        "_meta": {"claudeCode": {"toolName": "compact"}}});
+    let mut failed = compaction_started();
+    failed["status"] = json!("failed");
     let ended = json!({"stopReason": "end_turn"});
     let cancelled = json!({"stopReason": "cancelled"});
     let error = json!({"code": -32603, "message": "Internal error"});

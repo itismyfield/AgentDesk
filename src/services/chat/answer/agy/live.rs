@@ -783,7 +783,8 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 답이 길이 한도에서 잘렸어요.)"));
         }
-        if prompt.compact && !unconfirmed {
+        let spontaneous = prompt.compact && self.lease.key.is_autonomous(self.execution);
+        if prompt.compact && !spontaneous && !unconfirmed {
             let aborted =
                 *stop == StopReason::Cancelled || prompt.interruption() == Some(Outcome::Cancelled);
             let done = !aborted
@@ -808,7 +809,8 @@ impl<'a> LiveReplay<'a> {
                 stop,
                 StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
             );
-        if body.trim().is_empty()
+        if !spontaneous
+            && body.trim().is_empty()
             && (dialect.streams()
                 || cancelled
                 || !prompt.followup
@@ -824,7 +826,7 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = prompt.followup
+        let silent = (spontaneous || prompt.followup)
             && failure.is_none()
             && prompt.output.screen_error.is_none()
             && body.trim().is_empty();

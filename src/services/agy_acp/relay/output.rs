@@ -101,6 +101,7 @@ pub struct Tool {
     pub(crate) recorded_status: Option<&'static str>,
     pub(crate) may_still_run: bool,
     background: bool,
+    compaction: bool,
     agent: Option<String>,
 }
 
@@ -267,7 +268,8 @@ impl Tool {
     }
 
     pub fn visible(&self) -> bool {
-        !(self.name.is_none() && self.steps_only
+        !(self.compaction
+            || self.name.is_none() && self.steps_only
             || self
                 .card_name()
                 .is_some_and(|name| tool_key(name) == "update_steps"))
@@ -354,8 +356,10 @@ fn plan_card(entries: &Value) -> Option<String> {
 
 impl TurnOutput {
     pub fn compaction_failed(&self) -> bool {
-        self.tools.values().any(|tool| {
-            tool.name.as_deref() == Some("compact") && tool.recorded_status == Some("failed")
+        self.activity.iter().any(|(_, item)| {
+            matches!(item, Activity::Tool(id) if self.tools.get(id).is_some_and(|tool| {
+                tool.compaction && tool.recorded_status == Some("failed")
+            }))
         })
     }
 
@@ -805,6 +809,7 @@ impl TurnOutput {
                     }
                     tool.merge(call, data);
                     tool.merge_stream(&call, data);
+                    tool.compaction |= wire::starts_compaction(data);
                     tool.background |=
                         data["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched";
                     if tool.background
