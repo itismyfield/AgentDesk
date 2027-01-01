@@ -3819,6 +3819,8 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
         (7, None, json!({}), unknown, None),
     ] {
         let call = format!("call-{at}");
+        let why = (at == 2).then_some("3 consecutive actions were blocked.");
+        let told = why.map(|why| format!("Reason: {why}"));
         if let Some((name, kind)) = tool {
             agent
                 .update(
@@ -3830,6 +3832,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
         let sid = agent.session();
         agent.peer.send(json!({"jsonrpc":"2.0","id":at,"method":"session/request_permission",
             "params":{"sessionId":sid,
+                "_meta":{"jetbrains":{"air":{"permission":{"title":"title","description":told}}}},
                 "options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}],
                 "toolCall":{"toolCallId":call,"title":"title","rawInput":input}}})).await;
         until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
@@ -3839,6 +3842,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
             ChoiceRequest::Approval {
                 detail,
                 description,
+                reason,
                 ..
             },
         )) = &current.question
@@ -3846,6 +3850,7 @@ async fn asks_with_visible_actions(agent: &mut Agent) {
             panic!("missing permission")
         };
         assert_eq!((detail.as_str(), description.as_deref()), (expected, about));
+        assert_eq!(reason.as_deref(), why);
         assert!(current.pick("deny".into(), || {}).is_some());
         let frame = agent.frame().await;
         assert_eq!(frame["id"], at);

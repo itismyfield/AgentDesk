@@ -2734,7 +2734,9 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
             },
         })
     };
-    let (watch_a, _) = register(watch("agent-a", "8540001")).await;
+    let (watch_a, _) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
+        .scope("", register(watch("agent-a", "8540001")))
+        .await;
     let (schedule_a, _) = register(json!({
         "agent_id": "agent-a", "one_shot": true, "execution_mode": "channel",
         "requester_channel_id": "8540001",
@@ -2745,7 +2747,45 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         "check_input": {"repo": "private-js-8540"},
     }))
     .await;
-    let (watch_b, _) = register(watch("agent-b", "8540002")).await;
+    let (watch_b, _) = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST
+        .scope("", register(watch("agent-b", "8540002")))
+        .await;
+    let mut unreachable = watch("agent-b", "8540002");
+    unreachable["schedule"] = json!("@every 5m");
+    unreachable["check_input"]["url"] = json!("https://watch.invalid/");
+    let (status, down) = call("POST", "/api/routines", unreachable).await;
+    assert_eq!(status, StatusCode::CREATED, "{down}");
+    assert_eq!(down["routine"]["last_result"], "지금은 접속되지 않아요.");
+    let down = down["routine"]["id"].as_str().unwrap();
+    let (_, listed) = call("GET", "/api/automations", Value::Null).await;
+    for item in listed["items"].as_array().unwrap() {
+        let notice = (item["id"] == format!("routine:{down}")).then_some("지금은 접속되지 않아요.");
+        assert_eq!(item["notice"], json!(notice), "{item}");
+    }
+    let (_, listed) = call("GET", "/api/routines?agent_id=agent-b", Value::Null).await;
+    assert!(listed.to_string().contains("지금은 접속되지 않아요."));
+    sqlx::query("UPDATE routines SET runner=jsonb_set(runner,'{$adk,requested_in_thread}','true') WHERE id=$1")
+        .bind(down)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let logged = crate::services::routines::RoutineDiscordLogger::new(Arc::new(pool.clone()), None)
+        .log_routine_event_by_id(
+            &super::helpers::routine_store(&state).unwrap(),
+            down,
+            crate::services::routines::RoutineLifecycleEvent::Attached,
+        )
+        .await;
+    assert_eq!(logged.status, "ok", "{:?}", logged.warning);
+    let told: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM message_outbox WHERE content LIKE '%만들었어요. 지금은 접속되지 않아요.')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(told);
+    let (status, body) = call("POST", &format!("/api/routines/{down}/detach"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (unknown, _) = register(json!({"agent_id": "agent-a"})).await;
     let refused = json!({
         "script_ref": "daily.js", "agent_id": "agent-a", "requester_channel_id": "8540002",
@@ -3078,11 +3118,11 @@ async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_
         created["routine"]["id"].as_str().unwrap().to_string()
     };
     let routine = register(json!({})).await;
-    let watch = register(json!({
+    let watch = crate::services::routines::builtin_check::WATCH_PAGE_FOR_TEST.scope("",register(json!({
         "script_ref": "builtin/watch-web", "execution_mode": "channel", "agent_id": "agent-a",
         "wake_on_check": true, "requester_channel_id": "8540001",
         "check_input": {"url": "https://example.com/", "expect": {"status": 200}},
-    }))
+    })))
     .await;
     let off = register(json!({})).await;
     let path = format!("/api/routines/{off}/pause");
