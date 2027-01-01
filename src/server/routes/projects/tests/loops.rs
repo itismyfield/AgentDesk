@@ -4330,11 +4330,11 @@ json.dump({"results":results}, sys.stdout)
             world.answers(&check, &json!({"branch":branch}));
             Some(commit)
         } else {
-            let diff = "diff --git a/result.txt b/result.txt\nnew file mode 100644\n--- /dev/null\n+++ b/result.txt\n@@ -0,0 +1 @@\n+result\n";
+            let diff = "diff --git a/result.txt b/result.txt\nnew file mode 100644\n--- /dev/null\n+++ b/result.txt\n@@ -0,0 +1 @@\n+let passed = token.len();\n";
             let diff = if scenario == "registered_marker" {
                 let marker = format!("fixture-marker-{}", uuid::Uuid::new_v4());
                 crate::utils::redact::register_known_secret(&marker);
-                diff.replace("+result", &format!("+{marker}"))
+                diff.replace("+let passed = token.len();", &format!("+{marker}"))
             } else {
                 diff.to_owned()
             };
