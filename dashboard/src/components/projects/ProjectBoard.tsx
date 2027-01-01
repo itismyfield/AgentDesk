@@ -15,7 +15,7 @@ import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { BoardMotion } from "./BoardMotion";
 import { TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { DONE_STAGE, type Board } from "./projectQueries";
-import { isFinished, itemNumber, itemState, needsAttention, newestStageFirst, waitingLine, type BoardStage, type Tr } from "./projectView";
+import { isFinished, itemNumber, itemState, needsAttention, newestStageFirst, stageName, waitingLine, type BoardStage, type Tr } from "./projectView";
 
 const PAGE = 20;
 const KIND_COLOR: Record<string, string> = { todo: "var(--fg-faint)", active: "var(--info)", done: "var(--ok)" };
@@ -55,7 +55,7 @@ function BoardCard({ item, selected, controls, onOpen, roster, today, language, 
 }) {
   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
   const number = itemNumber(item);
-  const why = waitingLine(item);
+  const why = waitingLine(item, tr);
   const done = isFinished(item);
   return (
     <button
@@ -88,7 +88,7 @@ function StageMark({ stage }: { stage: BoardStage }) {
   return <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: KIND_COLOR[stage.kind] ?? "var(--fg-faint)" }} />;
 }
 
-function columnsOf(project: Project, board: Board, items: ProjectItem[], filtered: boolean): Column[] {
+function columnsOf(project: Project, board: Board, items: ProjectItem[], filtered: boolean, tr: Tr): Column[] {
   const stages = [...project.board ?? []];
   for (const { board_stage: id } of items) {
     if (!stages.some((stage) => stage.id === id)) stages.push({ id, name: id, kind: "active" });
@@ -97,7 +97,7 @@ function columnsOf(project: Project, board: Board, items: ProjectItem[], filtere
   return stages.map((stage) => {
     const own = items.filter((item) => item.board_stage === stage.id).sort(newestStageFirst);
     const total = stage.id === DONE_STAGE && board.finishedCursor && !filtered ? Math.max(finished, own.length) : own.length;
-    return { ...stage, items: own, total };
+    return { ...stage, name: stageName(project.board, stage.id, tr), items: own, total };
   });
 }
 
@@ -112,7 +112,7 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [everyStage, setEveryStage] = useState(false);
 
-  const columns = useMemo(() => columnsOf(project, board, filter.matching, filter.filtered), [project, board, filter.matching, filter.filtered]);
+  const columns = useMemo(() => columnsOf(project, board, filter.matching, filter.filtered, tr), [project, board, filter.matching, filter.filtered, tr]);
   const placement = useMemo(() => new Map(columns.flatMap((column) => column.items.map((item) => [item.id, column.id] as const))), [columns]);
   const empty = columns.filter((column) => column.total === 0).length;
   const limit = (column: Column) => shown[column.id] ?? PAGE;
