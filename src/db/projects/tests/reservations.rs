@@ -721,7 +721,7 @@ async fn connect_device(lab: &Lab, member: Option<&str>, presser: u64, session_h
     let claimed = device::claim_dm(
         &lab.pool,
         device::PairingFor::Browser,
-        OWNER,
+        pair.pairing_id,
         1,
         &button.hash,
     )

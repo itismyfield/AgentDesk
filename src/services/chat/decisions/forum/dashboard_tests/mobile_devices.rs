@@ -196,7 +196,7 @@ async fn mobile_pairing_dm_is_claimed_after_a_concurrent_reader_releases_it_pg()
     let claim = claim_dm(
         &pool,
         PairingFor::Mobile,
-        OWNER,
+        id,
         discord_mock::BOT_ID,
         &button.hash,
     );

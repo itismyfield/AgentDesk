@@ -153,22 +153,24 @@ impl Rig {
         (registry, shared)
     }
 
-    fn run_pairings(&self, _registry: &Arc<HealthRegistry>, bot: &Arc<SharedData>) {
-        let (pool, bot) = (self.pool.clone(), Arc::downgrade(bot));
+    fn run_pairings(&self, registry: &Arc<HealthRegistry>, bot: &Arc<SharedData>) {
+        let (pool, registry, bot) = (self.pool.clone(), registry.clone(), Arc::downgrade(bot));
         tokio::spawn(async move {
             let mut wake = pg_wakeup::subscribe(&pool, pg_wakeup::Topic::UserPairing);
             while let Some(bot) = bot.upgrade() {
-                let _ = user_pairing::sweep(&pool, &bot, discord_mock::BOT_ID).await;
+                let _ = user_pairing::sweep(&pool, &registry, &bot, discord_mock::BOT_ID).await;
                 drop(bot);
                 wake.changed().await;
             }
         });
     }
 
-    async fn pairing_turn(&self, _registry: &HealthRegistry, bot: &SharedData) {
+    async fn pairing_turn(&self, registry: &HealthRegistry, bot: &SharedData) {
         let ctx = bot_http::context(&bot.http).unwrap();
         let id = ctx.cache.current_user().id.get();
-        user_pairing::sweep(&self.pool, bot, id).await.unwrap();
+        user_pairing::sweep(&self.pool, registry, bot, id)
+            .await
+            .unwrap();
     }
 
     async fn open(&self, app: &Router) -> Opened {

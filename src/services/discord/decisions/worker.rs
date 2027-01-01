@@ -65,7 +65,7 @@ pub async fn sweep(
     let Some((bot, app)) = identity(shared) else {
         return Ok(());
     };
-    if let Err(error) = user_pairing::sweep(pool, shared, bot).await {
+    if let Err(error) = user_pairing::sweep(pool, registry, shared, bot).await {
         tracing::warn!(%error, "device pairing requests left for the next check");
     }
     if shared.restart.reconcile_done.load(Ordering::Acquire)

@@ -4,12 +4,18 @@ use std::time::Duration;
 
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
+use uuid::Uuid;
 
+use super::decisions::runtime::dm_binding;
 use super::outbound::bot_http;
+use super::status::HealthRegistry;
 use super::{Data, Error, SharedData, decision_forums};
+use crate::db::postgres::PooledAdvisoryLock;
 use crate::db::user_sessions::{self, ClaimedPairing, PairingFor, PairingState, Press, Secret};
 
 const BUTTON: &str = "adk_pair:";
+const LOCK: &str = "device_pairing_end";
+const KINDS: [PairingFor; 2] = [PairingFor::Browser, PairingFor::Mobile];
 const DM_LIMIT: Duration = Duration::from_secs(20);
 const LAPSED: &str = "시간이 지난 요청이에요. 연결하던 화면에서 다시 해 주세요.";
 
@@ -18,70 +24,86 @@ async fn owner(shared: &SharedData) -> Option<discord::UserId> {
     id.filter(|id| *id != 0).map(discord::UserId::new)
 }
 
-pub async fn sweep(pool: &PgPool, shared: &SharedData, bot: u64) -> Result<(), Error> {
+pub async fn sweep(
+    pool: &PgPool,
+    registry: &HealthRegistry,
+    shared: &SharedData,
+    bot: u64,
+) -> Result<(), Error> {
     let ctx = bot_http::context(&shared.http);
     let (Some(ctx), Some(owner)) = (ctx, owner(shared).await) else {
         return Ok(());
     };
-    for kind in [PairingFor::Browser, PairingFor::Mobile] {
-        send_all(pool, &ctx.http, (owner.get(), bot), kind).await?;
-        end_lapsed(pool, &ctx.http, bot, kind).await?;
+    let lock = PooledAdvisoryLock::acquire(pool, LOCK, &bot.to_string()).await?;
+    let ended = end_lapsed(pool, &ctx.http, bot).await;
+    lock.unlock().await?;
+    ended?;
+    for kind in KINDS {
+        for (pairing_id, approver) in user_sessions::waiting_dms(pool, kind, owner.get()).await? {
+            let sending = async {
+                let (channel, provider) = dm_binding(pool, &approver).await?;
+                let bound = registry.bound(channel, &provider).await?;
+                if !std::ptr::eq(bound.as_ref(), shared) {
+                    return Ok(());
+                }
+                send_claimed(pool, &ctx.http, bot, kind, pairing_id).await
+            };
+            if let Err::<(), Error>(error) = sending.await {
+                tracing::warn!(%pairing_id, %error, "device pairing request left for the next check");
+            }
+        }
     }
     Ok(())
 }
 
-async fn send_all(
-    pool: &PgPool,
-    http: &discord::Http,
-    (owner, bot): (u64, u64),
-    kind: PairingFor,
-) -> Result<(), Error> {
-    loop {
-        let button = Secret::generate();
-        let claimed = user_sessions::claim_dm(pool, kind, owner, bot, &button.hash).await?;
-        let Some(claimed) = claimed else {
-            return Ok(());
-        };
-        let pairing_id = claimed.pairing_id;
-        let sending = send(http, kind, &claimed, &button.token);
-        let sent = match tokio::time::timeout(DM_LIMIT, sending).await {
-            Ok(Ok(message)) => {
-                tracing::info!(%pairing_id, message_id = %message.id, "device pairing DM sent");
-                Some((message.channel_id.get(), message.id.get()))
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(%pairing_id, %error, "device pairing DM failed");
-                None
-            }
-            Err(_) => {
-                tracing::warn!(%pairing_id, "device pairing DM timed out");
-                None
-            }
-        };
-        user_sessions::settle_dm(pool, kind, pairing_id, sent).await?;
-    }
-}
-
-async fn end_lapsed(
+async fn send_claimed(
     pool: &PgPool,
     http: &discord::Http,
     bot: u64,
     kind: PairingFor,
+    pairing_id: Uuid,
 ) -> Result<(), Error> {
-    for (pairing_id, channel, message) in user_sessions::lapsed_dms(pool, kind, bot).await? {
-        let edit = discord::EditMessage::new()
-            .content(LAPSED)
-            .components(Vec::new());
-        let edited =
-            super::http::dispatch_channel_edit(http, channel.parse()?, message.parse()?, edit)
-                .await;
-        if let Err(error) = edited
-            && !matches!(decision_forums::status(&error), Some(403 | 404))
-        {
-            tracing::warn!(%pairing_id, %error, "expired device pairing DM left for the next check");
-            continue;
+    let button = Secret::generate();
+    let claimed = user_sessions::claim_dm(pool, kind, pairing_id, bot, &button.hash).await?;
+    let Some(claimed) = claimed else {
+        return Ok(());
+    };
+    let sending = send(http, kind, &claimed, &button.token);
+    let sent = match tokio::time::timeout(DM_LIMIT, sending).await {
+        Ok(Ok(message)) => {
+            tracing::info!(%pairing_id, message_id = %message.id, "device pairing DM sent");
+            Some((message.channel_id.get(), message.id.get()))
         }
-        user_sessions::forget_dm(pool, kind, pairing_id).await?;
+        Ok(Err(error)) => {
+            tracing::warn!(%pairing_id, %error, "device pairing DM failed");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(%pairing_id, "device pairing DM timed out");
+            None
+        }
+    };
+    user_sessions::settle_dm(pool, kind, pairing_id, sent).await?;
+    Ok(())
+}
+
+async fn end_lapsed(pool: &PgPool, http: &discord::Http, bot: u64) -> Result<(), Error> {
+    for kind in KINDS {
+        for (pairing_id, channel, message) in user_sessions::lapsed_dms(pool, kind, bot).await? {
+            let edit = discord::EditMessage::new()
+                .content(LAPSED)
+                .components(Vec::new());
+            let edited =
+                super::http::dispatch_channel_edit(http, channel.parse()?, message.parse()?, edit)
+                    .await;
+            if let Err(error) = edited
+                && !matches!(decision_forums::status(&error), Some(403 | 404))
+            {
+                tracing::warn!(%pairing_id, %error, "expired device pairing DM left for the next check");
+                continue;
+            }
+            user_sessions::forget_dm(pool, kind, pairing_id).await?;
+        }
     }
     Ok(())
 }
