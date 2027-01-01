@@ -2976,7 +2976,10 @@ fn a_tool_permission_notifies_the_owner_once_in_channels_and_threads_pg() {
                 .map(|(how, ..)| how.clone())
                 .collect();
             assert_eq!(notified, [Method::POST]);
-            assert!(sent[0].2["components"].to_string().contains("<@77>"));
+            for (.., body) in &sent {
+                assert_eq!(body["components"].as_array().unwrap().len(), 1);
+                assert_eq!(body["components"][0]["components"][0]["content"], "<@77>");
+            }
         });
     }
 }
@@ -3039,6 +3042,8 @@ fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() 
                 behavior
             );
             desk.closed_with(1, result).await;
+            let closed = desk.disabled(1).await;
+            assert_eq!(buttons(&closed).is_empty(), behavior == "deny");
             assert!(!desk.press(1, &card, 0).await);
             assert_eq!(desk.posts(), 1);
             assert!(desk.keys().is_empty());
