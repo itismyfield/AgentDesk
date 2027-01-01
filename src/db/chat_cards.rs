@@ -126,6 +126,25 @@ pub async fn keep_fragments(
     Ok(retry.rows_affected() == 1)
 }
 
+#[derive(sqlx::FromRow)]
+pub struct Card {
+    pub automatic: bool,
+    pub restored_notice: Option<String>,
+    pub agent_id: String,
+    pub channel_id: i64,
+    pub card_message_id: i64,
+    pub revision: i64,
+    pub displayed_revision: i64,
+    pub snapshot: Value,
+    pub closed: bool,
+    pub pending: Option<Value>,
+    pub delivery_state: String,
+    pub pressed: i32,
+    pub refused: Option<String>,
+    pub app: bool,
+    pub discord_view: String,
+}
+
 pub async fn press(
     pool: &PgPool,
     token: &str,

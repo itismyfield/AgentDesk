@@ -12,7 +12,7 @@ pub(super) async fn deliver(
     mut request: HumanInputRequest,
     (agent, origin, notice): (&str, &str, Option<&str>),
     approval: Option<super::card::Approval<'_>>,
-    resend: Option<crate::services::chat::button_cards::ResendAttachments>,
+    resend: Option<crate::services::chat::cards::receipt::ResendAttachments>,
 ) -> RouteResponse {
     let Some(source) = agy_input::input_source(&request.source, origin) else {
         return bad_request("invalid_origin");
