@@ -2,6 +2,7 @@ use super::super::agy_delivery::autonomous::relay_logs;
 use super::super::recovery::session_reader::reconnect_restarted_sessions_with_shared;
 use super::*;
 use crate::services::claude_tui::hook_server;
+use std::collections::HashMap;
 
 async fn rehydrate_when_due(
     provider: ProviderKind,
