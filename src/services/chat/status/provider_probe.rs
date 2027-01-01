@@ -330,7 +330,7 @@ mod tests {
     use crate::services::chat::status::{HealthRegistry, HealthStatus, build_health_snapshot};
     use crate::services::provider::CancelToken;
 
-    static NEXT_STANDBY_TEST_CHANNEL: AtomicU64 = AtomicU64::new(9_700_000_000);
+    static NEXT_STANDBY_TEST_CHANNEL: AtomicU64 = AtomicU64::new(9_007_199_254_740_993);
 
     async fn snapshot_apart_from_process_alarms(
         registry: &HealthRegistry,
@@ -369,7 +369,7 @@ mod tests {
                 channel,
                 Arc::new(CancelToken::new()),
                 UserId::new(1),
-                MessageId::new(2),
+                MessageId::new(channel.get() - 1),
             )
             .await
         );
@@ -384,6 +384,25 @@ mod tests {
         assert_eq!(json["providers"][0]["active_turns"], 1);
         assert_eq!(json["providers"][0]["runtime_state_complete"], true);
         assert_eq!(json["mailboxes"][0]["has_cancel_token"], true);
+
+        let channel_text = serde_json::json!(channel.to_string());
+        let message_text = serde_json::json!((channel.get() - 1).to_string());
+        let mailbox = &json["mailboxes"][0];
+        let relay = &mailbox["relay_health"];
+        let watcher = registry.snapshot_watcher_state(channel.get()).await;
+        let watcher = serde_json::to_value(watcher).unwrap();
+        for actual in [&mailbox["channel_id"], &relay["channel_id"]] {
+            assert_eq!(actual, &channel_text, "{json}");
+        }
+        for actual in [
+            &mailbox["active_user_message_id"],
+            &relay["mailbox_active_user_msg_id"],
+            &relay["pending_discord_callback_msg_id"],
+            &watcher["mailbox_active_user_msg_id"],
+        ] {
+            assert_eq!(actual, &message_text, "{json} {watcher}");
+        }
+        assert_eq!(mailbox["active_request_owner"], "1", "{json}");
     }
 
     #[tokio::test]
