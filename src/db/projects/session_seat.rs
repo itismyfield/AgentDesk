@@ -11,7 +11,6 @@ use super::runs::{
 use super::{ProjectError, Workspaces, conflict, invalid, missing};
 use crate::domain::pipeline::{Run, State};
 
-pub const REST_MINUTES: i32 = 60;
 const WAIT_SECONDS: i64 = 30;
 const STAGE_WAIT_SECONDS: i32 = 90;
 const SESSION_RESOURCE: &str = "session_resource";

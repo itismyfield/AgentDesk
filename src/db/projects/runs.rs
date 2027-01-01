@@ -33,6 +33,7 @@ use active_seats::{Mate, limit_new_items};
 
 const TOKEN: &str = "token";
 pub const TOOL_HASH: &str = "tool_hash";
+const REST_MINUTES: i32 = 60;
 
 pub type Seats = BTreeMap<String, u32>;
 pub type Load<'a> = dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W> + Sync + 'a;
@@ -1246,7 +1247,7 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, place: InLine<'_>) -> 
     .bind(resource)
     .bind(place.since)
     .bind(place.who)
-    .bind(super::session_seat::REST_MINUTES)
+    .bind(REST_MINUTES)
     .fetch_one(by)
     .await?;
     let limit = seats.get(resource);
