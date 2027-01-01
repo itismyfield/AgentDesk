@@ -202,8 +202,51 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
-        let level = judged_difficulty(&gate, agent, input).await.unwrap();
+        let level = judged_difficulty(&gate, (agent, work_channel(agent)), input)
+            .await
+            .unwrap();
         assert_eq!(level, if send { "하" } else { "중" });
+    }
+    server.abort();
+    let (seen, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let route = post(move |body: Json<Value>| {
+        seen.send(body.0.to_string()).unwrap();
+        answer(body)
+    });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/", route))
+            .await
+            .unwrap();
+    });
+    let gate = DecisionGate::for_test(Default::default(), [Some("model-routing-test"), None], url);
+    let plain = MESSAGES.iter().find(|(_, send)| *send).unwrap().0;
+    let receiver = crate::services::tui_o::ownership::OwnershipGate::default();
+    for (agent, actor, text, sent) in [
+        ("personal-desk", Some(7), plain, true),
+        ("personal-desk", Some(8), plain, false),
+        ("personal-desk", Some(7), "비번은 a2bC", false),
+        ("family", Some(7), plain, false),
+        ("family", None, plain, true),
+        ("family", None, "비번은 a2bC", false),
+    ] {
+        let opener = actor.map_or(Opener::Routine, |actor| Opener::Person {
+            actor: UserId::new(actor),
+            message_id: 1,
+            receiver_epoch: (&receiver, 1),
+        });
+        let readable = readable(agent, &opener, &["personal-desk".into()], Some(7));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        difficulty(Some(&gate), (agent, readable), text, deadline).await;
+        let body: Value = serde_json::from_str(&asked.try_recv().unwrap()).unwrap();
+        let context: Value =
+            serde_json::from_str(body["input"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            context["첫 글"].as_str(),
+            sent.then_some(text),
+            "{agent} {actor:?}"
+        );
     }
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("models");
@@ -300,7 +343,7 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
         );
         let start = Instant::now();
         let deadline = start + CHOICE_BUDGET - SAVE_MARGIN;
-        let level = difficulty(Some(&gate), "ch-work", "간단한 요약", deadline).await;
+        let level = difficulty(Some(&gate), ("ch-work", true), "간단한 요약", deadline).await;
         assert_eq!(level, "중", "{mode}");
         assert!(start.elapsed() < CHOICE_BUDGET, "{mode}");
     }

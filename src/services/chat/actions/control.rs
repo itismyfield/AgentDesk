@@ -154,7 +154,7 @@ async fn clear_with_audit(
         let background = snapshot
             .as_ref()
             .is_some_and(|s| s.cancel_token.is_some() && s.active_turn_kind.is_background())
-            || super::super::agy_delivery::autonomous::has_running(id, p);
+            || super::super::agy_delivery::autonomous::holds_background(id, p);
         let idle = snapshot
             .as_ref()
             .is_none_or(|s| s.cancel_token.is_none() && s.active_user_message_id.is_none());
@@ -170,6 +170,15 @@ async fn clear_with_audit(
                     return Ok(false);
                 }
             }
+            let background = background
+                || match pool.filter(|_| uses_relay(provider, id)) {
+                    Some(pool) => {
+                        let key =
+                            resolve_session_key_for_clear(io, shared, channel_id, provider).await;
+                        clear_teardown::recorded_background(pool, key.as_deref()).await?
+                    }
+                    None => false,
+                };
             #[cfg(unix)]
             let background = if !background
                 && *provider == ProviderKind::Claude

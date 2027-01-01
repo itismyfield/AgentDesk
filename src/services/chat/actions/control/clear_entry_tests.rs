@@ -605,6 +605,131 @@ async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
     rig.finish().await;
 }
 
+#[tokio::test]
+async fn clear_closes_a_recorded_connection_once_its_background_work_ends_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::agy_acp::relay::launch::{
+        prompt_recorded,
+        recorded_fixture::{Observation, TestRelay},
+    };
+    use crate::services::chat::ready_gateway_for_test;
+    use crate::services::session_host::thread_host::DIRECT_FOR_TEST;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    const AGENT: &str = r#"while IFS= read -r frame; do
+  id=${frame#'{"id":'}; id=${id%%,*}
+  reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
+  update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":%s}}\n' "$1"; }
+  case "$frame" in
+    *'"method":"initialize"'*) reply '{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{"sessionCapabilities":{"resume":{},"systemPrompt":{}}}}' ;;
+    *'"method":"session/new"'*) reply '{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","configOptions":[{"id":"mode","currentValue":"bypassPermissions"}]}' ;;
+    *'"method":"session/prompt"'*)
+      update '{"sessionUpdate":"async_task_spawned","asyncTaskId":"build","name":"make","taskType":"shell"}'
+      update '{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"started"}}'
+      reply '{"stopReason":"end_turn"}'
+      ( until [ -e "$1" ]; do sleep 0.05; done
+        update '{"sessionUpdate":"async_task_state_update","asyncTaskId":"build","state":"completed"}' ) & ;;
+  esac
+done"#;
+    let rig = Rig::switching().await;
+    let hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let shared = rig.shared();
+    ready_gateway_for_test(shared, rig.ctx.clone());
+    let channel = ChannelId::new(900_000_000_125_511_003);
+    map_channel(shared, channel, "recorded-background").await;
+    DIRECT_FOR_TEST.lock().unwrap().insert(channel.get());
+    let key = rig.key(channel).await;
+    let owner = crate::services::turn_host::expected_owner(
+        &ProviderKind::Claude,
+        channel.get(),
+        Some(&key),
+    )
+    .unwrap();
+    let root = tempfile::tempdir_in(&owner.runtime_root).unwrap();
+    let finished = root.path().join("finished");
+    let mut plan = TestRelay::plan();
+    plan.owner = owner.clone();
+    plan.logical_channel = channel.get();
+    let mut relay = TestRelay::start_approved(
+        root.path(),
+        &crate::services::agy_acp::Launch {
+            program: "/bin/sh".into(),
+            resolution: None,
+            args: ["-c", AGENT, "agent", finished.to_str().unwrap()]
+                .map(str::to_owned)
+                .into(),
+            cwd: root.path().into(),
+            env: Vec::new(),
+            unset_env: Vec::new(),
+        },
+        plan,
+        None,
+    );
+    let gate = crate::services::tui_o::ownership::gate("claude");
+    let mut seen = Observation::default();
+    prompt_recorded(
+        &relay.launch,
+        relay.request(None),
+        (gate.as_ref(), gate.acquired()),
+        &mut seen,
+    )
+    .await
+    .unwrap();
+    let header = relay.launch.header();
+    let mut record = test_support::record(
+        &owner,
+        &header.execution_nonce.simple().to_string(),
+        HostedState::Bound,
+    );
+    record.direct = true;
+    record.location = None;
+    record.expected.as_mut().unwrap().root.pid = 2_000_000_000;
+    record.source_ref.initial_source = Some(format!(
+        "{}:{}",
+        header.log_id,
+        relay.launch.dir().display()
+    ));
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash,
+            channel_id, hosted_execution, raw_provider_session_id, claude_session_id)
+         VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4, 'previous', 'previous')",
+    )
+    .bind(&key)
+    .bind(&shared.token_hash)
+    .bind(channel.to_string())
+    .bind(test_support::wire(&record))
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+
+    rig.clear(Entry::Text, channel).await;
+    assert!(!shared.ready_for_input(channel, true).await);
+    assert!(!relay.running.is_finished());
+    assert_eq!(
+        rig.stored_selector(channel).await.as_deref(),
+        Some("previous")
+    );
+
+    std::fs::write(&finished, "").unwrap();
+    poll_within(
+        async || {
+            let ready = shared.ready_for_input(channel, true).await;
+            ready.then_some(()).ok_or("still waiting".into())
+        },
+        WAIT_CAP,
+        "the cleared connection is released",
+    )
+    .await
+    .unwrap();
+    await_within(&mut relay.running, WAIT_CAP)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rig.stored_selector(channel).await, None);
+    DIRECT_FOR_TEST.lock().unwrap().remove(&channel.get());
+    drop(hosts);
+    rig.finish().await;
+}
+
 pub async fn discord_clear_audits_verified_actor_once_pg(handle: GatewayEvent) {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 

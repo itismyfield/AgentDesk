@@ -448,7 +448,7 @@ async fn close_action(
                 Some(ask) => {
                     let asked = async {
                         let (agent, route, channel) =
-                            super::channel_input::agent_channel(store, &claimed).await?;
+                            super::channel_input::agent_channel(store, &claimed, None).await?;
                         let mut ask = ask.clone();
                         if let Some(recipient) = ask.recipient.as_ref().and_then(|r| r.specified())
                         {

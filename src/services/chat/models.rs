@@ -282,7 +282,7 @@ pub fn record_current_claude_model_answer(
 #[cfg(any(test, feature = "test-support"))]
 pub use claude::with_test_claude_catalog_sources;
 
-pub(super) fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Option<String> {
+pub fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     for entry in known_models(provider) {
         if entry.value.eq_ignore_ascii_case(trimmed) {

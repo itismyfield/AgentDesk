@@ -746,7 +746,7 @@ pub async fn resolve_automatic_input(
     parse_text: impl FnOnce(&str) -> (bool, bool),
     position: Option<&mut IntakePosition<'_>>,
 ) -> Result<Option<crate::services::chat::models::auto::ConversationRoute>, Error> {
-    use crate::services::chat::models::auto::{ConversationInput, resolve_conversation};
+    use crate::services::chat::models::auto::{ConversationInput, Opener, resolve_conversation};
     use crate::services::tui_o::ownership::GatewayOwnership;
     let GatewayOwnership::Owned { epoch } = receiver.shared.receiver_gate.current() else {
         return Ok(None);
@@ -826,10 +826,12 @@ pub async fn resolve_automatic_input(
             usual: &selected.provider,
             agent: &binding.role_id,
             text: if message.forwarded { "" } else { text },
-            actor: user,
-            message_id: message.message.get(),
             same_provider_only: required,
-            receiver_epoch: (receiver.shared.receiver_gate.as_ref(), epoch),
+            opener: Opener::Person {
+                actor: user,
+                message_id: message.message.get(),
+                receiver_epoch: (receiver.shared.receiver_gate.as_ref(), epoch),
+            },
         },
     )
     .await?;

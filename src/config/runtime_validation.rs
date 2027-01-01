@@ -50,7 +50,7 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
         }
     }
     config.decision_gate.validate()?;
-    config.mobile.validate()?;
+    config.mobile.validate(config.server.port)?;
     validate_writer(config)?.validate_remote_agents(config)
 }
 
@@ -393,6 +393,36 @@ pub(crate) mod tests {
         config.agents[0].id = "auto".into();
         let err = super::validate(&config).unwrap_err();
         assert!(err.to_string().contains("agent id auto is reserved"));
+    }
+
+    #[test]
+    fn phone_port_is_closed_by_default_and_opens_only_with_its_own_port_and_origin() {
+        let origin = "public_origin: https://mobile.example.test";
+        let mut config = Config::default();
+        assert_eq!(config.mobile.listen_port, None);
+        for (mobile, valid) in [
+            ("{}".to_string(), true),
+            (format!("{{{origin}, listen_port: 8792}}"), true),
+            (
+                format!("{{{origin}, listen_port: 8792, link_required: true, access: read}}"),
+                true,
+            ),
+            ("{listen_port: 8792}".into(), false),
+            (format!("{{{origin}, listen_port: 0}}"), false),
+            (format!("{{{origin}, listen_port: 8791}}"), false),
+            (
+                format!("{{{origin}, link_required: true, access: read}}"),
+                false,
+            ),
+            (
+                format!("{{{origin}, listen_port: 8792, access: read}}"),
+                false,
+            ),
+        ] {
+            config.server.port = 8791;
+            config.mobile = serde_yaml::from_str(&mobile).unwrap();
+            assert_eq!(super::validate(&config).is_ok(), valid, "{mobile}");
+        }
     }
 
     #[test]

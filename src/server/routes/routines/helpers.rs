@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::chat::models::canonical_known_model;
 use crate::services::chat::status::routine_ports::{
     RoutineTarget, build_routine_discord_logger, routine_bot_http_port, routine_target,
 };
@@ -54,6 +55,7 @@ pub(super) fn routines(state: &AppState) -> AppResult<Routines<'_>> {
         &state.config.routines,
         routine_bot_http(state),
         state.cluster_instance_id.as_deref(),
+        canonical_known_model,
     ))
 }
 

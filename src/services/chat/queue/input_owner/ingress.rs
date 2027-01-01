@@ -832,8 +832,8 @@ impl SharedData {
         let mut wake = None;
         let result: Result<bool, Error> = async {
             use crate::db::agents::{
-                channel_selection, channel_snapshot, finish_switch_with_background,
-                retire_transferred, selection_from,
+                answering_beyond as answering, channel_selection, channel_snapshot,
+                finish_switch_with_background, retire_transferred, selection_from,
             };
             use crate::services::channel_roles::config_projection::remember_thread_parent;
             let Some(pool) = &self.pg_pool else {
@@ -1028,12 +1028,26 @@ impl SharedData {
                 .try_snapshot()
                 .await
                 .map_err(|_| "previous queue unavailable")?;
+            let left_background =
+                crate::services::chat::agy_delivery::autonomous::answer_left_background(
+                    channel.get(),
+                    previous.as_str(),
+                );
+            let answered = if left_background {
+                let absorbed = snapshot.active_absorbed_source_ids.iter();
+                let inputs = snapshot.active_user_message_id.iter().chain(absorbed);
+                inputs.map(|id| id.get().to_string()).collect()
+            } else {
+                Vec::new()
+            };
             if snapshot.holds_input() {
                 delay = Some("source_queue_busy");
-            } else if snapshot.cancel_token.is_some() && !snapshot.active_turn_kind.is_background()
+            } else if snapshot.cancel_token.is_some()
+                && !snapshot.active_turn_kind.is_background()
+                && !left_background
             {
                 delay = Some("source_turn_running");
-            } else if crate::db::agents::answering(pool, channel.get(), previous.as_str()).await? {
+            } else if answering(pool, channel.get(), previous.as_str(), &answered).await? {
                 delay = Some("source_answer_pending");
             } else {
                 if prior.is_some() && owned() && !remote {

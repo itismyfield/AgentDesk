@@ -9,6 +9,7 @@ use crate::services::chat::watch::activity::choice_window::{
     QuestionInput::{Direct, Text},
     WindowQuestion, admitted_execution, channel_execution, is_trust_window_text, trust_window_text,
 };
+use adk_runtime::services::agy_acp::dialect::Dialect;
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state_for};
 use chrono::{SubsecRound, Utc};
 use poise::serenity_prelude::{
@@ -81,6 +82,24 @@ impl SharedData {
         } else {
             DISCONNECTED
         }
+    }
+
+    pub(super) async fn resume_unanswered(
+        self: &Arc<Self>,
+        pool: &PgPool,
+        card: &Card,
+    ) -> Result<(), Error> {
+        let refused = card.ended == Some(Ended::Answered) && card.timed_out();
+        if !refused
+            || !Dialect::named(self.provider.as_str()).is_some_and(Dialect::ends_turn_on_refusal)
+            || active_project_thread(pool, card.channel).await?
+        {
+            return Ok(());
+        }
+        if let Err(why) = self.resume_refused_turn(ChannelId::new(card.channel)).await {
+            tracing::warn!(channel = card.channel, %why, "refused permission left its turn ended");
+        }
+        Ok(())
     }
 }
 
@@ -1072,6 +1091,7 @@ impl Worker {
             Delivery::Reopened => Ok(pg_wakeup::FALLBACK),
             Delivery::Ended(result, ended) => {
                 self.finish(row, (result, ended), true, false).await?;
+                self.shared.resume_unanswered(&self.pool, &row.card).await?;
                 Ok(RETRY)
             }
         }

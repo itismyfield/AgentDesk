@@ -457,8 +457,9 @@ pub(super) async fn handle_text_message(
             user_text.to_string(),
         );
         turn.intake_outbox_id = intake_outbox_id;
-        turn.input_origin_ids
-            .extend(crate::services::chat::decision_drain::approved_origin(user_text));
+        let decision = crate::services::chat::decision_drain::approved_origin(user_text);
+        let person_wrote = verified_human_origin && decision.is_none();
+        turn.receive(decision, person_wrote);
         let single_input = source_message_ids.is_empty() || source_message_ids.as_slice() == [user_msg_id];
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
         turn.followup_reply_context = prepared_prompt.context.encode();
@@ -1292,21 +1293,23 @@ impl TurnStart<'_> {
             session.session_id.is_some(),
             session.prep_started.elapsed().as_millis()
         );
-        let defaults = match models::launch::auto_assignment_defaults(
-            shared.pg_pool.as_ref(),
-            channel,
-            provider,
-            self.discord_human && !self.opening && session.project.is_none(),
-        )
-        .await
-        {
-            Ok(Some(assignment)) => assignment,
-            Ok(None) => {
-                models::launch::turn_launch_settings(shared, channel, role)
-                    .await
-                    .model_and_effort(provider)
-                    .await
+        let chosen = async {
+            let assigned = models::launch::auto_assignment_defaults(
+                shared.pg_pool.as_ref(),
+                channel,
+                provider,
+                self.discord_human && !self.opening && session.project.is_none(),
+            )
+            .await?;
+            if let Some(assigned) = assigned {
+                return Ok::<_, anyhow::Error>(assigned);
             }
+            let settings = models::launch::turn_launch_settings(shared, channel, role).await;
+            let pool = shared.pg_pool.as_ref().filter(|_| !self.discord_human);
+            models::launch::routine_launch_settings(pool, &turn_id, provider, settings).await
+        };
+        let defaults = match chosen.await {
+            Ok(chosen) => chosen,
             Err(error) => {
                 return self
                     .refuse_preparation(Unprepared::Retry(error.to_string()))

@@ -1,4 +1,4 @@
-import type { Action, Candidate, Choice, Pipeline, PipelineOptions } from "../../api/projects";
+import type { Action, Candidate, Choice, Pipeline, PipelineOptions, Role } from "../../api/projects";
 import pabcd from "./pabcd.json";
 
 export type Gate = { measure: string; op: string; value: number | boolean | string };
@@ -6,7 +6,7 @@ export type Stage = {
   id: string;
   name: string;
   level?: Candidate["level"];
-  run: { agent?: string; brief?: string; tool?: string; decision?: { ask: string; images?: string[] } };
+  run: { agent?: string; candidates?: Candidate[]; brief?: string; tool?: string; decision?: { ask: string; images?: string[] } };
   needs?: string[];
   judges?: string;
   each?: string;
@@ -32,13 +32,14 @@ export function freshDefinition(source: string): Definition {
     : { pipeline: "draft", stages: [], roles: { implementer: [] } };
 }
 
-export function draftProblems(def: Definition, options: PipelineOptions): string[] {
+export function draftProblems(def: Definition, offered: PipelineOptions): string[] {
+  const options = optionsFor(def, offered);
   const missing = new Set<string>();
   if (!def.stages.length) missing.add("단계를 추가해 주세요.");
   for (const s of def.stages) {
     if (!s.name.trim()) missing.add("단계 이름을 적어 주세요.");
     if (s.run.agent) {
-      const candidates = def.roles?.[s.run.agent] ?? [];
+      const candidates = candidatesOf(def, s);
       const role = findChoice(options.roles, s.run.agent);
       if (!candidates.length || candidates.some(c => !findChoice(role?.models, modelKey(c)))) {
         missing.add(`${s.name}: 사용할 담당 후보를 선택해 주세요.`);
@@ -105,11 +106,37 @@ export function changeWork(s: Stage, action: Action, options: PipelineOptions): 
 
 export const modelKey = (by: Candidate) => [by.agent, by.provider, by.model, by.effort].join("/");
 
-export function changeModel(def: Definition, role: string, index: number, chosen: Candidate): Definition {
-  const list = def.roles![role].map((c, i) => i !== index ? c : {
-    ...c, agent: chosen.agent, lane: undefined, provider: chosen.provider, model: chosen.model, effort: chosen.effort,
-  });
-  return { ...def, roles: { ...def.roles, [role]: list } };
+export const candidatesOf = (def: Definition, s: Stage) => s.run?.candidates ?? def.roles?.[s.run?.agent ?? ""] ?? [];
+
+export function setCandidates(def: Definition, s: Stage, list: Candidate[], own = !!s.run.candidates): Definition {
+  return own
+    ? { ...def, stages: def.stages.map(t => t.id === s.id ? { ...t, run: { ...t.run, candidates: list } } : t) }
+    : { ...def, roles: { ...def.roles, [s.run.agent!]: list } };
+}
+
+export function optionsFor(def: Definition, options: PipelineOptions): PipelineOptions {
+  return { ...options, roles: options.roles.map(role => {
+    const models = new Map(role.models.map(m => [m.value, m]));
+    const stages = def.stages.filter(s => s.run?.agent === role.value);
+    for (const by of [...def.roles?.[role.value] ?? [], ...stages.flatMap(s => s.run.candidates ?? [])]) {
+      const { agent, provider, model, effort } = by;
+      const same = role.models.find(m => m.by.agent === agent && m.by.provider === provider);
+      if (same && !models.has(modelKey(by))) models.set(modelKey(by), { ...same, value: modelKey(by), by: { agent, provider, model, effort } });
+    }
+    return { ...role, models: [...models.values()] };
+  }) };
+}
+
+export function changeAgent(def: Definition, s: Stage, models: Role["models"], agent: string, main?: string): Definition {
+  const own = models.map(m => m.by).filter(by => by.agent === agent);
+  const first = own.find(by => by.provider === main) ?? own[0];
+  const before = candidatesOf(def, s);
+  if (before.length && before.every(c => c.agent === agent)) return def;
+  const moved = before.map(c => own.some(by => by.provider === c.provider)
+    ? { ...c, agent, lane: undefined }
+    : { ...c, lane: undefined, model: undefined, effort: undefined, ...first });
+  const list = moved.filter((c, i) => moved.findIndex(o => modelKey(o) === modelKey(c) && o.level === c.level && o.rework === c.rework) === i);
+  return setCandidates(def, s, list.length ? list : [{ ...first }], !!s.run.candidates || before.length > 0);
 }
 
 export function dependencies(stages: Stage[]) {
