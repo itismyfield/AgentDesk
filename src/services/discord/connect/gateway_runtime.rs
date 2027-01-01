@@ -471,14 +471,18 @@ impl CommandBot {
             Interaction::Modal(m) => message_menu::target(&m.data.custom_id),
             _ => None,
         };
+        let deadline = actions::autocomplete::interaction_deadline(Some(event.id()));
         let here = gateway_holder::gateway_instance_tag(self.cluster.instance_id());
         if let Some(opener) = picker.filter(|target| *target != here) {
-            if name == message_menu::NAME && self.leader() && !self.receiving(event, opener).await {
+            if name == message_menu::NAME
+                && self.leader()
+                && tokio::time::timeout_at(deadline.into(), self.receiving(event, opener)).await
+                    == Ok(false)
+            {
                 self.reply(ctx, event, message_menu::PRESS_AGAIN).await;
             }
             return;
         }
-        let deadline = actions::autocomplete::interaction_deadline(Some(event.id()));
         let route = async {
             use command_guard::provider_data;
             let data =

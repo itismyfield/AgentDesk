@@ -10,7 +10,7 @@ use crate::services::chat::cards::receipt::{
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::questions::Input;
-use crate::services::chat::queue::retained_notice::ResendInput;
+use crate::services::chat::queue::retained_notice::{ResendInput, UNCONFIRMED_NOTICE};
 use axum::http::StatusCode as Code;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
@@ -488,15 +488,14 @@ pub async fn resend_pressed(
     message: &poise::serenity_prelude::Message,
     user: u64,
     parent: Option<ChannelId>,
-) -> &'static str {
+) -> String {
     match resend_press(data, press, message, user, parent).await {
-        Ok(true) => "다시 보냈어요.",
-        Ok(false) => "다시 보내지 못했어요. 이 채널은 지금 글을 받지 않아요.",
+        Ok(answer) => answer,
         Err(error) => match error.downcast_ref::<Refusal>() {
-            Some(reason) => reason.0,
+            Some(reason) => reason.0.into(),
             None => {
                 tracing::warn!(%error, "menu resend unconfirmed");
-                crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE
+                UNCONFIRMED_NOTICE.into()
             }
         },
     }
@@ -508,17 +507,18 @@ async fn resend_press(
     message: &poise::serenity_prelude::Message,
     user: u64,
     parent: Option<ChannelId>,
-) -> Result<bool, Error> {
+) -> Result<String, Error> {
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
     let http = bot_http::bot(&data.shared.http).ok_or("missing Discord client")?;
     let channel = ids::channel_id(message.channel_id);
+    let closed = || "다시 보내지 못했어요. 이 채널은 지금 글을 받지 않아요.".to_owned();
     let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
-        return Ok(false);
+        return Ok(closed());
     };
     let (_, model) = original_input(&http, channel, message, Some(data)).await?;
     let token = menu_token(press);
     let provider = data.provider.as_str();
-    let place = (channel.get(), parent.map(ChannelId::get), press);
+    let place = (channel.get(), parent.map(ChannelId::get), message.id.get());
     publish_button(
         pool,
         &token,
@@ -533,22 +533,27 @@ async fn resend_press(
         revision: 0,
         index: 0,
         channel,
-        message: press.into(),
+        message: ids::message_id(message.id),
     };
     let Some(mut card) = receipt::open(pool, at, provider, bound).await? else {
-        return Ok(false);
+        return Ok(closed());
     };
     card.surface
         .apply(&json!({"version":"1.0","updateDataModel":{"surfaceId":NOTICE,"value":model}}))?;
     match receipt::accept(pool, By::Discord(user), card, Input::Button).await? {
         Receipt::Recorded(token) => {
-            let sent = data.shared.deliver_card_answer(pool, &token).await;
-            match receipt::pending_card(pool, &token).await? {
-                Some(card) if card.pending.is_some() => Err(Refusal(SENDS_LATER).into()),
-                _ => sent,
+            if let Err(error) = data.shared.deliver_card_answer(pool, &token).await {
+                tracing::warn!(%error, "menu resend delivery deferred");
             }
+            let (state, refused) = receipt::delivery(pool, &token).await?;
+            Ok(match state.as_str() {
+                "confirmed" => "다시 보냈어요.".into(),
+                "pending" => SENDS_LATER.into(),
+                "unknown" => UNCONFIRMED_NOTICE.into(),
+                _ => refused.unwrap_or_else(closed),
+            })
         }
-        Receipt::Lost | Receipt::Invalid => Ok(false),
+        Receipt::Lost | Receipt::Invalid => Ok(closed()),
     }
 }
 

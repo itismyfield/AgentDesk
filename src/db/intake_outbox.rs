@@ -176,6 +176,39 @@ pub use worker_status::{
     return_claimed_to_pending, sweep_stale_pre_accept_claims,
 };
 
+pub async fn holds_message(
+    pool: &PgPool,
+    provider: &str,
+    channel_id: u64,
+    user_msg_id: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM intake_outbox
+          WHERE provider = $1 AND channel_id = $2 AND user_msg_id = $3
+            AND (status IN ('pending','claimed','accepted','spawned') OR routing_state = 'held')
+            AND routing_state IS DISTINCT FROM 'superseded')",
+    )
+    .bind(provider)
+    .bind(channel_id.to_string())
+    .bind(user_msg_id.to_string())
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn joined_running_turn(
+    pool: &PgPool,
+    channel_id: u64,
+    user_msg_id: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agy_acp_steering WHERE channel_id = $1 AND message_id = $2)",
+    )
+    .bind(channel_id.to_string())
+    .bind(user_msg_id.to_string())
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn exhausted_notice_sent(
     pool: &PgPool,
     provider: &str,

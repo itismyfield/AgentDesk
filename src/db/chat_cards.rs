@@ -182,6 +182,26 @@ pub async fn press(
     Ok(won.rows_affected() == 1)
 }
 
+pub async fn resent(
+    pool: &PgPool,
+    channel: u64,
+    message: u64,
+    token: &str,
+) -> Result<Vec<(String, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT c.delivery_state,o.admitted_turn_id FROM discord_chat_cards c
+         LEFT JOIN imsg_reply_obligations o ON o.origin_id=c.pending_origin
+         WHERE c.channel_id=$1 AND (c.card_message_id=$2 OR c.card_token=$3)
+         AND c.pending_origin IS NOT NULL
+         AND (c.expires_at>clock_timestamp() OR c.delivery_state='confirmed')",
+    )
+    .bind(channel as i64)
+    .bind(message as i64)
+    .bind(token)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn claim_pending(db: impl PgExecutor<'_>, local: &str, body: &Value) -> bool {
     let claim = sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
           WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND pending_payload=$3 AND delivery_state='pending' AND status='active'

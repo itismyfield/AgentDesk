@@ -545,9 +545,9 @@ impl<'a> Routines<'a> {
     ) -> Result<(RoutineRecord, Option<String>, Value), AttachRequestError<E>> {
         validate_post_prompt(body.post_prompt)?;
         let prompt = body.prompt.take();
-        let origin_id = body.origin_id.take();
+        let origin_id = body.origin_id.take().map(|origin| origin.trim().to_owned());
         if let Some(origin) = &origin_id
-            && (prompt.is_none() || origin.trim().is_empty() || origin.len() > 128)
+            && (prompt.is_none() || origin.is_empty() || origin.len() > 128)
         {
             return Err(invalid("origin_id requires prompt and 1 to 128 bytes").into());
         }
@@ -711,6 +711,7 @@ impl<'a> Routines<'a> {
         let name = body.name.unwrap_or_else(|| fallback_name(name));
         let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
         let token_hash = token.as_deref().map(hook_token_hash);
+        let asked = (agent_id.clone(), body.source_message_url.clone());
         let routine = self
             .store
             .attach_routine_with_choice(
@@ -747,6 +748,12 @@ impl<'a> Routines<'a> {
             )
             .await
             .map_err(definition_failure)?;
+        if (&routine.agent_id, &routine.source_message_url) != (&asked.0, &asked.1) {
+            return Err(RoutineRequestError::Conflict(
+                "origin_id belongs to another routine".into(),
+            )
+            .into());
+        }
         Ok((routine, token, first_check))
     }
 

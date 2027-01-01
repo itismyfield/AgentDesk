@@ -430,6 +430,19 @@ impl SharedData {
     }
 }
 
+pub(in crate::services::chat) async fn delivery(
+    pool: &PgPool,
+    token: &str,
+) -> Result<(String, Option<String>), Error> {
+    sqlx::query_as(
+        "SELECT delivery_state,pending_payload->>'refused' FROM discord_chat_cards WHERE card_token=$1",
+    )
+    .bind(token)
+    .fetch_one(pool)
+    .await
+    .map_err(Into::into)
+}
+
 pub(in crate::services::chat) async fn pending_card(
     pool: &PgPool,
     token: &str,

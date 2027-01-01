@@ -657,6 +657,8 @@ async fn submit_handoff(
             }
         }
         let auto = to_agent_id.trim() == "auto";
+        let (name, secret) = crate::services::local_api::human_press();
+        let pressed = headers.get(name).is_some_and(|sent| sent == secret);
         let mut known_key = None;
         if auto {
             if !delegates {
@@ -690,7 +692,7 @@ async fn submit_handoff(
         .await
         .map_err(refuse)?;
         let mut reused = None;
-        if !auto {
+        if !auto && !pressed {
             let own = runs_in_own_thread(delegates, from, &to_agent_id);
             (reused, known_key) = delegation_worker(pool, from, &mut prepared, own, key.as_deref())
                 .await
@@ -722,7 +724,7 @@ async fn submit_handoff(
             terms.requester_provider = d.requester_provider.as_str().to_owned();
             let task = respond::trimmed_nonempty(routing_prompt.as_deref());
             terms.set_request(&body.prompt, task);
-            let mut human = None;
+            let mut human = pressed.then(chrono::Utc::now);
             if let Ok(automations) = Automations::new(state) {
                 let turn = automations
                     .channel_turn(terms.requester_channel)
@@ -730,7 +732,7 @@ async fn submit_handoff(
                     .ok()
                     .flatten();
                 terms.requester_user = automations.turn_user(turn.as_ref()).await.ok().flatten();
-                human = turn
+                let asked = turn
                     .as_ref()
                     .filter(|turn| {
                         requested_parent.is_none_or(|parent| {
@@ -742,6 +744,7 @@ async fn submit_handoff(
                         })
                     })
                     .and_then(|turn| turn.human_message_at());
+                human = human.or(asked);
             }
             release = Some(
                 user_stop::Admission::check(

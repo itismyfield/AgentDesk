@@ -1,14 +1,16 @@
 use super::super::{Data, Error};
 use crate::config_live_reload::current as live_config;
-use crate::db::my_tasks;
+use crate::db::postgres::PooledAdvisoryLock;
+use crate::db::{chat_cards, intake_outbox, my_tasks};
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
-use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::ids::ChannelId;
 use crate::domain::message_split::byte_index_at_discord_message_units;
 use crate::services::channel_roles::config_projection::{
-    find_channel_binding, known_thread_parent,
+    channel_name, find_channel_binding, known_thread_parent,
 };
 use crate::services::chat::bot_runtime::UPLOAD_MAX_AGE;
 use crate::services::chat::button_cards;
+use crate::services::chat::cards::receipt::resend_token;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::handoff::handoff_channel;
 use crate::services::chat::ids;
@@ -19,6 +21,7 @@ use crate::services::cluster::intake_router_hook::SessionOwnerResolution;
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::session_forwarding::ForwardCallerContext;
 use crate::services::session_host::thread_host;
+use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
 use chrono::{DateTime, Days, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use poise::serenity_prelude::{
     self as serenity, CreateInteractionResponse as Response, Interaction,
@@ -43,6 +46,7 @@ const MENUS: [(&str, &str); 4] = [
 ];
 const PROMPT_LIMIT: usize = 8 * 1024;
 const AGENTS_PER_PAGE: usize = 25;
+const TITLE_LIMIT: usize = 4096;
 const OPEN_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const EMPTY: &str = "보낼 글이나 첨부가 없어요.";
 const UNBOUND: &str = "이 채널을 맡은 에이전트가 없어요.";
@@ -261,11 +265,14 @@ async fn choose(
         let Some(due) = preset(value).filter(|due| *due > Utc::now()) else {
             return refuse(ctx, event, PAST).await;
         };
-        respond(ctx, event, Response::Acknowledge).await?;
-        let answer = match presses.take(id, user) {
-            Some(press) => press.schedule(data, id, due).await,
-            None => PRESS_AGAIN.to_owned(),
+        let Some(press) = presses.take(id, user) else {
+            return refuse(ctx, event, PRESS_AGAIN).await;
         };
+        if let Err(error) = respond(ctx, event, Response::Acknowledge).await {
+            presses.keep(id, press);
+            return Err(error);
+        }
+        let answer = press.schedule(data, id, due).await;
         return finish(ctx, event.1, answer).await;
     };
     drop(press);
@@ -306,11 +313,16 @@ async fn submit(
     } else {
         None
     };
-    respond(ctx, event, Response::Acknowledge).await?;
-    let answer = match (presses.take(id, user), due) {
-        (None, _) => PRESS_AGAIN.to_owned(),
-        (Some(press), Some(due)) => press.schedule(data, id, due).await,
-        (Some(press), None) => press.hand_off(data, id, text).await,
+    let Some(press) = presses.take(id, user) else {
+        return refuse(ctx, event, PRESS_AGAIN).await;
+    };
+    if let Err(error) = respond(ctx, event, Response::Acknowledge).await {
+        presses.keep(id, press);
+        return Err(error);
+    }
+    let answer = match due {
+        Some(due) => press.schedule(data, id, due).await,
+        None => press.hand_off(data, id, text).await,
     };
     finish(ctx, event.1, answer).await
 }
@@ -432,34 +444,59 @@ fn not_accepted(failure: IntakeFailure, place: &str) -> String {
     }
 }
 
-async fn is_waiting(data: &Data, channel: ChannelId, message: MessageId) -> Result<bool, String> {
+const WAITING: &str = "이 글은 대기 중이거나 답하는 중이라 다시 보내지 않았어요.";
+const UNSURE: &str =
+    "앞서 다시 보낸 글이 전달됐는지 확인하지 못해 또 보내지 않았어요. 채널에서 확인해 주세요.";
+
+async fn held_back(
+    data: &Data,
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+    message: u64,
+) -> Result<Option<&'static str>, String> {
     let (shared, provider) = (&data.shared, &data.provider);
+    let failed = |error: sqlx::Error| error.to_string();
+    let mut inputs = vec![message];
+    let token = resend_token(message);
+    let resent = chat_cards::resent(pool, channel.get(), message, &token).await;
+    for (state, turn) in resent.map_err(failed)? {
+        match state.as_str() {
+            "pending" => return Ok(Some(WAITING)),
+            "unknown" => return Ok(Some(UNSURE)),
+            _ => inputs.extend(turn.and_then(|turn| turn.rsplit(':').next()?.parse::<u64>().ok())),
+        }
+    }
+    let routed = intake_outbox::holds_message(pool, provider.as_str(), channel.get(), message);
+    if routed.await.map_err(failed)? {
+        return Ok(Some(WAITING));
+    }
     let queue = load_waiting_queue(shared, provider, channel).await?;
-    let id = message.get();
-    let queued = queue
-        .v2_request(move |slot| {
-            Ok(slot.as_ref().is_some_and(|owner| {
-                owner
-                    .snapshot
-                    .items
-                    .iter()
-                    .any(|item| item.message_id == id || item.source_message_ids.contains(&id))
-            }))
-        })
-        .await?;
+    for &input in &inputs {
+        let location = queue.v2_input_location(input).await?;
+        if matches!(location, InputLocation::Queued | InputLocation::Held) {
+            return Ok(Some(WAITING));
+        }
+    }
     let turn = shared.observed_mailbox(channel).await;
     let turn = turn.map_err(|_| "mailbox unreachable")?.unwrap_or_default();
-    #[cfg(unix)]
-    let answering = match shared.restart.native_channel_owners.get() {
-        Some(owners) => owners.owes_answer(channel.get(), id).await?,
-        None => false,
-    };
-    #[cfg(not(unix))]
-    let answering = false;
-    Ok(queued
-        || answering
-        || turn.active_user_message_id == Some(message)
-        || turn.active_absorbed_source_ids.contains(&message))
+    let mut running = turn.active_absorbed_source_ids;
+    running.extend(turn.active_user_message_id);
+    for &input in &inputs {
+        #[cfg(unix)]
+        if let Some(owners) = shared.restart.native_channel_owners.get()
+            && owners.owes_answer(channel.get(), input).await?
+        {
+            return Ok(Some(WAITING));
+        }
+        if running.iter().any(|id| id.get() == input)
+            || intake_outbox::joined_running_turn(pool, channel.get(), input)
+                .await
+                .map_err(failed)?
+        {
+            return Ok(Some(WAITING));
+        }
+    }
+    Ok(None)
 }
 
 impl Press {
@@ -478,7 +515,8 @@ impl Press {
     fn owner(&self) -> Option<String> {
         let channel = self.parent().unwrap_or(self.channel());
         let config = live_config()?;
-        find_channel_binding(&config, channel, None).map(|(agent, ..)| agent.id.clone())
+        let name = channel_name(channel.get());
+        find_channel_binding(&config, channel, name.as_deref()).map(|(agent, ..)| agent.id.clone())
     }
 
     fn link(&self) -> String {
@@ -507,6 +545,8 @@ impl Press {
         embeds
             .flat_map(|embed| [embed.title.as_deref(), embed.description.as_deref()])
             .flatten()
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -553,6 +593,10 @@ impl Press {
             None if text.is_empty() => (names.next().unwrap_or_default(), ""),
             None => (text.as_str(), ""),
         };
+        let (title, rest) = match title.floor_char_boundary(TITLE_LIMIT) {
+            end if end < title.len() => (&title[..end], text.as_str()),
+            _ => (title, rest),
+        };
         let files = names.collect::<Vec<_>>().join("\n");
         let notes = [rest, &files, &self.link()]
             .into_iter()
@@ -594,7 +638,7 @@ impl Press {
         }
         let channel = self.channel().to_string();
         let body = json!({
-            "agent_id": agent, "prompt": prompt, "next_due_at": due, "one_shot": true,
+            "agent_id": agent, "provider": data.provider.as_str(), "prompt": prompt, "next_due_at": due, "one_shot": true,
             "requester_channel_id": channel, "delivery_channel_id": channel,
             "source_message_url": self.link(), "origin_id": format!("{NAME}-{id}"),
         });
@@ -661,16 +705,33 @@ impl Press {
         if !permissions.is_some_and(|held| held.contains(needed)) {
             return "여기에 글을 보낼 권한이 없어요.".into();
         }
-        match is_waiting(data, self.channel(), ids::message_id(self.message.id)).await {
-            Ok(false) => button_cards::resend_pressed(data, id, &self.message, self.user, parent)
-                .await
-                .into(),
-            Ok(true) => "이 글은 대기 중이거나 답하는 중이라 다시 보내지 않았어요.".into(),
+        let unseen = "대기 중인 글인지 확인하지 못해 다시 보내지 않았어요.";
+        let Some(pool) = data.shared.pg_pool.as_ref() else {
+            return unseen.into();
+        };
+        let (channel, message) = (self.channel(), self.message.id.get());
+        let key = format!("{channel}:{message}");
+        let lock = match PooledAdvisoryLock::acquire(pool, "message_resend", &key).await {
+            Ok(lock) => lock,
+            Err(error) => {
+                tracing::warn!(%error, "message menu resend lock failed");
+                return unseen.into();
+            }
+        };
+        let answer = match held_back(data, pool, channel, message).await {
+            Ok(None) => {
+                button_cards::resend_pressed(data, id, &self.message, self.user, parent).await
+            }
+            Ok(Some(reason)) => reason.into(),
             Err(error) => {
                 tracing::warn!(%error, "message menu queue lookup failed");
-                "대기 중인 글인지 확인하지 못해 다시 보내지 않았어요.".into()
+                unseen.into()
             }
+        };
+        if let Err(error) = lock.unlock().await {
+            tracing::warn!(%error, "message menu resend unlock failed");
         }
+        answer
     }
 }
 
@@ -688,6 +749,9 @@ async fn runs_here(data: &Data, agent: &str) -> Result<bool, String> {
     let (_, provider, channel) =
         handoff_channel(&bindings, agent, kind).map_err(|error| error.body().to_string())?;
     let context = ForwardCallerContext::from_live_globals(Some(pool.clone()));
+    if !context.config.cluster.enabled {
+        return Ok(true);
+    }
     let local = context.cluster_instance_id.as_deref().unwrap_or_default();
     let owner = SessionOwnerResolution::handoff_owner(
         pool,
