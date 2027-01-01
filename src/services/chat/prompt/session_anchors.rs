@@ -207,8 +207,7 @@ mod tests {
     async fn agy_turn_envelope(
         workspace: &Path,
         channel: u64,
-        session_id: Option<&str>,
-        fresh: bool,
+        role: Option<&RoleBinding>,
     ) -> String {
         let channel = ChannelId::new(channel);
         let provider = ProviderKind::Antigravity;
@@ -228,12 +227,12 @@ mod tests {
             .unwrap();
             build_system_prompt_with_manifest(
                 "fixture context",
-                &[],
+                None,
                 current_path,
                 channel,
                 channel,
                 "fixture-token",
-                None,
+                role,
                 PromptProfiles::foreground(DispatchProfile::Full),
                 None,
                 None,
@@ -251,9 +250,9 @@ mod tests {
                 current_path,
                 channel_id: channel.get(),
                 memory_scope_channel_id: channel.get(),
-                role_id: None,
-                session_id,
-                fresh,
+                role_id: role.map(|r| r.role_id.as_str()),
+                session_id: None,
+                fresh: true,
             })
             .await;
         crate::services::agy_acp::compose_envelope(&built.system_prompt, "fixture question")
@@ -269,7 +268,7 @@ mod tests {
     #[tokio::test]
     async fn fresh_agy_session_envelope_contains_memento_anchors_and_scope_hints() {
         with_memento_fixture(async |calls, workspace| {
-            let envelope = agy_turn_envelope(workspace, 7_378_903, None, true).await;
+            let envelope = agy_turn_envelope(workspace, 7_378_903, None).await;
             let system = agy_envelope_system(&envelope);
             assert!(system.contains("[Proactive Memory Guidance]"));
             assert!(system.contains("- scope hints: read=`workspace=anchor-fixture, agentId="));
@@ -284,6 +283,46 @@ mod tests {
             assert_eq!(calls.len(), 1);
             assert_eq!(calls[0]["workspace"], "anchor-fixture");
             assert_eq!(calls[0]["tokenBudget"], 1_000);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn system_resend_keeps_bound_role_and_wrapped_anchors_independent() {
+        use crate::domain::memory::{ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_START};
+        use crate::services::agy_acp::{
+            compose_envelope, foreground_prompt_for_test, refresh_guide,
+        };
+        let _root = runtime_guide::template_fixtures::runtime_with_tool_output_template();
+        with_memento_fixture(async |_, workspace| {
+            let mut role = dispatch_contract_tests::test_role_binding("writer");
+            let file = workspace.join("writer.md");
+            std::fs::write(&file, "fixture role body").unwrap();
+            role.prompt_file = file.display().to_string();
+            let envelope = agy_turn_envelope(workspace, 7_378_923, Some(&role)).await;
+            let system = agy_envelope_system(&envelope);
+            assert!(system.contains("</adk:channel-role-binding>\n\nfixture role body"));
+            assert!(system.contains("<adk:memory>"));
+            let start = system.find(ANCHOR_CONTEXT_START).unwrap();
+            let anchors = &system[start..];
+            assert!(anchors.ends_with(ANCHOR_CONTEXT_END));
+            assert!(anchors.contains("[ANCHOR MEMORY]\n- 합성 anchor 1"));
+            let check = |next: &str, delta: &str| {
+                let params = foreground_prompt_for_test(system, next, "next");
+                assert_eq!(
+                    params["prompt"][0]["text"],
+                    compose_envelope(&refresh_guide(delta), "next")
+                );
+            };
+            check(&system.replace("fixture role body", "reviewer"), "reviewer");
+            check(
+                &system.replace("합성 anchor 1", "수정"),
+                &anchors.replace("합성 anchor 1", "수정"),
+            );
+            check(
+                system[..start].trim_end(),
+                "[Memento anchor context] 안내를 더 이상 적용하지 않는다.",
+            );
         })
         .await;
     }

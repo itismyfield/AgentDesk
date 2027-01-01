@@ -231,7 +231,7 @@ mod fake_fixture {
         let enabled = *MODE.get()?;
         Some(
             async move {
-                crate::services::fake_discord::verify_gateway(REJECTED).await?;
+                discord_http::verify_proxy_gateway(REJECTED).await?;
                 super::decision_gate::install_fake_discord_gate(enabled)
             }
             .await,

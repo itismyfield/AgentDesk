@@ -23,9 +23,6 @@ pub mod chat;
 pub(crate) mod google_calendar;
 pub(crate) mod reminders;
 pub use adk_engine::services::discord_config_audit;
-#[cfg(all(feature = "fake-e2e", debug_assertions, target_os = "linux"))]
-#[path = "discord/fake_discord.rs"]
-pub(crate) mod fake_discord;
 pub use adk_engine::services::dispatched_sessions;
 pub use adk_engine::services::github_issue_creation;
 #[cfg(test)]

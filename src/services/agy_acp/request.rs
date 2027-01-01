@@ -53,6 +53,18 @@ pub fn compose_envelope(system: &str, user: &str) -> String {
     format!("SYSTEM_LEN={system_len}\nSYSTEM:\n{system}\nEND_SYSTEM\nUSER:\n{user}\nEND_USER\n")
 }
 
+pub(super) fn envelope_system(text: &str) -> Option<&str> {
+    let (len, body) = text
+        .strip_prefix("SYSTEM_LEN=")?
+        .split_once("\nSYSTEM:\n")?;
+    let (system, tail) = body.split_at_checked(len.parse().ok()?)?;
+    tail.starts_with("\nEND_SYSTEM\nUSER:\n").then_some(system)
+}
+
+pub fn refresh_guide(guide: &str) -> String {
+    format!("아래가 지금의 안내이고 시작할 때 받은 같은 안내를 대신한다.\n{guide}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
