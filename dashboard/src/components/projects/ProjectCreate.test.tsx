@@ -232,7 +232,7 @@ it.each([["빈 초안", 0], ["PABCD 예제 복제", pabcd.stages.length]] as con
       for (const id of ["p", "a", "b", "d"]) {
         await click(stage(id));
         await pick("에이전트", "owner");
-        if (id === "a") await pick("모델", "codex · 기본 모델");
+        if (id === "a") await pick("모델", "codex · 기본 모델owner");
         if (id === "a") await stageText("승인 조건 1", "복제본에서만 바꾼 승인 기준");
         await click(byLabel("설정 닫기"));
       }
@@ -281,7 +281,7 @@ it("always leaves one assignee in a stage that no longer follows its role", asyn
   expect(byLabel("담당 후보 1 삭제")).not.toBeNull();
   await pick("에이전트", "tester");
   expect(byLabel("담당 후보 1 삭제")).toBeNull();
-  await pick("모델 추가", "codex · 기본 모델");
+  await pick("모델 추가", "codex · 기본 모델tester");
   await click(byLabel("담당 후보 1 삭제"));
   expect(byLabel("담당 후보 1 삭제")).toBeNull();
   await click(button("역할 기본값으로"));

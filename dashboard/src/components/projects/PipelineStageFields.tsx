@@ -1,5 +1,5 @@
 import { Minus } from "lucide-react";
-import type { PipelineOptions } from "../../api/projects";
+import type { Candidate, PipelineOptions } from "../../api/projects";
 import type { UiLanguage } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
@@ -85,9 +85,11 @@ function Assignment({ def, s, options, edit, patch, creating, roster, language }
   const people = faces([...new Set(models.flatMap(m => m.by.agent ?? []))], roster, language)
     .sort((a, b) => Number(used.has(b.id)) - Number(used.has(a.id)));
   const others = def.stages.filter(t => t.id !== s.id && t.run?.agent === id && !t.run.candidates).length;
-  const list = (by?: string) => models.filter(m => m.by.agent === by)
-    .map(m => ({ value: m.value, label: [m.provider, m.by.model ?? "기본 모델", m.by.effort].filter(Boolean).join(" · ") }));
-  const spare = agents.flatMap(list).filter(m => !slots.some(by => modelKey(by) === m.value));
+  const list = (near: Candidate["agent"][]) => [...models]
+    .sort((a, b) => Number(near.includes(b.by.agent)) - Number(near.includes(a.by.agent)))
+    .map(m => ({ value: m.value, label: [m.provider, m.by.model ?? "기본 모델", m.by.effort].filter(Boolean).join(" · "),
+      description: people.find(p => p.id === m.by.agent)?.name }));
+  const spare = list(agents).filter(m => !slots.some(by => modelKey(by) === m.value));
   return <div className={section}>
     <h4>담당</h4>
     <Choose label="에이전트" value={agents.length === 1 ? agents[0] : undefined} empty={agents.length ? "여러 에이전트" : undefined}
@@ -96,10 +98,10 @@ function Assignment({ def, s, options, edit, patch, creating, roster, language }
     {slots.map((by, i) => {
       const level = by.level === "top" ? "가장 어려운 일감" : by.level ?? "기본";
       const label = ["모델", slots.length > 1 && level, agents.length > 1 && people.find(p => p.id === by.agent)?.name].filter(Boolean).join(" · ");
-      const pick = <Choose key={i} label={label} value={modelKey(by)} choices={list(by.agent)}
+      const pick = <Choose key={i} label={label} value={modelKey(by)} choices={list([by.agent])}
         set={value => {
-          const { provider, model, effort } = findChoice(models, value)!.by;
-          edit(setCandidates(def, s, slots.map((c, at) => at === i ? { ...c, lane: undefined, provider, model, effort } : c)));
+          const { agent, provider, model, effort } = findChoice(models, value)!.by;
+          edit(setCandidates(def, s, slots.map((c, at) => at === i ? { ...c, lane: undefined, agent, provider, model, effort } : c)));
         }} />;
       return creating && (slots.length > 1 || !s.run.candidates) ? <div key={i} className={pair}>{pick}<Remove label={`담당 후보 ${i + 1} 삭제`}
         onClick={() => edit(setCandidates(def, s, slots.filter((_, at) => at !== i)))} /></div> : pick;
@@ -110,7 +112,7 @@ function Assignment({ def, s, options, edit, patch, creating, roster, language }
     <Choose label="맡을 역할" value={id} choices={options.roles} set={agent => patch({ run: { ...s.run, agent } })} />
     {s.run.candidates ? !!def.roles?.[id]?.length && <Button variant="secondary" size="sm" onClick={() => patch({ run: { ...s.run, candidates: undefined } })}>역할 기본값으로</Button>
       : !!slots.length && others > 0 && <span className="text-xs text-[var(--fg-muted)]">
-        에이전트를 바꾸면 이 단계만 바뀌어요. 모델을 바꾸면 같은 역할의 다른 단계 {others}개에도 적용돼요.
+        에이전트를 바꾸면 이 단계만 바뀌어요. 모델을 바꾸면 그 에이전트까지 같은 역할의 다른 단계 {others}개에도 적용돼요.
       </span>}
   </div>;
 }
