@@ -654,6 +654,97 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_connection_rests_only_after_its_background_work_is_reported() {
+        let agent = |kind: &str, text: &str| {
+            update(serde_json::json!({"sessionUpdate": kind,
+                "content": {"type": "text", "text": text}}))
+        };
+        let call = |id: &str, meta: Value, input: Value| {
+            update(
+                serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": id,
+                "status": "completed", "rawInput": input, "_meta": {"claudeCode": meta}}),
+            )
+        };
+        let shell = |kind: &str, state: &str| {
+            update(serde_json::json!({"sessionUpdate": kind, "asyncTaskId": "a", "state": state}))
+        };
+        let launch = || {
+            let response = serde_json::json!({"status": "async_launched"});
+            let meta = serde_json::json!({"toolName": "Agent", "toolResponse": response});
+            call("worker", meta, Value::Null)
+        };
+        let report = || {
+            let meta =
+                serde_json::json!({"toolName": "SubagentHandback", "parentToolUseId": "worker"});
+            call("report", meta, Value::Null)
+        };
+        let wake = || {
+            let meta = serde_json::json!({"toolName": "ScheduleWakeup"});
+            call("wake", meta, serde_json::json!({"delaySeconds": 60}))
+        };
+        let over = || {
+            update(serde_json::json!({"sessionUpdate": "usage_update",
+                "cost": {"amount": 0.1, "currency": "USD"}}))
+        };
+        let spawned = || shell("async_task_spawned", "running");
+        let finished = || shell("async_task_state_update", "completed");
+        let said = || agent("agent_message_chunk", "half of the report");
+        let thought = || agent("agent_thought_chunk", "reading the result");
+        let hour = 60 * 60 * 1000;
+        for (case, age, records, rests) in [
+            ("nothing ran", 0, vec![], true),
+            ("shell runs", 0, vec![spawned()], false),
+            ("worker runs", hour, vec![launch()], false),
+            ("worker is long gone", 7 * hour, vec![launch()], true),
+            ("wakes soon", 0, vec![wake(), over()], false),
+            ("woke long ago", hour, vec![wake(), over()], true),
+            ("shell unreported", 0, vec![spawned(), finished()], false),
+            ("worker unreported", 0, vec![launch(), report()], false),
+            ("thinks", 0, vec![spawned(), finished(), thought()], false),
+            ("answers", 0, vec![spawned(), said(), finished()], false),
+            (
+                "answered",
+                0,
+                vec![spawned(), finished(), said(), over()],
+                true,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("relay");
+            let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+            let mut journal = super::super::Journal::create(&dir, &header).unwrap();
+            let frame = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+            let action = Action {
+                key: "setup:1".into(),
+                cause: 0,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(1.into()),
+                raw: serde_json::to_vec(&frame).unwrap(),
+            };
+            let accepted_start = journal.end();
+            let named = serde_json::json!({"jsonrpc": "2.0", "id": 1,
+                "result": {"agentInfo": {"name": "@agentclientprotocol/claude-agent-acp"}}});
+            let written = Record::WriteResult {
+                accepted_start,
+                complete: true,
+                unsent: false,
+            };
+            let opening = [
+                Record::Accepted { epoch: 1, action },
+                written,
+                inbound(named),
+            ];
+            let at = chrono::Utc::now().timestamp_millis() - age;
+            for record in opening.iter().chain(&records) {
+                journal.append_at(record, Some(at)).unwrap();
+            }
+            let prefix = Prefix::open(&dir, &header).unwrap();
+            assert_eq!(at_rest(prefix, journal.end()).unwrap(), rests, "{case}");
+        }
+    }
+
+    #[test]
     fn cron_session_outlives_the_thirty_minute_idle_limit() {
         let schedule = |tool: &str, input: Value| {
             update(
