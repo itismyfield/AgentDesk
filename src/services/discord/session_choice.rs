@@ -38,11 +38,14 @@ use crate::domain::tool_summary::CardText::{
     Permission as PermissionText, Question as QuestionText,
 };
 use crate::domain::tool_text::CardChanges;
+use crate::services::agent_protocol::choice::{
+    BUTTON_UNITS, MENU_CHARS, QUESTION_CHARS, QUESTION_UNITS,
+};
 use crate::services::channel_roles::config_projection::{binding_provider, find_channel_binding};
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
 use crate::services::claude_tui::hook_server::{
     self, CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request,
-    keep_choice_request, restore_choice_request, settle_choice_request,
+    keep_choice_request, restore_choice_request, restore_question, settle_choice_request,
 };
 use crate::services::session_host::model::{BlockedKind, Osc7501State};
 use crate::services::session_host::registry::CoreExecution;
@@ -53,6 +56,8 @@ const INCOMPLETE: &str = "카드가 보낸 내용과 일치하는지 확인할 �
 const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
+const SENDING: &str = "답을 전달하는 중이에요. 결과는 카드에 표시할게요.";
+const NEXT_QUESTION: &str = "답을 골랐어요. 카드에서 다음 질문에 답해 주세요.";
 const WRITTEN: char = 'w';
 const WRITE: &str = "직접 쓰기";
 const CHOICE: &str = "session_choice";
@@ -120,11 +125,89 @@ struct Prompt {
     names: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     down: bool,
+    #[serde(default)]
+    next: Option<Box<Prompt>>,
 }
 
 impl Prompt {
     fn name<'a>(&'a self, value: &'a str) -> &'a str {
         self.names.get(value).map_or(value, String::as_str)
+    }
+
+    fn ask_question(
+        &mut self,
+        window: &ChoiceWindow,
+        (title, options, multiple, written): (String, Vec<(String, String)>, bool, bool),
+    ) -> bool {
+        let mut labels = Vec::new();
+        let mut terminal_only = false;
+        let mut text = format!("{title}\n");
+        for (at, (label, about)) in options.into_iter().enumerate() {
+            let (name, detail) = if window.owner.provider == ProviderKind::Antigravity.as_str()
+                && !about.trim().is_empty()
+            {
+                self.names
+                    .insert(label.clone(), QuestionText.short(&about).0);
+                (about.as_str(), "")
+            } else {
+                (label.as_str(), about.as_str())
+            };
+            let number = at + 1;
+            text.push_str(&ChoiceRequest::option_line(number, name, detail));
+            if multiple {
+                labels.push(label);
+            } else if !window.takes_button(&label, &about) {
+                terminal_only = true;
+            } else {
+                self.choices.push(Answer::Option(number, label));
+            }
+        }
+        if multiple {
+            self.choices.push(Answer::Select(labels));
+        }
+        let write_only = written && self.choices.is_empty();
+        if written {
+            self.choices.push(Answer::Write);
+        }
+        let mut changes = CardChanges::default();
+        let shown = QuestionText.render(&text, &mut changes);
+        let record = window.record.as_ref();
+        let terminal = record.is_some() || window.location.is_some();
+        let incomplete = terminal && text.chars().count() > QUESTION_CHARS
+            || discord_message_units(&shown) > QUESTION_UNITS;
+        let instruction = if multiple && record.is_some() {
+            "여기선 여러 선택지를 보낼 수 없어요. 터미널에서 답해 주세요."
+        } else if incomplete {
+            "질문을 그대로 표시할 수 없어요. 터미널에서만 답해 주세요."
+        } else {
+            if write_only {
+                "계속하려면 버튼을 눌러 답을 적어 주세요."
+            } else if multiple {
+                "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
+            } else if self.choices.is_empty() {
+                "터미널에서 직접 골라 주세요."
+            } else if terminal_only {
+                "계속하려면 아래 버튼에서 하나를 골라 주세요. 버튼이 없는 항목은 결제나 계정 확인이 필요할 수 있어 터미널에서만 골라 주세요."
+            } else {
+                "계속하려면 아래 버튼에서 하나를 골라 주세요."
+            }
+        };
+        let complete = !(multiple && record.is_some() || incomplete);
+        if !complete {
+            self.choices.clear();
+        }
+        self.text = format!(
+            "{}\n{}{instruction}",
+            preview(&shown, QUESTION_UNITS),
+            changes.summary()
+        );
+        complete
+    }
+
+    fn following(&self) -> Option<Self> {
+        let mut next = *self.next.clone()?;
+        (next.request, next.kept) = (self.request.clone(), self.kept.clone());
+        Some(next)
     }
 
     fn delivery_failed(&mut self, message: &str) {
@@ -200,6 +283,8 @@ struct Card {
     picked: Option<(usize, u64)>,
     #[serde(default)]
     selected: Vec<String>,
+    #[serde(default)]
+    answers: Vec<Vec<String>>,
     #[serde(default)]
     upload: Option<u64>,
     result: Option<String>,
@@ -497,69 +582,40 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             multiple,
             written,
         } => {
-            let mut labels = Vec::new();
-            let mut terminal_only = false;
-            let mut text = format!("{title}\n");
-            for (at, (label, about)) in options.into_iter().enumerate() {
-                let (name, detail) = if window.owner.provider == ProviderKind::Antigravity.as_str()
-                    && !about.trim().is_empty()
-                {
-                    prompt
-                        .names
-                        .insert(label.clone(), QuestionText.short(&about).0);
-                    (about.as_str(), "")
-                } else {
-                    (label.as_str(), about.as_str())
-                };
-                let dash = if detail.is_empty() { "" } else { " — " };
-                let number = at + 1;
-                text.push_str(&format!("\n{number}. {name}{dash}{detail}"));
-                if multiple {
-                    labels.push(label);
-                } else if !window.takes_button(&label, &about) {
-                    terminal_only = true;
-                } else {
-                    prompt.choices.push(Answer::Option(number, label));
-                }
-            }
-            if multiple {
-                prompt.choices.push(Answer::Select(labels));
-            }
-            let write_only = written && prompt.choices.is_empty();
-            if written {
-                prompt.choices.push(Answer::Write);
-            }
-            let mut changes = CardChanges::default();
-            let shown = QuestionText.render(&text, &mut changes);
-            let terminal = record.is_some() || window.location.is_some();
-            let incomplete =
-                terminal && text.chars().count() > 900 || discord_message_units(&shown) > 2400;
-            let instruction = if multiple && record.is_some() {
-                "여기선 여러 선택지를 보낼 수 없어요. 터미널에서 답해 주세요."
-            } else if incomplete {
-                "질문을 그대로 표시할 수 없어요. 터미널에서만 답해 주세요."
-            } else {
+            let question = (title, options, multiple, written);
+            if prompt.ask_question(window, question) {
                 prompt.kept = keep_choice_request(&window.nonce, &id);
-                if write_only {
-                    "계속하려면 버튼을 눌러 답을 적어 주세요."
-                } else if multiple {
-                    "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
-                } else if prompt.choices.is_empty() {
-                    "터미널에서 직접 골라 주세요."
-                } else if terminal_only {
-                    "계속하려면 아래 버튼에서 하나를 골라 주세요. 버튼이 없는 항목은 결제나 계정 확인이 필요할 수 있어 터미널에서만 골라 주세요."
-                } else {
-                    "계속하려면 아래 버튼에서 하나를 골라 주세요."
-                }
-            };
-            if multiple && record.is_some() || incomplete {
-                prompt.choices.clear();
             }
-            prompt.text = format!(
-                "{}\n{}{instruction}",
-                preview(&shown, 2400),
-                changes.summary()
-            );
+        }
+        ChoiceRequest::Survey(questions) => {
+            let total = questions.len();
+            let mut next = None;
+            for (at, question) in questions.into_iter().enumerate().rev() {
+                let ChoiceRequest::Question {
+                    title,
+                    options,
+                    multiple,
+                    written,
+                } = question
+                else {
+                    return None;
+                };
+                let mut asked = Prompt {
+                    request: None,
+                    next,
+                    ..prompt.clone()
+                };
+                if total > 1 {
+                    asked.title = format!("{} · {}/{total}", prompt.title, at + 1);
+                }
+                if !asked.ask_question(window, (title, options, multiple, written)) {
+                    return None;
+                }
+                next = Some(Box::new(asked));
+            }
+            prompt.next = next;
+            prompt.kept = keep_choice_request(&window.nonce, &id);
+            prompt = prompt.following()?;
         }
     }
     Some(prompt)
@@ -608,7 +664,20 @@ impl SharedData {
 }
 
 impl Card {
+    fn picked_labels(&self, index: usize, selected: &[String]) -> Vec<String> {
+        match self.prompt.choices.get(index) {
+            Some(Answer::Option(_, label)) => vec![label.clone()],
+            _ => selected.to_vec(),
+        }
+    }
+
     fn select(&mut self, index: usize, user: u64, selected: Vec<String>) {
+        if let Some(next) = self.prompt.following() {
+            self.answers.push(self.picked_labels(index, &selected));
+            (self.prompt, self.result) = (next, None);
+            self.revision += 1;
+            return;
+        }
         self.selected = selected;
         self.state = State::Clicked;
         self.picked = Some((index, user));
@@ -710,12 +779,9 @@ impl Card {
                     Answer::Select(labels) => {
                         let mut options = Vec::new();
                         for (i, label) in labels.iter().enumerate() {
-                            let title = format!(
-                                "{}. {}",
-                                i + 1,
-                                QuestionText.short(self.prompt.name(label)).0
-                            );
-                            let label: String = title.chars().take(45).collect();
+                            let title =
+                                ChoiceRequest::control_label(i + 1, self.prompt.name(label));
+                            let label: String = title.chars().take(MENU_CHARS).collect();
                             options.push(json!({"value":i.to_string(),"label":label}));
                         }
                         nodes.push(
@@ -726,11 +792,8 @@ impl Card {
                         continue;
                     }
                     Answer::Option(number, label) => {
-                        let label = format!(
-                            "{number}. {}",
-                            QuestionText.short(self.prompt.name(label)).0
-                        );
-                        let end = byte_index_at_discord_message_units(&label, 80);
+                        let label = ChoiceRequest::control_label(*number, self.prompt.name(label));
+                        let end = byte_index_at_discord_message_units(&label, BUTTON_UNITS);
                         (label[..end].to_owned(), "primary")
                     }
                 };
@@ -815,6 +878,13 @@ impl Card {
     fn hook(&self) -> Option<&str> {
         let (_, id) = self.prompt.request.as_ref()?;
         id.starts_with("hook-v1/").then_some(id)
+    }
+
+    fn live_question(&self) -> Option<&str> {
+        self.hook().filter(|_| {
+            self.question_kind()
+                .is_some_and(|(kind, _)| kind == "question")
+        })
     }
 
     fn recorded(&self) -> bool {
@@ -1069,12 +1139,12 @@ pub(super) async fn click(
     access: Option<Access>,
     i: &ComponentInteraction,
     provider: &ProviderKind,
-) -> Result<bool, Error> {
+) -> Result<Option<&'static str>, Error> {
     let Some(access) = access else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some((mut row, index)) = pressed(pool, &access, i.into(), provider).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     let card = &row.card;
     let channel = super::ids::channel_id(i.channel_id);
@@ -1084,7 +1154,7 @@ pub(super) async fn click(
             super::http::channel_message_value(&http, channel, MessageId::new(card.message)).await;
         if !message.is_ok_and(|m| card.delivered(&m).unwrap_or(false)) {
             row.change(pool, Card::incomplete).await?;
-            return Ok(false);
+            return Ok(None);
         }
     }
     let selected = match (&card.prompt.choices[index], &i.data.kind) {
@@ -1096,21 +1166,28 @@ pub(super) async fn click(
                     .enumerate()
                     .find(|(i, _)| i.to_string() == *value)
                 else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 if labels.contains(label) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 labels.push(label.clone());
             }
             labels
         }
-        (Answer::Select(_) | Answer::Write, _) => return Ok(false),
+        (Answer::Select(_) | Answer::Write, _) => return Ok(None),
         (_, Kind::Button) => Vec::new(),
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
-    row.change(pool, |card| card.select(index, i.user.id.get(), selected))
-        .await
+    let taken = if card.prompt.next.is_some() {
+        NEXT_QUESTION
+    } else {
+        SENDING
+    };
+    let done = row
+        .change(pool, |card| card.select(index, i.user.id.get(), selected))
+        .await?;
+    Ok(done.then_some(taken))
 }
 
 pub(super) async fn component(
@@ -1133,7 +1210,7 @@ pub(super) async fn component(
             Ok(Ok(Some(form))) => form,
             other => {
                 let failed = other.unwrap_or_else(|late| Err(late.into()));
-                let content = receipt(failed.map(|_| false));
+                let content = receipt(failed.map(|_| None));
                 json!({"type":4,"data":{"flags":64,"content":content}})
             }
         };
@@ -1147,7 +1224,7 @@ pub(super) async fn component(
         Some(pool) if ctx.http.application_id() == Some(i.application_id) => {
             click(pool, data.shared.choice_access(), i, &data.provider).await
         }
-        Some(_) => Ok(false),
+        Some(_) => Ok(None),
         None => Err("postgres unavailable".into()),
     };
     i.edit_response(ctx, text_reply::edit().content(receipt(taken)))
@@ -1155,10 +1232,9 @@ pub(super) async fn component(
     Ok(true)
 }
 
-pub(super) fn receipt(taken: Result<bool, Error>) -> &'static str {
+pub(super) fn receipt(taken: Result<Option<&'static str>, Error>) -> &'static str {
     match taken {
-        Ok(true) => "답을 전달하는 중이에요. 결과는 카드에 표시할게요.",
-        Ok(false) => TAKEN,
+        Ok(taken) => taken.unwrap_or(TAKEN),
         Err(error) if error.is::<NotAllowed>() => "이 봇을 사용할 권한이 없어요.",
         Err(error) => {
             tracing::warn!(%error, "session choice click unconfirmed");
@@ -1189,7 +1265,9 @@ pub(super) async fn modal_submit(
     }
     m.defer_ephemeral(ctx).await?;
     let taken = match &data.shared.pg_pool {
-        Some(pool) => write(pool, data.shared.choice_access(), m, &data.provider).await,
+        Some(pool) => write(pool, data.shared.choice_access(), m, &data.provider)
+            .await
+            .map(|done| done.then_some(SENDING)),
         None => Err("postgres unavailable".into()),
     };
     m.edit_response(ctx, text_reply::edit().content(receipt(taken)))
@@ -1278,7 +1356,17 @@ fn send<W: FnOnce()>(
         return Sent::Changed;
     };
     let Some(record) = &window.record else {
+        let asked = window.question.as_ref().map(|q| &q.request.2);
         let (label, name) = match choice {
+            Answer::Option(..) | Answer::Select(_)
+                if matches!(asked, Some(ChoiceRequest::Survey(_))) =>
+            {
+                let mut picked = card.answers.clone();
+                picked.push(card.picked_labels(at, &card.selected));
+                let names = picked.iter().map(|labels| labels.join(", "));
+                let names = names.collect::<Vec<_>>().join(" · ");
+                (json!(picked), names)
+            }
             Answer::Option(_, label) => (json!(label), card.prompt.name(label).to_owned()),
             Answer::Select(_) => (
                 json!(card.selected),
@@ -1564,8 +1652,18 @@ impl Worker {
             let card = &row.card;
             let old = card.boot != self.boot;
             let question = window.as_ref().and_then(|w| w.question.as_ref());
+            let gone = |id: &str| question.is_none_or(|q| q.request.1 != id);
+            if let Some(id) = card.live_question()
+                && gone(id)
+                && let Some(kept) = &card.prompt.kept
+                && restore_question(&card.nonce, id, kept)
+            {
+                return Ok(Some(Duration::ZERO));
+            }
+            let dropped = card.live_question().is_some();
             let missing = match card.hook() {
-                Some(id) => old && question.is_none_or(|q| q.request.1 != id),
+                Some(id) if dropped => gone(id) && !hook_server::permission_stopped(id),
+                Some(id) => old && gone(id),
                 None => {
                     old && (seen.is_none()
                         || (card.recorded() || card.prompt.missing_start) && window.is_none())
@@ -1585,7 +1683,8 @@ impl Worker {
             }
         }
         self.lost = None;
-        let prompt = self.prompt(window.as_ref(), project).await?;
+        let card = row.as_ref().map(|row| &row.card);
+        let prompt = self.prompt(window.as_ref(), project, card).await?;
         let now = window.zip(prompt);
         let http = crate::services::chat::outbound::bot_http::bot(&self.shared.http);
         let http = http.ok_or("discord client unavailable")?;
@@ -1608,6 +1707,13 @@ impl Worker {
                 self.covered_permission = Some(covered);
             }
             let wait = self.advance(&mut row, same, now.is_none()).await?;
+            if row.card.state == State::Closed
+                && let Some(id) = row.card.live_question()
+                && let Some((w, _)) = &now
+                && w.question.as_ref().is_some_and(|q| q.request.1 == id)
+            {
+                hook_server::stop_requests(&[id.to_owned()], chrono::Utc::now());
+            }
             let keep = row.card.permission_window.is_some()
                 || row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
             let retain = same.is_some_and(|(window, _)| window.answers_with(Text) || keep)
@@ -1690,7 +1796,20 @@ impl Worker {
         &self,
         window: Option<&ChoiceWindow>,
         project: bool,
+        card: Option<&Card>,
     ) -> Result<Option<Prompt>, Error> {
+        if let Some(w) = window
+            && let Some(WindowQuestion { request, .. }) = &w.question
+            && let (_, id, ChoiceRequest::Survey(questions)) = request
+            && let Some(card) = card.filter(|card| card.hook() == Some(id))
+        {
+            let answers = &card.answers;
+            let valid = answers.len() < questions.len()
+                && answers.iter().zip(questions).all(|(a, q)| q.accepts(a));
+            return Ok(describe(w, project)
+                .filter(|_| valid)
+                .and_then(|first| answers.iter().try_fold(first, |p, _| p.following())));
+        }
         let prompt = if let Some(w) = window
             && w.record.as_ref().and_then(|r| r.kind) == Some(BlockedKind::Permission)
             && w.question.is_none()
@@ -1747,7 +1866,7 @@ impl Worker {
                 return Ok(());
             }
         }
-        let Some(mut prompt) = self.prompt(Some(window), project).await? else {
+        let Some(mut prompt) = self.prompt(Some(window), project, Some(card)).await? else {
             return Ok(());
         };
         if !live {
@@ -1813,6 +1932,7 @@ impl Worker {
             shown: 0,
             picked: None,
             selected: Vec::new(),
+            answers: Vec::new(),
             upload: None,
             result: None,
             prompt,
@@ -2280,6 +2400,7 @@ pub(super) mod tests {
             shown: 1,
             picked: None,
             selected: vec![],
+            answers: vec![],
             upload: None,
             result: None,
             prompt: describe(&window, false).unwrap(),

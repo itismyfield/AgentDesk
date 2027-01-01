@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,19 +22,95 @@ pub(crate) fn decision(allow: bool) -> Value {
     json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}})
 }
 
-pub(crate) fn multiple(p: &Value) -> Option<ChoiceRequest> {
-    let request = ChoiceRequest::single(&p["tool_input"], "label")?;
-    matches!(request, ChoiceRequest::Question { multiple: true, .. }).then_some(request)
+pub(crate) const RESPONSE_BYTES: usize = 4096;
+
+fn joins_ambiguously(labels: &[&str]) -> bool {
+    let words: Vec<_> = labels.iter().map(|label| format!("{label}, ")).collect();
+    let rest = |whole: &str, head: &str| {
+        let rest = whole.strip_prefix(head)?;
+        (!rest.is_empty()).then(|| rest.to_owned())
+    };
+    let mut open: Vec<String> = words
+        .iter()
+        .flat_map(|a| words.iter().filter_map(move |b| rest(b, a)))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(tail) = open.pop() {
+        if words.contains(&tail) {
+            return true;
+        }
+        for word in &words {
+            open.extend(rest(word, &tail).into_iter().chain(rest(&tail, word)));
+        }
+        seen.insert(tail);
+        open.retain(|tail| !seen.contains(tail));
+    }
+    false
+}
+
+pub(crate) fn survey(input: &Value) -> Option<Vec<ChoiceRequest>> {
+    let asked = input["questions"].as_array()?;
+    if !(1..=4).contains(&asked.len()) {
+        return None;
+    }
+    let mut titles = HashSet::new();
+    let mut questions = Vec::new();
+    let mut longest = Vec::new();
+    for q in asked {
+        let title = q["question"].as_str().filter(|t| !t.trim().is_empty())?;
+        let question = ChoiceRequest::question(q, "options", "label", None)?;
+        let ChoiceRequest::Question {
+            options, multiple, ..
+        } = &question
+        else {
+            return None;
+        };
+        let labels: Vec<&str> = options.iter().map(|(label, _)| label.as_str()).collect();
+        let distinct = labels.iter().collect::<HashSet<_>>().len() == labels.len();
+        if !titles.insert(title) || !distinct || *multiple && joins_ambiguously(&labels) {
+            return None;
+        }
+        longest.push(if *multiple {
+            json!(labels)
+        } else {
+            let size = |label: &&str| json!(label).to_string().len();
+            json!([labels.into_iter().max_by_key(size)?])
+        });
+        questions.push(question);
+    }
+    let signed = json!({"selected":wire(json!(longest)),"proof":"0".repeat(64)});
+    (signed.to_string().len() <= RESPONSE_BYTES).then_some(questions)
+}
+
+pub(crate) fn wire(mut picked: Value) -> Value {
+    match picked.as_array_mut().map(Vec::as_mut_slice) {
+        Some([only]) => only.take(),
+        _ => picked,
+    }
 }
 
 pub(crate) fn selection(input: &Value, selected: Value) -> Option<Value> {
-    let labels: Vec<String> = serde_json::from_value(selected).ok()?;
-    if labels.is_empty() {
+    let questions = survey(input)?;
+    let picked: Vec<Vec<String>> = if questions.len() == 1 && selected[0].is_string() {
+        vec![serde_json::from_value(selected).ok()?]
+    } else {
+        serde_json::from_value(selected).ok()?
+    };
+    if picked.len() != questions.len() {
         return None;
     }
-    let title = input["questions"][0]["question"].as_str()?;
+    let mut answers = serde_json::Map::new();
+    for (question, labels) in questions.iter().zip(picked) {
+        let ChoiceRequest::Question { title, .. } = question else {
+            return None;
+        };
+        if !question.accepts(&labels) {
+            return None;
+        }
+        answers.insert(title.clone(), labels.join(", ").into());
+    }
     let mut updated = input.clone();
-    updated["answers"] = json!({(title):labels.join(", ")});
+    updated["answers"] = answers.into();
     let mut reply = decision(true);
     reply["hookSpecificOutput"]["decision"]["updatedInput"] = updated;
     Some(reply)
