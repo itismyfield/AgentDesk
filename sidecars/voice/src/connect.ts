@@ -69,7 +69,6 @@ export function connectVoice(input: Binding, ports: Ports) {
         purpose: answerRefs?.length === 0 ? 'failure' : undefined }))
     }, player.idle, assign, received, log.missed)
   let agents: Agent[] = [], timer: NodeJS.Timeout | undefined
-  let initialAgents = Promise.resolve()
 
   function assign(job: Job, id: string) {
     job.agent = id
@@ -472,7 +471,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
     const seen = observed ?? {
       foreground: observeWork(turn.text),
-      grave: consequential(scope, turn, io, signal, initialAgents.then(() => called(turn.text, agents).length === 1)),
+      grave: consequential(scope, turn, io, signal),
     }
     const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action))
     if (choice === 'classify' && result?.intent === 'chat' && result.uncertain !== 'stop' && result.uncertain !== 'stop_speaking')
@@ -569,7 +568,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       joined = true
       if (!valid()) return leave()
       player.observe(event)
-      initialAgents = read<{ agents: Agent[] } | null>('/api/agents').then(list => { agents = list?.agents ?? [] }).catch(failed)
+      void read<{ agents: Agent[] } | null>('/api/agents').then(list => { agents = list?.agents ?? [] }).catch(failed)
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
       timer = setInterval(poll, 3000).unref()

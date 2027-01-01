@@ -252,10 +252,10 @@ pub(super) async fn pick_agent(
     }
     let gate = installed().ok_or_else(|| undecided(OffReason::NotInstalled.as_str(), None))?;
     let mut options = vec![
-        ("none".into(), "특정 담당의 일이 아니거나 애매함".into()),
+        ("none".into(), "누구에게 맡기라는 말이 없고 특정 담당의 일이 아니거나 애매함".into()),
         (
             "unlisted".into(),
-            "목록에 없는 이름을 불러 일을 시킴. 내용에 등장한 사람은 제외".into(),
+            "목록에 없는 이름을 불러 일을 시키거나, 이름 없이 다른 담당이나 다른 사람에게 맡기라고만 함. 내용에 등장한 사람은 제외".into(),
         ),
     ];
     for (index, (_, fields, _)) in candidates.iter().enumerate() {
@@ -273,10 +273,10 @@ pub(super) async fn pick_agent(
     }
     let request = DecisionRequest {
         scope: Scope { feature: Feature::Api },
-        template_version: "handoff-v1".into(),
+        template_version: "handoff-v2".into(),
         input_text,
         question: Question::Choice {
-            instructions: "호칭: 뒤는 담당 이름이다. 편지 수신자나 보는 대상은 제외하고 일을 맡긴 호칭이면 분야와 관계없이 그 담당을 고른다. 부른 이름이 목록에 없거나 여러 담당의 호칭이면 unlisted. 이름을 부르지 않으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
+            instructions: "호칭: 뒤는 담당 이름이다. 편지 수신자나 보는 대상은 제외하고 일을 맡긴 호칭이면 분야와 관계없이 그 담당을 고른다. 부른 이름이 목록에 없거나 여러 담당의 호칭이면 unlisted. 이름 없이 다른 담당이나 다른 사람에게 맡기라고만 해도 unlisted. 누구에게 맡기라는 말이 없으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
             options,
         },
     };
