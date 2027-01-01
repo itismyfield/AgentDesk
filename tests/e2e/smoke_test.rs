@@ -1495,8 +1495,8 @@ mod fake_discord {
         use adk_runtime::services::session_host::event_stream::FIRST_STATUS_WAIT;
         await_within(
             async {
-                let t = Scenario::start_for("codex", "placed9636", json!({})).await;
-                t.send("original9636");
+                let mut t = Scenario::start_for("codex", "placed9636", json!({})).await;
+                let original = t.send("original9636");
                 adk_test_support::test_support::wait::poll_within(
                     async || {
                         t.assert_handled();
@@ -1509,6 +1509,26 @@ mod fake_discord {
                 )
                 .await
                 .unwrap();
+                t.restart().await;
+                let notices: Vec<Value> = t
+                    .mock
+                    .history
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| {
+                        crate::discord_mock::message_text(m)
+                            .contains("글을 전달하지 못해 원문을 보관했어요")
+                    })
+                    .cloned()
+                    .collect();
+                assert_eq!(notices.len(), 1);
+                let button = &notices[0]["components"][0]["components"][0];
+                assert_eq!(button["label"], "다시 보내기");
+                assert_eq!(
+                    button["custom_id"],
+                    format!("a2c:resend:{}", original["d"]["id"].as_str().unwrap())
+                );
                 t.send("!clear");
                 t.visible("대화 세션을 초기화했어요.").await;
                 assert!(t.receipts("inputs").is_empty());
