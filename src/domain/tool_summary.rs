@@ -523,6 +523,17 @@ pub fn sanitized(raw: &str) -> Option<String> {
     Some(suppress_links(&masked))
 }
 
+pub fn output_tail(raw: &str) -> Option<String> {
+    const LINES: usize = 8;
+    let output = safe_section(raw)?;
+    let lines: Vec<&str> = output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let tail = lines[lines.len().saturating_sub(LINES)..].join("\n");
+    (!tail.is_empty()).then_some(tail)
+}
+
 pub fn safe_section(raw: &str) -> Option<String> {
     for line in raw.lines() {
         let command = line.trim().strip_prefix("└ Bash ");

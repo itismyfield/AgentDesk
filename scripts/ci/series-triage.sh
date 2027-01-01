@@ -130,13 +130,14 @@ series_triage() {
   local repo="$1" event_path="$2" issues candidates count number state body comments marker run_id attempt
   local conclusion docs='[]' newer_green=0 green green_run green_attempt
   local series prefix_name series_label title old_title tested_head result sha_marker latest fail_run fail_attempt
-  series="$(jq -r '.workflow_run.name' "$event_path")"
   conclusion="$(jq -r '.workflow_run.conclusion' "$event_path")"
   tested_head="$(jq -r '.workflow_run.head_sha' "$event_path")"
-  if [[ "$series" == 'CI Platform' ]]; then
+  if [[ "$(jq -r '.workflow_run.path' "$event_path")" == .github/workflows/ci-platform.yml ]]; then
+    series='CI Platform'
     title="$PLATFORM_TITLE"; old_title="$title"; prefix_name=platform; series_label='배포 후보의 Windows 검사'
     [[ "$conclusion" == startup_failure ]] || tested_head="$(python3 "$SCRIPT_DIR/ci/platform_candidate.py" head)"
   else
+    series='CI Nightly'
     title="$NIGHTLY_TITLE"; old_title="$OLD_NIGHTLY_TITLE"; prefix_name=nightly; series_label='야간 검사'
   fi
   local series_prefix="<!-- agentdesk:ci-${prefix_name}:main"

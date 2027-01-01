@@ -10,6 +10,9 @@ const DISCORD_MESSAGE_LIMIT_UNITS: usize = crate::domain::message_split::DISCORD
 const RESULT_PREVIEW_TRUNCATED_MARKER: &str = "… (이하 생략)";
 pub const BACKGROUND_COMMAND: &str = "Background command";
 pub const BACKGROUND_COMMAND_LABEL: &str = "백그라운드 명령";
+pub const MONITOR: &str = "Monitor";
+pub const WORKFLOW: &str = "Dynamic workflow";
+pub const WORKFLOW_LABEL: &str = "워크플로";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskNotification {
@@ -55,7 +58,7 @@ impl TaskNotification {
         let summary = self.summary.as_deref().unwrap_or("").trim_start();
         if summary.starts_with(BACKGROUND_COMMAND) {
             "background"
-        } else if summary.starts_with("Dynamic workflow") {
+        } else if summary.starts_with(WORKFLOW) {
             "workflow"
         } else {
             "subagent"
