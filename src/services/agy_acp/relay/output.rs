@@ -997,9 +997,9 @@ impl TurnOutput {
             "monitor" => (card::MONITOR, self.command_name(update)),
             "workflow" => (
                 card::WORKFLOW,
-                update["name"]
+                update["description"]
                     .as_str()
-                    .and_then(|name| description_text(name, true))
+                    .and_then(|text| description_text(text, true))
                     .unwrap_or_else(|| card::WORKFLOW_LABEL.into()),
             ),
             _ => return None,

@@ -1757,20 +1757,57 @@ async fn claude_answers_end_while_subagents_run_and_each_result_is_posted_once()
 
 #[tokio::test]
 async fn background_task_finished_mid_sentence_keeps_the_answer_and_posts_one_line() {
-    for (kind, tool, name, line) in [
+    const COMMAND: &str = "cargo build /fixtures/work";
+    for (kind, tool, name, states, line) in [
         (
             "shell",
             "Bash",
-            "cargo build /fixtures/work",
+            COMMAND,
+            &["stopped", "completed"][..],
             "-# ✅ 완료 · 빌드",
         ),
         (
             "monitor",
             "Monitor",
-            "cargo build /fixtures/work",
+            "빌드",
+            &["completed"][..],
             r#"-# ✅ Monitor "빌드" stream ended"#,
         ),
-        ("workflow", "Workflow", "빌드", "-# ✅ 워크플로 완료 · 빌드"),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["failed"][..],
+            r#"-# ❌ Monitor "빌드" script failed"#,
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["stopped"][..],
+            r#"-# 🛑 Monitor "빌드" stopped"#,
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["completed"][..],
+            "-# ✅ 워크플로 완료 · 빌드",
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["failed"][..],
+            "-# ❌ 워크플로 실패 · 빌드",
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["stopped"][..],
+            "-# 🛑 워크플로 멈춤 · 빌드",
+        ),
     ] {
         within(async {
             let mut stream = Stream::start(Dialect::Claude).await;
@@ -1786,7 +1823,7 @@ async fn background_task_finished_mid_sentence_keeps_the_answer_and_posts_one_li
                     agent
                         .update(
                             json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
-                "asyncTaskId":"job","taskType":kind,"name":name}),
+                "asyncTaskId":"job","taskType":kind,"name":name,"description":"빌드"}),
                         )
                         .await;
                     agent
@@ -1802,7 +1839,7 @@ async fn background_task_finished_mid_sentence_keeps_the_answer_and_posts_one_li
             done.unwrap();
             stream.relay.reattach();
             stream.agent.say("백그라운드 작업이 끝났").await;
-            for status in ["stopped", "completed"] {
+            for status in states {
                 stream
                     .agent
                     .update(json!({"sessionUpdate":"async_task_state_update",
