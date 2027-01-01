@@ -218,7 +218,7 @@ pub async fn switch_mode_for_tests(
 ) -> Result<Vec<String>, Error> {
     use crate::services::session_host::terminal_choice::Mode;
     let shared = &data.shared;
-    let gate = match shared.begin_mode_switch(channel, id).await {
+    let gate = match shared.begin_mode_switch(channel, id, None).await {
         Ok((gate, _)) => gate,
         Err(reply) => return Ok(vec![reply]),
     };
