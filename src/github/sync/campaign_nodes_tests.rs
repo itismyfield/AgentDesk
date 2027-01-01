@@ -1112,6 +1112,8 @@ impl MockDiscordHarness {
         use axum::routing::patch;
         use axum::{Json, Router};
 
+        type Edits = Arc<std::sync::Mutex<Vec<(String, String, Value)>>>;
+
         install_test_discord_http_port();
         let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
 
@@ -1130,7 +1132,7 @@ impl MockDiscordHarness {
             .route(
                 "/api/v10/channels/{channel_id}/messages/{message_id}",
                 patch(
-                    |State(edits): State<Arc<std::sync::Mutex<Vec<(String, String, Value)>>>>,
+                    |State(edits): State<Edits>,
                      AxumPath((channel_id, message_id)): AxumPath<(String, String)>,
                      Json(payload): Json<Value>| async move {
                         edits.lock().expect("edits lock").push((
