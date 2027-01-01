@@ -4127,7 +4127,18 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     let next = world.turn().await;
     assert!(next.prompt.contains("다른 확인 보고서"));
     item_action(&world, "other", "reopen").await;
-    item_action(&world, "other", "finish").await;
+    let finish = crate::domain::pipeline::Action::Finish {
+        reason: "이슈가 닫힘".into(),
+    };
+    projects::control::act(
+        &world.site.pool,
+        &world.site.config.workspaces,
+        ("code", "other"),
+        &finish,
+        "tester",
+    )
+    .await
+    .unwrap();
     idle_tick(&world).await;
     assert!(worked(&world).await);
 
