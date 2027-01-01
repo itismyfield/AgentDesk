@@ -377,6 +377,25 @@ async fn seal_resumed(
         .and_then(replay::transcript_start)
         .zip(Some(prompt.terminal_at.unwrap_or_else(chrono::Utc::now)))
         .filter(|(started, ended)| started <= ended);
+    let quota = if times.is_some() {
+        recorded_quota(prompt, source, projection).await
+    } else {
+        None
+    };
+    let steering = projection.steering(prompt).await;
+    let steering = steering.map_err(StoreError::Rejected)?;
+    activity
+        .seal_answer(prompt, times, steering, quota, port)
+        .await
+        .map_err(failed("source seal held"))
+}
+
+pub(super) async fn recorded_quota(
+    prompt: &RecordedPrompt,
+    source: Option<&super::TranscriptSource>,
+    projection: &impl Projection,
+) -> Option<crate::services::turn_summary_line::quota::Quota> {
+    let channel = prompt.ownership().0.destination.get();
     let dialect = prompt.output.dialect;
     let default_profile = source.is_some_and(|source| source.default_usage_profile);
     let profile = source.and_then(|source| {
@@ -386,8 +405,7 @@ async fn seal_resumed(
             .as_deref()
             .or_else(|| default_profile.then_some(DEFAULT_PROFILE_ID))
     });
-    let quota = if times.is_some()
-        && let Some(pool) = projection.usage_pool()
+    if let Some(pool) = projection.usage_pool()
         && match dialect {
             Dialect::Agy => default_profile,
             Dialect::Claude => true,
@@ -410,13 +428,7 @@ async fn seal_resumed(
         }
     } else {
         None
-    };
-    let steering = projection.steering(prompt).await;
-    let steering = steering.map_err(StoreError::Rejected)?;
-    activity
-        .seal_answer(prompt, times, steering, quota, port)
-        .await
-        .map_err(failed("source seal held"))
+    }
 }
 
 pub struct RecoveryScope<'a> {

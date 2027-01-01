@@ -1219,6 +1219,7 @@ impl Screen {
             let session = (conversation, conversation.to_string());
             let key = TurnKey::autonomous(channel, execution, step.step_index);
             let mut prompt = RecordedPrompt::begun((key, execution), session, (1, 0));
+            prompt.accepted_ms = step.timestamp().and_then(|s| s.checked_mul(1000));
             prompt.followup = followup;
             if !followup {
                 say(&mut prompt.output, &input_notice_line(body), true);
