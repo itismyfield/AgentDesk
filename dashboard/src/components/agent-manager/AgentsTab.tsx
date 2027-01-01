@@ -20,6 +20,7 @@ import { AgentsAttentionCard, useAgentsAttention } from "./AgentsAttentionCard";
 import { AgentsUnlinkedSessions } from "./AgentsUnlinkedSessions";
 import { filterAgents, isStandIn, type AgentStatusFilter } from "./agent-list-controls";
 import type { Translator } from "./types";
+import type { ConversationSpot } from "./agentConversationModel";
 import type { AgentSortMode } from "./useAgentManagerController";
 import { useAgentDetailShared } from "./useAgentDetailData";
 import { AgentManagerStyles } from "./AgentManagerStyles";
@@ -39,6 +40,7 @@ interface AgentsTabProps {
   sortMode: AgentSortMode;
   setSortMode: (next: AgentSortMode) => void;
   selectedAgentId: string | null;
+  spot?: ConversationSpot | null;
   onSelectAgent: (agentId: string | null) => void;
   unlinkedSessions?: DispatchedSession[];
   onCreateAgent: () => void;
@@ -66,6 +68,7 @@ export default function AgentsTab({
   sortMode,
   setSortMode,
   selectedAgentId,
+  spot,
   onSelectAgent,
   unlinkedSessions = [],
   onCreateAgent,
@@ -268,6 +271,8 @@ export default function AgentsTab({
 
       {selected ? (
         <AgentInfoCard
+          key={spot?.before}
+          spot={spot}
           agent={selected}
           state={selectedEntry?.state}
           isKo={isKo}

@@ -8,6 +8,7 @@ import { useIsMobile } from "../common/overlay/useBreakpoint";
 import type { HomeAgentState, HomeTurn } from "../home/homeModel";
 import type { Translator } from "./types";
 import type { AttentionReason } from "./agentsAttention";
+import type { ConversationSpot } from "./agentConversationModel";
 import { AgentOverlay, AgentOverlayClose } from "./AgentOverlay";
 import { AgentInfoCardContent } from "./AgentInfoCardContent";
 import { SectionLoading } from "./AgentInfoCardSections";
@@ -30,6 +31,7 @@ interface AgentInfoCardProps {
   shared?: AgentDetailShared;
   reasons?: AttentionReason[];
   turns?: Map<string, HomeTurn>;
+  spot?: ConversationSpot | null;
 }
 
 export function AgentDetailBody({ view = "info", shared: pageShared, ...props }: Omit<AgentInfoCardProps, "onClose" | "backLabel"> & {
@@ -42,7 +44,7 @@ export function AgentDetailBody({ view = "info", shared: pageShared, ...props }:
   const { sessions, retrySessions } = useAgentSessions(agent.id, shared.bindings);
   return view === "chat" ? (
     <Suspense fallback={<div className="px-4 py-5 sm:px-5"><SectionLoading label={tr("대화를 불러오는 중이에요.", "Loading the conversation…")} /></div>}>
-      <AgentConversation agent={agent} sessions={sessions?.live ?? null} locale={locale} isKo={isKo} tr={tr} />
+      <AgentConversation agent={agent} sessions={sessions?.live ?? null} spot={props.spot} locale={locale} isKo={isKo} tr={tr} />
     </Suspense>
   ) : (
     <AgentInfoCardContent {...props} shared={shared} sessions={sessions} retrySessions={retrySessions} />
@@ -55,7 +57,7 @@ export default function AgentInfoCard({ onClose, backLabel, ...props }: AgentInf
   const titleId = useId();
   const primaryName = localeName(locale, agent);
   const detailLabel = tr("에이전트 상세", "Agent details");
-  const [view, setView] = useState<DetailView>("info");
+  const [view, setView] = useState<DetailView>(props.spot ? "chat" : "info");
   const views = (
     <SegmentedControl<DetailView>
       variant="tray"

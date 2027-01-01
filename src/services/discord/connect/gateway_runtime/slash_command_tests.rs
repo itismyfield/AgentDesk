@@ -1845,6 +1845,59 @@ fn command_bot_only_selected_node_toggles_without_session_pg() {
     });
 }
 
+#[test]
+fn only_dashboard_people_read_found_conversations_privately_pg() {
+    isolated(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "INSERT INTO agents (id, name) VALUES ('ada', 'Ada');
+             INSERT INTO session_transcripts (turn_id, agent_id, user_message, assistant_message)
+             VALUES ('discord:41:77', 'ada', '부탁해', '내일 예약했어요')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut data = data(ProviderKind::Claude);
+        data.shared =
+            crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        {
+            let mut settings = data.shared.settings.write().await;
+            settings.owner_user_id = Some(7);
+            settings.allowed_user_ids.push(42);
+        }
+        for shown in [false, true] {
+            if shown {
+                sqlx::query(
+                    "INSERT INTO dashboard_users (id, name, color, role, discord_user_id)
+                     VALUES ('u_member', 'fixture', '#404040', 'member', '42')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            let rig = Rig::new().await;
+            let result = rig
+                .invoke_inner(&data, "find", Some(("word", "예약")), false)
+                .await;
+            assert_eq!(result["replies"][0]["data"]["flags"], 64);
+            let reply = result["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(reply["flags"], 68);
+            let text = reply["content"].as_str().unwrap();
+            assert_eq!(text.contains("**예약**했어요"), shown, "{text}");
+            assert_eq!(
+                text.contains(&format!(
+                    "https://discord.com/channels/{COMMAND_GUILD}/41/77"
+                )),
+                shown,
+                "{text}"
+            );
+        }
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
 enum Input {
     Channel,
     Thread,

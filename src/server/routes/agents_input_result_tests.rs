@@ -1954,6 +1954,44 @@ async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg(
             .collect();
         assert_eq!(ids.as_slice(), expected, "{query}");
     }
+    sqlx::raw_sql(
+        "UPDATE session_transcripts SET created_at = NOW() - (5 - id) * INTERVAL '2 days';
+         UPDATE session_transcripts SET turn_id = 'discord:42:77' WHERE id = 3;
+         INSERT INTO session_transcripts (id, turn_id, agent_id, user_message, created_at)
+         VALUES (6, 'expired', 'other', 'needle%_', NOW() - INTERVAL '91 days')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let all = "/api/transcripts";
+    let (status, body) = local_get(&app, all).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, first) = local_get(&app, &format!("{all}?q=NEEDLE%25_&limit=2")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let turns = |body: &Value| -> Vec<String> {
+        let rows = body["results"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["turn_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(turns(&first), ["foreign", "answer-hit"]);
+    let hit = &first["results"][1];
+    assert_eq!(
+        (&hit["agent_id"], &hit["match_start"], &hit["match_length"]),
+        (&json!("searcher"), &json!(8), &json!(8))
+    );
+    let next = first["next_before"].as_str().unwrap();
+    let (_, rest) = local_get(&app, &format!("{all}?q=NEEDLE%25_&before={next}")).await;
+    assert_eq!(turns(&rest), ["user-hit"]);
+    assert_eq!(rest["next_before"], Value::Null);
+    let (_, one) = local_get(&app, &format!("{all}?q=needle&agent_id=other")).await;
+    assert_eq!(turns(&one), ["foreign"]);
+    let day = (chrono::Utc::now() - chrono::Duration::days(4)).date_naive();
+    let (_, recent) = local_get(&app, &format!("{all}?q=n&from={day}&agent_id=searcher")).await;
+    assert_eq!(turns(&recent), ["percent", "discord:42:77"]);
+    let opened = recent["results"][1]["open_before"].as_str().unwrap();
+    let (_, page) = local_get(&app, &format!("{uri}?before={opened}&limit=1")).await;
+    assert_eq!(page["transcripts"][0]["turn_id"], "discord:42:77");
     let default = local_get(&app, uri).await;
     assert_eq!(default.0, StatusCode::OK);
     assert_eq!(default.1["transcripts"].as_array().unwrap().len(), 4);

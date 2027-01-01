@@ -426,6 +426,7 @@ mod live_transcript_tests;
 mod transcripts;
 pub use transcripts::{
     LiveTurns, agent_live_transcripts, agent_transcript_detail, agent_transcripts,
+    search_transcripts,
 };
 
 #[derive(Debug, Deserialize)]

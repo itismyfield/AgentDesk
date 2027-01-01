@@ -6,7 +6,7 @@ use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
 use crate::domain::token_usage::TurnTokenUsage;
 
-const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
+pub const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
@@ -968,6 +968,55 @@ mod tests {
         assert_eq!(body, "next body");
         assert_eq!(events, serde_json::to_value(next_events)?);
         assert!(context);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn part_of_a_word_finds_every_known_agents_turn_newest_first_pg() -> Result<()> {
+        use crate::services::transcript_view::{TranscriptSearch, search_transcripts_pg};
+        use clear_fence_pg_tests::{create_pool, entry};
+
+        let (db, pool) = create_pool().await;
+        sqlx::query("INSERT INTO agents (id, name) VALUES ('ada', 'Ada'), ('bob', 'Bob')")
+            .execute(&pool)
+            .await?;
+        for (turn, agent, answer) in [
+            ("older", Some("ada"), "내일 세 시로 예약했어요"),
+            ("other-word", Some("ada"), "내일 약속했어요"),
+            ("newer", Some("bob"), "회의실도 예약했어요"),
+            ("ownerless", None, "누군가 예약했어요"),
+        ] {
+            let mut row = entry(turn, "41", 0);
+            row.turn_started_at_millis = None;
+            row.session_key = None;
+            row.agent_id = agent;
+            row.user_message = "부탁해";
+            row.assistant_message = answer;
+            assert!(persist_turn_db(Some(&pool), row).await?);
+        }
+        let page = search_transcripts_pg(
+            &pool,
+            TranscriptSearch {
+                q: "예약",
+                agent_id: None,
+                from: None,
+                until: None,
+                before: None,
+                limit: 10,
+            },
+            None,
+        )
+        .await?;
+        let found: Vec<_> = page
+            .results
+            .iter()
+            .map(|hit| (hit.agent_id.as_str(), hit.turn_id.as_str()))
+            .collect();
+        assert_eq!(found, [("bob", "newer"), ("ada", "older")]);
+        assert!(page.results[0].sentence.contains("예약했어요"));
+        assert_eq!(page.next_before, None);
         pool.close().await;
         db.drop().await;
         Ok(())

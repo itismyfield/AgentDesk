@@ -9400,5 +9400,49 @@
         "description": "Revision previously read."
       }
     }
+  },
+  {
+    "category": "agents",
+    "description": "Find a literal, case-insensitive part of a word in the last 90 days of turns with every agent, newest first. Turns whose agent is unknown are left out. Each result carries agent_id, agent_name, channel_id, turn_id, created_at, sentence (up to 160 letters around the match), match_start and match_length in Unicode letters, open_before (a before cursor for /api/agents/{id}/transcripts whose first turn is this one) and discord_url (null when the turn is not a Discord post or the guild is unknown). One request stops after about one second. next_before is null only when the whole period was read; otherwise pass it as before to continue, even when results is empty. searched_to is the oldest time read so far. ETag and Cache-Control: no-cache support If-None-Match (304). An empty q returns 400 with context.reason=empty_query, an invalid before returns invalid_cursor, and an unknown agent_id returns 404 agent_not_found.",
+    "method": "GET",
+    "params": {
+      "agent_id": {
+        "description": "Only this agent's turns",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "before": {
+        "description": "Opaque next_before cursor from the previous response",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "from": {
+        "description": "First day, YYYY-MM-DD in Asia/Seoul",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "limit": {
+        "description": "Most results to return (default 20, clamped to API limits)",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "q": {
+        "description": "Part of a word to find; % and _ are ordinary letters",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      },
+      "to": {
+        "description": "Last day, inclusive, YYYY-MM-DD in Asia/Seoul",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/transcripts"
   }
 ]

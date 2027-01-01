@@ -3,8 +3,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Number, Value};
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::db::session_agent_resolution::parse_channel_name_from_session_key;
+use crate::db::session_transcripts::TRANSCRIPT_RETENTION_DAYS;
 use crate::utils::api::clamp_api_limit;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -214,29 +217,73 @@ pub struct TranscriptPage {
     pub next_before: Option<String>,
 }
 
+fn search_term(raw: &str) -> Option<String> {
+    let term = raw.replace('\0', "");
+    let term = term.trim();
+    (!term.is_empty()).then(|| term.to_owned())
+}
+
+fn push_matching(query: &mut QueryBuilder<Postgres>, term: &str, by_letter_pairs: bool) {
+    const SPOKEN: &str = "st.user_message || ' ' || st.assistant_message";
+    if by_letter_pairs && term.chars().nth(1).is_some() {
+        query
+            .push(format!(
+                " AND transcript_letter_pairs({SPOKEN}) @> transcript_letter_pairs("
+            ))
+            .push_bind(term)
+            .push(")");
+    }
+    query
+        .push(" AND POSITION(LOWER(")
+        .push_bind(term)
+        .push(format!(") IN LOWER({SPOKEN})) > 0"));
+}
+
+fn push_before(query: &mut QueryBuilder<Postgres>, key: &TranscriptCursor) {
+    if let Some(ts) = key.created_at {
+        query
+            .push(" AND (st.created_at, st.id) < (")
+            .push_bind(ts)
+            .push(",")
+            .push_bind(key.id)
+            .push(")");
+    } else {
+        query
+            .push(" AND (st.created_at IS NOT NULL OR st.id < ")
+            .push_bind(key.id)
+            .push(")");
+    }
+}
+
 fn owned_query(
-    agent_id: &str,
+    agent_id: Option<&str>,
     filter: impl FnOnce(&mut QueryBuilder<Postgres>),
 ) -> QueryBuilder<Postgres> {
+    let owner_is = if agent_id.is_some() {
+        "= r.id"
+    } else {
+        "IS NOT NULL"
+    };
     let mut query = QueryBuilder::new("WITH requester(id) AS NOT MATERIALIZED (SELECT ");
     query.push_bind(agent_id).push(
         "::text), eligible AS NOT MATERIALIZED (SELECT st.* FROM transcript_records st WHERE TRUE",
     );
     filter(&mut query);
-    query.push(
+    query.push(format!(
         r#"), owned AS NOT MATERIALIZED (
-        SELECT st.* FROM eligible st, requester r
-         WHERE NULLIF(BTRIM(st.agent_id), '') = r.id
+        SELECT st.*, NULLIF(BTRIM(st.agent_id), '') AS owner_id FROM eligible st, requester r
+         WHERE NULLIF(BTRIM(st.agent_id), '') {owner_is}
         UNION ALL
-        SELECT st.* FROM eligible st JOIN sessions s ON s.session_key = st.session_key, requester r
-         WHERE NULLIF(BTRIM(st.agent_id), '') IS NULL AND NULLIF(BTRIM(s.agent_id), '') = r.id
+        SELECT st.*, NULLIF(BTRIM(s.agent_id), '') FROM eligible st
+          JOIN sessions s ON s.session_key = st.session_key, requester r
+         WHERE NULLIF(BTRIM(st.agent_id), '') IS NULL AND NULLIF(BTRIM(s.agent_id), '') {owner_is}
         UNION ALL
-        SELECT st.* FROM eligible st JOIN task_dispatches d ON d.id = st.dispatch_id
+        SELECT st.*, d.to_agent_id FROM eligible st JOIN task_dispatches d ON d.id = st.dispatch_id
           LEFT JOIN sessions s ON s.session_key = st.session_key, requester r
          WHERE NULLIF(BTRIM(st.agent_id), '') IS NULL AND NULLIF(BTRIM(s.agent_id), '') IS NULL
-           AND d.to_agent_id = r.id
-    )"#,
-    );
+           AND d.to_agent_id {owner_is}
+    )"#
+    ));
     query
 }
 
@@ -261,30 +308,18 @@ async fn transcript_page(
     options: TranscriptListOptions<'_>,
     turn_id: Option<&str>,
 ) -> Result<TranscriptPage, sqlx::Error> {
-    let mut query = owned_query(agent_id, |q| {
+    let mut query = owned_query(Some(agent_id), |q| {
         if let Some(turn) = turn_id {
             q.push(" AND st.turn_id = ").push_bind(turn);
         }
         if let Some(channel) = options.channel_id {
             q.push(" AND st.channel_id = ").push_bind(channel);
         }
-        if let Some(term) = options.q.map(str::trim).filter(|term| !term.is_empty()) {
-            q.push(" AND POSITION(LOWER(")
-                .push_bind(term)
-                .push(") IN LOWER(COALESCE(st.user_message, '') || ' ' || COALESCE(st.assistant_message, ''))) > 0");
+        if let Some(term) = options.q.and_then(search_term) {
+            push_matching(q, &term, true);
         }
         if let Some(key) = &options.before {
-            if let Some(ts) = key.created_at {
-                q.push(" AND (st.created_at, st.id) < (")
-                    .push_bind(ts)
-                    .push(",")
-                    .push_bind(key.id)
-                    .push(")");
-            } else {
-                q.push(" AND (st.created_at IS NOT NULL OR st.id < ")
-                    .push_bind(key.id)
-                    .push(")");
-            }
+            push_before(q, key);
         }
     });
     let limit = clamp_api_limit(Some(options.limit)) as i64;
@@ -339,7 +374,7 @@ async fn transcript_page(
         query.push(SUMMARY_JOIN);
     }
     query.push(" ORDER BY p.created_at DESC, p.id DESC");
-    let rows = query.build().fetch_all(pool).await?;
+    let rows = query.build().persistent(false).fetch_all(pool).await?;
     let next_before = if let Some(last) = rows.last()
         && last.try_get::<bool, _>("has_more")?
     {
@@ -421,7 +456,7 @@ pub async fn list_transcript_channels_pg(
     pool: &PgPool,
     agent_id: &str,
 ) -> Result<Vec<TranscriptChannelSummary>, sqlx::Error> {
-    let mut query = owned_query(agent_id, |q| {
+    let mut query = owned_query(Some(agent_id), |q| {
         q.push(" AND st.created_at >= NOW() - INTERVAL '90 days' AND NULLIF(BTRIM(st.channel_id), '') IS NOT NULL");
     });
     query.push(r#", channels AS MATERIALIZED (
@@ -463,4 +498,201 @@ pub async fn list_transcript_channels_pg(
             })
         })
         .collect()
+}
+
+pub struct TranscriptSearch<'a> {
+    pub q: &'a str,
+    pub agent_id: Option<&'a str>,
+    pub from: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
+    pub before: Option<TranscriptCursor>,
+    pub limit: usize,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct TranscriptHit {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub channel_id: Option<String>,
+    pub turn_id: String,
+    pub created_at: String,
+    pub sentence: String,
+    pub match_start: i32,
+    pub match_length: i32,
+    pub open_before: String,
+    pub discord_url: Option<String>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct TranscriptSearchPage {
+    pub results: Vec<TranscriptHit>,
+    pub next_before: Option<String>,
+    pub searched_to: String,
+}
+
+const SEARCH_BUDGET: Duration = Duration::from_millis(900);
+const FIRST_SEARCH_SPAN: chrono::Duration = chrono::Duration::hours(6);
+const PLAIN_READ_SPAN: chrono::Duration = chrono::Duration::days(1);
+const CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
+
+pub async fn searchable_agents_pg(pool: &PgPool) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, COALESCE(NULLIF(BTRIM(name_ko), ''), name) FROM agents ORDER BY 2, id",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+fn rfc3339(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+}
+
+fn discord_post_url(guild: Option<&str>, turn_id: &str) -> Option<String> {
+    let (channel, post) = turn_id.strip_prefix("discord:")?.split_once(':')?;
+    let ids = [guild?.trim(), channel, post].map(|id| id.parse::<u64>().ok().filter(|id| *id > 0));
+    let [Some(guild), Some(channel), Some(post)] = ids else {
+        return None;
+    };
+    Some(format!(
+        "https://discord.com/channels/{guild}/{channel}/{post}"
+    ))
+}
+
+async fn search_span(
+    pool: &PgPool,
+    search: &TranscriptSearch<'_>,
+    term: &str,
+    top: &TranscriptCursor,
+    bottom: DateTime<Utc>,
+    wanted: usize,
+    deadline: Instant,
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    let mut tx = tokio::time::timeout_at(deadline, pool.begin())
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+    let left = deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .max(1);
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(left.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let mut query = owned_query(search.agent_id, |q| {
+        let recent = top
+            .created_at
+            .is_some_and(|at| at - bottom <= PLAIN_READ_SPAN);
+        push_matching(q, term, !recent);
+        push_before(q, top);
+        q.push(" AND st.created_at >= ").push_bind(bottom);
+    });
+    query
+        .push(
+            ", hits AS MATERIALIZED (
+            SELECT o.id, o.created_at, o.turn_id, o.channel_id, a.id AS agent_id,
+                   COALESCE(NULLIF(BTRIM(a.name_ko), ''), a.name) AS agent_name,
+                   o.user_message || ' ' || o.assistant_message AS spoken
+              FROM owned o JOIN agents a ON a.id = o.owner_id
+             ORDER BY o.created_at DESC, o.id DESC LIMIT ",
+        )
+        .push_bind(wanted as i64)
+        .push("), placed AS (SELECT *, POSITION(LOWER(")
+        .push_bind(term)
+        .push(
+            ") IN LOWER(spoken)) AS place FROM hits)
+            SELECT id, created_at, turn_id, channel_id, agent_id, agent_name,
+                   SUBSTRING(spoken FROM GREATEST(place - 40, 1) FOR 160) AS sentence,
+                   place - GREATEST(place - 40, 1) AS match_start
+              FROM placed ORDER BY created_at DESC, id DESC",
+        );
+    let rows = query.build().persistent(false).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+fn stopped_by_time(error: &sqlx::Error) -> bool {
+    let code = error.as_database_error().and_then(|error| error.code());
+    matches!(error, sqlx::Error::PoolTimedOut) || code.as_deref() == Some("57014")
+}
+
+pub async fn search_transcripts_pg(
+    pool: &PgPool,
+    mut search: TranscriptSearch<'_>,
+    guild: Option<&str>,
+) -> Result<TranscriptSearchPage, sqlx::Error> {
+    let deadline = Instant::now() + SEARCH_BUDGET;
+    let now = Utc::now();
+    let kept = now - chrono::Duration::days(TRANSCRIPT_RETENTION_DAYS.into());
+    let floor = search.from.map_or(kept, |from| from.max(kept));
+    let end = search.until.unwrap_or(now + CLOCK_SKEW);
+    let newest = TranscriptCursor {
+        created_at: Some(end),
+        id: 0,
+    };
+    let mut top = search
+        .before
+        .take()
+        .filter(|key| key.created_at.is_none_or(|at| at < end))
+        .unwrap_or(newest);
+    let limit = clamp_api_limit(Some(search.limit));
+    let term = search_term(search.q).unwrap_or_default();
+    let mut results = Vec::new();
+    let mut span = FIRST_SEARCH_SPAN;
+    let mut reached = None;
+    let more = loop {
+        let Some(at) = top.created_at.filter(|at| *at > floor && !term.is_empty()) else {
+            break false;
+        };
+        let bottom = (at - span).max(floor);
+        let wanted = limit + 1 - results.len();
+        let rows = search_span(pool, &search, &term, &top, bottom, wanted, deadline).await;
+        let rows = match rows {
+            Err(error) if reached.is_some() && stopped_by_time(&error) => break true,
+            rows => rows?,
+        };
+        for row in rows {
+            let key = TranscriptCursor {
+                created_at: row.try_get("created_at")?,
+                id: row.try_get("id")?,
+            };
+            if results.len() == limit {
+                return Ok(TranscriptSearchPage {
+                    results,
+                    next_before: Some(top.encode()),
+                    searched_to: rfc3339(top.created_at.unwrap_or(floor)),
+                });
+            }
+            let turn_id: String = row.try_get("turn_id")?;
+            results.push(TranscriptHit {
+                agent_id: row.try_get("agent_id")?,
+                agent_name: row.try_get("agent_name")?,
+                channel_id: row.try_get("channel_id")?,
+                created_at: rfc3339(key.created_at.unwrap_or(floor)),
+                sentence: row.try_get("sentence")?,
+                match_start: row.try_get("match_start")?,
+                match_length: term.chars().count() as i32,
+                open_before: TranscriptCursor {
+                    id: key.id.saturating_add(1),
+                    ..key
+                }
+                .encode(),
+                discord_url: discord_post_url(guild, &turn_id),
+                turn_id,
+            });
+            top = key;
+        }
+        top = TranscriptCursor {
+            created_at: Some(bottom),
+            id: 0,
+        };
+        reached = Some(bottom);
+        span = span * 2;
+    };
+    Ok(TranscriptSearchPage {
+        results,
+        next_before: more.then(|| top.encode()),
+        searched_to: rfc3339(reached.unwrap_or(floor)),
+    })
 }

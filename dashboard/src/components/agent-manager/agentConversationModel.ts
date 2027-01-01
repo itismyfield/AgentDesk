@@ -1,6 +1,6 @@
-import { useMutation } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getAgentConversation, getLiveConversation, type LiveTurn, type ConversationChannel, type ConversationPage, type ConversationTurn } from "../../api/agentActivity";
+import { getAgentConversation, getLiveConversation, searchConversations, type ConversationHit, type LiveTurn, type ConversationChannel, type ConversationPage, type ConversationTurn } from "../../api/agentActivity";
 import type { DiscordChannelInfo } from "../../api/client";
 import type { DashboardChangedPayload, WSEvent, DispatchedSession } from "../../types";
 import { STALE_ACTIVE_TURN_MS, recordedStatus } from "../home/homeModel";
@@ -12,6 +12,62 @@ const FIRST_TURNS = 10;
 const OLDER_TURNS = 5;
 const BUSY = new Set(["turn_active", "working"]);
 const THREAD_NAME = /^(.+)-t(\d{17,})$/;
+
+export interface ConversationSpot {
+  turnId: string;
+  before: string;
+}
+
+const SEARCH_PAUSE_MS = 250;
+const SEARCH_LETTERS = 2;
+
+export function conversationPath(hit: ConversationHit): string {
+  return `/agents?${new URLSearchParams({ agent: hit.agent_id, turn: hit.turn_id, at: hit.open_before })}`;
+}
+
+export function hitSentence(hit: ConversationHit) {
+  const letters = [...hit.sentence];
+  const end = hit.match_start + hit.match_length;
+  return { before: letters.slice(0, hit.match_start).join(""), match: letters.slice(hit.match_start, end).join(""), after: letters.slice(end).join("") };
+}
+
+export function searchMoreText(searchedTo: string | null, tr: Tr): string {
+  if (!searchedTo) return tr("더 찾기", "Search further");
+  const at = new Date(searchedTo);
+  const day = { month: "long", day: "numeric" } as const;
+  return tr(`${at.toLocaleDateString("ko-KR", day)}까지 찾았어요. 더 찾기`, `Searched back to ${at.toLocaleDateString("en-US", day)}. Search further`);
+}
+
+export function useConversationSearch(typed: string, agentId: string | null, limit: number) {
+  const word = typed.trim();
+  const [paused, setPaused] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setPaused(word), SEARCH_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [word]);
+  const asked = [...word].length >= SEARCH_LETTERS;
+  const settled = asked && paused === word;
+  const found = useInfiniteQuery({
+    queryKey: ["conversation-search", agentId, word, limit],
+    enabled: settled,
+    networkMode: "always",
+    retry: false,
+    refetchOnWindowFocus: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => searchConversations({ word, agentId, limit, before: pageParam }, signal),
+    getNextPageParam: (page) => page.next_before,
+  });
+  const pages = settled ? found.data?.pages ?? [] : [];
+  return {
+    asked,
+    hits: pages.flatMap((page) => page.results),
+    reading: asked && (!settled || found.isFetching),
+    failed: settled && found.isError,
+    more: settled && found.hasNextPage,
+    searchedTo: pages.at(-1)?.searched_to ?? null,
+    readMore: () => { void (found.data ? found.fetchNextPage() : found.refetch()); },
+  };
+}
 
 interface Talk {
   turns: ConversationTurn[];
@@ -136,12 +192,13 @@ export function useAgentConversation(
   agentId: string,
   channelId: string | null,
   onPage: (page: ConversationPage) => void,
+  from: string | null = null,
 ) {
   const [talk, setTalk] = useState<Talk | null>(null);
   const newest = useMutation({
     scope: { id: `agent-conversation-${agentId}` },
     networkMode: "always",
-    mutationFn: () => getAgentConversation(agentId, { limit: FIRST_TURNS, channelId, before: null }),
+    mutationFn: () => getAgentConversation(agentId, { limit: FIRST_TURNS, channelId, before: from }),
     onSuccess: (page) => {
       setTalk((current) => withNewest(current, page));
       onPage(page);
@@ -161,11 +218,11 @@ export function useAgentConversation(
 
   const { live, unavailable } = useLiveTurns(agentId, channelId, readNewest);
   const turns = useMemo(() => {
-    if (!live.length) return talk?.turns ?? null;
+    if (!live.length || from !== null) return talk?.turns ?? null;
     const saved = talk?.turns ?? [];
     const ids = new Set(saved.map((turn) => turn.turn_id));
     return [...saved, ...live.filter((turn) => !ids.has(turn.turn_id))];
-  }, [live, talk]);
+  }, [from, live, talk]);
 
   return {
     turns,

@@ -2,8 +2,8 @@ use crate::domain::ids::ChannelId;
 use adk_chat::services::chat::session_runtime::known_thread_parent;
 use adk_runtime::services::transcript_view::{
     LiveTranscriptView, TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode,
-    TranscriptListOptions, get_transcript_pg, list_transcript_channels_pg,
-    list_transcripts_page_pg,
+    TranscriptListOptions, TranscriptSearch, get_transcript_pg, list_transcript_channels_pg,
+    list_transcripts_page_pg, search_transcripts_pg,
 };
 use axum::{
     Json,
@@ -11,6 +11,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono_tz::Asia::Seoul;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
@@ -43,6 +45,16 @@ async fn agent_pool<'a, R>(state: &'a AppState<R>, id: &str) -> AppResult<&'a sq
         }
         Err(e) => Err(AppError::database(format!("query: {e}"))),
     }
+}
+
+fn cursor(encoded: Option<&str>) -> AppResult<Option<TranscriptCursor>> {
+    encoded
+        .map(|value| {
+            TranscriptCursor::decode(value).ok_or_else(|| {
+                AppError::bad_request("invalid cursor").with_context("reason", "invalid_cursor")
+            })
+        })
+        .transpose()
 }
 
 fn revalidated_json(headers: &HeaderMap, value: &impl Serialize) -> AppResult<Response> {
@@ -98,15 +110,7 @@ pub async fn agent_transcripts(
             );
         }
     };
-    let before = params
-        .before
-        .as_deref()
-        .map(|value| {
-            TranscriptCursor::decode(value).ok_or_else(|| {
-                AppError::bad_request("invalid cursor").with_context("reason", "invalid_cursor")
-            })
-        })
-        .transpose()?;
+    let before = cursor(params.before.as_deref())?;
     let include_channels = matches!(events, TranscriptEventsMode::Summary) && before.is_none();
     let pool = agent_pool(&state, &id).await?;
     let page = list_transcripts_page_pg(
@@ -140,6 +144,58 @@ pub async fn agent_transcripts(
             channels,
         },
     )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TranscriptSearchQuery {
+    #[serde(default)]
+    q: String,
+    agent_id: Option<String>,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    before: Option<String>,
+    limit: Option<usize>,
+}
+
+fn seoul_midnight(day: NaiveDate) -> Option<DateTime<Utc>> {
+    let midnight = day.and_time(NaiveTime::MIN);
+    Some(midnight.and_local_timezone(Seoul).single()?.to_utc())
+}
+
+pub async fn search_transcripts(
+    State(state): State<AppState<impl Send + Sync + 'static>>,
+    Query(params): Query<TranscriptSearchQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    if params.q.trim().is_empty() {
+        return Err(AppError::bad_request("q is required").with_context("reason", "empty_query"));
+    }
+    let before = cursor(params.before.as_deref())?;
+    let pool = match params.agent_id.as_deref() {
+        Some(id) => agent_pool(&state, id).await?,
+        None => require_db_pool(state.pg_pool_ref())?,
+    };
+    let page = search_transcripts_pg(
+        pool,
+        TranscriptSearch {
+            q: &params.q,
+            agent_id: params.agent_id.as_deref(),
+            from: params.from.and_then(seoul_midnight),
+            until: params
+                .to
+                .and_then(|day| day.succ_opt())
+                .and_then(seoul_midnight),
+            before,
+            limit: params.limit.unwrap_or(20),
+        },
+        state
+            .config
+            .onboarding
+            .effective_guild_id(&state.config.discord),
+    )
+    .await
+    .map_err(|e| AppError::database(format!("transcript search: {e}")))?;
+    revalidated_json(&headers, &page)
 }
 
 pub async fn agent_transcript_detail(

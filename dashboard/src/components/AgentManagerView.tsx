@@ -74,6 +74,8 @@ export default function AgentManagerView({
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = searchParams.get("tab") === "skills" ? "skills" : "agents";
   const selectedAgentId = searchParams.get("agent");
+  const turnId = searchParams.get("turn");
+  const before = searchParams.get("at");
   const openedHere = (location.state as { agentOpened?: boolean } | null)?.agentOpened === true;
   const closing = useRef(false);
   useEffect(() => {
@@ -98,6 +100,8 @@ export default function AgentManagerView({
     const params = new URLSearchParams(searchParams);
     if (agentId) params.set("agent", agentId);
     else params.delete("agent");
+    params.delete("turn");
+    params.delete("at");
     setSearchParams(params, agentId && !selectedAgentId ? { state: { agentOpened: true } } : { replace: true, state: location.state });
   }, [location.state, navigate, openedHere, searchParams, selectedAgentId, setSearchParams]);
 
@@ -147,6 +151,7 @@ export default function AgentManagerView({
             sortMode={sortMode}
             setSortMode={setSortMode}
             selectedAgentId={selectedAgentId}
+            spot={turnId && before ? { turnId, before } : null}
             onSelectAgent={selectAgent}
             unlinkedSessions={unlinkedSessions}
             onCreateAgent={openCreateAgent}
