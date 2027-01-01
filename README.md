@@ -4,32 +4,100 @@ AgentDesk connects Discord to AI coding tools on your computer so you can give a
 
 <img src="docs/assets/task-reply.gif" width="338" alt="A Discord thread where a request to plan a picnic gets a three-point reply from AgentDesk about nine seconds later.">
 
-- Ask Claude Code, Codex, or Antigravity a question in Discord.
-- Give agents different roles and workspaces.
-- Use `/stop` in the conversation to ask the agent to stop.
-- Schedule recurring work and read its run history in the dashboard.
-- Answer an agent’s decision request in Discord or the dashboard.
+It is for people who already use Claude Code, Codex, or Antigravity and want to
+reach them away from the terminal, including from a phone. The tools keep
+running on your own computer, with your sign-in and your files. You can leave
+an agent working, answer when it needs you, and check later what ran.
+
+- [Give work in Discord](#give-work-and-read-the-reply) and read the reply there.
+- [Answer an agent’s question](#answer-when-an-agent-needs-you) with a button.
+- [Schedule recurring work](#schedule-recurring-work) for an agent.
+- [Check what ran](#check-what-ran) in the dashboard.
+- [Let a project carry tasks through](#let-a-project-carry-tasks-through), from
+  building to merging.
+- [Use buttons, menus, and charts](#see-more-than-text) in Discord cards.
+- [Use more than one computer](#use-more-than-one-computer), and optionally
+  [voice calls or an outside AI](#optional-connections).
+
+Ready to try it? Go to [Quick Start](#quick-start).
+
+## What you can do
+
+### Give work and read the reply
+
+Write to an agent in its Discord channel, and its answer arrives in the same
+conversation. Each agent can have its own role and workspace. Use `/stop` in
+the conversation to ask the agent to stop.
+
+<!-- docs/assets/switch-ai.gif (not filmed yet): changing the AI in one channel; add the description with the image -->
+
+<!-- docs/assets/delegated-progress.gif (not filmed yet): the progress card of delegated work; add the description with the image -->
+
+### Answer when an agent needs you
+
+When an agent needs a decision, it asks with a short list of choices. Answer in
+Discord or the dashboard; the agent can then read which one you chose.
+
+<img src="docs/assets/decision.gif" width="320" alt="A person opens a waiting question on the Decisions page, selects Mountains, presses Choose this, and the page shows Answer recorded.">
+
+*The web dashboard, opened in a phone-width browser window.*
+
+### Schedule recurring work
+
+Give a routine a schedule, an agent, and a script that supplies the request. At
+the set time the request goes to the agent’s channel, and the agent replies
+there.
+
+### Check what ran
+
+The dashboard keeps each routine’s run history: when it ran, whether it
+succeeded, and what it returned.
+
+### Let a project carry tasks through
+
+Add your tasks to a project, and it moves each one through the stages you
+choose, such as build, review, and merge. Add an approval stage to be asked
+before a task continues, or leave it out. Merging uses a tool you supply. See
+the [projects guide](docs/projects.md).
+
+### See more than text
+
+Agents can post cards with buttons, menus, and charts in the conversation. Press
+a button or pick from a menu, and the agent gets your choice. When one agent
+hands work to another, a card shows how far it has come. See the
+[Discord cards guide](docs/discord-cards.md).
+
+### Use more than one computer
+
+Join another computer as a runner and choose where a channel’s agent works with
+`/node`. Each computer uses its own AI sign-in and workspace. Start with
+[node roles](docs/operations/node-terminology.md), then
+[add a device](docs/operations/cluster-node-observability.md#adding-a-device).
+
+### Optional connections
+
+Both are off by default and run as separate programs from a source checkout.
+
+- **Voice calls:** talk to an assistant in a Discord voice channel and have it
+  pass work to your agents. It sends call text to Google services to answer
+  and speak. Read the [voice guide](sidecars/voice/README.md) (Korean) first.
+- **An outside AI:** let a Gemini custom app you approve hand work to the agents
+  you list and read the results. Nothing starts until you press Start in
+  Discord. See the [mailbox guide](sidecars/remote-agent-mailbox/README.md).
 
 ## Quick Start
 
 You’ll need a running PostgreSQL server, a Discord server where you can invite
 bots, and at least one supported AI tool. Sign in to the tool on the computer
 where it will run, using the same OS account that will run AgentDesk. Use a
-dedicated account or workspace with only the files the agent needs. Hosted
-Claude sessions can run without local permission prompts; a workspace folder
-alone does not limit what the OS account can access.
+dedicated account or workspace with only the files the agent needs: hosted
+Claude sessions can run without local permission prompts, and a workspace
+folder alone does not limit what the OS account can access.
 
 Prepare an empty database for a **new** installation and a database user that
 can create tables there. AgentDesk creates its tables on startup. The installer
 does not install PostgreSQL or create a database. Never point a trial install
 at a database another AgentDesk already uses.
-
-Pick the installation path for this computer:
-
-- **macOS:** the installer starts the service and opens the dashboard.
-- **Linux x86_64:** the installer unpacks the release; you start the service.
-- **Windows x86_64:** there is no equivalent one-line bootstrap. Verify and
-  extract the ZIP, then start the service.
 
 If AgentDesk is already installed, don’t run a fresh install to fix a missing
 reply. Open its dashboard or use the [setup recovery guide](docs/onboarding.md)
@@ -151,18 +219,10 @@ short question with a distinctive answer, for example: “What is 17 + 25?”
 Look for **42 from that bot in that conversation, after your question**.
 A typing indicator, setup notice, or earlier reply is not an answer.
 
-If nothing arrives:
-
-- Check that you invited the provider bot to the selected server and that it
-  can read and send messages in that channel.
-- Reopen setup and check the AI login and channel selection. Sign-in on a
-  different computer or under a different user does not configure this one.
-- If this conversation uses a managed terminal, check its hc or rex host.
-  A missing terminal does not turn that conversation into a headless run.
-  Reattaching after a restart requires the original session and process.
-- On the execution computer, run `agentdesk doctor` (use the executable path
-  from your install). Read its guidance before retrying. Don’t send the
-  question again while the first request is still in progress.
+If nothing arrives, run `agentdesk doctor` on the execution computer (use the
+executable path from your install) and follow
+[If the first answer does not arrive](docs/native-installation.md#if-the-first-answer-does-not-arrive).
+Don’t send the question again while the first request is still in progress.
 
 ## Further reading
 
