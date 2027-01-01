@@ -33,7 +33,7 @@ function problemsOf(error: unknown, def: Definition) {
   const errors = new Map<string, string>();
   for (const { at, code, detail } of body?.context?.problems ?? []) {
     const stage = def.stages.find(s => at === `stages.${s.id}` || at.startsWith(`stages.${s.id}.`)
-      || (s.run?.agent && at.startsWith(`roles.${s.run.agent}[`)));
+      || (s.run?.agent && !s.run.candidates && at.startsWith(`roles.${s.run.agent}[`)));
     const id = stage?.id ?? "";
     const reason = code === "cycle" ? `앞 단계가 서로 물려 시작할 수 없어요. ${detail}` : detail;
     errors.set(id, [errors.get(id), reason].filter(Boolean).join(" · "));

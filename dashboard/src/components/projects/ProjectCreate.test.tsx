@@ -27,9 +27,9 @@ let savedDefinition: Definition | undefined;
 let hasVerificationTool: boolean;
 const previewCalls: unknown[] = [];
 const choice = (value: string, label = value) => ({ value, label, description: "" });
-const candidates = ["claude", "codex"].map(provider => ({
-  ...choice(`owner/${provider}//`, provider), provider, by: { agent: "owner", provider },
-}));
+const candidates = ["owner", "tester"].flatMap(agent => ["claude", "codex"].map(provider => ({
+  ...choice(`${agent}/${provider}//`, provider), provider, by: { agent, provider },
+})));
 function draftOptions(definition: Definition) {
   return {
     roles: Object.keys(definition.roles ?? {}).map(role => ({ ...choice(role), models: candidates })),
@@ -272,6 +272,21 @@ it.each([["빈 초안", 0], ["PABCD 예제 복제", pabcd.stages.length]] as con
     }
     expect(writes).toHaveLength(1);
   });
+
+it("always leaves one assignee in a stage that no longer follows its role", async () => {
+  await openDraft();
+  await pick("", "PABCD 예제 복제");
+  await click(stage("d"));
+  await pick("에이전트", "owner");
+  expect(byLabel("담당 후보 1 삭제")).not.toBeNull();
+  await pick("에이전트", "tester");
+  expect(byLabel("담당 후보 1 삭제")).toBeNull();
+  await pick("모델 추가", "codex · 기본 모델");
+  await click(byLabel("담당 후보 1 삭제"));
+  expect(byLabel("담당 후보 1 삭제")).toBeNull();
+  await click(button("역할 기본값으로"));
+  expect(stage("d")?.textContent).toContain("owner");
+});
 
 it("generates a read-only project draft, restores the prior input on discard, and saves only on confirmation", async () => {
   await openDraft();

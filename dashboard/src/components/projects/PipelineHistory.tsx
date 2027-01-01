@@ -66,7 +66,7 @@ const stageFields = { needs: "앞 단계", judges: "검사 대상", each: "반�
 export function StageChanges({ earlier, stages, earlierRoles, roles, full = false, tr }: {
   earlier: Stage[]; stages: Stage[]; earlierRoles?: Definition["roles"]; roles?: Definition["roles"]; full?: boolean; tr: Tr;
 }) {
-  const label = (candidates?: Candidate[]) => candidates?.map(c => [c.agent, c.provider, c.model, c.effort, c.level, c.lane, c.rework && tr("재작업", "Rework")].filter(Boolean).join(" · ")).join("\n");
+  const label = (candidates?: Candidate[]) => candidates?.map(c => [c.agent, c.provider, c.model, c.effort, c.level, c.lane, c.rework === false ? tr("재작업 제외", "No rework") : c.rework && tr("재작업", "Rework")].filter(Boolean).join(" · ")).join("\n");
   const changes = pairsById(earlier, stages).map(({ id, old, current }) => {
     const fields = [
       [tr("단계 이름", "Stage name"), old?.name, current?.name],

@@ -130,10 +130,11 @@ export function changeAgent(def: Definition, s: Stage, models: Role["models"], a
   const own = models.map(m => m.by).filter(by => by.agent === agent);
   const first = own.find(by => by.provider === main) ?? own[0];
   const before = candidatesOf(def, s);
+  if (before.length && before.every(c => c.agent === agent)) return def;
   const moved = before.map(c => own.some(by => by.provider === c.provider)
     ? { ...c, agent, lane: undefined }
     : { ...c, lane: undefined, model: undefined, effort: undefined, ...first });
-  const list = moved.filter((c, i) => moved.findIndex(o => modelKey(o) === modelKey(c) && o.level === c.level) === i);
+  const list = moved.filter((c, i) => moved.findIndex(o => modelKey(o) === modelKey(c) && o.level === c.level && o.rework === c.rework) === i);
   return setCandidates(def, s, list.length ? list : [{ ...first }], !!s.run.candidates || before.length > 0);
 }
 

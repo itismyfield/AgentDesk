@@ -81,7 +81,7 @@ function Assignment({ def, s, options, edit, patch, creating, roster, language }
   const models = findChoice(options.roles, id)?.models ?? [];
   const slots = candidatesOf(def, s);
   const agents = [...new Set(slots.flatMap(by => by.agent ?? []))];
-  const used = new Set(Object.values(def.roles ?? {}).flat().map(by => by.agent));
+  const used = new Set(def.stages.flatMap(t => candidatesOf(def, t)).map(by => by.agent));
   const people = faces([...new Set(models.flatMap(m => m.by.agent ?? []))], roster, language)
     .sort((a, b) => Number(used.has(b.id)) - Number(used.has(a.id)));
   const others = def.stages.filter(t => t.id !== s.id && t.run?.agent === id && !t.run.candidates).length;
@@ -101,14 +101,14 @@ function Assignment({ def, s, options, edit, patch, creating, roster, language }
           const { provider, model, effort } = findChoice(models, value)!.by;
           edit(setCandidates(def, s, slots.map((c, at) => at === i ? { ...c, lane: undefined, provider, model, effort } : c)));
         }} />;
-      return creating ? <div key={i} className={pair}>{pick}<Remove label={`담당 후보 ${i + 1} 삭제`}
+      return creating && (slots.length > 1 || !s.run.candidates) ? <div key={i} className={pair}>{pick}<Remove label={`담당 후보 ${i + 1} 삭제`}
         onClick={() => edit(setCandidates(def, s, slots.filter((_, at) => at !== i)))} /></div> : pick;
     })}
     {creating && !!spare.length && <Choose label="모델 추가" choices={spare}
       set={value => edit(setCandidates(def, s, [...slots, { ...findChoice(models, value)!.by }]))} />}
     {!models.length && <span>고를 수 있는 에이전트가 없어요.</span>}
     <Choose label="맡을 역할" value={id} choices={options.roles} set={agent => patch({ run: { ...s.run, agent } })} />
-    {s.run.candidates ? <Button variant="secondary" size="sm" onClick={() => patch({ run: { ...s.run, candidates: undefined } })}>역할 기본값으로</Button>
+    {s.run.candidates ? !!def.roles?.[id]?.length && <Button variant="secondary" size="sm" onClick={() => patch({ run: { ...s.run, candidates: undefined } })}>역할 기본값으로</Button>
       : !!slots.length && others > 0 && <span className="text-xs text-[var(--fg-muted)]">
         에이전트를 바꾸면 이 단계만 바뀌어요. 모델을 바꾸면 같은 역할의 다른 단계 {others}개에도 적용돼요.
       </span>}

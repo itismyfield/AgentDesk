@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Candidate, Project, ProjectItem, TaskState } from "../../api/projects";
 import { useOfflineRecheck } from "../../lib/liveChanges";
+import { changeAgent } from "./pipelineDefinition";
 import { ItemProgress } from "./ProjectBoard";
 import ProjectsPage from "./ProjectsPage";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
@@ -335,6 +336,41 @@ it("gives one stage its own agent without moving the others that share its role"
   const high = { ...spare, model: "b", effort: "high" };
   expect(savedDefinition()).toEqual({ release_after: "implement", roles, stages: [make, { ...check, pass: undefined,
     run: { agent: "writer", brief: "살펴봐요", candidates: [{ ...spare, level: "top" }, high, { ...high, level: "small" }] } }] });
+});
+
+it("puts refused assignees on the stage that uses them and drops the list when going back to the role", async () => {
+  const [make, check] = stages();
+  const brief = "살펴봐요";
+  server.stages = [
+    { ...make, run: { agent: "writer", brief, candidates: [{ agent: "build", provider: "codex", model: "d", rework: false }, roles.writer[0]] } },
+    { ...check, run: { agent: "writer", brief }, pass: undefined },
+  ];
+  await openGraph();
+  await click(card("implement"));
+  await pick("에이전트", "spare");
+  server.put = [422, { error: "validation", context: { reason: "pipeline_invalid", problems: [
+    { at: "stages.implement.run.candidates[0]", code: "unknown_name", detail: "구현 단계의 담당을 바꿔 주세요." },
+    { at: "roles.writer[0]", code: "unknown_name", detail: "리뷰 단계의 담당을 바꿔 주세요." },
+  ] } }];
+  await click(button("저장"));
+  await settle();
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  expect(savedDefinition().stages[0].run.candidates).toEqual([{ ...spare, rework: false }, { ...spare, level: "top" }]);
+  expect(card("implement").querySelector('[role="alert"]')?.textContent).toBe("구현 단계의 담당을 바꿔 주세요.");
+  expect(card("review").querySelector('[role="alert"]')?.textContent).toBe("리뷰 단계의 담당을 바꿔 주세요.");
+  await click(button("역할 기본값으로"));
+  await click(button("저장"));
+  await settle();
+  expect(calls.filter(c => c.method === "PUT").at(-1)?.body.definition.stages[0].run).toStrictEqual({ agent: "writer", brief });
+});
+
+it("keeps the candidate that skips rework apart when two land on the same agent", () => {
+  const stage = { id: "make", name: "구현", run: { agent: "writer", candidates: [
+    { agent: "build", provider: "codex", model: "d", rework: false }, { agent: "build", provider: "claude" },
+  ] } };
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  const moved = changeAgent({ stages: [stage] }, stage, models, "spare");
+  expect(moved.stages[0].run.candidates).toEqual([{ ...spare, rework: false }, spare]);
 });
 
 it("closes the stage settings with Escape right after picking a stage", async () => {
