@@ -25,7 +25,12 @@ async fn hosted_resume_key(
         channel.get(),
     )
     .await;
-    host.endpoint().map(|_| key)
+    use crate::services::session_host::{host_decision::HostDecision, thread_host::direct_relay};
+    match host {
+        HostDecision::Hosted { .. } => Some(key),
+        HostDecision::Unconfigured if direct_relay(channel.get(), provider) => Some(key),
+        _ => None,
+    }
 }
 
 pub async fn resume_key(

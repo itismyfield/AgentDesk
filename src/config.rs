@@ -122,7 +122,7 @@ pub fn snapshot() -> Option<std::sync::Arc<Config>> {
     crate::config_live_reload::current()
 }
 
-pub(crate) fn session_idle() -> SessionIdleConfig {
+pub fn session_idle() -> SessionIdleConfig {
     snapshot()
         .map(|config| config.session_idle)
         .unwrap_or_default()
