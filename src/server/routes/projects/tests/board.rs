@@ -578,6 +578,96 @@ async fn repository_file_scopes_exclude_only_overlapping_reservations_pg() {
     site.close().await;
 }
 
+#[tokio::test]
+async fn issue_file_lists_scope_reservations_until_work_starts_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    let listed = |number: i64, files: &str| {
+        let mut issue = child(number);
+        issue["body"] = json!(format!("{files}\n\n## DoD\n- [ ] 된다"));
+        issue
+    };
+    let path = |number: i64| format!("/projects/code/items/issue-{number}");
+    let files = async |number: i64| {
+        let mut item = site.item(&format!("issue-{number}")).await;
+        item["input"]["target_files"].take()
+    };
+    site.sql("UPDATE projects SET max_active_items = 99").await;
+    let mut issues = vec![
+        listed(
+            11,
+            "## 대상 파일\n- `src/c.rs`\n- ../밖.rs\n- 화면을 고친다",
+        ),
+        listed(12, "## 대상 파일\n- src/C.rs"),
+        listed(13, "## 대상 파일\n- src/d.rs"),
+        listed(14, "## 대상 파일\n- src/c.rs"),
+        listed(15, "src/c.rs를 고친다"),
+        listed(16, "## 대상 파일\n- /etc/hosts"),
+        listed(17, "## 대상 파일\n- src/e.rs"),
+    ];
+    site.synced(&issues).await;
+    for (number, expected) in [
+        (11, json!(["src/c.rs"])),
+        (12, json!(["src/C.rs"])),
+        (13, json!(["src/d.rs"])),
+        (15, Value::Null),
+        (16, Value::Null),
+    ] {
+        assert_eq!(files(number).await, expected, "issue-{number}");
+    }
+    let written = json!({
+        "expected_revision": site.item("issue-14").await["revision"],
+        "input": {"target_files": ["src/f.rs"]}
+    });
+    site.done("PATCH", &path(14), written).await;
+    issues[3] = listed(14, "## 대상 파일\n- src/f.rs");
+    site.synced(&issues).await;
+    assert!(site.start(&path(15), "make").await.is_some());
+    let first = site.start(&path(11), "make").await.unwrap();
+    assert_eq!(site.start(&path(12), "make").await, None);
+    let waiting = site.item("issue-12").await["status_reason"]["waiting"].take();
+    assert_eq!(waiting[0]["reason"], "file_conflict", "{waiting}");
+    assert!(site.start(&path(13), "make").await.is_some());
+    assert!(site.start(&path(16), "make").await.is_some());
+
+    issues[0] = listed(11, "## 대상 파일\n- src/g.rs");
+    issues[2] = listed(13, "목록을 지웠다");
+    issues[3] = listed(14, "## 대상 파일\n- src/h.rs");
+    issues[6] = listed(17, "목록을 지웠다");
+    site.synced(&issues).await;
+    for (number, expected) in [
+        (11, json!(["src/c.rs"])),
+        (13, json!(["src/d.rs"])),
+        (14, json!(["src/f.rs"])),
+        (17, Value::Null),
+    ] {
+        assert_eq!(files(number).await, expected, "issue-{number}");
+    }
+    assert!(site.start(&path(14), "make").await.is_some());
+    assert_eq!(site.start(&path(12), "make").await, None);
+    issues[1] = listed(12, "## 대상 파일\n- src/i.rs");
+    site.synced(&issues).await;
+    assert_eq!(files(12).await, json!(["src/i.rs"]));
+    assert!(site.start(&path(12), "make").await.is_some());
+    issues.push(listed(18, "## 대상 파일\n- src/c.rs"));
+    site.synced(&issues).await;
+    assert_eq!(site.start(&path(18), "make").await, None);
+    site.settle(&first["id"], json!({"status":"ok","outputs":{"doc":1}}))
+        .await;
+    assert!(site.start(&path(18), "make").await.is_some());
+    issues.push(listed(19, "## 대상 파일\n- src/j.rs\n- `Makefile` 빌드"));
+    issues.push(listed(20, "## 대상 파일\n- src/k.rs\n- `Makefile` 시험"));
+    site.synced(&issues).await;
+    assert!(site.start(&path(19), "make").await.is_some());
+    assert_eq!(site.start(&path(20), "make").await, None);
+    issues.push(listed(21, "## 대상 파일\n- src/l.rs\n- `design notes.md`"));
+    issues.push(listed(22, "## 대상 파일\n- src/m.rs\n- `design notes.md`"));
+    site.synced(&issues).await;
+    assert!(site.start(&path(21), "make").await.is_some());
+    assert_eq!(site.start(&path(22), "make").await, None);
+    site.close().await;
+}
+
 #[test]
 fn item_guide_lists_every_accepted_field_and_nothing_else() {
     let mut guides = all_endpoints().iter();
@@ -2072,7 +2162,10 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    let mut world = World::open().await;
+    let mut world = World::with(|source| {
+        source["agents"] = json!([{"id":"loose","name":"Loose","kind":"secretary"}]);
+    })
+    .await;
     let next = Arc::new(AtomicU64::new(51000));
     world.discord = MockDiscord::start_with_request(move |method, uri, body| {
         let result = if method == Method::POST && uri.path() == "/api/v10/channels/4242/threads" {
@@ -2209,6 +2302,7 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
     assert!(turn.origin.starts_with("project-draft:"));
     assert_eq!(turn.task()["goal"], goal["goal"]);
     assert!(turn.task()["definition"].is_null());
+    assert_eq!(turn.task()["agents"], json!([thread()]));
     let echoed = json!({"definition":definition,"goal":goal["goal"]});
     respond(&world, &turn, echoed).await;
     let first = await_within(running, WAIT_CAP).await.unwrap();
