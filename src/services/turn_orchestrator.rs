@@ -238,6 +238,7 @@ enum_labels!(
 pub enum QueuedCancelTarget {
     FirstMatch(MessageId),
     SingleSelection(MessageId),
+    Unchanged(MessageId, [u8; 32]),
     Origin(String),
 }
 

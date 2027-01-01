@@ -133,6 +133,7 @@ async fn forward_stop(
         reason: "/stop".into(),
         provider: Some(provider.as_str().into()),
         discord_actor: Some(actor),
+        cancel: None,
         idle_family: None,
     };
     let reply = channel_control::send(
@@ -625,6 +626,7 @@ mod tests {
             reason: "/stop".into(),
             provider: Some("claude".into()),
             discord_actor: Some(101.into()),
+            cancel: None,
             idle_family: None,
         };
         let denied = receive(
