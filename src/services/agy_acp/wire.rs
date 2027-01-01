@@ -264,6 +264,11 @@ pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<Ses
     })
 }
 
+pub(super) fn starts_compaction(update: &Value) -> bool {
+    update["_meta"]["jetbrains"]["air"]["contextCompaction"].is_object()
+        || update["kind"] == "think" && update["title"] == "Compact conversation"
+}
+
 pub(super) fn tool_open(new_call: bool, status: Option<&str>) -> Option<bool> {
     match status {
         Some("completed" | "failed" | "cancelled" | "canceled") => Some(false),
