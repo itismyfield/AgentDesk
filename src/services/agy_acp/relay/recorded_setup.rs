@@ -167,7 +167,6 @@ impl ResidentSetup {
                                 old.clear();
                             }
                         }
-                        // New sections may have reached the session before cancellation too.
                         for name in hash.sections.into_keys() {
                             previous.sections.entry(name).or_default();
                         }

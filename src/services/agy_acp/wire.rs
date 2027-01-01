@@ -90,7 +90,6 @@ fn sections(mut text: &str) -> Option<Vec<(&'static str, &str)>> {
                 .into_iter()
                 .find(|h| text.starts_with(h))
                 .unwrap_or(unframed);
-            // Recovery is a single, one-turn suffix. Quoted turns can contain any heading.
             if matches!(key, PREVIOUS_SESSION | RESTORED_HISTORY) {
                 parts.push((key, text));
                 break;
