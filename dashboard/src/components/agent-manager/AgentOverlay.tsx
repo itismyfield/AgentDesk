@@ -1,6 +1,8 @@
+import { X } from "lucide-react";
 import { Suspense, useLayoutEffect, useRef, type BaseSyntheticEvent, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { lazyRoute } from "../../app/staleChunkReload";
+import { IconButton } from "../../kit/free/icon-button-clean";
 import { CardBoundary } from "../common/CardBoundary";
 import { Cap } from "../common/KitPrimitives";
 import { lockBackground } from "../common/overlay/lockBackground";
@@ -50,6 +52,17 @@ export function AgentDetailGate({ pending, tr, onRetry }: { pending?: DetailPend
         </>
       )}
     </div>
+  );
+}
+
+export function AgentOverlayClose({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <IconButton
+      className="-mr-1.5! pointer-coarse:-mr-3.5!"
+      icon={<X size={15} />}
+      label={label}
+      onClick={onClick}
+    />
   );
 }
 

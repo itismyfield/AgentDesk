@@ -1,18 +1,16 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
-import { X } from "lucide-react";
 import { z } from "zod";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { Button } from "../../kit/free/button-clean";
 import { Checkbox } from "../../kit/free/checkbox-clean";
-import { IconButton } from "../../kit/free/icon-button-clean";
 import { Select } from "../../kit/free/select-clean";
 import { TextField } from "../../kit/free/text-field-clean";
 import AgentPersona from "../AgentPersona";
 import EmojiPicker from "./EmojiPicker";
 import AgentPromptEditor, { hasMaskedPromptValue } from "./AgentPromptEditor";
-import { AgentDetailGate, AgentOverlay, type DetailPending } from "./AgentOverlay";
+import { AgentDetailGate, AgentOverlay, AgentOverlayClose, type DetailPending } from "./AgentOverlay";
 import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
 import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import type { FormData } from "./types";
@@ -76,7 +74,7 @@ export default function AgentFormModal({
               <h2 id="agent-modal-title" className="m-0 text-[15px] font-semibold leading-6 text-(--fg)">{title}</h2>
               {formValues.name.trim() ? <p className="m-0 truncate text-xs leading-4 text-(--fg-muted)">{formValues.name.trim()}</p> : null}
             </div>
-            <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={close} />
+            <AgentOverlayClose label={tr("닫기", "Close")} onClick={close} />
           </div>
         }
         footer={
