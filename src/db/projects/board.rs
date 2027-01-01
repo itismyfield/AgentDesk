@@ -507,7 +507,7 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
         project["goals"] = json!(goals);
     }
     let items: Vec<Value> = sqlx::query_scalar(listed!("$2",
-        "SELECT jsonb_build_object(
+        concat!("SELECT jsonb_build_object(
             'id', i.id, 'title', i.title, 'stage', i.place, 'status', i.status,
             'stage_entered_at', i.since,
             'elapsed_seconds', GREATEST(0, floor(EXTRACT(EPOCH FROM CASE
@@ -554,7 +554,7 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
                              AND o.ordinal=ANY(e.option_ordinals)))
              ORDER BY d.created_at, d.request_id LIMIT 1) decision ON true
          WHERE i.project_id=$1 AND i.eval IS NULL ORDER BY i.id"
-    ))
+    )))
     .bind(id)
     .bind(&*WAIT_LABELS)
     .fetch_all(conn)
@@ -675,7 +675,7 @@ pub async fn items(
     limit: i64,
 ) -> Read<Vec<(i64, ProjectItemCard)>> {
     let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!("$7",
-        "SELECT i.item_seq, jsonb_build_object(
+        concat!("SELECT i.item_seq, jsonb_build_object(
                     'id', i.id, 'project_id', i.project_id, 'revision', i.revision,
                     'status', i.status, 'title', i.title, 'priority', i.priority, 'board_stage', i.place,
                     'stage_entered_at', i.since, 'phases', i.phases, 'waiting', i.waiting, 'pending', i.pending,
@@ -703,7 +703,7 @@ pub async fn items(
            AND ($3::TEXT IS NULL OR i.place = $3) AND (NOT $4 OR i.waiting IS NOT NULL)
            AND ($5::BIGINT IS NULL OR i.item_seq < $5)
          ORDER BY i.item_seq DESC LIMIT $6"
-    ))
+    )))
     .bind(project)
     .bind(by.id)
     .bind(by.board_stage)

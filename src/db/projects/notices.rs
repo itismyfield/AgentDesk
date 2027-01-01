@@ -21,6 +21,7 @@ pub async fn pending(
 ) -> Result<Vec<Notice>> {
     let rows = sqlx::query_as(listed!(
         "NULL",
+        concat!(
         ", since AS (
              SELECT COALESCE(max(seq), 0) AS seq, COALESCE(max(created_at), '-infinity') AS at
              FROM project_events WHERE project_id = $1 AND kind = 'notices_started'),
@@ -118,7 +119,7 @@ pub async fn pending(
              FROM facts f JOIN projects p ON p.id = $1 LEFT JOIN stage_runs r ON r.id = f.run
              CROSS JOIN LATERAL (SELECT 'project:' || $1 || ':' || f.key AS key,
                  'project:' || $1 || ':stalled:' || f.run || ':' AS stall) k) told
-         WHERE post OR wake ORDER BY key"
+         WHERE post OR wake ORDER BY key")
     ))
     .bind(project)
     .bind(quiet_minutes)

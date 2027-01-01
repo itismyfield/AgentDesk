@@ -101,7 +101,7 @@ macro_rules! progress {
 pub(super) use progress;
 
 macro_rules! listed {
-    ($labels:literal, $($rest:expr),+ $(,)?) => {
+    ($labels:literal, $rest:expr) => {
         concat!(
             "WITH approvals AS (
                  SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id, d.created_at, r.stage_id,
@@ -298,7 +298,7 @@ macro_rules! listed {
                          'round', 0,
                          'kind', COALESCE(pause, 'running'))) END AS phases
                  FROM placed) ",
-            $($rest),+
+            $rest
         )
     };
 }
