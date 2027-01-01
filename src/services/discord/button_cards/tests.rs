@@ -3510,8 +3510,11 @@ fn survey_answers_once_in_one_card() {
             assert!(again.to_string().contains("Which parts?"), "{again}");
             assert!(!desk.choose(1, &second, &["0"]).await);
 
-            desk.ask("question", "answer: Ship it? (allow · deny)")
-                .await;
+            let left = match parent {
+                Some(_) => "answer: Which parts? (Server · Docs · Tests)",
+                None => "answer: Ship it? (allow · deny)",
+            };
+            desk.ask("question", left).await;
             let rival = permission_hook(desk, endpoint.clone(), &asked, None).await;
             assert!(!desk.choose(1, &again, &["0", "0"]).await);
             assert!(!desk.choose(1, &again, &["3"]).await);

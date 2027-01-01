@@ -233,7 +233,7 @@ pub(crate) fn permission_window(channel: u64, live: &ChoiceWindow) -> Option<(Uu
     let window = windows.active.get(&channel)?.as_ref()?;
     let record = window.record.as_ref()?;
     let same = match request {
-        ChoiceRequest::Survey(questions) => asked_in(window, questions.first()?),
+        ChoiceRequest::Survey(questions) => questions.iter().any(|q| asked_in(window, q)),
         ChoiceRequest::Approval { .. } if record.kind != Some(BlockedKind::Permission) => false,
         ChoiceRequest::Approval {
             detail, private, ..
