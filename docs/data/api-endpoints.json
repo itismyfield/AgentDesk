@@ -2289,7 +2289,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
-    "description": "Create a GitHub issue using format 2. HTTP 201 returns the issue. block_on records positive, distinct issue numbers in the folded details. dry_run returns 200 with rendered_body, labels and capabilities including the unsupported auto_dispatch flag. Fix field and line errors (HTTP 422) before posting.",
+    "description": "Create a GitHub issue using format 2. HTTP 201 returns the issue. block_on records positive, distinct issue numbers in the folded details. target_files is written last under `## 대상 파일`, the list that the project item of this issue reads. dry_run returns 200 with rendered_body, labels and capabilities including the unsupported auto_dispatch flag. Fix field and line errors (HTTP 422) before posting.",
     "dry_run_example": {
       "request": {
         "agent_id": "project-agentdesk",
@@ -2456,6 +2456,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "target_files": {
+        "description": "Repository-relative file paths listed publicly under `## 대상 파일` at the end of the body. Items that list the same path start in turn. A malformed path returns HTTP 422 naming that path. Other public fields still reject paths.",
+        "location": "body",
+        "required": false,
+        "type": "array[string]"
       },
       "title": {
         "description": "One sentence describing the user-visible change, without category prefixes",
@@ -8286,7 +8292,7 @@
         "type": "string"
       },
       "input": {
-        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
+        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; two items of one repository wait for each other only when both list the same path. An item without a list starts alongside any other, and overlaps are resolved at merge. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
         "location": "body",
         "required": false,
         "type": "object"

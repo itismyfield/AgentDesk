@@ -37,12 +37,8 @@ async fn a_merged_item_deploys_while_another_edits_the_same_file_pg() {
 async fn deployment_frees_files_until_implementation_restarts_pg() {
     let mut lab = Lab::new().await;
     let files = json!({"target_files":["src/a.rs"]});
-    let inputs = [json!({}), files.clone(), files.clone(), files];
-    let [issue, a, b, c] = same_file_items(&mut lab, inputs).await;
-    let run = lab.start(issue, "make", "").await;
-    assert!(lab.plan(issue).await.1.is_empty());
-    assert!(lab.plan(a).await.1.is_empty());
-    assert!(lab.report(&run, made(json!({"doc":0}))).await.0);
+    let inputs = [files.clone(), files.clone(), files];
+    let [a, b, c] = same_file_items(&mut lab, inputs).await;
     lab.finish(a, "make", "", made(json!({"doc":1}))).await;
     lab.finish(a, "merge", "", made(json!({"main":1}))).await;
     let ship = lab.start(a, "ship", "").await;
@@ -53,6 +49,26 @@ async fn deployment_frees_files_until_implementation_restarts_pg() {
     assert!(lab.report(&ship, failed).await.0);
     lab.start(a, "make", "").await;
     assert!(lab.plan(c).await.1.is_empty());
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn only_two_listed_items_wait_for_the_same_file_pg() {
+    let mut lab = Lab::new().await;
+    let files = json!({"target_files":["src/a.rs"]});
+    let inputs = [json!({}), files.clone(), json!({}), files];
+    let [open, listed, unlisted, same] = same_file_items(&mut lab, inputs).await;
+    lab.start(open, "make", "").await;
+    for uid in [listed, unlisted] {
+        let (plan, runs) = lab.plan(uid).await;
+        assert_eq!(runs.len(), 1, "{:?}", plan.waiting);
+    }
+    let (plan, runs) = lab.plan(same).await;
+    assert!(runs.is_empty());
+    assert_eq!(
+        plan.waiting[0].reason,
+        crate::domain::pipeline::WaitReason::FileConflict
+    );
     lab.close().await;
 }
 

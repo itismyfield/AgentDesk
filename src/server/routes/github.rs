@@ -39,6 +39,8 @@ pub struct CreateIssueBody {
     pub background: String,
     pub content: Vec<String>,
     pub dod: Vec<String>,
+    #[serde(default)]
+    pub target_files: Vec<String>,
     pub agent_id: Option<String>,
     pub dependencies: Option<Vec<IssueDependencyInput>>,
     pub risks: Option<Vec<String>>,
@@ -192,6 +194,7 @@ pub async fn create_issue(
             ),
         ],
         labels,
+        target_files: body.target_files,
     }
     .prepare()
     .map_err(|errors| validation_warnings.extend(errors))
@@ -382,6 +385,58 @@ Write-Error "unexpected gh args: $Rest"; exit 2
             std::fs::set_permissions(&path, permissions).expect("chmod fake gh");
         }
         path
+    }
+
+    #[tokio::test]
+    async fn target_files_are_listed_last_and_bad_paths_are_named() {
+        let preview = async |fields: Value| {
+            let mut request = json!({
+                "repo":"ADK", "title":"필터를 복원한다", "background":"매번 다시 설정한다",
+                "content":["조건을 저장한다"], "dod":["저장한 조건이 표시된다."],
+                "hints":["src/a.rs를 본다"], "dry_run":true
+            });
+            let fields = fields.as_object().unwrap().clone();
+            request.as_object_mut().unwrap().extend(fields);
+            let body = serde_json::from_value(request).unwrap();
+            let (status, Json(reply)) =
+                create_issue(State(test_state()), Json(body)).await.unwrap();
+            (status, reply)
+        };
+        let (status, plain) = preview(json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, listed) = preview(json!({"target_files":["src/a.rs", "Makefile"]})).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        assert_eq!(
+            listed["rendered_body"].as_str().unwrap(),
+            format!(
+                "{}\n\n## 대상 파일\n- `src/a.rs`\n- `Makefile`",
+                plain["rendered_body"].as_str().unwrap()
+            )
+        );
+        for path in [
+            "../a.rs",
+            "/etc/hosts",
+            "src/*.rs",
+            "a b.rs",
+            "a\n- `b.rs",
+            "",
+        ] {
+            for dry_run in [true, false] {
+                let fields = json!({"target_files":["src/a.rs", path], "dry_run":dry_run});
+                let (status, reply) = preview(fields).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+                let error = reply["error"].as_str().unwrap();
+                assert!(
+                    error.contains("target_files[1]") && error.contains(path),
+                    "{error}"
+                );
+            }
+        }
+        let (status, _) = preview(json!({
+            "background":"src/a.rs를 고친다", "target_files":["src/a.rs"]
+        }))
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]

@@ -110,6 +110,7 @@ pub struct IssueDraft {
     pub dod_summaries: BTreeMap<usize, String>,
     pub details: Vec<(&'static str, Vec<String>)>,
     pub labels: Vec<String>,
+    pub target_files: Vec<String>,
 }
 
 fn literal(text: &str) -> String {
@@ -225,15 +226,28 @@ impl IssueDraft {
             assigned |= agent;
             labels.push(label.to_owned());
         }
+        let mut files = String::new();
+        for (i, path) in self.target_files.iter().enumerate() {
+            let line = format!("\n- `{path}`");
+            if target_files(&format!("{FILES}{line}")) != Some(json!([path])) {
+                errors.push(format!(
+                    "target_files[{i}] · `{path}` · 저장소 상대 파일 경로를 적으세요."
+                ));
+            }
+            files.push_str(&line);
+        }
         if !errors.is_empty() {
             return Err(errors);
         }
-        let body = lines.join("\n");
+        let mut body = lines.join("\n");
         let parsed = read_criteria(&body, mode).map_err(|e| vec![format!("body · {e}")])?;
         if !parsed.is_some_and(|criteria| criteria.iter().map(|c| &c.text).eq(&self.dod)) {
             return Err(vec![
                 "dod · 본문에서 원문을 복원할 수 없습니다. 기준과 줄바꿈을 확인하세요.".into(),
             ]);
+        }
+        if !files.is_empty() {
+            body.push_str(&format!("\n\n{FILES}{files}"));
         }
         Ok(PreparedIssue {
             title,
@@ -663,6 +677,24 @@ mod tests {
         ] {
             assert_eq!(json!(target_files(body)), expected, "{body}");
         }
+    }
+
+    #[test]
+    fn published_target_files_read_back_as_the_same_list() {
+        let mut issue = draft("화면이 열린다\n## 대상 파일\n- src/other.rs");
+        issue.dod_summaries.insert(1, "화면이 열린다".into());
+        issue.details = vec![("착수 힌트", vec!["## 대상 파일\n- src/hint.rs".into()])];
+        let files = ["src/B.rs", ".github/x.yml", "Makefile", "src/a.rs"];
+        issue.target_files = files.map(String::from).into();
+        let body = issue.prepare().unwrap().body().to_owned();
+        assert_eq!(target_files(&body), Some(json!(files)));
+        assert_eq!(
+            target_files(&body.replace('\n', "\r\n")),
+            Some(json!(files))
+        );
+        let criteria = acceptance(&body).unwrap().unwrap();
+        assert_eq!(criteria.len(), 1);
+        assert!(criteria[0].text.contains("src/other.rs"));
     }
 
     #[test]

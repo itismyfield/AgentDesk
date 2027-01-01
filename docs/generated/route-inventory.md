@@ -99,8 +99,8 @@
 | `GET` | `/api/e2e/continuous/latest` | `e2e_continuous::latest` | `src/server/routes/e2e_continuous.rs:13` | `src/server/routes/domains/ops.rs:30` |
 | `DELETE` | `/api/e2e/discord/channels/{channel_id}/messages/{message_id}` | `e2e_control::delete_discord_message` | `src/server/routes/e2e_control.rs:38` | `src/server/routes/domains/ops.rs:54` |
 | `POST` | `/api/friction` | `api_friction::report` | `src/server/routes/api_friction.rs:32` | `src/server/routes/domains/runtime.rs:100` |
-| `POST` | `/api/github/issues/create` | `github::create_issue` | `src/server/routes/github.rs:126` | `src/server/routes/domains/integrations.rs:42` |
-| `POST` | `/api/github/repos/{owner}/{repo}/sync` | `github::sync_repo` | `src/server/routes/github.rs:460` | `src/server/routes/domains/integrations.rs:43` |
+| `POST` | `/api/github/issues/create` | `github::create_issue` | `src/server/routes/github.rs:128` | `src/server/routes/domains/integrations.rs:42` |
+| `POST` | `/api/github/repos/{owner}/{repo}/sync` | `github::sync_repo` | `src/server/routes/github.rs:515` | `src/server/routes/domains/integrations.rs:43` |
 | `POST` | `/api/handoff/{id}/done` | `done` | `src/server/routes/desktop_handoff/mod.rs:896` | `src/server/routes/desktop_handoff/mod.rs:125` |
 | `POST` | `/api/handoff/{id}/input` | `input` | `src/server/routes/desktop_handoff/mod.rs:867` | `src/server/routes/desktop_handoff/mod.rs:124` |
 | `GET` | `/api/handoff/{id}/screen` | `frame` | `src/server/routes/desktop_handoff/mod.rs:740` | `src/server/routes/desktop_handoff/mod.rs:122` |
