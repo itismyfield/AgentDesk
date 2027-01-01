@@ -4295,11 +4295,10 @@ async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_
         .execute(&world.site.pool)
         .await
         .unwrap();
+        let pool = world.site.pool.clone();
         let moved = async |ago: i64| {
             let at = Utc::now() - chrono::Duration::seconds(ago);
-            session_moved_pg(&world.site.pool, &channel, at)
-                .await
-                .unwrap();
+            session_moved_pg(&pool, &channel, at).await.unwrap();
         };
         for round in 1..=2 {
             let lines = item_lines(&world).await;
