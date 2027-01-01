@@ -200,6 +200,12 @@ pub struct HistoryFloor {
 }
 
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
+type OpenThreadPort = for<'a> fn(
+    &'a RuntimeHttpCache,
+    ChannelId,
+    String,
+    ThreadOpen,
+) -> PortFuture<'a, Result<ChannelId, String>>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
 impl SharedData {
@@ -249,12 +255,7 @@ pub struct Messenger {
     pub archive_threads: fn(&RuntimeHttpCache, ChannelId),
     pub safety_reset: fn(u64) -> Option<PortFuture<'static, ()>>,
     pub typing: BotPort<ChannelId, Result<(), String>>,
-    pub open_thread: for<'a> fn(
-        &'a RuntimeHttpCache,
-        ChannelId,
-        String,
-        ThreadOpen,
-    ) -> PortFuture<'a, Result<ChannelId, String>>,
+    pub open_thread: OpenThreadPort,
     pub close_thread: BotPort<ChannelId, Result<(), String>>,
 }
 
