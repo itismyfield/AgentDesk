@@ -105,6 +105,7 @@ impl Turn {
 
 struct Bots {
     setup_failure: Arc<std::sync::Mutex<Option<&'static str>>>,
+    threadless: Arc<AtomicBool>,
     http: Arc<Http>,
     pool: PgPool,
     auto_limit: Arc<AtomicBool>,
@@ -126,10 +127,15 @@ impl RoutineBotHttpPort for Bots {
         &'a self,
         _: &'a str,
         _: u64,
-        _: bool,
+        thread: bool,
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
         let owner_http = self.http.clone();
-        Box::pin(async {
+        let refused = thread && self.threadless.load(Ordering::SeqCst);
+        Box::pin(async move {
+            anyhow::ensure!(
+                !refused,
+                "routine thread does not inherit the parent channel policy"
+            );
             Ok(crate::services::chat::routine_delivery::routine_http_target(owner_http))
         })
     }
@@ -361,6 +367,7 @@ impl Drop for Server {
 
 pub(super) struct World {
     pub setup_failure: Arc<std::sync::Mutex<Option<&'static str>>>,
+    pub threadless: Arc<AtomicBool>,
     pub site: Site,
     pub tools: tempfile::TempDir,
     pub node: &'static str,
@@ -588,6 +595,7 @@ impl World {
             held: watch::Sender::new(false),
             stalled: watch::Sender::new(false),
             setup_failure: Arc::default(),
+            threadless: Arc::default(),
             busy: Arc::default(),
             auto_limit: Arc::new(AtomicBool::new(true)),
             deleted,
@@ -620,6 +628,7 @@ impl World {
     fn bots_with_site_pool(&self) -> Bots {
         Bots {
             setup_failure: self.setup_failure.clone(),
+            threadless: self.threadless.clone(),
             http: self.discord.http.clone(),
             pool: self.site.pool.clone(),
             auto_limit: self.auto_limit.clone(),

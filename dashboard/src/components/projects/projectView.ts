@@ -61,7 +61,6 @@ export function countsLine(project: Project, tr: Tr): string {
 
 export const itemNumber = (item: Pick<ProjectItem, "issue">) => (item.issue ? `#${item.issue.number}` : null);
 export const taskName = ({ number, title }: Pick<TaskState, "number" | "title">) => (number ? `#${number}` : plainLine(title));
-export const cardName = (item: ProjectItem | undefined, id: string) => (item ? itemNumber(item) ?? plainLine(item.title) : plainLine(id));
 export const isFinished = (item: Pick<ProjectItem, "board_stage">) => item.board_stage === DONE_STAGE;
 export const personWait = ({ waiting }: Pick<ProjectItem, "waiting">) => (waiting?.reason === "agent_question" ? null : waiting);
 export const needsAttention = (item: Pick<ProjectItem, "waiting">) => Boolean(personWait(item));

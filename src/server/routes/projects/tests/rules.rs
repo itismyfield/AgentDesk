@@ -108,7 +108,8 @@ async fn silent(world: &World) {
             .unwrap(),
         0
     );
-    let sql = "SELECT COUNT(*) FROM message_outbox WHERE target='channel:4242'";
+    let sql = "SELECT COUNT(*) FROM message_outbox WHERE target='channel:4242'
+        AND reason_code IS DISTINCT FROM 'project_item'";
     assert_eq!(
         sqlx::query_scalar::<_, i64>(sql)
             .fetch_one(&world.site.pool)

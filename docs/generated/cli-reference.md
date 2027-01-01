@@ -72,7 +72,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk decision result`](#agentdesk-decision-result) | Record one or more selected decisions in order without mentions. Repeat REQUEST BODY for each result |  |
 | [`agentdesk project`](#agentdesk-project) |  |  |
-| [`agentdesk project status`](#agentdesk-project-status) | Show each item's current stage, elapsed time, reason and decision link |  |
+| [`agentdesk project status`](#agentdesk-project-status) | Show each item's current stage, elapsed time, last move, reason, next check and decision link |  |
 | [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
 | [`agentdesk project run show`](#agentdesk-project-run-show) | Show the work, criteria, inputs, earlier failures and report form |  |
 | [`agentdesk project run submit`](#agentdesk-project-run-submit) | Submit the report |  |
@@ -648,7 +648,7 @@ Usage: `agentdesk project <COMMAND>`
 
 Subcommands:
 
-- `status` — Show each item's current stage, elapsed time, reason and decision link
+- `status` — Show each item's current stage, elapsed time, last move, reason, next check and decision link
 - `run` — Read or submit one run
 - `artifact` — Store a file a run made
 - `item` — Change one item
@@ -656,7 +656,7 @@ Subcommands:
 
 ### `agentdesk project status`
 
-Show each item's current stage, elapsed time, reason and decision link
+Show each item's current stage, elapsed time, last move, reason, next check and decision link
 
 Usage: `agentdesk project status [OPTIONS] <PROJECT>`
 
