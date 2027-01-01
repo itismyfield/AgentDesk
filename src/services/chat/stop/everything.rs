@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 
 use super::{ChannelId, SharedData, local_api, mailbox_probe, pg_wakeup, queue};
 use crate::db::global_stop;
-use crate::domain::provider::ProviderKind;
 
 const RETRY: Duration = Duration::from_secs(5);
 
@@ -107,8 +106,7 @@ pub async fn apply(
         }
         return Ok(true);
     };
-    let returning =
-        cfg!(unix) && matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex);
+    let returning = cfg!(unix) && shared.provider.supports_tui_hosting();
     if !returning && *interrupted == Some(mark.stopped_at) {
         return Ok(true);
     }

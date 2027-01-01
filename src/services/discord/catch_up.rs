@@ -552,7 +552,7 @@ async fn boot_active_channels(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> HashSet<ChannelId> {
-    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if provider.supports_tui_hosting() {
         return settled_turn_channels(shared).await.channels;
     }
     HashSet::new()

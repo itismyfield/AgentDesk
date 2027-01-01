@@ -298,6 +298,15 @@ impl ChannelStop {
     }
 }
 
+#[cfg(unix)]
+async fn holds_no_turn(mailbox: Option<ChannelMailboxHandle>) -> bool {
+    let Some(mailbox) = mailbox else {
+        return true;
+    };
+    let view = mailbox.try_snapshot().await;
+    view.is_ok_and(|view| view.active_user_message_id.is_none() && view.cancel_token.is_none())
+}
+
 async fn command_target(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -305,7 +314,24 @@ async fn command_target(
     command: Option<&str>,
     until: Option<Instant>,
 ) -> Result<(ChannelStop, bool, Option<MessageId>), Option<CommandStop>> {
-    let observe = || ChannelStop::observe(shared.mailbox_peek(channel), channel);
+    #[cfg(unix)]
+    let restarted = if let Some(fenced) = fenced_execution()
+        && holds_no_turn(shared.mailbox_peek(channel)).await
+    {
+        use crate::services::chat::finish::live_turn::{RunningTurn, running};
+        let turns = running(shared, channel.get()).await;
+        turns.last().and_then(RunningTurn::message) == Some(fenced)
+    } else {
+        false
+    };
+    #[cfg(not(unix))]
+    let restarted = false;
+    let observe = async || {
+        if restarted {
+            return Ok(None);
+        }
+        ChannelStop::observe(shared.mailbox_peek(channel), channel).await
+    };
     let unobserved = |_| command.map(|_| CommandStop::HostRefused);
     let mut view = observe().await.map_err(unobserved)?;
     let (mut withdrawn, admitted) = match &shared.pg_pool {
@@ -468,7 +494,7 @@ async fn restarted_stop(
         use crate::services::session_host::host_decision::{HostDecision, host_decision};
 
         let pool = shared.pg_pool.as_ref();
-        if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        if !provider.supports_tui_hosting() {
             return None;
         }
         let token_hash = Some(shared.token_hash.as_str());

@@ -1,5 +1,5 @@
 pub use super::o_piece_delivery::PieceKey;
-use super::o_piece_delivery::{kind_name, provider_name};
+use super::o_piece_delivery::kind_name;
 pub use crate::services::tui_o::payload::payload_sha256;
 use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::store::ledger::PieceRecord;
@@ -19,7 +19,7 @@ pub fn marker(key: &PieceKey) -> String {
 }
 
 pub(crate) fn marker_for(unit: &UnitKey, index: u32) -> String {
-    let (provider, kind) = (provider_name(unit.provider), kind_name(unit.kind));
+    let (provider, kind) = (unit.provider.provider().as_str(), kind_name(unit.kind));
     format!(
         "o:{}:{provider}:{kind}:{}#{index}",
         unit.channel_id, unit.native_key

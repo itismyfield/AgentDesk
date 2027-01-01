@@ -235,7 +235,7 @@ impl RoutineBotHttpPort for HealthRegistry {
 
         let provider = ProviderKind::from_str(provider);
         Box::pin(async move {
-            let Some(provider @ (ProviderKind::Claude | ProviderKind::Codex)) = provider else {
+            let Some(provider) = provider.filter(ProviderKind::supports_tui_hosting) else {
                 return Ok(());
             };
             if mode(&provider, thread) == Ok(Mode::Tui) {

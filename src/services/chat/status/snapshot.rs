@@ -16,7 +16,7 @@ use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
-use crate::services::chat::relay_health::{RelayHealthSnapshot, RelayStallState};
+use crate::services::chat::relay_health::{RelayActiveTurn, RelayHealthSnapshot, RelayStallState};
 
 pub mod status;
 pub use status::HealthStatus;
@@ -265,9 +265,21 @@ async fn watcher_state_snapshot_for_shared(
     let mailbox_snapshot = crate::services::chat::mailbox_snapshot(&shared, channel).await;
     let mailbox_has_cancel_token = mailbox_snapshot.cancel_token.is_some();
     let mailbox_active_user_msg_id = mailbox_snapshot.active_user_message_id;
+    #[cfg(unix)]
+    let restarted = if mailbox_has_cancel_token || mailbox_active_user_msg_id.is_some() {
+        None
+    } else {
+        use crate::services::chat::finish::live_turn::{RunningTurn, running};
+        let turns = running(&shared, channel.get()).await;
+        turns.last().and_then(RunningTurn::message)
+    };
+    #[cfg(not(unix))]
+    let restarted = None;
     let has_pending_queue = mailbox_snapshot.queue_depth() > 0;
-    let mailbox_engaged =
-        mailbox_has_cancel_token || mailbox_active_user_msg_id.is_some() || has_pending_queue;
+    let engaged = mailbox_has_cancel_token
+        || mailbox_active_user_msg_id.is_some()
+        || restarted.is_some()
+        || has_pending_queue;
     let mailbox_cancel_tmux_session = mailbox_snapshot
         .cancel_token
         .as_ref()
@@ -281,13 +293,13 @@ async fn watcher_state_snapshot_for_shared(
             session.coord_observation,
             super::super::relay_health::CoordFrontierObservation::Absent
         )
-        && !mailbox_engaged
+        && !engaged
     {
         return None;
     }
 
     let desynced = session.desynced;
-    let (relay_health, _) = build_relay_health_snapshot(
+    let (mut relay_health, _) = build_relay_health_snapshot(
         provider_name,
         channel,
         &mailbox_snapshot,
@@ -312,6 +324,9 @@ async fn watcher_state_snapshot_for_shared(
         tmux_session_alive,
         transcript_binding_stall::TurnFacts::new(channel.get(), &mailbox_snapshot, &session),
     );
+    if restarted.is_some() {
+        relay_health.active_turn = RelayActiveTurn::Foreground;
+    }
     Some(WatcherStateSnapshot {
         provider: provider_name.to_string(),
         attached: session.attached,
@@ -325,7 +340,7 @@ async fn watcher_state_snapshot_for_shared(
         reconnect_count: session.reconnect_count,
         tmux_session_alive,
         has_pending_queue,
-        mailbox_active_user_msg_id,
+        mailbox_active_user_msg_id: mailbox_active_user_msg_id.or(restarted),
         bound_output_path,
         bound_session_id,
         transcript_binding_stall: transcript_binding_stall.as_str(),
