@@ -37,7 +37,10 @@ export function useDeviceSession(enabled = true) {
       if (visit.claimed) return getUserSession(signal);
       visit.claimed = true;
       visit.pending = claimHomeStart().then(session => {
-        if (visit.generation === generation) visit.viewer = session.show_start ? session.user?.id : undefined;
+        if (visit.generation === generation) {
+          visit.claimed = Boolean(session.user);
+          visit.viewer = session.show_start ? session.user?.id : undefined;
+        }
         return session;
       }).finally(() => { if (visit.generation === generation) visit.pending = undefined; });
       return visit.pending;
@@ -45,7 +48,7 @@ export function useDeviceSession(enabled = true) {
     refetchOnWindowFocus: true, retry: false, enabled,
     ...(visit && { gcTime: 0 }),
   });
-  return { ...query, showStart: Boolean(query.data?.user && visit?.viewer === query.data.user.id) };
+  return { ...query, showStart: Boolean(visit && query.data && (!query.data.user || visit.viewer === query.data.user.id)) };
 }
 
 export function useRefreshOnChange(topic: "calendar" | "my_task", queryKey: readonly string[]) {

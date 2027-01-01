@@ -4615,7 +4615,7 @@
   },
   {
     "category": "ops",
-    "description": "Token dashboard analytics with daily trend, heatmap, and usage breakdowns. Cached 10 min per period; after that the last result returns at once (X-Token-Analytics-Cache: stale) while one background scan refreshes it, and only a period never scanned waits. `generated_at` (RFC 3339) is when the data was computed; fresh=1 rescans before answering. Aggregates replies from registered computers. computers gives included and total counts, missing names, and local time zones; forwarded requests return only that computer.",
+    "description": "Token dashboard analytics with daily trend, heatmap, and usage breakdowns. Cached 10 min per period; after that the last result returns at once (X-Token-Analytics-Cache: stale) while one background scan refreshes it, and only a period never scanned waits. `generated_at` (RFC 3339) is when the data was computed; fresh=1 rescans before answering. Aggregates replies from registered computers. computers gives included and total counts, missing names, and local UTC offsets; an answer built from a scan older than 10 minutes, or one a slow computer could not redo in time, is marked stale and not cached. Forwarded requests return only that computer.",
     "example": {
       "request": {
         "query": {
@@ -7406,7 +7406,7 @@
   },
   {
     "category": "ops",
-    "description": "Claim one of the first two home visits for this connected dashboard user. Returns the session response with show_start and the updated count; it stops at two and is shared across devices. Requires the same origin.",
+    "description": "Claim one of the first two home visits for this connected dashboard user. Returns the session response with show_start and the updated count; a browser without a connected device gets authenticated false and is not counted. It stops at two and is shared across devices. Requires the same origin.",
     "method": "POST",
     "path": "/api/user-session/home-start",
     "subcategory": "auth"

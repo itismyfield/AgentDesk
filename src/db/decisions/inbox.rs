@@ -135,7 +135,7 @@ const ENTRIES: &str = concat!(
                      ELSE COALESCE(p.state, 'pending') END AS publication,
                 p.forum_thread_id AS thread_id,
                 CASE WHEN r.scope = 'dm' THEN 'https://discord.com/channels/@me/' || d.dm_channel_id || '/' || d.dm_message_id
-                     ELSE 'https://discord.com/channels/' || f.guild_id || '/' || p.forum_thread_id || COALESCE('/' || p.forum_message_id, '') END AS thread_url
+                     ELSE 'https://discord.com/channels/' || f.guild_id || '/' || p.forum_thread_id END AS thread_url
          FROM decision_requests r
          JOIN decision_publication_status p USING (request_id)
          LEFT JOIN decision_forums f ON f.forum_id = p.forum_id

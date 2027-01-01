@@ -230,7 +230,7 @@ export default function HomePageView({
           <CardBoundary name={tr("프로젝트", "projects")} isKo={isKo}>
           <HomeProjectsCard projects={projects.data ? scope?.projects ?? projects.data : null} failed={projects.isError} tr={tr} className="flex-[3_1_26.25rem]" />
           </CardBoundary>
-          <CardBoundary key={routines.at} name={tr("오늘 루틴", "today's routines")} isKo={isKo} onRetry={() => reloadRoutines(value => value + 1)}>
+          <CardBoundary resetKey={routines.at} name={tr("오늘 루틴", "today's routines")} isKo={isKo} onRetry={() => reloadRoutines(value => value + 1)}>
           <HomeRoutinesCard routines={routines} tr={tr} isKo={isKo} className="flex-[2_1_18.75rem]" />
           </CardBoundary>
           <CardBoundary name={tr("사용량", "usage")} isKo={isKo}>

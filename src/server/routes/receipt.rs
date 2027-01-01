@@ -539,18 +539,7 @@ async fn statistics(
         resolve_forward_target, trusted_request,
     };
     let host = state.cluster_instance_id.clone();
-    let tz = std::env::var("TZ")
-        .ok()
-        .filter(|name| {
-            name.len() <= 80
-                && !name.starts_with('/')
-                && !name.contains("..")
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"/+_-".contains(&b))
-        })
-        .or_else(|| iana_time_zone::get_timezone().ok())
-        .unwrap_or_else(|| Local::now().offset().to_string());
+    let tz = Local::now().offset().to_string();
     let local_only = || {
         let mut data = local.data.as_ref().clone();
         data.computers = Some(AnalyticsComputers {
@@ -627,7 +616,7 @@ async fn statistics(
     let responses = futures::future::join_all(nodes.members.iter().map(|(id, (name, online))| {
         let ctx = &context;
         async move {
-            let read = async {
+            let read = async |fresh: bool| {
                 if !*online {
                     return None;
                 }
@@ -656,18 +645,26 @@ async fn statistics(
                     && coverage.timezones.len() == 1)
                     .then_some(data)
             };
-            (
-                name,
-                tokio::time::timeout(StdDuration::from_secs(3), read)
-                    .await
-                    .ok()
-                    .flatten(),
-            )
+            let limit = StdDuration::from_secs(3);
+            let first = tokio::time::timeout(limit, read(fresh)).await;
+            let late = fresh && first.is_err();
+            let data = if late {
+                tokio::time::timeout(limit, read(false)).await
+            } else {
+                first
+            };
+            (name, data.ok().flatten(), late)
         }
     }))
     .await;
-    for (name, data) in responses {
+    let mut stale = local.cache_state == CacheState::Stale;
+    for (name, data, late) in responses {
+        stale |= late;
         if let Some(node) = data {
+            stale |= chrono::DateTime::parse_from_rfc3339(&node.generated_at).is_ok_and(|at| {
+                let age = chrono::Utc::now().signed_duration_since(at);
+                age.to_std().is_ok_and(|age| age > CACHE_TTL)
+            });
             if let Some(coverage) = &node.computers {
                 timezones.extend(coverage.timezones.iter().cloned());
             }
@@ -686,12 +683,18 @@ async fn statistics(
     });
     let data = Arc::new(data);
     if let Ok(mut m) = TOKEN_ANALYTICS_CACHE.lock() {
-        m.combined
-            .insert(period.to_owned(), Cached::new(nodes, data.clone()));
+        if stale {
+            m.combined.remove(period);
+        } else {
+            m.combined
+                .insert(period.to_owned(), Cached::new(nodes, data.clone()));
+        }
     }
     TokenAnalyticsCacheResult {
         data,
-        cache_state: if fresh {
+        cache_state: if stale {
+            CacheState::Stale
+        } else if fresh {
             CacheState::Bypass
         } else {
             CacheState::Miss
