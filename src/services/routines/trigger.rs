@@ -203,7 +203,7 @@ fn isolated_command(program: &Path, cwd: &Path) -> Command {
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::{isolated_command, run_check};
     use crate::config::{TestEnvVarGuard, test_env_lock};
@@ -263,10 +263,12 @@ mod tests {
         loader.load_script(dir.path(), &script).unwrap();
         let loaded = loader.get_script("check.js").unwrap().unwrap();
 
-        let started = Instant::now();
         let result = run_check(&loaded, None);
-        let elapsed = started.elapsed();
-        if let Ok(pid) = std::fs::read_to_string(dir.path().join("escaped")) {
+        let escaped = dir.path().join("escaped");
+        let held = std::fs::metadata(&escaped)
+            .and_then(|file| file.modified())
+            .map(|at| at.elapsed().unwrap_or_default());
+        if let Ok(pid) = std::fs::read_to_string(&escaped) {
             unsafe {
                 libc::kill(-pid.trim().parse::<i32>().unwrap(), libc::SIGKILL);
             }
@@ -274,6 +276,7 @@ mod tests {
 
         assert_eq!(result["status"], "exited", "{result}");
         assert_eq!(result["stdout"], "ready\n");
-        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        let held = held.unwrap();
+        assert!(held < Duration::from_secs(5), "{held:?}");
     }
 }
