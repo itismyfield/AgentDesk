@@ -3113,6 +3113,20 @@ test('voice_chat_searches_memory_before_admitting_it_does_not_know', async t => 
       await f.drain()
       assert.deepEqual(f.played, [looking, blue])
     })
+    for (const next of ['research', 'chat']) await t.test(`cancelled memory question is not retried by ${next} ` + setup.answer, async child => {
+      const { f, step, arrive } = await late(child, empty())
+      await f.progress(2)
+      const later = next === 'research' ? '오늘 날씨를 조사해 줘.' : '대문은 무슨 색이야?'
+      Object.assign(f.state, { answer: next, unknownFact: true, recallWait: Promise.resolve(), recalled: empty() })
+      await f.begin(later)
+      await step(100)
+      await arrive()
+      await step(1000)
+      await f.drain()
+      const expected = next === 'research' ? [question] : [question, later]
+      assert.deepEqual(f.state.recalls, expected.map(text => ({ agent_id: 'agent', text, limit: 50 })))
+      assert.equal(f.played.filter(text => text === '기억에서 찾지 못했어.').length, expected.length - 1)
+    })
     await t.test('found in one second ' + setup.answer, async child => {
       const { f, step, arrive, recorded } = await wait(child)
       await step(1000)
