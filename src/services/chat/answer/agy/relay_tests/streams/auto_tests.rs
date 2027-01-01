@@ -14,9 +14,16 @@ fn auto_stream_opens_with_assignment_and_resolved_permissions_pg() {
         let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
         let cwd = root.path().canonicalize().unwrap();
         let fake = cwd.join("cswap");
-        fs::write(&fake, r#"#!/bin/sh
-echo '{"activeAccountNumber":1,"accounts":[{"alias":"fixture","email":"fixture+x","number":1,"active":true,"usageStatus":"ok","usageAgeSeconds":0,"usage":{"fiveHour":{"pct":0},"sevenDay":{"pct":10}}}]}'
-"#).unwrap();
+        let accounts = json!({
+            "activeAccountNumber": 1,
+            "accounts": [
+                {"alias":"personal","email":"personal+x","number":1,"active":true},
+                {"alias":"fixture","email":"fixture+x","number":2,"active":false,
+                 "usageStatus":"ok","usageAgeSeconds":0,
+                 "usage":{"fiveHour":{"pct":0},"sevenDay":{"pct":10}}}
+            ]
+        });
+        fs::write(&fake, format!("#!/bin/sh\necho '{accounts}'\n")).unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         let _env = [
