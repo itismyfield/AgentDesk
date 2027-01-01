@@ -7,8 +7,8 @@ import { entrusting, goodbye, phraseClips, unanswered, written, type FillerGroup
 import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff, nod, question } from './record.ts'
-import { cutMark, voicePlayer, type Purpose } from './player.ts'
-import { called, mentioned, dropped, label, later, ledger, namesOf, namedRequest, recipientReply, self, snowflake, statusText, type Agent, type Answering, type Api, type Decision, type Job, type Receipts, type Speech, type Task, type Target } from './results.ts'
+import { cutMark, voicePlayer, type Purpose, type SpeechDecision } from './player.ts'
+import { agentWork, called, mentioned, dropped, label, later, ledger, namesOf, namedRequest, recipientReply, self, snowflake, statusText, type Agent, type Answering, type Api, type Decision, type Job, type Receipts, type Speech, type Task, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -51,13 +51,34 @@ export function connectVoice(input: Binding, ports: Ports) {
   const cached = (text: string) => valid() ? savedClip(text)?.pcm16 : undefined
   const used = db.prepare("SELECT transcript FROM voice_log WHERE kind='filler' ORDER BY rowid").all().map(row => String(row.transcript).replace(cutMark, ''))
   let limiting = false
-  const player = voicePlayer(call, cached, ports.lateMs, (text, kind, refs = [], title) => {
+  const player = voicePlayer(call, cached, ports.lateMs, (text, kind, refs = [], title, rest) => {
     log.heard(text, kind, refs, title)
+    if (kind === 'result' && yielding && rest?.trim()) unfinished.push({ text: rest, refs, title })
     if (kind === 'result' && !text.endsWith(cutMark)) work.told(refs, 'full')
   }, (kind, refs, purpose, answerRefs) => {
     log.first(kind, answerRefs, purpose)
+    forget(rest => rest.refs === refs)
     work.sounded(kind, refs)
   }, { paused: log.paused, cancelled: refs => log.missed(refs, limiting ? 'rate-limit' : 'cancelled'), settled: log.pause, used })
+  let yielding = false, answers = 0
+  const unfinished: { text: string; refs: string[]; title?: string; play?: ReturnType<typeof player.stream> }[] = []
+  const forget = (covered: (rest: typeof unfinished[number]) => boolean) => unfinished.splice(0, Infinity, ...unfinished.filter(rest => !covered(rest)))
+  function yieldTo(decision: SpeechDecision, settle: () => void) {
+    if (decision === 'stop') forget(() => true)
+    yielding = decision === 'continued'
+    if (yielding) for (const { play } of unfinished) play?.cut()
+    settle()
+    yielding = false
+  }
+  async function answering(work: unknown) {
+    answers++
+    try { await work } catch { failed() } finally {
+      if (!--answers && valid()) for (const rest of unfinished) if (!rest.play || rest.play.signal.aborted) {
+        rest.play = player.stream(generation, ownerId, { kind: 'result', refs: rest.refs, title: rest.title, purpose: 'notice' })
+        void say(rest.text, 'result', rest.play)
+      }
+    }
+  }
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
   function valid() {
     return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
@@ -231,7 +252,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
   }
   const conversation = (lines: ReturnType<typeof log.read>, asked: string[] = []) => lines.filter(x => !asked.includes(x.ref)).map(said)
-  const memoryContext = (u: Turn, memories: Memory[]) => ({ memories, conversation: conversation(log.read(), [reference(u)]) })
+  const memoryContext = (memories: Memory[], asked: string[]) => ({ memories, conversation: conversation(log.read(), asked) })
   const confirmed = (task: Task) => ['sent', 'running', 'done'].includes(task.state)
   const receiptText = (tasks: Task[]) => tasks.some(task => task.state === 'sending') ? unknown : statusText(tasks)
   function prepareAnswer(turn: Turn, signal: AbortSignal, memory: boolean, { current, receipts }: ReturnType<typeof observeWork>) {
@@ -245,7 +266,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const prepare = (context: Context) => { draft.answer = draftAnswer(scope, turn, config, io, context, cut) }
     if (memory) {
       draft.found = recall(turn, cut.signal).then(found => {
-        if (typeof found !== 'string' && !cut.signal.aborted && valid() && scope.accepts(turn)) prepare(memoryContext(turn, found))
+        if (typeof found !== 'string' && !cut.signal.aborted && valid() && scope.accepts(turn)) prepare(memoryContext(found, [reference(turn)]))
         return found
       })
     } else {
@@ -255,9 +276,9 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
     return draft
   }
-  async function recall(u: Turn, signal: AbortSignal): Promise<string | Memory[]> {
+  async function recall(u: Turn, signal: AbortSignal, since = u.endMs): Promise<string | Memory[]> {
     const unavailable = '지금은 기억을 확인할 수 없어.'
-    const remaining = Math.min(3200, u.endMs + 4000 - Date.now())
+    const remaining = Math.min(3200, since + 4000 - Date.now())
     if (remaining <= 0) return unavailable
     try {
       const response = await request('/api/memory/recall', { agent_id: agentId, text: u.text, limit: 50 },
@@ -284,20 +305,24 @@ export function connectVoice(input: Binding, ports: Ports) {
         play.texted()
         if (valid()) for (const ref of asked) db.prepare('UPDATE voice_answers SET text_ms=?-end_ms WHERE ref=?').run(Date.now(), ref)
       }, ready, receipt)
+      if (result.unknownFact) return result
       if (!left && result.audio !== 'ready') log.missed(asked, result.audio)
       if (!left) timed.run(result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio, asked.at(-1)!)
       return result
     }
+    async function remember(turn: Turn, excluded: string[], searching: Promise<string | Memory[]>, draft?: Draft) {
+      const found = await searching
+      if (!valid() || !scope.accepts(turn) || play.signal.aborted) return
+      if (typeof found === 'string') return say(found, 'reply', play, false)
+      const result = await compose(turn, memoryContext(found, excluded), draft)
+      if (!valid() || play.signal.aborted || result.audio === 'ready') return
+      play.close()
+      return unheard('')
+    }
     try {
       if (instruction.intent === 'recall') {
         if (!scope.accepts(u)) return
-        const found = await (ready?.found ?? recall(u, play.signal))
-        if (!valid() || !scope.accepts(u) || play.signal.aborted) return
-        if (typeof found === 'string') return await say(found, 'reply', play, false)
-        const result = await compose(u, memoryContext(u, found), ready?.answer)
-        if (!valid() || play.signal.aborted || result.audio === 'ready') return
-        play.close()
-        return await unheard('')
+        return await remember(u, [reference(u)], ready?.found ?? recall(u, play.signal), ready?.answer)
       }
       const active = await instruction.foreground
       if (!valid() || play.signal.aborted) return
@@ -309,6 +334,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         return await say(receipt, 'reply', play)
       const askingStatus = instruction.intent === 'status'
       const askingJobs = askingStatus || instruction.intent === 'chat' && !uncertain && (group || current)
+      if ((askingJobs || matches?.length) && !ambiguous) forget(rest => selected.some(job => rest.refs.includes(job.ref)))
       if (askingJobs && ambiguous && !open)
         return await say('어떤 일이야? 일 이름을 말해 줘.', 'reply', play)
       if (askingJobs && group && !open && tasks.length > 1) return work.tellGroup(mine, selected, tasks)
@@ -318,8 +344,10 @@ export function connectVoice(input: Binding, ports: Ports) {
         return await say(status, 'reply', play)
       const context = { conversation: conversation(lines, asked), tasks,
         uncertain_intent: uncertain, tasks_unconfirmed: instruction.unconfirmed }
-      const result = await compose({ ...u, text }, context, ready?.answer, receipt)
+      const turn = { ...u, text }
+      const result = await compose(turn, context, ready?.answer, receipt)
       if (!valid() || play.signal.aborted || result.audio === 'ready') return
+      if (result.unknownFact) return await remember(turn, asked, recall(turn, play.signal, Date.now()))
       if (status && result.firstClipMs === undefined) {
         if (!result.completed) { failed(); return await say(status, 'reply', play) }
         const saved = savedClip(status)
@@ -355,10 +383,10 @@ export function connectVoice(input: Binding, ports: Ports) {
     drop(job, text, state)
     void respond(job, text)
   }
-  async function entrust(u: Turn, { intent, mixed, grave }: Instruction) {
+  async function entrust(u: Turn, { intent, mixed, agentStatus, grave }: Instruction) {
     log.delegated(u)
     const text = u.text, ref = reference(u)
-    const job = work.add({ ref, origin: ref, agent: '', to: '', request: text, content: '', state: 'judging', told: 'full' })
+    const job = work.add({ ref, origin: ref, agent: '', to: '', request: text, content: '', state: 'judging', told: 'full', agentStatus })
     const fallback = fallbackName(text, intent === 'research', jobs.filter(other => other.request).length)
     setName(job, fallback.name, fallback.missing)
     void taskName(scope, { ...speaker, text }, config, io).then(({ name }) => {
@@ -372,6 +400,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!list) return refuse(job, '에이전트 목록을 확인 못 해서 보내지 않았어.')
     agents = list.agents
     job.direct = !(judged ?? (intent !== 'research' || !!mixed))
+    if (agentStatus) return submitJob(job, agentId)
     const found = called(text, agents)
     if (found.length > 1) return askWho(job)
     let worker = found[0]?.id ?? (job.direct ? 'auto' : agentId)
@@ -435,6 +464,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const stopping = intent === 'stop' || intent === 'stop_speaking' || (!!uncertain && halted)
     const taken = work.take(), open = stopping ? undefined : taken
     settle(stopping ? 'stop' : 'continued')
+    if (uncertain === 'stop' || uncertain === 'stop_speaking') forget(() => true)
     if (intent === 'stop_speaking') return
     const asking = work.find('asking')
     if (asking) refuse(asking, '앞 요청은 담당을 정하지 못해서 보내지 않았어.')
@@ -504,7 +534,11 @@ export function connectVoice(input: Binding, ports: Ports) {
       foreground: observeWork(turn.text),
       grave: consequential(scope, turn, io, signal),
     }
-    const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action))
+    const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action),
+      () => {
+        const seen = agentWork(turn.text, agents, jobs, agentId)
+        return seen === 'none' && work.matching(turn.text)?.length ? 'ended' : seen
+      })
     if (choice === 'classify' && result?.intent === 'chat' && result.uncertain !== 'stop' && result.uncertain !== 'stop_speaking')
       return { key, choice: 'retry', asking } as const
     const memory = result?.intent === 'recall'
@@ -520,7 +554,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       const id = player.observe({ type: 'speechStart', userId, generation }, startMs)
       if (id !== undefined) return (decision = 'backchannel') => {
         work.speechDecision(decision)
-        player.speechDecision(generation, id, decision)
+        yieldTo(decision, () => player.speechDecision(generation, id, decision))
       }
     },
     record(turn) {
@@ -550,7 +584,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         log.classify(turn, ms, 0, 2)
         settle(choice === 'cancel' ? 'stop' : 'continued')
         if (choice === 'unavailable') return refuse(asking, '에이전트 목록을 확인 못 해서 보내지 않았어.')
-        return resolve(asking, turn, choice)
+        return void answering(resolve(asking, turn, choice))
       }
       const result = guess.result
       if (!result || result === 'clarify' || result.intent === 'not_for_me')
@@ -563,8 +597,8 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (get && valid()) return lastActive = get()
         if (!wait) return lastActive
       })
-      void accept(turn, result && result !== 'clarify'
-        ? { ...result, draft: guess.seen!.draft, foreground, receipts: guess.seen!.foreground.receipts, unconfirmed: !wait && !read || undefined, grave: guess.seen!.grave } : result, settle).catch(failed)
+      void answering(accept(turn, result && result !== 'clarify'
+        ? { ...result, draft: guess.seen!.draft, foreground, receipts: guess.seen!.foreground.receipts, unconfirmed: !wait && !read || undefined, grave: guess.seen!.grave } : result, settle))
     },
   }, ports.prepared)
 

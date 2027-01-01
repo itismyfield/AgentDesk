@@ -17,7 +17,7 @@ interface Outcome {
 export type Receipts = Map<Job, Outcome | undefined>
 export interface Decision { ok: boolean; publication?: string; forum_thread_id?: string; forum_id?: string; delivery?: string | null; delivery_detail?: string | null }
 export interface Job extends Input, Outcome {
-  ref: string; to: string; request?: string; name?: string; nameMissing?: boolean; nameFrozen?: boolean; acknowledged?: boolean; started?: boolean; content: string; direct?: boolean; askedAgain?: boolean
+  ref: string; to: string; request?: string; name?: string; nameMissing?: boolean; nameFrozen?: boolean; acknowledged?: boolean; started?: boolean; content: string; direct?: boolean; agentStatus?: boolean; askedAgain?: boolean
   message?: string; decision?: (action?: 'close') => Promise<Decision | null>; deferred?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Pick<Job, 'state' | 'name' | 'result' | 'terminal' | 'retained'> & { to?: string; heard?: boolean; unconfirmed?: boolean }
@@ -195,6 +195,18 @@ export function called(text: string, agents: Agent[], answering = false) {
 }
 
 export const mentioned = (text: string, agents: Agent[]) => agentsMatching(text, agents, mentionPattern)
+
+const spokenPattern = (name: string) => new RegExp(
+  `${name}(?:\\s*(?:님|씨))?(?:이?가|[은는도의야아]|이야|이?랑|한테|에게)?(?![\\p{L}\\p{N}])`, 'u')
+export function agentWork(text: string, agents: Agent[], jobs: Job[], own: string) {
+  const spoken = agentsMatching(text, agents, spokenPattern).filter(agent => agent.id !== own)
+  if (!spoken.length) return
+  const live = (job: Job) => job.state !== 'done' && job.state !== 'failed'
+  const theirs = jobs.filter(job => job.request && spoken.some(agent => job.agent === agent.id
+    || job.agentStatus && live(job) && agentsMatching(job.request!, [agent], spokenPattern).length))
+  if (theirs.some(live)) return 'active'
+  return theirs.length ? 'ended' : 'none'
+}
 
 export function namedRequest(text: string, agents: Agent[], action: boolean) {
   if (!action && !text.includes('달라고')) return false
