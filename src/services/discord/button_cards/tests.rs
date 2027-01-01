@@ -5037,7 +5037,23 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
         "2. Edit prompt and retry with Fable 5.2",
     ][..];
     let limit = &["1. Stop and wait for limit to reset"][..];
-    for (id, screen, labels, described) in [
+    for (id, screen, labels, described, key) in [
+        (
+            86_032_828,
+            r#"  What do you want to do?
+
+  ❯ 1. Continue automatically
+    2. Upgrade plan
+    3. Wait here, then continue automatically
+
+  enter to confirm · esc to cancel"#,
+            &[
+                "1. Continue automatically",
+                "3. Wait here, then continue automatically",
+            ][..],
+            "2. Upgrade plan",
+            "3",
+        ),
         (
             86_032_826,
             r#"  You've hit your usage limit for the current model.
@@ -5049,13 +5065,15 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
   Enter to confirm · Esc to cancel"#,
             &["1. Continue with the fallback model", "2. Wait until reset"][..],
             "You've hit your usage limit for the current model.",
+            "2",
         ),
-        (86_032_820, CLAUDE_PAUSED, paused, "Details: `[cyber]`"),
+        (86_032_820, CLAUDE_PAUSED, paused, "Details: `[cyber]`", "2"),
         (
             86_032_822,
             CLAUDE_LIMIT,
             limit,
             "2. Usage credit requests are turned off for your organization.",
+            "1",
         ),
     ] {
         on_desk(host, (id, Some(id + 1)), async |desk| {
@@ -5085,7 +5103,7 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
             desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
             desk.tick().await;
             assert!(!desk.press(1, &card, 0).await);
-            assert_eq!(desk.keys(), [labels.len().to_string()]);
+            assert_eq!(desk.keys(), [key]);
             assert_eq!(desk.posts(), 1);
         });
     }

@@ -740,7 +740,8 @@ impl Card {
                             "{number}. {}",
                             QuestionText.short(self.prompt.name(label)).0
                         );
-                        (label.chars().take(40).collect(), "primary")
+                        let end = byte_index_at_discord_message_units(&label, 80);
+                        (label[..end].to_owned(), "primary")
                     }
                 };
                 nodes.push(text(&format!("label{index}"), &label));
