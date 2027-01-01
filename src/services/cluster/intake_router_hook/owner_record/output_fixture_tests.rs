@@ -84,6 +84,45 @@ pub async fn fixture(channel: &str) -> (FixtureDb, PgPool, Origin) {
     fixture_for_provider(channel, "claude").await
 }
 
+#[tokio::test]
+async fn completed_delivery_with_an_unclassified_receipt_releases_ai_switch_pg() {
+    use crate::db::agents::{answering, update_channel};
+    let (fixture, pool, origin) = fixture("93721").await;
+    update_channel(&pool, 93721, |state| {
+        state["provider"] = "codex".into();
+        state["previous"] = "claude".into();
+    })
+    .await
+    .unwrap();
+    assert!(answering(&pool, 93721, "claude").await.unwrap());
+    assert!(!answering(&pool, 93721, "codex").await.unwrap());
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("adk_cluster_intake").await.unwrap();
+    assert!(
+        outbox::mark_done(&pool, origin.delivery, "worker-token")
+            .await
+            .unwrap()
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let notice = listener.recv().await.unwrap();
+            if serde_json::from_str::<serde_json::Value>(notice.payload()).ok()
+                == Some(json!(["channel-ai", "93721"]))
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("closing the delivery must wake the pending channel switch");
+    drop(listener);
+    assert!(!answering(&pool, 93721, "claude").await.unwrap());
+    pool.close().await;
+    fixture._db.drop().await;
+}
+
 pub async fn fixture_for_provider(channel: &str, provider: &str) -> (FixtureDb, PgPool, Origin) {
     let root = RuntimeRoot::new();
     let db = TestPostgresDb::create().await;

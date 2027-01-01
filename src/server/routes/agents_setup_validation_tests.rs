@@ -529,6 +529,8 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     let pair = json!({"id": "pair", "name": "Pair", "discord_channel_cc": "201", "discord_channel_cdx": "202"});
     agents.create(pair).await.unwrap();
     let mut config = agents.config();
+    let live = crate::config_live_reload::current().unwrap();
+    config.discord.channel_ai_switch = live.discord.channel_ai_switch.clone();
     let mut channel = config.agents[0].channels.get("claude").unwrap().clone();
     channel.provider = Some("claude".into());
     channel.model = Some("claude-only".into());
