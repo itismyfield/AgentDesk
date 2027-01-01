@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::api_caller_observability::DashboardAction;
-use crate::domain::ids::MessageId;
+use crate::domain::ids::{ChannelId, MessageId};
 use axum::{
     Json,
     body::Bytes,
@@ -19,10 +19,11 @@ use crate::services::automation::list::{
     Automations, Filter, Kind, LiveInput, LiveInputKind, Viewer, forbidden,
 };
 use crate::services::automation::stop::{InputStop, Scope, Stopped};
-use crate::services::chat::status::waiting_inputs::WaitingInputsError;
+use crate::services::chat::actions::waiting_owner::{WaitingCall, ask_owner};
+use crate::services::chat::status::{HealthRegistry, waiting_inputs::WaitingInputsError};
 use crate::services::session_forwarding::{
-    ForwardCallerContext, ForwardResolution, forward_json_response, resolve_forward_target,
-    trusted_request,
+    ForwardCallerContext, ForwardResolution, forward_json_response, load_cancel_turn_session,
+    resolve_forward_target, trusted_request,
 };
 use crate::services::turn_orchestrator::{FENCED_EXECUTION, QueuedCancelTarget};
 
@@ -59,17 +60,65 @@ fn runtime_error(error: WaitingInputsError) -> Reply {
     }
 }
 
+async fn ask_channel_owner(
+    state: &AppState,
+    registry: &HealthRegistry,
+    headers: &HeaderMap,
+    channel: ChannelId,
+    provider: Option<&str>,
+    call: WaitingCall,
+) -> Result<Option<Reply>, String> {
+    let context = ForwardCallerContext::from(state);
+    let Some(pool) = &context.pg_pool else {
+        return Ok(None);
+    };
+    let provider = if let Some(provider) = provider {
+        provider.to_owned()
+    } else {
+        let active = load_cancel_turn_session(pool, &channel.to_string()).await;
+        let active = active.map_err(|error| error.to_string())?;
+        if let Some(provider) = active.and_then(|session| session.provider_name) {
+            provider
+        } else if let Ok((_, shared)) = registry.channel_runtime(channel, None).await {
+            shared.provider.as_str().to_owned()
+        } else {
+            return Ok(None);
+        }
+    };
+    let answer = ask_owner(&context, headers, channel, &provider, call).await?;
+    Ok(answer.map(|(status, body)| (status, Json(body))))
+}
+
+fn owner_unknown(channel: ChannelId, error: &str) -> Reply {
+    tracing::warn!(%channel, %error, "queued-input owner lookup failed");
+    refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "channel owner lookup unavailable",
+    )
+}
+
 pub async fn list_queued_inputs(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     Query(query): Query<WaitingInputsQuery>,
-) -> Result<Json<Value>, Reply> {
+    headers: HeaderMap,
+) -> Result<Reply, Reply> {
     let channel_id = respond::channel_id(&channel_id)?;
     let registry = super::channel_registry(&state)?;
     let provider = query.provider.as_deref();
+    let call = WaitingCall::List;
+    let owner = ask_channel_owner(&state, registry, &headers, channel_id, provider, call).await;
+    if let Ok(Some(answer)) = owner {
+        return Ok(answer);
+    }
     let waiting = registry.waiting_inputs(channel_id, provider).await;
     let (provider, inputs) = waiting.map_err(runtime_error)?;
-    Ok(Json(json!({
+    if let Err(error) = owner
+        && inputs.is_empty()
+    {
+        return Err(owner_unknown(channel_id, &error));
+    }
+    Ok(respond::ok(json!({
         "channel_id": channel_id.get().to_string(),
         "provider": provider,
         "count": inputs.len(),
@@ -80,6 +129,7 @@ pub async fn list_queued_inputs(
 pub async fn cancel_queued_inputs(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Reply, Reply> {
     let body: CancelWaitingInputsBody = if body.iter().all(u8::is_ascii_whitespace) {
@@ -89,7 +139,7 @@ pub async fn cancel_queued_inputs(
     };
     let channel_id = respond::channel_id(&channel_id)?;
     let registry = super::channel_registry(&state)?;
-    let target = body
+    let message = body
         .message_id
         .map(|raw| {
             let id = match raw {
@@ -97,47 +147,39 @@ pub async fn cancel_queued_inputs(
                 other => other.as_u64(),
             };
             id.filter(|id| *id != 0)
-                .map(|id| QueuedCancelTarget::SingleSelection(MessageId::new(id)))
+                .map(MessageId::new)
                 .ok_or_else(|| refusal(StatusCode::BAD_REQUEST, "invalid message_id"))
         })
         .transpose()?;
     let provider = body.provider.as_deref();
-    let mut owner_lookup_failed = false;
-    if let (Some(pool), Some(local)) = (&state.pg_pool, state.cluster_instance_id.as_deref()) {
-        let channel = channel_id.get().to_string();
-        let owner =
-            crate::services::session_forwarding::load_cancel_turn_session(pool, &channel).await;
-        let session = owner.unwrap_or_else(|error| {
-            tracing::warn!(%channel_id, %error, "queued-input cancel owner lookup failed");
-            owner_lookup_failed = true;
-            None
-        });
-        if let Some(session) = session
-            && provider
-                .zip(session.provider_name.as_deref())
-                .is_none_or(|(asked, active)| active.eq_ignore_ascii_case(asked))
-            && let Some(owner) = respond::trimmed_nonempty(session.execution_node.as_deref())
-            && owner != local.trim()
-        {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "cancel waiting inputs on the node owning the channel's active turn",
-                    "owner_instance_id": owner,
-                })),
-            ));
-        }
+    let call = WaitingCall::Cancel(message);
+    let owner = ask_channel_owner(&state, registry, &headers, channel_id, provider, call).await;
+    if let Ok(Some(answer)) = owner {
+        return Ok(answer);
     }
+    let answer = cancel_here(registry, channel_id, provider, message).await?;
+    match owner {
+        Err(error) if answer.1["outcome"] == "not_waiting" => {
+            Err(owner_unknown(channel_id, &error))
+        }
+        _ => Ok(answer),
+    }
+}
+
+async fn cancel_here(
+    registry: &HealthRegistry,
+    channel_id: ChannelId,
+    provider: Option<&str>,
+    message: Option<MessageId>,
+) -> Result<Reply, Reply> {
     let cancelled = registry
-        .cancel_waiting_inputs(channel_id, provider, target)
+        .cancel_waiting_inputs(
+            channel_id,
+            provider,
+            message.map(QueuedCancelTarget::SingleSelection),
+        )
         .await;
     let report = cancelled.map_err(runtime_error)?;
-    if owner_lookup_failed && report.outcome == "not_waiting" {
-        return Err(refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "channel owner lookup unavailable",
-        ));
-    }
     let status = match report.error {
         Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
         None => StatusCode::OK,
@@ -357,8 +399,13 @@ impl NodeInputs<'_> {
         let target = match resolve_forward_target(&context, Some(node), pool).await {
             ForwardResolution::Local => {
                 if !turn {
-                    let (state, bytes) = (self.0.clone(), Bytes::from(body.to_string()));
-                    return cancel_queued_inputs(State(state), Path(channel), bytes)
+                    let registry = match super::channel_registry(self.0) {
+                        Ok(registry) => registry,
+                        Err(reply) => return reply,
+                    };
+                    let message = Some(MessageId::new(input.message_id));
+                    let (channel, provider) = (ChannelId::new(input.channel_id), &input.provider);
+                    return cancel_here(registry, channel, Some(provider), message)
                         .await
                         .unwrap_or_else(|reply| reply);
                 }
