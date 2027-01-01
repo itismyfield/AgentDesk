@@ -23,6 +23,8 @@ pub struct RoutineRecord {
     pub checkpoint: Option<Value>,
     pub discord_thread_id: Option<String>,
     #[serde(skip)]
+    pub resume_channel_id: Option<String>,
+    #[serde(skip)]
     pub requester_thread_id: Option<String>,
     #[serde(skip)]
     pub execution_mode: Option<String>,
@@ -116,6 +118,8 @@ pub struct RoutineRequester {
     pub channel_id: Option<String>,
     #[sqlx(skip)]
     pub registered_channel: Option<u64>,
+    #[sqlx(skip)]
+    pub is_owner: bool,
 }
 
 #[derive(Debug, Clone, Default)]
