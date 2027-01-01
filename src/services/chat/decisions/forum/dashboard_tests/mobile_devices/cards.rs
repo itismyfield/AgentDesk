@@ -1,6 +1,8 @@
 use super::*;
 use crate::db::postgres::shared_config::insert_choice;
-use crate::services::chat::button_cards::fixtures::{choose, discord_press, permission_prompt};
+use crate::services::chat::button_cards::fixtures::{
+    choose, discord_press, permission_prompt, queued_after_refusal,
+};
 
 const CARDS: &str = "/api/mobile/v2/cards";
 const PERSON: &str = "9";
@@ -623,5 +625,15 @@ async fn mobile_answers_a_permission_request_once_and_never_a_folder_trust_pg() 
         (&taken["revision"], &taken["answered_by"], &taken["answer"]),
         (&json!(2), &json!(by), &json!(answer))
     );
+    let person = json!({"state": "closed", "ended": "answered", "answered_by": "app"});
+    let (person, _) = rig.stored(37, asks(person)).await;
+    for (provider, card, resumed) in [
+        (ProviderKind::Claude, &refused_late, 0),
+        (ProviderKind::Antigravity, &person, 0),
+        (ProviderKind::Antigravity, &refused_late, 1),
+    ] {
+        let queued = queued_after_refusal(&rig.pool, provider, card).await;
+        assert_eq!(queued.len(), resumed, "{queued:?}");
+    }
     rig.close().await;
 }
