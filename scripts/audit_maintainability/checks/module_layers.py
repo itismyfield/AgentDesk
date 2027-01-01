@@ -8,7 +8,7 @@ import re
 import subprocess
 import tomllib
 
-from ci.rust_test_sources import attribute_span, crate_roots, walk, workspace_lib_roots, workspace_packages
+from ci.rust_test_sources import attribute_span, crate_roots, rust_tokens, walk, workspace_lib_roots, workspace_packages
 from .. import common
 from ..common import USE_TREE, Finding, _use_paths, is_test_rs, read_text
 from . import CheckSpec
@@ -639,12 +639,11 @@ def sdk_declarations(repo):
 
 
 def _card_answer_reaches(repo):
-    from ..rust_accessor_scan import tokens
     for source in sorted((repo / "src/server/routes").rglob("*.rs")):
         relative = source.relative_to(repo).as_posix()
         if is_test_rs(source) or not CARD_ANSWER_ROUTE.fullmatch(relative):
             continue
-        text = _code(tokens(read_text(source)))
+        text = _code(rust_tokens(read_text(source)))
         paths = {"::".join(re.split(r"\s*::\s*", found[0])) for found in RUST_PATH.finditer(text)}
         for tree in USE_TREE.finditer(text):
             paths.update("::".join(name for name, _ in path) for path in _use_paths(text, *tree.span("tree")))
