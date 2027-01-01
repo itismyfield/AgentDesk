@@ -1940,7 +1940,6 @@ async fn cards_saved_with_other_ordinals_stay_put_while_the_answer_continues() {
             record_custody_scan(root, [CHANNEL]);
             for _ in 0..2 {
                 let relay = (dir.as_path(), &header, None, None);
-                let wire = share(&wire);
                 let recovered =
                     recover_custody(root, CHANNEL, relay, gate, &wire, &Delivery, &Settled);
                 assert!(recovered.await.unwrap());
