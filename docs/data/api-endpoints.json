@@ -8875,7 +8875,7 @@
     "method": "POST",
     "params": {
       "report": {
-        "description": "Stage report with `status` and its outputs, measures or criteria. For goal_review supply the project id and goals with id, choice, reason and optional numeric value. Choices are more (after adding work), unrealistic, conflict, impossible, ok (initial), agree or disagree (second opinion). For a hold review the designated agent submits `{hold_choice: wait|go, reason}` with the review token to keep or lift the wait.",
+        "description": "Stage report with `status` and its outputs, measures or criteria. For goal_review supply the project id and goals with id, choice, reason and optional numeric value. Choices are more (after adding work), unrealistic, conflict, impossible, ok (initial), agree or disagree (second opinion). To answer a hold review the designated agent sends `{\"token\": \"<review token>\", \"report\": {\"hold_choice\": \"go\", \"reason\": \"...\"}}`; reason is required. It is accepted only while the review run is open and has not been handed to a user decision. go lifts only the reviewed hold, or removes only the failed or cancelled predecessors named in the question; other predecessors stay. wait approves a proposed time and is not an option for a failed or cancelled predecessor. If the predecessors changed meanwhile the question is superseded, the answer returns `accepted: false` and the order stays.",
         "location": "body",
         "required": true,
         "type": "object"
