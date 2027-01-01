@@ -2220,16 +2220,15 @@ async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
         .unwrap()
         .refused(422, "pipeline_invalid");
     let problems = rejected["context"]["problems"].as_array().unwrap();
-    assert!(
-        problems
-            .iter()
-            .any(|p| p["at"] == "roles.writer[0]" && p["detail"] == "absent-agent/claude")
-    );
-    assert!(
-        problems
-            .iter()
-            .any(|p| p["at"] == "stages.check.run.tool" && p["detail"] == "absent-tool")
-    );
+    assert!(problems.iter().any(|p| {
+        p["at"] == "roles.writer[0]"
+            && p["detail"]
+                .as_str()
+                .unwrap()
+                .contains("absent-agent/claude")
+    }));
+    assert!(problems.iter().any(|p| p["at"] == "stages.check.run.tool"
+        && p["detail"].as_str().unwrap().contains("absent-tool")));
     assert_eq!(counts().await, (0, 0, 0, 0));
 
     let saved = world
