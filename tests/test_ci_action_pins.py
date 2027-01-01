@@ -393,6 +393,6 @@ jobs:
         self.assertEqual(writing_jobs, {
             ("ci-pr-infra-retry.yml", "retry"): {"actions"},
             ("main-ci-triage.yml", "triage"): {"issues"},
-            ("main-ci-triage.yml", "nightly"): {"issues"},
+            ("main-ci-triage.yml", "record"): {"issues"},
             ("release.yml", "publish"): {"contents"},
         })

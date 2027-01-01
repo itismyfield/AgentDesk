@@ -73,6 +73,7 @@ triage_job_identity() {
 
 MAIN_TITLE='기본 브랜치에서 반복해서 실패한 검사를 복구한다'
 NIGHTLY_TITLE='야간 검사에서 발견한 실패를 해결한다'
+PLATFORM_TITLE='배포 후보의 Windows 검사 실패를 해결한다'
 OLD_NIGHTLY_TITLE='[ci-red] CI Nightly 실패(main)'
 
 extract_identifier_from_title() {
@@ -85,7 +86,7 @@ extract_identifier_from_title() {
 ensure_label() {
   local mode="$1" repo="$2" label="$3" color="$4" description="$5"
   local -a cmd=(gh label create "$label" --repo "$repo" --color "$color" --description "$description")
-  if [[ "$mode" == nightly ]]; then
+  if [[ "$mode" == series ]]; then
     "${cmd[@]}" --force >/dev/null
   else
     "${cmd[@]}" >/dev/null 2>&1 || true
@@ -134,8 +135,8 @@ load_open_issues() {
     [[ -n "$line" ]] || continue
     number="$(jq -r '.number' <<<"$line")"
     title="$(jq -r '.title' <<<"$line")"
-    [[ "$title" != "$NIGHTLY_TITLE" && "$title" != "$OLD_NIGHTLY_TITLE" ]] || continue
-    if jq -e '(.body // "") | contains("<!-- agentdesk:ci-nightly:main -->")' <<<"$line" >/dev/null; then continue; fi
+    [[ "$title" != "$NIGHTLY_TITLE" && "$title" != "$OLD_NIGHTLY_TITLE" && "$title" != "$PLATFORM_TITLE" ]] || continue
+    if jq -e '(.body // "") | (contains("<!-- agentdesk:ci-nightly:main -->") or contains("<!-- agentdesk:ci-platform:main -->"))' <<<"$line" >/dev/null; then continue; fi
     identifier="$(jq -r '(.body // "" | split("\n") | map(rtrimstr("\r"))) as $lines |
       [$lines[] | select(startswith("CI Main ID: ")) | ltrimstr("CI Main ID: ")] |
       if length == 0 then "" elif length==1 and (.[0]|length>0) and
@@ -613,13 +614,13 @@ nightly_failed_jobs() {
 }
 
 # The newest recorded `fail` or `green` nightly marker as "run attempt", or nothing.
-nightly_latest_marker() {
+series_latest_marker() {
   local repo="$1" kind="$2" docs="$3"
-  jq -r --arg prefix "<!-- agentdesk:ci-nightly:main:" --arg repo "$repo:" --arg kind "$kind" '
+  jq -r --arg prefix "$series_prefix:" --arg repo "$repo:" --arg kind "$kind" '
     [.[] | split("\n")[] | select(startswith($prefix) and endswith(" -->")) |
       ltrimstr($prefix) | rtrimstr(" -->") |
       if startswith("green:") then {kind: "green", rest: ltrimstr("green:")}
-      else {kind: "fail", rest: .} end |
+      else {kind: "fail", rest: ltrimstr("latest:")} end |
       select(.kind == $kind and (.rest | startswith($repo))) |
       .rest | ltrimstr($repo) | split(":") |
       select(length == 2 and all(.[]; test("^[0-9]+$"))) | map(tonumber)] |
@@ -628,7 +629,7 @@ nightly_latest_marker() {
 }
 
 # True when run/attempt $1/$2 is newer than $3/$4; run ids grow with creation time.
-nightly_is_newer() {
+series_is_newer() {
   (( $1 > $3 || ($1 == $3 && $2 > $4) ))
 }
 
@@ -660,24 +661,24 @@ nightly_streak() {
 }
 
 # A passing nightly closes the open canonical issue unless a newer failure is already recorded.
-nightly_recover() {
+series_recover() {
   local repo="$1" event_path="$2" number="$3" docs="$4" run_id attempt green latest fail_run fail_attempt
   run_id="$(jq -r '.workflow_run.id' "$event_path")"
   attempt="$(jq -r '.workflow_run.run_attempt' "$event_path")"
-  green="<!-- agentdesk:ci-nightly:main:green:${repo}:${run_id}:${attempt} -->"
-  latest="$(nightly_latest_marker "$repo" fail "$docs")"
+  green="${series_prefix}:green:${repo}:${run_id}:${attempt} -->"
+  latest="$(series_latest_marker "$repo" fail "$docs")"
   read -r fail_run fail_attempt <<<"$latest"
-  if [[ -n "$latest" ]] && nightly_is_newer "$fail_run" "$fail_attempt" "$run_id" "$attempt"; then
-    echo "nightly pass $run_id/$attempt predates the recorded failure $latest; issue left open"
+  if [[ -n "$latest" ]] && series_is_newer "$fail_run" "$fail_attempt" "$run_id" "$attempt"; then
+    echo "$series pass $run_id/$attempt predates the recorded failure $latest; issue left open"
     return 0
   fi
   # A replay after the comment landed but the close failed only closes.
   if ! jq -e --arg marker "$green" 'any(.[]; split("\n") | index($marker) != null)' <<<"$docs" >/dev/null; then
     {
       printf '%s\n\n' "$green"
-      printf 'CI Nightly passed on main; closing until the next nightly failure reopens this issue.\n\n'
+      printf '%s passed on main; closing until its next failure.\n\n' "$series"
       printf '%s\n' "- Run: https://github.com/$repo/actions/runs/$run_id/attempts/$attempt"
-      printf '%s\n' "- Head: $(jq -r '.workflow_run.head_sha' "$event_path")"
+      printf '%s\n' "- Head: $tested_head"
     } >"$TMP_DIR/nightly-green.md"
     gh issue comment "$number" --repo "$repo" --body-file "$TMP_DIR/nightly-green.md" >/dev/null
   fi
@@ -687,48 +688,67 @@ nightly_recover() {
 
 # A pass on a closed canonical issue rewrites one body marker for the newest pass, so an older
 # failure handled later cannot reopen it. A body edit adds no comment and sends no notification.
-nightly_note_pass() {
+series_note_pass() {
   local repo="$1" event_path="$2" number="$3" body="$4" docs="$5" run_id attempt kind latest run att
   run_id="$(jq -r '.workflow_run.id' "$event_path")"
   attempt="$(jq -r '.workflow_run.run_attempt' "$event_path")"
   for kind in fail green; do
-    latest="$(nightly_latest_marker "$repo" "$kind" "$docs")"
+    latest="$(series_latest_marker "$repo" "$kind" "$docs")"
     read -r run att <<<"$latest"
-    if [[ -n "$latest" ]] && ! nightly_is_newer "$run_id" "$attempt" "$run" "$att"; then
-      echo "nightly pass $run_id/$attempt is not newer than the recorded $kind $latest; no write"
+    if [[ -n "$latest" ]] && ! series_is_newer "$run_id" "$attempt" "$run" "$att"; then
+      echo "$series pass $run_id/$attempt is not newer than the recorded $kind $latest; no write"
       return 0
     fi
   done
-  jq -nr --arg body "$body" --arg prefix '<!-- agentdesk:ci-nightly:main:green:' \
-    --arg green "<!-- agentdesk:ci-nightly:main:green:${repo}:${run_id}:${attempt} -->" '
-    "<!-- agentdesk:ci-nightly:main -->" as $ns |
+  jq -nr --arg body "$body" --arg prefix "$series_prefix:green:" --arg stem "$series_prefix" --arg ns "$namespace" \
+    --arg green "${series_prefix}:green:${repo}:${run_id}:${attempt} -->" '
     [$body | split("\n")[] | select(startswith($prefix) | not)] as $lines |
     ($lines|index($ns)) as $pos |
     if ($lines[:$pos] | map(select(.=="<details>" or .=="</details>")) | last) == "<details>" then
       if ($lines[$pos:] | index("</details>")) == null then error("unclosed details") else
         $lines[:$pos+1] + [$green] + $lines[$pos+1:] end
     else
-      ($lines | map(select(startswith("<!-- agentdesk:ci-nightly:main") | not))) +
+      ($lines | map(select(startswith($stem) | not))) +
       ["<details>","<summary>자세한 내용</summary>",""] +
-      [$ns,$green] + ($lines | map(select(startswith("<!-- agentdesk:ci-nightly:main:")))) +
+      [$ns,$green] + ($lines | map(select(startswith($stem+":")))) +
       ["","</details>"]
     end | join("\n")
   ' >"$TMP_DIR/nightly-closed-body.md"
   gh issue edit "$number" --repo "$repo" --body-file "$TMP_DIR/nightly-closed-body.md" >/dev/null
 }
 
-nightly_triage() {
+series_triage() {
   local repo="$1" event_path="$2" issues candidates count number state body comments marker run_id attempt
   local conclusion docs='[]' newer_green=0 green green_run green_attempt
-  local namespace='<!-- agentdesk:ci-nightly:main -->'
-  local title="$NIGHTLY_TITLE"
+  local series prefix_name series_label title old_title tested_head result sha_marker latest fail_run fail_attempt
+  series="$(jq -r '.workflow_run.name' "$event_path")"
+  if [[ "$series" == 'CI Platform' ]]; then
+    title="$PLATFORM_TITLE"; old_title="$title"; prefix_name=platform; series_label='배포 후보의 Windows 검사'
+    tested_head="$(python3 "$SCRIPT_DIR/ci/platform_candidate.py" head)"
+  else
+    title="$NIGHTLY_TITLE"; old_title="$OLD_NIGHTLY_TITLE"; prefix_name=nightly; series_label='야간 검사'
+    tested_head="$(jq -r '.workflow_run.head_sha' "$event_path")"
+  fi
+  local series_prefix="<!-- agentdesk:ci-${prefix_name}:main"
+  local namespace="$series_prefix -->"
   run_id="$(jq -r '.workflow_run.id' "$event_path")"
   attempt="$(jq -r '.workflow_run.run_attempt' "$event_path")"
   conclusion="$(jq -r '.workflow_run.conclusion' "$event_path")"
-  marker="<!-- agentdesk:ci-nightly:main:${repo}:${run_id}:${attempt} -->"
+  if [[ "$prefix_name" == platform ]]; then
+    result="$(python3 "$SCRIPT_DIR/ci/platform_candidate.py" result "$run_id" "$attempt")"
+    case "$result" in
+      skipped|cancelled|neutral) return 0 ;;
+      not_run) [[ "$conclusion" == success ]] && return 0; return 1 ;;
+      success) [[ "$conclusion" == success ]] || return 0 ;;
+      failure|timed_out|startup_failure) [[ "$conclusion" != success ]] || return 1 ;;
+      *) echo 'unknown Windows job outcome' >&2; return 1 ;;
+    esac
+  fi
+  sha_marker="${series_prefix}:sha:${tested_head} -->"
+  marker="${series_prefix}:${repo}:${run_id}:${attempt} -->"
   # Capture every page before inspecting it: a partial/failed read must not create an issue.
   issues="$(gh api "/repos/$repo/issues?state=all&per_page=100" --paginate)"
-  candidates="$(jq -sce --arg title "$title" --arg old "$OLD_NIGHTLY_TITLE" --arg ns "$namespace" '
+  candidates="$(jq -sce --arg title "$title" --arg old "$old_title" --arg ns "$namespace" '
     def valid_issue:
       type == "object" and
       (.number | type == "number" and . > 0 and . == floor) and
@@ -744,14 +764,14 @@ nightly_triage() {
   ' <<<"$issues")"
   count="$(jq length <<<"$candidates")"
   if (( count > 1 )); then
-    echo 'ambiguous canonical nightly issues; reconcile manually' >&2
+    echo "ambiguous canonical $series issues; reconcile manually" >&2
     return 1
   fi
   if (( count == 1 )); then
-    if ! jq -e --arg title "$title" --arg old "$OLD_NIGHTLY_TITLE" --arg ns "$namespace" '
+    if ! jq -e --arg title "$title" --arg old "$old_title" --arg ns "$namespace" '
       .[0] | (.title == $title or .title == $old) and ((.body // "" | split("\n")) | map(select(. == $ns)) | length == 1)
     ' <<<"$candidates" >/dev/null; then
-      echo 'incomplete canonical nightly identity; reconcile manually' >&2
+      echo "incomplete canonical $series identity; reconcile manually" >&2
       return 1
     fi
     # Already validated as a positive integral number; render it the way gh parses issue
@@ -767,26 +787,41 @@ nightly_triage() {
   fi
   if [[ "$conclusion" == success ]]; then
     if (( count == 1 )) && [[ "$state" == open ]]; then
-      nightly_recover "$repo" "$event_path" "$number" "$docs"
+      series_recover "$repo" "$event_path" "$number" "$docs"
     elif (( count == 1 )); then
-      nightly_note_pass "$repo" "$event_path" "$number" "$body" "$docs"
+      series_note_pass "$repo" "$event_path" "$number" "$body" "$docs"
     fi
     return 0
   fi
   if jq -e --arg marker "$marker" 'any(.[]; split("\n") | index($marker) != null)' <<<"$docs" >/dev/null; then
-    echo "nightly failure already recorded: $run_id/$attempt"
+    echo "$series failure already recorded: $run_id/$attempt"
     return 0
   fi
   # A late failure older than a recorded pass is kept on the record but does not reopen.
-  green="$(nightly_latest_marker "$repo" green "$docs")"
+  green="$(series_latest_marker "$repo" green "$docs")"
   read -r green_run green_attempt <<<"$green"
-  if [[ -n "$green" ]] && nightly_is_newer "$green_run" "$green_attempt" "$run_id" "$attempt"; then
+  if [[ -n "$green" ]] && series_is_newer "$green_run" "$green_attempt" "$run_id" "$attempt"; then
     newer_green=1
+  fi
+  if [[ "$prefix_name" == platform ]] && jq -e --arg m "$sha_marker" 'any(.[]; split("\n") | index($m) != null)' <<<"$docs" >/dev/null; then
+    latest="$(series_latest_marker "$repo" fail "$docs")"
+    read -r fail_run fail_attempt <<<"$latest"
+    if [[ -n "$latest" ]] && ! series_is_newer "$run_id" "$attempt" "$fail_run" "$fail_attempt"; then return 0; fi
+    if [[ "$state" == closed ]] && (( ! newer_green )); then
+      gh issue reopen "$number" --repo "$repo" >/dev/null
+      NIGHTLY_SYNC=1 sync_issue_card_now "$repo"
+    fi
+    jq -nr --arg body "$body" --arg ns "$namespace" --arg p "$series_prefix:latest:" --arg m "$repo:$run_id:$attempt -->" '
+      $body | split("\n") | map(select(startswith($p) | not)) |
+      map(if . == $ns then ., ($p+$m) else . end) | join("\n")
+    ' >"$TMP_DIR/repeated-head.md"
+    gh issue edit "$number" --repo "$repo" --body-file "$TMP_DIR/repeated-head.md" >/dev/null
+    return 0
   fi
   {
     if (( count == 0 )); then
-      cat <<'EOF'
-야간 검사에서 실패한 작업을 다시 확인합니다.
+      cat <<EOF
+${series_label}에서 실패한 작업을 다시 확인합니다.
 
 ## 왜 하나요
 평소에 실행하지 않는 검사에서 문제가 발견됐습니다.
@@ -795,7 +830,7 @@ nightly_triage() {
 - 실패한 작업의 원인을 해결합니다.
 
 ## 완료 기준
-- [ ] 새 야간 검사가 끝까지 통과합니다.
+- [ ] 새 ${series_label}가 끝까지 통과합니다.
 
 <details>
 <summary>자세한 내용</summary>
@@ -803,20 +838,25 @@ nightly_triage() {
 EOF
     fi
     printf '%s\n%s\n\n' "$namespace" "$marker"
-    printf 'CI Nightly completed with failure on main. Runner shutdowns are included without a streak threshold.\n\n'
+    printf '%s completed with failure on main. Runner shutdowns are included without a streak threshold.\n\n' "$series"
     printf '%s\n' "- Run: https://github.com/$repo/actions/runs/$run_id/attempts/$attempt"
     printf '%s\n' "- Event: $(jq -r '.workflow_run.event' "$event_path")"
-    printf '%s\n' "- Head: $(jq -r '.workflow_run.head_sha' "$event_path")"
-    nightly_streak "$repo" "$(jq -r '.workflow_run.workflow_id' "$event_path")" "$run_id"
-    nightly_failed_jobs "$repo" "$run_id" "$attempt"
+    printf '%s\n' "- Head: $tested_head"
+    if [[ "$prefix_name" == platform ]]; then
+      printf '%s\n' "$sha_marker"
+      python3 "$SCRIPT_DIR/ci/platform_candidate.py" report "$run_id" "$attempt" "$tested_head"
+    else
+      nightly_streak "$repo" "$(jq -r '.workflow_run.workflow_id' "$event_path")" "$run_id"
+      nightly_failed_jobs "$repo" "$run_id" "$attempt"
+    fi
     if (( newer_green )); then
-      printf '%s\n' '- A newer nightly run already passed, so this record does not reopen the issue.'
+      printf '%s\n' '- A newer run already passed, so this record does not reopen the issue.'
     fi
     printf '\nGitHub records the failure; AgentDesk immediate sync is best-effort.\n'
     if (( count == 0 )); then printf '\n</details>\n'; fi
   } >"$TMP_DIR/nightly-body.md"
   if (( count == 0 )); then
-    create_ci_issue nightly "$repo" --title "$title" --body-file "$TMP_DIR/nightly-body.md"
+    create_ci_issue series "$repo" --title "$title" --body-file "$TMP_DIR/nightly-body.md"
   else
     if [[ "$state" == closed ]] && (( ! newer_green )); then
       gh issue reopen "$number" --repo "$repo" >/dev/null
@@ -853,14 +893,18 @@ run_triage() {
     ((.workflow_run.name == "CI Main" and
       (.workflow_run.event == "push" or .workflow_run.event == "workflow_dispatch")) or
      (.workflow_run.name == "CI Nightly" and
-      (.workflow_run.event == "schedule" or .workflow_run.event == "workflow_dispatch")))
+      (.workflow_run.event == "schedule" or .workflow_run.event == "workflow_dispatch")) or
+     (.workflow_run.name == "CI Platform" and
+      (.workflow_run.event == "workflow_run" or .workflow_run.event == "workflow_dispatch")))
   ' "$event_path" >/dev/null; then
     echo 'skip: untrusted or ineligible workflow_run' >&2
     return 0
   fi
-  if [[ "$(jq -r '.workflow_run.name' "$event_path")" == 'CI Nightly' ]]; then
+  if [[ "$(jq -r '.workflow_run.name' "$event_path")" != 'CI Main' ]]; then
     case "$(jq -r '.workflow_run.conclusion' "$event_path")" in
-      failure | success) nightly_triage "$repo" "$event_path" ;;
+      failure | success) series_triage "$repo" "$event_path" ;;
+      startup_failure | timed_out)
+        if [[ "$(jq -r '.workflow_run.name' "$event_path")" == "CI Platform" ]]; then series_triage "$repo" "$event_path"; fi ;;
     esac
     return 0
   fi
@@ -1026,6 +1070,18 @@ fi
 
 if [[ "$cmd" == "api" ]]; then
   endpoint="${2-}"
+  if [[ -d "$scenario_dir/platform" ]]; then
+    case "$endpoint" in
+      '/repos/test/repo/issues?state=all&per_page=100') cat "$scenario_dir/open-issues.json" ;;
+      '/repos/test/repo/issues/7/comments?per_page=100') echo '[]' ;;
+      /repos/test/repo/actions/workflows/ci-platform.yml/runs\?*) cat "$scenario_dir/history.json" ;;
+      /repos/test/repo/actions/runs/*/attempts/*/jobs\?*) id="${endpoint#*/runs/}"; cat "$scenario_dir/jobs-${id%%/*}.json" ;;
+      /repos/test/repo/compare/*) printf '{"commits":[{"sha":"%s"}],"total_commits":1}' "$(printf 'b%.0s' {1..40})" ;;
+      /repos/test/repo/commits/*/pulls\?*) echo '[{"number":17,"merged_at":"2027-01-01T00:00:00Z","base":{"ref":"main","repo":{"full_name":"test/repo"}}}]' ;;
+      *) echo "unexpected platform fixture: $endpoint" >&2; exit 1 ;;
+    esac
+    exit 0
+  fi
   if [[ "$endpoint" == "/repos/test/repo/actions/workflows/1/runs?branch=main&status=completed&per_page=5" ]]; then
     cat "$scenario_dir/workflow-runs.json"
     exit 0
@@ -1060,6 +1116,12 @@ if [[ "$cmd" == "run" && "$sub" == "view" ]]; then
 fi
 
 if [[ "$cmd" == "issue" ]]; then
+  if [[ -d "$scenario_dir/platform" && ( "$sub" == create || "$sub" == comment || "$sub" == edit ) ]]; then
+    args=("$@")
+    for ((i=0; i<${#args[@]}-1; i++)); do
+      if [[ "${args[i]}" == --body-file ]]; then cp "${args[i+1]}" "$scenario_dir/body-$sub.md"; fi
+    done
+  fi
   case "$sub" in
     list) cat "$scenario_dir/open-issues.json"; exit 0 ;;
     view) jq -r --arg n "$3" '.[] | select((.number | tostring) == $n) | .body // ""' "$scenario_dir/open-issues.json"; exit 0 ;;
@@ -1967,9 +2029,57 @@ scenario_aggregate_failure() {
   fi
 }
 
+scenario_platform_range_and_late_pass() {
+  local dir="$TMP_DIR/platform-case" base head jobs run result observed
+  base="$(printf 'a%.0s' {1..40})"; head="$(printf 'b%.0s' {1..40})"
+  mkdir -p "$dir/platform"
+  install_mock_gh "$dir"; install_mock_curl "$dir"
+  write_event_payload "$dir/input.json"
+  jq --arg head "$head" '.workflow_run += {name:"CI Platform",event:"workflow_run",display_title:("CI Platform "+$head)}' "$dir/input.json" >"$dir/event.json"
+  echo '[]' >"$dir/open-issues.json"
+  jobs='{"total_count":1,"jobs":[{"name":"Full tests (windows-latest)","conclusion":"failure","steps":[{"name":"Record Windows command failure","conclusion":"success"}]}]}'
+  echo "$jobs" >"$dir/jobs-200.json"
+  for run in 199 198; do jq '.jobs[0].conclusion="success"' <<<"$jobs" >"$dir/jobs-$run.json"; done
+  jq -n --arg title "CI Platform $base" '{total_count:1,workflow_runs:[{id:198,run_attempt:1,display_title:$title,head_branch:"main",event:"workflow_run",conclusion:"success",head_repository:{full_name:"test/repo"}}]}' >"$dir/history.json"
+  run_triage_fixture "$dir"
+  assert_contains "$base...$head" "$dir/body-create.md"
+  assert_contains '#17' "$dir/body-create.md"
+  jq -n --rawfile body "$dir/body-create.md" '[{number:7,state:"open",title:"배포 후보의 Windows 검사 실패를 해결한다",body:$body}]' >"$dir/open-issues.json"
+  jq --arg title "CI Platform $base" '.workflow_run += {id:199,conclusion:"success",display_title:$title}' "$dir/event.json" >"$dir/older.json"
+  cp "$dir/older.json" "$dir/event.json"
+  run_triage_fixture "$dir"
+  [[ ! -e "$dir/issue-close.txt" ]]
+  jq --arg title "CI Platform $head" '.workflow_run += {id:201,conclusion:"failure",display_title:$title}' "$dir/older.json" >"$dir/event.json"
+  cp "$dir/jobs-200.json" "$dir/jobs-201.json"
+  run_triage_fixture "$dir"
+  [[ ! -e "$dir/issue-comment.txt" ]]
+  assert_contains ':latest:test/repo:201:1' "$dir/body-edit.md"
+  jq '.workflow_run.conclusion="cancelled"' "$dir/older.json" >"$dir/event.json"
+  : >"$dir/gh.log"
+  run_triage_fixture "$dir"
+  [[ ! -s "$dir/gh.log" ]]
+  echo '{"workflow_runs":[],"total_count":0}' >"$dir/history.json"
+  PATH="$dir:$PATH" GITHUB_REPOSITORY=test/repo python3 "$SCRIPT_DIR/ci/platform_candidate.py" report 200 1 "$head" >"$dir/no-pass.md"
+  assert_contains '이전에 Windows 시험을 통과한 main 실행이 없습니다.' "$dir/no-pass.md"
+  echo '{}' >"$dir/history.json"
+  PATH="$dir:$PATH" GITHUB_REPOSITORY=test/repo python3 "$SCRIPT_DIR/ci/platform_candidate.py" report 200 1 "$head" >"$dir/no-history.md"
+  assert_contains '마지막 성공 실행 조회 실패' "$dir/no-history.md"
+  jq '.action="requested" | .workflow_run.name="CI Main"' "$dir/input.json" >"$dir/event.json"
+  for result in true false; do
+    if [[ "$result" == true ]]; then
+      echo '{"total_count":1,"jobs":[{"name":"red_tests","status":"completed","conclusion":"skipped"}]}' >"$dir/jobs-200.json"
+    else
+      echo '{"total_count":1,"jobs":[{"name":"red_tests","status":"in_progress","conclusion":null}]}' >"$dir/jobs-200.json"
+    fi
+    observed="$(PATH="$dir:$PATH" GH_TOKEN=test-token GITHUB_REPOSITORY=test/repo GITHUB_EVENT_NAME=workflow_run GITHUB_EVENT_PATH="$dir/event.json" python3 "$SCRIPT_DIR/ci/platform_candidate.py" candidate)"
+    [[ "$observed" == "$result" ]]
+  done
+}
+
 run_self_test() {
   export AGENTDESK_CI_TRIAGE_AGENT_ID=fixture-ci-agent
   require_cmd jq
+  scenario_platform_range_and_late_pass
   scenario_two_run_failure_creates_issue
   scenario_new_issue_triggers_immediate_sync
   scenario_existing_issue_gets_comment_only

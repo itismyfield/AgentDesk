@@ -5,6 +5,7 @@ on:
     workflows:
       - CI Main
       - CI Nightly
+      - CI Platform
     types:
       - completed
 
@@ -48,12 +49,13 @@ jobs:
           AGENTDESK_CI_TRIAGE_AGENT_ID: ${{ vars.AGENTDESK_CI_TRIAGE_AGENT_ID }}
         run: ./scripts/main-ci-triage.sh
 
-  nightly:
+  record:
     permissions:
       actions: read
       contents: read
       issues: write
-    name: Record nightly failure or recovery
+      pull-requests: read
+    name: Record nightly or platform failure and recovery
     if: >-
       github.repository == 'itismyfield/AgentDesk' &&
       github.event.repository.full_name == github.repository &&
@@ -61,11 +63,15 @@ jobs:
       github.event.action == 'completed' && github.event.workflow_run.status == 'completed' &&
       github.event.workflow_run.id > 0 && github.event.workflow_run.run_attempt > 0 &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.name == 'CI Nightly' &&
-      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success')
+      ((github.event.workflow_run.name == 'CI Nightly' &&
+        (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')) ||
+       (github.event.workflow_run.name == 'CI Platform' &&
+        (github.event.workflow_run.event == 'workflow_run' || github.event.workflow_run.event == 'workflow_dispatch'))) &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success' ||
+       (github.event.workflow_run.name == 'CI Platform' &&
+        (github.event.workflow_run.conclusion == 'startup_failure' || github.event.workflow_run.conclusion == 'timed_out')))
     concurrency:
-      group: agentdesk-nightly-failure-triage
+      group: agentdesk-failure-triage-${{ github.event.workflow_run.name }}
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-24.04
@@ -76,7 +82,7 @@ jobs:
           repository: itismyfield/AgentDesk
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Record nightly failure or recovery
+      - name: Record nightly or platform failure and recovery
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENTDESK_API_URL: ${{ vars.AGENTDESK_API_URL }}
