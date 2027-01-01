@@ -629,6 +629,14 @@ impl<'a> Replay<'a> {
         let Some(live) = state.live.as_ref() else {
             return;
         };
+        if plan.last_seq == 0 {
+            return;
+        }
+        let channel = plan.key.destination.get();
+        if plan.outcome() == TerminalOutcome::Completed {
+            port.recorded_turn_posted(channel, None);
+            return;
+        }
         let provider = crate::services::tui_o::store::agy_delivery::recorded_provider(
             plan.stamp()
                 .recorded
@@ -637,15 +645,10 @@ impl<'a> Replay<'a> {
                 .or(live.origin.as_ref()),
             live.transcript.as_ref(),
         );
-        if !Dialect::named(provider).is_some_and(Dialect::reports_classifier_refusal)
-            || plan.last_seq == 0
-        {
-            return;
-        }
-        let channel = plan.key.destination.get();
         let refusal = failure_notice(FailureCause::Safety, None);
         let mut footer = plan.footer.payload.lines();
         if plan.outcome() == TerminalOutcome::Failed
+            && Dialect::named(provider).is_some_and(Dialect::reports_classifier_refusal)
             && !state.autonomous()
             && plan.key.discord_message().is_some()
             && footer.next() == Some(FAILED_MARK)
@@ -654,8 +657,6 @@ impl<'a> Replay<'a> {
             let key = plan.key;
             let refusal_key = format!("recorded:{}:{}:{}", key.destination, key.id, key.nonce);
             port.recorded_turn_posted(channel, Some(&refusal_key));
-        } else if plan.outcome() == TerminalOutcome::Completed {
-            port.recorded_turn_posted(channel, None);
         }
     }
 
