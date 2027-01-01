@@ -914,7 +914,8 @@ impl SharedData {
                 }
             }
             use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-            let target = self.channel_runtime(channel, &next).await?.shared;
+            let runtime = self.channel_runtime(channel, &next).await?;
+            let target = runtime.shared.clone();
             let source = match self.channel_runtime(channel, &previous).await {
                 Ok(runtime) => runtime.shared,
                 Err(_) if prior.is_some() && !remote && owned() && bot_removed(&previous) => {
@@ -1035,6 +1036,13 @@ impl SharedData {
                 delay = Some("source_answer_pending");
             } else {
                 if prior.is_some() && owned() && !remote {
+                    #[cfg(unix)]
+                    if !crate::services::chat::actions::tuimode::leave_terminal(&runtime, channel)
+                        .await?
+                    {
+                        delay = Some("target_terminal_open");
+                        return Ok(false);
+                    }
                     finish_switch_with_background(
                         pool,
                         channel.get(),

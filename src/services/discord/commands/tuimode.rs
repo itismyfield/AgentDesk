@@ -156,6 +156,35 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
 }
 
 #[cfg(unix)]
+pub(in crate::services::chat) fn leave_terminal(
+    data: &Data,
+    channel: ChannelId,
+) -> futures::future::BoxFuture<'_, Result<bool, Error>> {
+    use crate::services::session_host::terminal_choice::terminal_open;
+    Box::pin(async move {
+        let (shared, provider) = (&data.shared, data.provider.as_str());
+        if !terminal_open(channel.get(), provider) {
+            return Ok(true);
+        }
+        let pool = shared.pg_pool.as_ref().ok_or("채널 저장소가 없습니다.")?;
+        if channel_runs_turn(shared, channel).await
+            || crate::db::agents::background(pool, channel.get(), provider).await?
+        {
+            return Ok(false);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let (gate, _) = shared.begin_mode_switch(channel, &id).await?;
+        let target = (native::Mode::Stream, false);
+        if let Some(switch) = native::admit_with(data, channel, target, async { Ok(()) }).await? {
+            let by = (id.as_str(), "/model", "channel-ai");
+            let quiet = |_: String| async { Ok(()) };
+            super::restart::run_switch(data, channel, (switch, Ok(gate)), by, quiet).await?;
+        }
+        Ok(!terminal_open(channel.get(), provider))
+    })
+}
+
+#[cfg(unix)]
 #[path = "tuimode/native"]
 pub(in crate::services::chat) mod native {
     use std::sync::Arc;
