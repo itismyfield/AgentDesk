@@ -8,7 +8,8 @@ use crate::db::decisions::requests::Image;
 use crate::domain::decision_options::OptionRow;
 
 pub const RULE: &str = "images: up to 4 static PNG/JPEG files, max 2 MiB each and 16 megapixels, file required (CLI local path, API Base64), optional caption (1–1024 UTF-16 units), place context or option:<key> or omit for end";
-const LIMIT: usize = 2 << 20;
+pub(super) const COUNT: usize = 4;
+pub(super) const LIMIT: usize = 2 << 20;
 const PIXELS: u64 = 16_000_000;
 
 pub fn empty() -> Value {
@@ -22,7 +23,7 @@ pub fn upload(body: &mut Value, root: &Path) -> Result<(), String> {
     let invalid = || format!("decision ask: 422 {RULE}");
     let images = images
         .as_array_mut()
-        .filter(|v| v.len() <= 4)
+        .filter(|v| v.len() <= COUNT)
         .ok_or_else(invalid)?;
     for image in images {
         let file = image["file"].as_str().ok_or_else(invalid)?;
@@ -43,25 +44,83 @@ pub fn upload(body: &mut Value, root: &Path) -> Result<(), String> {
 }
 
 pub fn image_format(bytes: &[u8]) -> Option<&'static str> {
+    preview_format(bytes).ok()
+}
+
+pub(super) fn preview_format(bytes: &[u8]) -> Result<&'static str, &'static str> {
+    const INVALID: &str = "그림이 아님";
     if bytes.starts_with(b"\xff\xd8") {
         let mut decoder = jpeg_decoder::Decoder::new(bytes);
         decoder.set_max_decoding_buffer_size(64_000_000);
-        decoder.read_info().ok()?;
-        let info = decoder.info()?;
+        decoder.read_info().map_err(|_| INVALID)?;
+        let info = decoder.info().ok_or(INVALID)?;
         if u64::from(info.width) * u64::from(info.height) > PIXELS {
-            return None;
+            return Err("너무 큼");
         }
-        decoder.decode().ok()?;
-        return Some("jpg");
+        decoder.decode().map_err(|_| INVALID)?;
+        return Ok("jpg");
     }
-    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().ok()?;
+    let mut reader = png::Decoder::new(Cursor::new(bytes))
+        .read_info()
+        .map_err(|_| INVALID)?;
     let info = reader.info();
-    if u64::from(info.width) * u64::from(info.height) > PIXELS || info.animation_control.is_some() {
-        return None;
+    if u64::from(info.width) * u64::from(info.height) > PIXELS {
+        return Err("너무 큼");
     }
-    while reader.next_row().ok()?.is_some() {}
-    reader.finish().ok()?;
-    Some("png")
+    if info.animation_control.is_some() {
+        return Err(INVALID);
+    }
+    while reader.next_row().map_err(|_| INVALID)?.is_some() {}
+    reader.finish().map_err(|_| INVALID)?;
+    Ok("png")
+}
+
+pub(super) fn missing_line(missing: &[(String, &'static str)]) -> String {
+    if missing.is_empty() {
+        return String::new();
+    }
+    let mut grouped = Vec::<(&str, Vec<&str>)>::new();
+    for (name, reason) in missing {
+        if let Some((_, reasons)) = grouped.iter_mut().find(|(n, _)| *n == name.as_str()) {
+            if !reasons.contains(reason) {
+                reasons.push(reason);
+            }
+        } else {
+            grouped.push((name.as_str(), vec![reason]));
+        }
+    }
+    let groups: Vec<_> = grouped.into_iter().map(|(n, r)| (n, r.join("/"))).collect();
+    let mut line = String::from("빠진 사진: ");
+    let used = groups
+        .iter()
+        .map(|(_, reason)| reason.encode_utf16().count() + 4)
+        .sum::<usize>();
+    let room = 200usize.saturating_sub(line.encode_utf16().count() + used) / groups.len();
+    for (index, (name, reason)) in groups.iter().enumerate() {
+        if index > 0 {
+            line.push_str(", ");
+        }
+        let short = name.encode_utf16().count() > room;
+        let mut left = room.saturating_sub(usize::from(short));
+        for c in name.chars() {
+            let Some(rest) = left.checked_sub(c.len_utf16()) else {
+                break;
+            };
+            left = rest;
+            line.push(if c.is_whitespace() || c.is_control() {
+                ' '
+            } else {
+                c
+            });
+        }
+        if short {
+            line.push('…');
+        }
+        line.push('(');
+        line.push_str(reason);
+        line.push(')');
+    }
+    line
 }
 
 #[derive(serde::Deserialize)]
@@ -72,7 +131,7 @@ struct Upload {
 }
 
 pub async fn validate(value: &Value, options: &[OptionRow]) -> Option<(Vec<Image>, Vec<Vec<u8>>)> {
-    let items = value.as_array().filter(|v| v.len() <= 4)?;
+    let items = value.as_array().filter(|v| v.len() <= COUNT)?;
     let mut images = Vec::new();
     let mut uploads = Vec::new();
     for (index, item) in items.iter().enumerate() {

@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::domain::ids::{ChannelId, MessageId};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayActiveTurn {
@@ -66,25 +68,25 @@ pub struct FrontierProvenanceReport {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct RelayHealthSnapshot {
     pub provider: String,
-    pub channel_id: u64,
+    pub channel_id: ChannelId,
     pub active_turn: RelayActiveTurn,
     pub tmux_session: Option<String>,
     pub tmux_alive: Option<bool>,
     pub watcher_attached: bool,
     pub watcher_attached_stale: bool,
-    pub watcher_owner_channel_id: Option<u64>,
+    pub watcher_owner_channel_id: Option<ChannelId>,
     pub watcher_owns_live_relay: bool,
     pub delivery_active: bool,
     pub mailbox_has_cancel_token: bool,
-    pub mailbox_active_user_msg_id: Option<u64>,
+    pub mailbox_active_user_msg_id: Option<MessageId>,
     pub mailbox_turn_started_at_ms: Option<i64>,
     pub mailbox_turn_age_secs: Option<u64>,
     pub queue_depth: usize,
     pub queue_parked: bool,
-    pub pending_discord_callback_msg_id: Option<u64>,
+    pub pending_discord_callback_msg_id: Option<MessageId>,
     pub pending_thread_proof: bool,
-    pub parent_channel_id: Option<u64>,
-    pub thread_channel_id: Option<u64>,
+    pub parent_channel_id: Option<ChannelId>,
+    pub thread_channel_id: Option<ChannelId>,
     pub last_relay_ts_ms: Option<i64>,
     pub last_relay_age_secs: Option<u64>,
     pub last_outbound_activity_ms: Option<i64>,
@@ -100,7 +102,7 @@ impl RelayHealthSnapshot {
     pub fn test_snapshot() -> Self {
         Self {
             provider: "codex".to_string(),
-            channel_id: 42,
+            channel_id: ChannelId::new(42),
             active_turn: RelayActiveTurn::None,
             tmux_session: None,
             tmux_alive: None,
@@ -315,7 +317,7 @@ mod tests {
                     active_turn: RelayActiveTurn::Foreground,
                     delivery_active: true,
                     mailbox_has_cancel_token: true,
-                    pending_discord_callback_msg_id: Some(9002),
+                    pending_discord_callback_msg_id: Some(MessageId::new(9002)),
                     ..RelayHealthSnapshot::test_snapshot()
                 },
                 RelayStallState::ActiveForegroundStream,
@@ -326,7 +328,7 @@ mod tests {
                     active_turn: RelayActiveTurn::ExplicitBackground,
                     delivery_active: true,
                     mailbox_has_cancel_token: true,
-                    pending_discord_callback_msg_id: Some(9002),
+                    pending_discord_callback_msg_id: Some(MessageId::new(9002)),
                     ..RelayHealthSnapshot::test_snapshot()
                 },
                 RelayStallState::ExplicitBackgroundWork,
@@ -384,7 +386,7 @@ mod tests {
                     queue_depth: 3,
                     pending_thread_proof: true,
                     stale_thread_proof: true,
-                    thread_channel_id: Some(1001),
+                    thread_channel_id: Some(ChannelId::new(1001)),
                     ..RelayHealthSnapshot::test_snapshot()
                 },
                 RelayStallState::StaleThreadProof,
@@ -393,7 +395,7 @@ mod tests {
                 "mailbox cancel token without bridge or watcher evidence is orphaned",
                 RelayHealthSnapshot {
                     mailbox_has_cancel_token: true,
-                    mailbox_active_user_msg_id: Some(9001),
+                    mailbox_active_user_msg_id: Some(MessageId::new(9001)),
                     mailbox_turn_started_at_ms: None,
                     ..RelayHealthSnapshot::test_snapshot()
                 },

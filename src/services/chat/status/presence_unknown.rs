@@ -52,7 +52,7 @@ fn project(
     }
     if !cell_alarms.is_empty() {
         let alarms = cell_alarms.into_iter().map(|(channel_id, (_, reason))| {
-            json!({"kind": format!("turn_presence_unknown_{reason}"), "channel_id": channel_id})
+            json!({"kind": format!("turn_presence_unknown_{reason}"), "channel_id": channel_id.to_string()})
         });
         append_cell_alarms(body, alarms);
     }
@@ -93,7 +93,7 @@ fn agent_component(agent: Option<&str>) -> String {
 
 fn detail(snapshot: UnknownSnapshot) -> Value {
     json!({
-        "channel_id": snapshot.channel_id,
+        "channel_id": snapshot.channel_id.to_string(),
         "provider": snapshot.provider,
         "agent_id": snapshot.agent_id,
         "reason": snapshot.reason,
@@ -128,15 +128,15 @@ mod tests {
             notice_state: "none".into(),
             notice_store_error: None,
         };
-        let cell_alarm =
-            json!({"kind": "turn_presence_unknown_hosted_active_or_unknown", "channel_id": CELL});
-        let existing = json!({"kind": "halted", "channel_id": CELL});
+        let cell_alarm = json!({"kind": "turn_presence_unknown_hosted_active_or_unknown", "channel_id": CELL.to_string()});
+        let existing = json!({"kind": "halted", "channel_id": CELL.to_string()});
         for mixed in [false, true] {
             let mut snapshots = vec![snapshot(CELL, 120), snapshot(CELL, 90)];
             let mut body = json!({});
             if mixed {
                 snapshots.push(snapshot(LIVE, 300));
-                body["e2e_cells"] = json!({"alarms": [existing], "gateway_only_channels": [CELL]});
+                body["e2e_cells"] =
+                    json!({"alarms": [existing], "gateway_only_channels": [CELL.to_string()]});
             }
             let mut status = HealthStatus::Healthy;
             let mut reasons = Vec::new();
@@ -164,11 +164,14 @@ mod tests {
                 );
                 let rows = body["turn_presence_unknown"].as_array().unwrap();
                 assert_eq!(rows.len(), 1);
-                assert_eq!(rows[0]["channel_id"], LIVE);
+                assert_eq!(rows[0]["channel_id"], LIVE.to_string());
                 assert_eq!(rows[0]["elapsed_secs"], 300);
                 assert_eq!(alarms.len(), 2);
                 assert!(alarms.contains(&existing));
-                assert_eq!(body["e2e_cells"]["gateway_only_channels"], json!([CELL]));
+                assert_eq!(
+                    body["e2e_cells"]["gateway_only_channels"],
+                    json!([CELL.to_string()])
+                );
             } else {
                 assert_eq!(status, HealthStatus::Healthy);
                 assert!(reasons.is_empty());

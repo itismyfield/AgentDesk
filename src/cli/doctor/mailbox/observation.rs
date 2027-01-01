@@ -1,5 +1,7 @@
 use super::*;
 use crate::cli::doctor::health::{boolean, count, read};
+use crate::domain::ids::{ChannelId, MessageId};
+use serde::Deserialize;
 
 pub(super) fn unavailable(snapshot: &Value, issue: FieldIssue) -> MailboxFinding {
     MailboxFinding {
@@ -23,7 +25,7 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         return Err(issue);
     }
     let channel_id = read(snapshot, "channel_id", "positive u64", |value| {
-        value.as_u64().filter(|id| *id > 0)
+        ChannelId::deserialize(value).ok().map(ChannelId::get)
     })?;
     let cancel = boolean(snapshot, "has_cancel_token")?;
     let queue = count(snapshot, "queue_depth")?;
@@ -85,11 +87,9 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         "active_user_message_id",
         "positive message ID or null",
         |value| {
-            if value.is_null() {
-                Some(None)
-            } else {
-                value.as_u64().filter(|id| *id != 0).map(Some)
-            }
+            Option::<MessageId>::deserialize(value)
+                .ok()
+                .map(|id| id.map(MessageId::get))
         },
     )?;
     let relay = &snapshot["relay_health"];

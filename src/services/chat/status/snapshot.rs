@@ -1,4 +1,4 @@
-use crate::domain::ids::ChannelId;
+use crate::domain::ids::{ChannelId, MessageId};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -11,7 +11,6 @@ pub(super) mod health_observation;
 use super::HealthRegistry;
 use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
-use super::redaction;
 use super::relay_snapshot::build_relay_health_snapshot;
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
@@ -28,7 +27,7 @@ pub struct WatcherStateSnapshot {
     pub attached: bool,
     pub tmux_session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub watcher_owner_channel_id: Option<u64>,
+    pub watcher_owner_channel_id: Option<ChannelId>,
     pub last_relay_offset: u64,
     pub last_relay_ts_ms: i64,
     pub last_capture_offset: Option<u64>,
@@ -39,7 +38,7 @@ pub struct WatcherStateSnapshot {
     pub tmux_session_alive: Option<bool>,
     pub has_pending_queue: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mailbox_active_user_msg_id: Option<u64>,
+    pub mailbox_active_user_msg_id: Option<MessageId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_output_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,10 +113,8 @@ impl DiscordHealthSnapshot {
             ..Default::default()
         };
         for mailbox in self.mailboxes {
-            let id = mailbox.channel_id;
-            if id == 0 {
-                continue;
-            }
+            let channel = mailbox.channel_id;
+            let id = channel.get();
             let stalled = matches!(
                 mailbox.relay_stall_state.as_str(),
                 "tmux_alive_relay_dead"
@@ -135,7 +132,7 @@ impl DiscordHealthSnapshot {
                     || mailbox.queue_holds_input == Some(true);
                 continue;
             }
-            if !stalled || is_test_channel(config, ChannelId::new(id)) == Ok(true) {
+            if !stalled || is_test_channel(config, channel) == Ok(true) {
                 continue;
             }
             let label = channel_name(id).unwrap_or_else(|| format!("<#{id}>"));
@@ -267,8 +264,7 @@ async fn watcher_state_snapshot_for_shared(
     let session = SessionEnrichment::load(&shared, provider_kind.as_ref(), channel).await;
     let mailbox_snapshot = crate::services::chat::mailbox_snapshot(&shared, channel).await;
     let mailbox_has_cancel_token = mailbox_snapshot.cancel_token.is_some();
-    let mailbox_active_user_msg_id =
-        redaction::visible_serenity_message_id(mailbox_snapshot.active_user_message_id);
+    let mailbox_active_user_msg_id = mailbox_snapshot.active_user_message_id;
     let has_pending_queue = mailbox_snapshot.queue_depth() > 0;
     let mailbox_engaged =
         mailbox_has_cancel_token || mailbox_active_user_msg_id.is_some() || has_pending_queue;
@@ -293,7 +289,7 @@ async fn watcher_state_snapshot_for_shared(
     let desynced = session.desynced;
     let (relay_health, _) = build_relay_health_snapshot(
         provider_name,
-        channel.get(),
+        channel,
         &mailbox_snapshot,
         &session,
         authoritative_tmux_session.clone(),

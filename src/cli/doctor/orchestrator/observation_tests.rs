@@ -168,6 +168,10 @@ fn observations_gate_stale_mailbox_posts() {
     live["mailboxes"][0]["execution"] = json!({"state":"alive"});
     cases.push((live, 0, "live".into()));
     cases.push((fixture(), 1, String::new()));
+    let mut text_ids = fixture();
+    text_ids["mailboxes"][0]["channel_id"] = json!("42");
+    text_ids["mailboxes"][0]["active_user_message_id"] = json!("43");
+    cases.push((text_ids, 1, String::new()));
     for key in ["recovery_started", "queue_holds_input"] {
         let mut held = fixture();
         held["mailboxes"][0][key] = json!(true);
@@ -516,7 +520,7 @@ async fn doctor_accepts_live_direct_turn_without_a_core_pg() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["channel_id"] == channel)
+        .find(|row| row["channel_id"] == channel.to_string())
         .unwrap();
     assert_eq!(live["execution"]["state"], "alive", "{body}");
     assert_eq!(
@@ -621,7 +625,7 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
         assert_eq!(execution_ended(&record).await.unwrap(), Some(true));
         let body = health_detail(registry.clone(), &rig.pool).await;
         let row = &body["mailboxes"][0];
-        assert_eq!(row["channel_id"], channel, "{body}");
+        assert_eq!(row["channel_id"], channel.to_string(), "{body}");
         assert_eq!(row["has_cancel_token"], parent.is_none(), "{row}");
         assert_eq!(row["queue_depth"], 0);
         if parent.is_some() {
@@ -741,8 +745,14 @@ async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
     assert_eq!(
         reports,
         [
-            ("mailbox_busy_without_active_turn", json!(token_channel)),
-            ("tmux_missing_with_session_record", json!(thread)),
+            (
+                "mailbox_busy_without_active_turn",
+                json!(token_channel.to_string())
+            ),
+            (
+                "tmux_missing_with_session_record",
+                json!(thread.to_string())
+            ),
         ]
     );
     assert_eq!(
@@ -776,7 +786,10 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     let body = health_detail(registry, &pool).await;
     let row = body["mailboxes"]
         .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["channel_id"] == json!(channel)))
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["channel_id"] == channel.to_string())
+        })
         .unwrap_or_else(|| panic!("the busy mailbox is listed: {body}"));
     assert_eq!(row["has_cancel_token"], true, "{row}");
     assert_eq!(
@@ -978,7 +991,10 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         let body = health_detail(registry, &pool).await;
         let row = body["mailboxes"]
             .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["channel_id"] == json!(answered)))
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["channel_id"] == answered.to_string())
+            })
             .unwrap_or_else(|| panic!("the answered mailbox is listed: {body}"));
         assert_eq!(row["session_lookup_error"]["cause"], "not_started", "{row}");
 

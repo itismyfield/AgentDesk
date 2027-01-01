@@ -8025,7 +8025,7 @@
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition.",
+        "description": "Whole pipeline definition. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
         "location": "body",
         "required": true,
         "type": "object"

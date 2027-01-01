@@ -342,10 +342,7 @@ pub async fn load_session_anchor_snapshot(
         session_id,
         fresh,
     } = request;
-    if !matches!(
-        provider,
-        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity
-    ) {
+    if !provider.is_supported() {
         return None;
     }
     if let Some(snapshot) = cached_snapshot(
