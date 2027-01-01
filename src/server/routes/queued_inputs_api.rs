@@ -66,7 +66,7 @@ async fn ask_channel_owner(
     headers: &HeaderMap,
     channel: ChannelId,
     provider: Option<&str>,
-    call: WaitingCall<'_>,
+    call: WaitingCall,
 ) -> Result<Option<Reply>, String> {
     let context = ForwardCallerContext::from(state);
     let Some(pool) = &context.pg_pool else {
@@ -152,14 +152,7 @@ pub async fn cancel_queued_inputs(
         })
         .transpose()?;
     let provider = body.provider.as_deref();
-    let mut request = json!({});
-    if let Some(message) = message {
-        request["message_id"] = json!(message.to_string());
-    }
-    if let Some(provider) = provider {
-        request["provider"] = json!(provider);
-    }
-    let call = WaitingCall::Cancel(&request);
+    let call = WaitingCall::Cancel(message);
     let owner = ask_channel_owner(&state, registry, &headers, channel_id, provider, call).await;
     if let Ok(Some(answer)) = owner {
         return Ok(answer);

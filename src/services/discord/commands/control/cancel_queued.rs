@@ -14,7 +14,7 @@ use crate::services::chat::session_notice::public_input;
 use crate::services::session_forwarding::ForwardCallerContext;
 use axum::http::{HeaderMap, StatusCode};
 use poise::serenity_prelude::{CreateAutocompleteResponse, UserId};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub(in crate::services::chat::actions) fn parse_queued_message_id(raw: &str) -> Option<MessageId> {
     let raw = raw.trim();
@@ -55,11 +55,7 @@ pub(in crate::services::chat) async fn cmd_cancel_queued(
     }
     ctx.defer().await?;
     let Some(raw) = message_id else {
-        let owner = ask(
-            ctx,
-            WaitingCall::Cancel(&json!({"provider": provider_name(ctx)})),
-        )
-        .await;
+        let owner = ask(ctx, WaitingCall::Cancel(None)).await;
         if let Ok(Some((_, body))) = &owner {
             let reply = match body["outcome"].as_str() {
                 Some(_) => clear_reply(&owner_report(body)),
@@ -88,8 +84,7 @@ pub(in crate::services::chat) async fn cmd_cancel_queued(
         text_reply::say(ctx, "목록에서 글을 고르거나 원문 링크를 붙여 넣어 주세요.").await?;
         return Ok(());
     };
-    let request = json!({"message_id": message_id.to_string(), "provider": provider_name(ctx)});
-    let owner = ask(ctx, WaitingCall::Cancel(&request)).await;
+    let owner = ask(ctx, WaitingCall::Cancel(Some(message_id))).await;
     if let Ok(Some((_, body))) = &owner {
         let reply = match (body["outcome"].as_str(), body["error"].as_str()) {
             (None, _) => unreachable_reply(body).to_owned(),
@@ -121,28 +116,18 @@ pub(in crate::services::chat) async fn cmd_cancel_queued(
     Ok(())
 }
 
+const OWNER_UNREACHABLE: &str = "owner-unreachable";
+const ANSWER_MARGIN: std::time::Duration = std::time::Duration::from_millis(300);
 const CANCELLED: &str = "대기 중인 글을 취소했어요.";
 const NOT_WAITING: &str = "이미 처리했거나 현재 채널의 대기열에 없는 글이에요.";
 
-fn provider_name(ctx: Context<'_>) -> &str {
-    ctx.data().provider.as_str()
-}
-
-async fn ask(
-    ctx: Context<'_>,
-    call: WaitingCall<'_>,
-) -> Result<Option<(StatusCode, Value)>, String> {
+async fn ask(ctx: Context<'_>, call: WaitingCall) -> Result<Option<(StatusCode, Value)>, String> {
     let forward = ForwardCallerContext::from_live_globals(ctx.data().shared.pg_pool.clone());
     let channel = ids::channel_id(ctx.channel_id());
-    ask_owner(
-        &forward,
-        &HeaderMap::new(),
-        channel,
-        provider_name(ctx),
-        call,
-    )
-    .await
-    .inspect_err(|error| tracing::warn!(%channel, %error, "waiting input owner lookup failed"))
+    let provider = ctx.data().provider.as_str();
+    ask_owner(&forward, &HeaderMap::new(), channel, provider, call)
+        .await
+        .inspect_err(|error| tracing::warn!(%channel, %error, "waiting input owner lookup failed"))
 }
 
 fn unreachable_reply(body: &Value) -> &'static str {
@@ -197,18 +182,26 @@ pub(super) async fn autocomplete_cancel_queued(
         return CreateAutocompleteResponse::new();
     }
     autocomplete::complete(ctx, partial, async {
-        let inputs = match ask(ctx, WaitingCall::List).await {
-            Ok(Some((StatusCode::OK, body))) => owner_inputs(&body["inputs"]),
-            Ok(Some((status, body))) => {
+        let unknown = |text: &str| vec![(text.to_owned(), OWNER_UNREACHABLE.to_owned())];
+        let deadline = autocomplete::query_deadline(ctx).await - ANSWER_MARGIN;
+        let asked = tokio::time::timeout_at(deadline.into(), ask(ctx, WaitingCall::List)).await;
+        let inputs = match asked {
+            Err(_) => return unknown(FORWARD_FAILED),
+            Ok(Ok(Some((StatusCode::OK, body)))) => owner_inputs(&body["inputs"]),
+            Ok(Ok(Some((status, body)))) => {
                 tracing::warn!(%status, reason = ?body["code"], "cancel autocomplete owner unavailable");
-                return Vec::new();
+                return unknown(unreachable_reply(&body));
             }
-            Ok(None) | Err(_) => {
+            Ok(owner) => {
                 let channel = ids::channel_id(ctx.channel_id());
-                let Some(mailbox) = ctx.data().shared.mailbox_peek(channel) else {
-                    return Vec::new();
+                let inputs = match ctx.data().shared.mailbox_peek(channel) {
+                    Some(mailbox) => list_waiting_inputs(&mailbox).await,
+                    None => Ok(Vec::new()),
                 };
-                match list_waiting_inputs(&mailbox).await {
+                match inputs {
+                    Ok(inputs) if inputs.is_empty() && owner.is_err() => {
+                        return unknown(FORWARD_FAILED);
+                    }
                     Ok(inputs) => inputs,
                     Err(error) => {
                         tracing::warn!(%error, "cancel autocomplete waiting inputs unavailable");

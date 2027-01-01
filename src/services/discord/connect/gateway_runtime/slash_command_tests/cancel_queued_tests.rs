@@ -739,6 +739,14 @@ fn cancel_queued_reads_and_cancels_on_the_owner_node_pg() {
         .execute(&pool)
         .await
         .unwrap();
+        let choices = queued_choices(&rig, &data, "").await;
+        let choice = &choices["choices"][0];
+        assert_eq!(
+            choice["name"],
+            "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요."
+        );
+        let picked = content(&rig.invoke_cancel(&data, choice["value"].as_str()).await);
+        assert!(picked.contains("목록에서 글을 고르거나"), "{picked}");
         for id in [Some(A.to_string()), None] {
             let offline = content(&rig.invoke_cancel(&data, id.as_deref()).await);
             assert_eq!(

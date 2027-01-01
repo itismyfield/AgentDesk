@@ -96,7 +96,9 @@ async fn call_queued_inputs(
 #[tokio::test]
 async fn waiting_inputs_are_read_and_cancelled_on_the_owner_node_pg() {
     use crate::domain::ids::{ChannelId, MessageId};
-    use crate::services::chat::status::register_inject_runtime;
+    use crate::services::chat::status::{
+        register_inject_runtime, register_inject_runtime_for_provider,
+    };
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -104,39 +106,52 @@ async fn waiting_inputs_are_read_and_cancelled_on_the_owner_node_pg() {
     let channel = ChannelId::new(7_849_847);
     let message = MessageId::new(1_000_000_000_000_849_747);
     sqlx::query(
-        "INSERT INTO sessions (session_key, status, provider, channel_id, instance_id, last_heartbeat)
-                 VALUES ('queued-input-owner', 'turn_active', 'claude', $1, 'holder-b', NOW())",
+        "INSERT INTO sessions (session_key, status, provider, channel_id, thread_channel_id, instance_id, last_heartbeat)
+                 VALUES ('queued-input-owner', 'turn_active', 'claude', '7849846', $1, 'holder-b', NOW())",
     )
     .bind(channel.get().to_string())
     .execute(&pool)
     .await
     .unwrap();
     let owner = Arc::new(crate::services::chat::outbound::registry::new_registry());
-    let shared = register_inject_runtime(&owner, &[channel.get()], Some(pool.clone())).await;
-    let pending = serde_json::from_value(serde_json::json!({
-        "author_id": 7, "message_id": message.get(), "source_message_ids": [message.get()],
-        "channel_id": channel.get(), "queued_generation": 5, "text": "remote input"
-    }))
-    .unwrap();
-    let queued = pending_queue_item_to_intervention(
-        pending,
-        std::time::SystemTime::now(),
-        std::time::Instant::now(),
-    );
-    let mailbox = shared.mailbox(channel);
-    let persistence = adk_chat::services::chat::queue_dispatch::persistence_context(
-        &shared,
-        &crate::domain::provider::ProviderKind::Claude,
-        channel,
-    );
-    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
-        &mailbox,
-        channel,
-        queued,
-        &persistence,
+    let admit = async |shared: &crate::services::chat::SharedData, id: u64| {
+        let pending = serde_json::from_value(serde_json::json!({
+            "author_id": 7, "message_id": id, "source_message_ids": [id],
+            "channel_id": channel.get(), "queued_generation": 5, "text": "remote input"
+        }))
+        .unwrap();
+        let queued = pending_queue_item_to_intervention(
+            pending,
+            std::time::SystemTime::now(),
+            std::time::Instant::now(),
+        );
+        let mailbox = shared.mailbox(channel);
+        let persistence = adk_chat::services::chat::queue_dispatch::persistence_context(
+            shared,
+            &shared.provider,
+            channel,
+        );
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &mailbox,
+            channel,
+            queued,
+            &persistence,
+        )
+        .await
+        .unwrap();
+        mailbox
+    };
+    let channels = [channel.get()];
+    let claude = register_inject_runtime(&owner, &channels, Some(pool.clone())).await;
+    let codex = register_inject_runtime_for_provider(
+        &owner,
+        &channels,
+        Some(pool.clone()),
+        crate::domain::provider::ProviderKind::Codex,
     )
-    .await
-    .unwrap();
+    .await;
+    let mailbox = admit(&claude, message.get()).await;
+    let other_provider = admit(&codex, message.get() + 1).await;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -205,6 +220,13 @@ async fn waiting_inputs_are_read_and_cancelled_on_the_owner_node_pg() {
         "{body}"
     );
     assert_eq!(mailbox.snapshot().await.queue_depth(), 0);
+
+    admit(&claude, message.get() + 2).await;
+    let (status, body) = call_queued_inputs(&other, "POST", &cancel, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["removed_count"], 1, "{body}");
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 0);
+    assert_eq!(other_provider.snapshot().await.queue_depth(), 1);
 
     sqlx::query(
         "UPDATE worker_nodes SET status='offline', last_heartbeat_at=NOW()-INTERVAL '1 day'",
