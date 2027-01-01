@@ -77,6 +77,12 @@ beforeEach(async () => {
     { ...workspace, id: "lab", name: "연구", order: 1, decision_agent: "owner" },
   ];
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    if (path === "/api/projects/pipeline/draft") {
+      const body = JSON.parse(String(init.body));
+      previewCalls.push(body);
+      const definition = { ...pipeline, roles: {} };
+      return Response.json({ definition, options: draftOptions(definition), revision: null });
+    }
     if (path === "/api/projects/pipeline/options") {
       const body = JSON.parse(String(init.body));
       previewCalls.push(body);
@@ -265,3 +271,24 @@ it.each([["빈 초안", 0], ["PABCD 예제 복제", pabcd.stages.length]] as con
     }
     expect(writes).toHaveLength(1);
   });
+
+it("generates a read-only project draft, restores the prior input on discard, and saves only on confirmation", async () => {
+  await openDraft();
+  await act(async () => fill("pipeline", JSON.stringify(pipeline)));
+  await click(button("초안 만들기"));
+  await settle();
+  expect(previewCalls).toEqual([{ workspace_id: "lab", goal: fields.description }]);
+  expect(writes).toEqual([]);
+  expect(stage("make")).toBeTruthy();
+  await click(stage("make"));
+  await stageText("표시 이름", "수정한 초안");
+  expect(container.textContent).toContain("수정한 초안");
+  await click(button("버리기"));
+  expect(field("pipeline").value).toBe(JSON.stringify(pipeline));
+  expect(writes).toEqual([]);
+  await click(button("초안 만들기"));
+  await settle();
+  await click(button("저장"));
+  await settle();
+  expect(writes).toEqual([["POST", "/api/projects", { project, pipeline: { ...pipeline, roles: {} } }]]);
+});

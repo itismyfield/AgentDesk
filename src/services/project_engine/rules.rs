@@ -6,7 +6,9 @@ use uuid::Uuid;
 use super::{DecisionConclusion, Engine, agent, decision::asker};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::pipelines::{Change, proposals, save_locked};
-use crate::db::projects::{self, Project, ProjectError, evals, events, invalid, pipelines};
+use crate::db::projects::{
+    self, Project, ProjectError, conflict, evals, events, invalid, pipelines,
+};
 use crate::domain::pipeline::{Catalog, digest};
 
 pub async fn check(pool: &PgPool, ws: &WorkspaceConfig, src: &Value) -> Result<(), ProjectError> {
@@ -24,6 +26,114 @@ pub async fn check(pool: &PgPool, ws: &WorkspaceConfig, src: &Value) -> Result<(
     let issues = def.check(&Catalog { tools, threads });
     let ok = issues.is_empty().then_some(());
     ok.ok_or_else(|| pipelines::refused(issues))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DraftReply {
+    Definition(Value),
+    Missing(Vec<String>),
+}
+
+fn draft_definition(text: &str) -> Result<Value, ProjectError> {
+    match serde_json::from_str(text) {
+        Ok(DraftReply::Definition(def)) if def.is_object() => Ok(def),
+        Ok(DraftReply::Missing(names))
+            if (1..=12).contains(&names.len())
+                && names
+                    .iter()
+                    .all(|n| !n.trim().is_empty() && n.chars().count() <= 100) =>
+        {
+            Err(invalid(
+                "draft_missing",
+                format!("등록이 필요해요: {}", names.join(", ")),
+            ))
+        }
+        _ => Err(invalid("draft_invalid", "단계 정의를 읽지 못했어요.")),
+    }
+}
+
+pub async fn draft(
+    pool: &PgPool,
+    bots: &dyn crate::services::routines::discord_port::RoutineBotHttpPort,
+    who: &str,
+    workspace: &str,
+    base: Option<(&str, i64)>,
+    data: Value,
+) -> Result<Value, ProjectError> {
+    use crate::db::turns::find_agent_input_receipt;
+    use crate::services::{agents::input_result, routines::discord_port::RoutineInputClaim};
+    use std::time::Duration;
+    const PROMPT: &str = include_str!("../../../prompts/project-stage-draft.md");
+    let failed = || conflict("draft_agent_failed", "담당의 답을 확인하지 못했어요.");
+    let route = agent::parent_of(pool, who, None)
+        .await
+        .map_err(|_| failed())?;
+    let origin = format!("project-draft:{}", Uuid::new_v4());
+    let live = std::sync::Arc::new(());
+    let guard = (
+        std::sync::Arc::downgrade(&live),
+        pool.clone(),
+        who.to_owned(),
+        route.clone(),
+        workspace.to_owned(),
+        base.map(|(id, n)| (id.to_owned(), n)),
+    );
+    let claim = RoutineInputClaim::new(move || {
+        let (live, pool, who, route, ws, base) = guard.clone();
+        Box::pin(async move {
+            let config = crate::config::snapshot().context("workspace unavailable")?;
+            let Some(space) = config.workspaces.get(&ws) else {
+                return Ok(false);
+            };
+            let same = if let Some((id, n)) = base {
+                let p = projects::find(&mut *pool.acquire().await?, &id).await?;
+                p.pipeline_revision == n && p.workspace_id == ws && asker(&config, &p) == who
+            } else {
+                space.decision_agent == who
+            };
+            Ok(same
+                && live.upgrade().is_some()
+                && agent::parent_of(&pool, &who, None).await? == route
+                && crate::db::global_stop::current(&pool).await?.is_none())
+        })
+    });
+    let prompt = format!("{PROMPT}\n{data}");
+    let target = (route.0.as_str(), route.1);
+    let run = async {
+        claim.check().await.map_err(|_| failed())?;
+        let thread = ("단계 초안", None, true);
+        let opened =
+            super::decision::review_turn(bots, target, thread, claim, origin.clone(), prompt);
+        let channels = [opened.await.map_err(|_| failed())?.to_string()];
+        loop {
+            let receipt = find_agent_input_receipt(pool, &origin, who, &channels).await;
+            if let Some(row) = receipt.map_err(|_| failed())? {
+                if row.channel_id != channels[0]
+                    || row.provider.as_ref() != Some(&route.0)
+                    || row.consumed_origin_ids.as_slice() != std::slice::from_ref(&origin)
+                    || row.terminal_outcome != "completed"
+                {
+                    return Err(failed());
+                }
+                let details = input_result::terminal_details(pool, &row, who)
+                    .await
+                    .map_err(|_| failed())?;
+                if !input_result::awaits_record(&row, &details) {
+                    let text = details
+                        .answer
+                        .filter(|a| details.status == "success" && a.text.len() <= 128 * 1024)
+                        .ok_or_else(failed)?
+                        .text;
+                    return draft_definition(&text);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(90), run)
+        .await
+        .map_err(|_| conflict("draft_timeout", "담당 응답 시간이 지났어요."))?
 }
 
 impl Engine {
