@@ -470,19 +470,9 @@ mod retirement_tests {
     }
 }
 
-use crate::db::agents::{SharedChannelAi, shared_channel_providers};
+use crate::db::agents::SharedChannelAi;
 use crate::services::channel_roles::config_projection::channel_name;
 use crate::services::chat::{Data, Error, SharedData, session_runtime};
-
-pub async fn channel_ai_among(
-    runtimes: &[std::sync::Arc<SharedData>],
-    channel: ChannelId,
-) -> anyhow::Result<SharedChannelAi> {
-    let parent = session_runtime::known_thread_parent(channel)
-        .unwrap_or_else(|| crate::services::tui_o::cutover::writer_policy_channel(channel.get()));
-    let pool = runtimes.iter().find_map(|shared| shared.pg_pool.as_ref());
-    shared_channel_providers(pool, channel.get(), parent).await
-}
 
 pub async fn channel_runtime_for_binding(
     registry: &crate::services::chat::status::HealthRegistry,
@@ -491,38 +481,34 @@ pub async fn channel_runtime_for_binding(
     is_dm: bool,
     target: Option<&ProviderKind>,
 ) -> Result<Data, &'static str> {
-    let mut selected = None;
-    let mut candidates = registry.provider_runtimes().await;
-    candidates.retain(|shared| match target {
-        Some(target) => *target == shared.provider,
-        None => receives(channel, name, &shared.provider),
-    });
-    let ai = match target {
-        Some(_) => Some(
-            channel_ai_among(&candidates, channel)
-                .await
-                .map_err(|error| {
-                    tracing::warn!(%error, %channel, "channel AI lookup failed");
-                    "channel_ai_unavailable"
-                })?,
-        ),
-        None => None,
-    };
-    for shared in &candidates {
-        let p = &shared.provider;
-        let settings = shared.settings.read().await;
-        let routed = match &ai {
-            Some(ai) => validate_shared_channel_routing(&settings, p, ai, candidates.len() == 1),
-            None => validate_bot_channel_routing(&settings, p, channel, name, is_dm),
-        };
-        if routed.is_ok() {
-            if selected.is_some() {
+    let shared = if let Some(target) = target {
+        registry
+            .runtime_for_new_input(target, channel)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, %channel, "channel bot lookup failed");
+                "no_matching_provider"
+            })?
+    } else {
+        let mut selected = None;
+        for shared in registry.provider_runtimes().await {
+            let p = &shared.provider;
+            if receives(channel, name, p)
+                && validate_bot_channel_routing(
+                    &*shared.settings.read().await,
+                    p,
+                    channel,
+                    name,
+                    is_dm,
+                )
+                .is_ok()
+                && selected.replace(shared.clone()).is_some()
+            {
                 return Err("multiple_providers");
             }
-            selected = Some(shared.clone());
         }
-    }
-    let shared = selected.ok_or("no_matching_provider")?;
+        selected.ok_or("no_matching_provider")?
+    };
     Ok(Data {
         token: shared
             .http

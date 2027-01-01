@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::domain::ids::ChannelId;
 
 use super::HealthRegistry;
-use super::runtime_resolve::{live_parent_id, resolve_direct_channel_runtime};
+use super::runtime_resolve::{find_channel_bots, live_parent_id};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedRecord, HostedState, external,
 };
@@ -23,6 +23,7 @@ pub(super) enum ThreadHost {
 
 pub struct ThreadTurnRuntime {
     pub(super) shared: Arc<SharedData>,
+    takes_input: bool,
     parent: ChannelId,
     pub private: bool,
     pub archived_or_locked: bool,
@@ -45,7 +46,10 @@ impl ThreadTurnRuntime {
         provider: &ProviderKind,
         channel: ChannelId,
     ) -> Result<(Option<u64>, Self), String> {
-        let (_, shared) = resolve_direct_channel_runtime(registry, parent, provider).await?;
+        let candidates = registry.all_shared_for_provider(provider).await;
+        let bots = find_channel_bots(&candidates, parent, provider).await?;
+        let takes_input = bots.new_input.is_some();
+        let (shared, _) = bots.for_existing()?;
         if shared.provider != *provider {
             return Err("Discord runtime provider differs from the binding".into());
         }
@@ -78,6 +82,7 @@ impl ThreadTurnRuntime {
             observed,
             Self {
                 shared,
+                takes_input,
                 parent,
                 private,
                 archived_or_locked,
@@ -132,9 +137,18 @@ impl ThreadTurnRuntime {
         super::turn_deliver::authorize_on_shared(&self.shared, author_id).await
     }
 
+    pub(super) fn input_runtime(&self) -> Result<Arc<SharedData>, String> {
+        let accepted = self.takes_input.then(|| self.shared.clone());
+        accepted.ok_or_else(|| "channel_bot_not_selected".to_owned())
+    }
+
     pub async fn start_allowed(&mut self) -> Result<bool, ()> {
-        use crate::services::chat::settings::validate_bot_channel_routing;
-        if crate::config::remote_agents::blocks_local(self.channel.get(), Some(self.parent.get())) {
+        if !self.takes_input
+            || crate::config::remote_agents::blocks_local(
+                self.channel.get(),
+                Some(self.parent.get()),
+            )
+        {
             return Ok(false);
         }
         let parent = self
@@ -152,14 +166,6 @@ impl ThreadTurnRuntime {
                 self.parent,
                 Some(&parent.name),
             )
-            || validate_bot_channel_routing(
-                &settings,
-                &self.shared.provider,
-                self.parent,
-                Some(&parent.name),
-                false,
-            )
-            .is_err()
         {
             return Ok(false);
         }

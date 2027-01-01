@@ -87,8 +87,8 @@ pub use turn_deliver::{HumanInputRequest, deliver_human_input, preflight_human_i
 #[cfg(any(test, feature = "test-support"))]
 pub use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
 pub mod routine_ports;
-use runtime_resolve::resolve_direct_channel_shared;
 pub use runtime_resolve::resolve_intake_worker_runtime;
+use runtime_resolve::{resolve_direct_channel_shared, resolve_existing_channel_shared};
 #[allow(unused_imports)]
 pub use snapshot::{
     DiscordHealthSnapshot, HealthStatus, WatcherStateSnapshot, build_health_snapshot,
@@ -254,12 +254,20 @@ impl HealthRegistry {
         self.registrations.load(Ordering::Acquire)
     }
 
+    pub async fn runtime_for_new_input(
+        &self,
+        provider: &ProviderKind,
+        channel_id: ChannelId,
+    ) -> Result<Arc<SharedData>, String> {
+        resolve_direct_channel_shared(self, channel_id, provider).await
+    }
+
     pub async fn shared_for_provider_on_channel(
         &self,
         provider: &ProviderKind,
         channel_id: ChannelId,
     ) -> Option<Arc<SharedData>> {
-        resolve_direct_channel_shared(self, channel_id, provider)
+        resolve_existing_channel_shared(self, channel_id, provider)
             .await
             .ok()
     }

@@ -19,7 +19,6 @@ impl RoutineOwner {
     }
 }
 use crate::services::chat::session_runtime::resolve_channel_name;
-use crate::services::chat::settings::validate_bot_channel_routing;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
@@ -118,12 +117,13 @@ async fn placed_channel(
     channel: u64,
     mode: Option<&str>,
 ) -> anyhow::Result<RoutineTarget> {
-    let Some(bot_hash) = routine_bot_hash(registry, provider, channel).await else {
+    let id = ChannelId::new(channel);
+    let Ok(bot) = registry.runtime_for_new_input(provider, id).await else {
         return Ok(RoutineTarget::Unavailable("bot_unresolved"));
     };
     let Some(gateway) = crate::services::chat::gateway_holder::registered_gateway_holder(
         pool,
-        &bot_hash,
+        &bot.token_hash,
         provider.as_str(),
     )
     .await?
@@ -142,24 +142,6 @@ async fn placed_channel(
         RoutineTarget::Unavailable("execution_target_unavailable"),
         RoutineTarget::Node,
     ))
-}
-
-async fn routine_bot_hash(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    channel: u64,
-) -> Option<String> {
-    let bots = registry.all_shared_for_provider(provider).await;
-    let mut bot = None;
-    for runtime in &bots {
-        let settings = runtime.settings.read().await;
-        let candidate = settings.allowed_channel_ids.contains(&channel)
-            || (bots.len() == 1 && settings.allowed_channel_ids.is_empty());
-        if candidate && bot.replace(runtime).is_some() {
-            return None;
-        }
-    }
-    bot.map(|runtime| runtime.token_hash.clone())
 }
 
 pub fn build_routine_discord_logger(
@@ -269,8 +251,6 @@ impl RoutineBotHttpPort for HealthRegistry {
             if owner.provider != kind || settings.provider != kind {
                 bail!("routine target provider differs from channel binding");
             }
-            validate_bot_channel_routing(&settings, &kind, parent, name.as_deref(), false)
-                .map_err(|error| anyhow!("routine bot cannot route this channel: {error:?}"))?;
             let shared = owner.clone();
             let mut target = (owner_bot.target)(Box::new(move |parent, name, private, strict| {
                 let shared = shared.clone();

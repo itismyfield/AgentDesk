@@ -39,7 +39,7 @@ impl HealthRegistry {
         provider: &ProviderKind,
     ) -> Option<String> {
         let channel = ChannelId::new(id);
-        let shared = resolve_direct_channel_shared(self, channel, provider)
+        let shared = resolve_existing_channel_shared(self, channel, provider)
             .await
             .ok()?;
         if shared.provider != *provider {
@@ -64,7 +64,7 @@ impl HealthRegistry {
                 resolve(other) == Some(id)
             })?;
             let channel = ChannelId::new(id);
-            let shared = resolve_direct_channel_shared(self, channel, &provider)
+            let shared = resolve_existing_channel_shared(self, channel, &provider)
                 .await
                 .ok()?;
             if let Some(turn) = live_parent_id(&shared, channel).await.ok()? {
@@ -88,13 +88,33 @@ pub(super) fn named_entries<'a>(
         .filter(move |(_, entry)| entry.name.eq_ignore_ascii_case(provider))
 }
 
-async fn find_direct_channel_shared(
+type Found = (Arc<SharedData>, bool);
+
+pub(super) struct ChannelBots {
+    pub(super) new_input: Option<Found>,
+    existing: Option<Found>,
+    missing: String,
+}
+
+impl ChannelBots {
+    fn for_new_input(self) -> Result<Found, String> {
+        self.new_input.ok_or(self.missing)
+    }
+
+    pub(super) fn for_existing(self) -> Result<Found, String> {
+        self.existing.ok_or(self.missing)
+    }
+}
+
+pub(super) async fn find_channel_bots(
     shared_candidates: &[Arc<SharedData>],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
-    intake: bool,
-) -> Result<Option<(Arc<SharedData>, bool)>, String> {
+) -> Result<ChannelBots, String> {
     use crate::services::chat::{provider_handles_channel, settings as routing};
+    use crate::services::{
+        chat::session_runtime::known_thread_parent, tui_o::cutover::writer_policy_channel,
+    };
     let provider_name = owner_provider.as_str();
     let mut matches = Vec::new();
     let mut probes = Vec::new();
@@ -109,15 +129,18 @@ async fn find_direct_channel_shared(
     let explicit = !matches.is_empty();
     let mut decided = false;
     if !explicit {
-        let ai = routing::channel_ai_among(shared_candidates, channel_id)
+        let known = known_thread_parent(channel_id)
+            .unwrap_or_else(|| writer_policy_channel(channel_id.get()));
+        let pool = shared_candidates.iter().find_map(|s| s.pg_pool.as_ref());
+        let ai = crate::db::agents::shared_channel_providers(pool, channel_id.get(), known)
             .await
             .map_err(|error| runtime_error(format!("read channel {channel_id} AI: {error}")))?;
-        decided = !ai.chosen.is_empty();
         let only = shared_candidates.len() == 1;
         let chosen = only && ai.chosen.contains(owner_provider);
         let parent = ChannelId::new(ai.parent);
         let name = crate::services::channel_roles::config_projection::channel_name(parent.get());
         let bound = routing::direct_role_binding(parent, name.as_deref()).is_some();
+        decided = bound || ai.bound.is_some() || !ai.chosen.is_empty();
         for (shared, s) in probes {
             let mut outside = false;
             let admitted = if bound || chosen || s.allowed_channel_ids.contains(&parent.get()) {
@@ -143,43 +166,33 @@ async fn find_direct_channel_shared(
             "multiple runtimes {action} channel {channel_id} for provider {provider_name}"
         )));
     }
-    if let Some((shared, outside)) = matches.pop() {
-        return Ok(Some((shared.clone(), outside)));
-    }
-
-    if !(intake && decided)
-        && let [shared] = shared_candidates
-        && unbound_single_runtime_allowed(shared, channel_id).await
-    {
-        return Ok(Some((shared.clone(), true)));
-    }
-
-    Ok(None)
+    let owner = matches
+        .pop()
+        .map(|(shared, outside)| (shared.clone(), outside));
+    let existing = match shared_candidates {
+        [only] if owner.is_none() && unbound_single_runtime_allowed(only, channel_id).await => {
+            Some((only.clone(), true))
+        }
+        _ => owner.clone(),
+    };
+    Ok(ChannelBots {
+        new_input: if decided { owner } else { existing.clone() },
+        existing,
+        missing: runtime_error(if shared_candidates.is_empty() {
+            format!("provider runtime not registered: {provider_name}")
+        } else {
+            format!(
+                "could not resolve a unique runtime for provider {provider_name} on channel {channel_id}"
+            )
+        }),
+    })
 }
 
 fn runtime_error(error: String) -> String {
     serde_json::json!({"ok": false,"error": error}).to_string()
 }
 
-pub(super) async fn select_direct_channel_shared(
-    shared_candidates: &[Arc<SharedData>],
-    channel_id: ChannelId,
-    owner_provider: &ProviderKind,
-    intake: bool,
-) -> Result<(Arc<SharedData>, bool), String> {
-    let provider_name = owner_provider.as_str();
-    let selected =
-        find_direct_channel_shared(shared_candidates, channel_id, owner_provider, intake).await?;
-    selected.ok_or_else(|| {
-        runtime_error(if shared_candidates.is_empty() {
-            format!("provider runtime not registered: {provider_name}")
-        } else {
-            format!("could not resolve a unique runtime for provider {provider_name} on channel {channel_id}")
-        })
-    })
-}
-
-pub(super) async fn resolve_direct_channel_runtime(
+pub(super) async fn resolve_existing_channel_runtime(
     registry: &HealthRegistry,
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
@@ -187,7 +200,9 @@ pub(super) async fn resolve_direct_channel_runtime(
     let provider_name = owner_provider.as_str();
     let shared_candidates = registry.all_shared_for_provider(owner_provider).await;
     let (shared, unbound_fallback) =
-        select_direct_channel_shared(&shared_candidates, channel_id, owner_provider, false).await?;
+        find_channel_bots(&shared_candidates, channel_id, owner_provider)
+            .await?
+            .for_existing()?;
     let io = match shared.turn_io(channel_id) {
         Some(io) => io,
         None if unbound_fallback => {
@@ -209,9 +224,7 @@ pub async fn resolve_intake_worker_runtime(
     let registry = claimant
         .health_registry()
         .ok_or_else(|| "runner runtime registry unavailable".to_string())?;
-    let candidates = registry.all_shared_for_provider(&claimant.provider).await;
-    let (shared, _) =
-        select_direct_channel_shared(&candidates, channel_id, &claimant.provider, true).await?;
+    let shared = resolve_direct_channel_shared(&registry, channel_id, &claimant.provider).await?;
     let token = shared
         .http
         .cached_bot_token
@@ -227,8 +240,8 @@ pub(super) async fn find_waiting_channel_shared(
     provider: &ProviderKind,
 ) -> Result<Option<Arc<SharedData>>, String> {
     let candidates = registry.all_shared_for_provider(provider).await;
-    let selected = find_direct_channel_shared(&candidates, channel_id, provider, false).await?;
-    Ok(selected.map(|(shared, _)| shared))
+    let bots = find_channel_bots(&candidates, channel_id, provider).await?;
+    Ok(bots.existing.map(|(shared, _)| shared))
 }
 
 #[cfg(unix)]
@@ -246,8 +259,9 @@ pub(super) async fn resolve_confirmed_gateway_channel_shared(
         candidates.push(entry.shared.clone());
     }
     let gateway = gateway?;
-    match find_direct_channel_shared(&candidates, channel, provider, false).await {
-        Ok(Some((shared, false))) if Arc::ptr_eq(gateway, &shared) => Some(shared),
+    let bots = find_channel_bots(&candidates, channel, provider).await;
+    match bots.and_then(ChannelBots::for_new_input) {
+        Ok((shared, false)) if Arc::ptr_eq(gateway, &shared) => Some(shared),
         _ => None,
     }
 }
@@ -258,9 +272,18 @@ pub(super) async fn resolve_direct_channel_shared(
     owner_provider: &ProviderKind,
 ) -> Result<Arc<SharedData>, String> {
     let shared_candidates = registry.all_shared_for_provider(owner_provider).await;
-    select_direct_channel_shared(&shared_candidates, channel_id, owner_provider, false)
-        .await
-        .map(|(shared, _)| shared)
+    let bots = find_channel_bots(&shared_candidates, channel_id, owner_provider).await?;
+    bots.for_new_input().map(|(shared, _)| shared)
+}
+
+pub(super) async fn resolve_existing_channel_shared(
+    registry: &HealthRegistry,
+    channel_id: ChannelId,
+    owner_provider: &ProviderKind,
+) -> Result<Arc<SharedData>, String> {
+    let shared_candidates = registry.all_shared_for_provider(owner_provider).await;
+    let bots = find_channel_bots(&shared_candidates, channel_id, owner_provider).await?;
+    bots.for_existing().map(|(shared, _)| shared)
 }
 
 async fn unbound_single_runtime_allowed(shared: &SharedData, channel_id: ChannelId) -> bool {
