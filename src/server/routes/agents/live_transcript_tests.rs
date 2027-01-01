@@ -127,16 +127,32 @@ impl LiveTurns for SharedChannel {
         channel: u64,
         after: Option<u64>,
     ) -> (Vec<LiveTranscriptView>, Option<String>) {
-        let turn = |message: u64, agent_id: Option<&str>| {
+        let turn = |message: u64, agent_id: Option<&str>, origin: &str| {
             let turn = TranscriptView {
                 turn_id: format!("discord:{channel}:{message}"),
                 agent_id: agent_id.map(str::to_owned),
+                input_origin_ids: vec![origin.to_owned()],
                 ..TranscriptView::default()
             };
             LiveTranscriptView::new(turn, after.unwrap_or(1), None)
         };
-        let turns = [(43, Some(AGENT)), (44, None), (45, Some("other-agent"))];
-        (turns.map(|(id, agent)| turn(id, agent)).into(), None)
+        let turns = [
+            (43, Some(AGENT), "dlg:discord:42:43#human"),
+            (44, None, ""),
+            (45, Some("other-agent"), ""),
+            (46, Some(AGENT), "routine:kept:run:46"),
+            (47, Some(AGENT), "routine:gone:once"),
+            (48, Some(AGENT), "dlg:42:0123456789abcdef:live-agent"),
+            (
+                49,
+                Some(AGENT),
+                "decision:7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e",
+            ),
+            (50, Some(AGENT), "press-1"),
+            (51, Some(AGENT), ""),
+        ];
+        let turns = turns.map(|(id, agent, origin)| turn(id, agent, origin));
+        (turns.into(), None)
     }
 }
 
@@ -157,6 +173,16 @@ async fn a_shared_channel_shows_only_turns_recorded_for_the_agent_pg() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO routines (id, agent_id, script_ref, name, status)
+         VALUES ('kept', 'live-agent', 's', '아침 점검', 'enabled'),
+                ('gone', 'live-agent', 's', '지운 점검', 'detached');
+         INSERT INTO routine_runs (id, routine_id, status, action, turn_id)
+         VALUES ('run', 'kept', 'running', 'agent', 'discord:42:51');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = AppState {
         pg_pool: Some(pool.clone()),
@@ -172,9 +198,24 @@ async fn a_shared_channel_shows_only_turns_recorded_for_the_agent_pg() {
     let (status, body) = call(&app, &format!("/agents/{AGENT}/transcripts/live")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let shown: Vec<_> = (body["turns"].as_array().unwrap().iter())
-        .map(|turn| turn["turn_id"].as_str().unwrap())
+        .map(|turn| {
+            let text = |key: &str| turn[key].as_str();
+            let id = text("turn_id").unwrap();
+            (id, text("origin"), text("routine_name"))
+        })
         .collect();
-    assert_eq!(shown, ["discord:42:43"]);
+    assert_eq!(
+        shown,
+        [
+            ("discord:42:43", Some("human"), None),
+            ("discord:42:46", Some("routine"), Some("아침 점검")),
+            ("discord:42:47", Some("routine"), None),
+            ("discord:42:48", Some("agent"), None),
+            ("discord:42:49", Some("decision"), None),
+            ("discord:42:50", None, None),
+            ("discord:42:51", Some("routine"), Some("아침 점검")),
+        ]
+    );
     pool.close().await;
     db.drop().await;
 }

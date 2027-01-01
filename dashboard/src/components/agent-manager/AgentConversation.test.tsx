@@ -25,6 +25,7 @@ import AgentConversation from "./AgentConversation";
 import { withNewest, workingSessions } from "./agentConversationModel";
 
 const ko = (text: string) => text;
+const en = (_: string, text: string) => text;
 const agent = { id: "ada", name: "Ada", name_ko: "아다" } as Agent;
 const MAIN = { channel_id: "100000000000000001", name: "ada-cc", last_at: "2026-12-23T02:00:00Z" };
 const THREAD = { channel_id: "1585000000000000001", name: "ada-ag-t1585000000000000001", last_at: "2026-12-22T02:00:00Z" };
@@ -47,7 +48,7 @@ let container: HTMLDivElement;
 let intersect: Array<() => void>;
 
 const render = (isKo = true) => act(async () => {
-  root.render(<QueryClientProvider client={client}><AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} locale={isKo ? "ko" : "en"} isKo={isKo} tr={isKo ? ko : (_, en) => en} /></QueryClientProvider>);
+  root.render(<QueryClientProvider client={client}><AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} locale={isKo ? "ko" : "en"} isKo={isKo} tr={isKo ? ko : en} /></QueryClientProvider>);
 });
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const requests = () => container.querySelectorAll("[data-turn]").length;
@@ -108,6 +109,60 @@ describe("AgentConversation", () => {
     expect(order()).toEqual(Array.from({ length: 17 }, (_, index) => index + 7));
     expect(container.textContent).toContain("여기가 처음이에요");
     expect(intersect).toHaveLength(0);
+  });
+
+  it.each(["claude", "codex", "antigravity"])("keeps a person's %s turn and an unmarked one as bubbles, and folds the rest into a line that opens", async (provider) => {
+    const asked = (id: number, over: Partial<ConversationTurn> = {}) => turn(id, { provider, user_message: `지시문 ${id}`, ...over });
+    const turns = [
+      asked(1, { origin: "human" }),
+      asked(2),
+      asked(3, { origin: "routine", routine_name: "아침 점검" }),
+      asked(4, { origin: "routine" }),
+      asked(5, { origin: "agent", channel_id: THREAD.channel_id }),
+      asked(6, { origin: "decision" }),
+    ];
+    mocks.page.mockResolvedValue(page([...turns].reverse()));
+    await render();
+    await settle();
+    const row = (id: number) => container.querySelector<HTMLElement>(`[data-turn="t${id}"]`)!;
+    for (const id of [1, 2]) {
+      expect(row(id).textContent).toContain(`지시문 ${id}`);
+      expect(row(id).querySelector("button")).toBeNull();
+    }
+    const labels = { 3: "예약 · 아침 점검", 4: "예약", 5: "다른 에이전트", 6: "결정 답" };
+    for (const [key, label] of Object.entries(labels)) {
+      const id = Number(key);
+      const line = row(id).querySelector("button")!;
+      expect(line.querySelector("span")!.textContent).toBe(label);
+      expect(line.type).toBe("button");
+      expect(line.tabIndex).toBe(0);
+      expect(line.getAttribute("aria-expanded")).toBe("false");
+      expect(row(id).textContent).not.toContain(`지시문 ${id}`);
+      await act(async () => { line.click(); });
+      expect(line.getAttribute("aria-expanded")).toBe("true");
+      expect(container.querySelector(`[id="${line.getAttribute("aria-controls")}"]`)!.textContent).toContain(`지시문 ${id}`);
+      await act(async () => { line.click(); });
+      expect(row(id).textContent).not.toContain(`지시문 ${id}`);
+    }
+  });
+
+  it("names where a turn started in English and keeps an opened line open once the turn is saved", async () => {
+    const routine = turn(13, { user_message: "check the disks", origin: "routine", routine_name: "Morning check" });
+    mocks.page.mockResolvedValueOnce(page([])).mockResolvedValue(page([routine, turn(12, { origin: "agent" }), turn(11, { origin: "decision" })]));
+    mocks.live.mockResolvedValueOnce({
+      sources: { session_node: { status: "ok" } },
+      turns: [{ ...routine, id: 0, status: "running", revision: 3, partial: false }],
+    });
+    await render(false);
+    await settle();
+    await act(async () => { button(/^Scheduled · Morning check/)!.click(); });
+    expect(log().textContent).toContain("check the disks");
+    await notifyTurn();
+    await settle();
+    expect(order()).toEqual([11, 12, 13]);
+    expect(log().textContent).toContain("check the disks");
+    expect(button(/^Another agent/)).toBeTruthy();
+    expect(button(/^Decision answer/)).toBeTruthy();
   });
 
   it("keeps the turn being read in place when older turns arrive above it", async () => {

@@ -1914,6 +1914,136 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn transcripts_say_where_each_turn_started_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (id, name) VALUES ('origin-agent', 'Origin agent');
+         INSERT INTO routines (id, agent_id, script_ref, name, status)
+         VALUES ('kept', 'origin-agent', 's', '아침 점검', 'enabled'),
+                ('gone', 'origin-agent', 's', '지운 점검', 'detached');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let decision = "decision:7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e";
+    let reference = format!("dlg:ref:{}", "a".repeat(64));
+    let named = (Some("routine"), Some("아침 점검"));
+    let unnamed = (Some("routine"), None);
+    let agent = (Some("agent"), None);
+    let decided = (Some("decision"), None);
+    let person = (Some("human"), None);
+    let unknown = (None, None);
+    let places = [
+        ("claude", "51", None),
+        ("codex", "52", None),
+        ("antigravity", "53", None),
+        ("claude", "54", Some("55")),
+    ];
+    let app = Router::new().nest(
+        "/api",
+        router_with(crate::config::Config::default(), Some(pool.clone())),
+    );
+    let uri = "/api/agents/origin-agent/transcripts";
+    for (provider, channel, thread) in places {
+        let place = thread.unwrap_or(channel);
+        let turn = |id: u64| format!("discord:{place}:{id}");
+        let wrote = |id: u64| format!("dlg:{}#human", turn(id));
+        let arrived = |id: u64| format!("dlg:{}#delivered", turn(id));
+        #[rustfmt::skip]
+        let cases = [
+            (1, vec![wrote(1), arrived(1)], None, person),
+            (2, vec!["G-phone".into(), wrote(2)], None, person),
+            (3, vec![], Some("kept"), named),
+            (4, vec!["routine:kept:run:4".into()], None, named),
+            (5, vec!["routine:gone:run:5".into()], Some("gone"), unnamed),
+            (6, vec!["G-delegated".into(), reference.clone()], None, agent),
+            (7, vec!["dlg:42:0123456789abcdef:origin-agent".into()], None, agent),
+            (8, vec!["dlg-wake:5f".into()], None, agent),
+            (9, vec![decision.into()], None, decided),
+            (10, vec![], None, unknown),
+            (11, vec![arrived(11), decision.into()], None, unknown),
+            (12, vec!["G-script".into()], None, unknown),
+            (13, vec![wrote(13), arrived(13), "routine:kept:run:13".into()], None, person),
+            (14, vec!["routine:kept:run:14".into(), decision.into()], Some("kept"), named),
+            (15, vec!["routine:kept:run:15".into(), decision.into()], None, unknown),
+            (16, vec!["routine:kept:run:16".into(), wrote(1), arrived(1)], None, named),
+            (17, vec!["G-archived".into(), reference.clone()], None, agent),
+        ];
+        for (id, origins, run, _) in &cases {
+            let receipt = crate::db::turns::TurnReceipt {
+                turn_id: &turn(*id),
+                channel_id: channel,
+                agent_id: Some("origin-agent"),
+                provider,
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: origins,
+                outcome: crate::db::turns::TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            };
+            if *id != 10 {
+                crate::db::turns::record_turn_receipt(&pool, &receipt)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO session_transcripts
+                     (turn_id, channel_id, agent_id, provider, user_message, assistant_message)
+                 VALUES ($1, $2, 'origin-agent', $3, '예약 작업이에요', 'answer')",
+            )
+            .bind(turn(*id))
+            .bind(place)
+            .bind(provider)
+            .execute(&pool)
+            .await
+            .unwrap();
+            if let Some(routine) = run {
+                sqlx::query(
+                    "INSERT INTO routine_runs (id, routine_id, status, action, turn_id)
+                     VALUES ($1, $2, 'succeeded', 'agent', $1)",
+                )
+                .bind(turn(*id))
+                .bind(routine)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        let moved = sqlx::query(
+            "WITH old AS (DELETE FROM turns WHERE turn_id = $1 RETURNING *)
+             INSERT INTO turns_archive (turn_id, channel_id, agent_id, started_at, finished_at, consumed_origin_ids)
+             SELECT turn_id, channel_id, agent_id, started_at, finished_at, consumed_origin_ids FROM old",
+        )
+        .bind(turn(17))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(moved.rows_affected(), 1);
+        for query in ["", "&events=summary"] {
+            let (status, body) =
+                local_get(&app, &format!("{uri}?limit=50&channel_id={place}{query}")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let rows = body["transcripts"].as_array().unwrap();
+            assert_eq!(rows.len(), cases.len(), "{provider}: {body}");
+            for (id, origins, _, expected) in &cases {
+                let row = rows.iter().find(|row| row["turn_id"] == turn(*id)).unwrap();
+                let found = (row["origin"].as_str(), row["routine_name"].as_str());
+                assert_eq!(found, *expected, "{provider} {place} {query} {origins:?}");
+            }
+        }
+        for (id, origins, _, expected) in &cases {
+            let (status, row) = local_get(&app, &format!("{uri}/{}", turn(*id))).await;
+            assert_eq!(status, StatusCode::OK, "{row}");
+            let found = (row["origin"].as_str(), row["routine_name"].as_str());
+            assert_eq!(found, *expected, "{provider} {place} detail {origins:?}");
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -2798,6 +2928,14 @@ async fn imessage_single_turn_answer_and_tool_completion_pg() {
             None,
         )
         .await;
+        sqlx::query(
+            "UPDATE turns SET consumed_origin_ids = consumed_origin_ids || $2 WHERE turn_id = $1",
+        )
+        .bind(&turn)
+        .bind(crate::db::turns::human_origin(&turn))
+        .execute(&pool)
+        .await
+        .unwrap();
         let row = read_obligation(&pool, &id).await.unwrap().unwrap();
         assert_eq!(imessage_answer(&pool, &row).await, None);
         let events = json!([{"kind":"tool_use","span_id":"self"},

@@ -459,6 +459,11 @@ pub(super) async fn handle_text_message(
         turn.intake_outbox_id = intake_outbox_id;
         turn.input_origin_ids
             .extend(crate::services::chat::decision_drain::approved_origin(user_text));
+        if verified_human_origin && turn.input_origin_ids.is_empty() {
+            turn.input_origin_ids.push(crate::db::turns::human_origin(
+                &crate::db::turns::discord_turn_id(channel_id.get(), user_msg_id.get()),
+            ));
+        }
         let single_input = source_message_ids.is_empty() || source_message_ids.as_slice() == [user_msg_id];
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
         turn.followup_reply_context = prepared_prompt.context.encode();

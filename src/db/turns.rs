@@ -449,8 +449,12 @@ pub fn discord_delivery_origin(channel_id: u64, message_id: u64) -> String {
     delivery_origin(&discord_turn_id(channel_id, message_id))
 }
 
-fn delivery_origin(turn_id: &str) -> String {
+pub fn delivery_origin(turn_id: &str) -> String {
     format!("dlg:{turn_id}#delivered")
+}
+
+pub fn human_origin(turn_id: &str) -> String {
+    format!("dlg:{turn_id}#human")
 }
 
 fn u64_to_i64(value: u64) -> i64 {

@@ -341,6 +341,7 @@ impl RunningTurn {
             user_message: self.turn.user_text.clone(),
             assistant_message: answer,
             events,
+            input_origin_ids: self.turn.input_origin_ids.clone(),
             created_at: self.started_at().unwrap_or_default(),
             ..TranscriptView::default()
         };
