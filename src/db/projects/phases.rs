@@ -140,7 +140,9 @@ macro_rules! listed {
                          END AS offline_wait,
                          ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
                              AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ' || d.why AS delay,
-                         '‘' || (r.evidence->>'waiting_resource') || '’ 자원을 쓰는 다른 일감이 끝나기를 기다려요' AS resource_wait,
+                         '‘' || (r.evidence->>'waiting_resource') || '’ 자원을 쓰는 ' || COALESCE(
+                             ", $crate::db::projects::session_seat::seat_holders!("r.evidence->>'waiting_resource'"), " || '의 작업',
+                             '다른 일감') || '이 끝나기를 기다려요' AS resource_wait,
                          CASE WHEN y.why = 'retry_after' THEN
                              stage.name || ' 단계를 시작하지 못했어요 · ' || (r.evidence->>'error') END AS start_refused,
                          max(COALESCE(r.started_at, r.reserved_at))
