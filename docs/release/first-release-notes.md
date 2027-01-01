@@ -38,6 +38,8 @@ Follow **Quick Start** in the README. For a manual download, verify the archive 
 | Linux | Use the installer in **Windows and Linux Native Runtime** with an empty destination, or extract `agentdesk-linux-x86_64.tar.gz`. In the folder with the executable, run `export AGENTDESK_ROOT_DIR="$PWD"` and `./agentdesk guide onboarding`. |
 | Windows | Extract `agentdesk-windows-x86_64.zip`. In PowerShell, open the folder with the executable and run `$env:AGENTDESK_ROOT_DIR = $PWD.Path` and `.\agentdesk.exe guide onboarding`. |
 
+Claude Code and Codex also need their connection programs and Node.js 22 or later. Install them with **Install the Claude and Codex connection programs** in the native installation guide.
+
 Connect your bots and channels. On Linux and Windows, follow the guide to start the service. To start it manually, open a second terminal in the same folder and set the same environment variable there. Run `./agentdesk dcserver` on Linux or `.\agentdesk.exe dcserver` on Windows. Send a question in a linked channel and check for a reply.
 
 ### Known limits
@@ -92,6 +94,8 @@ README의 **Quick Start**를 따르세요. 압축 파일을 직접 받았다면 
 | macOS | **One-Click Install** 안내대로 `AGENTDESK_INSTALL_DATABASE_URL`을 지정해 설치기를 실행하세요. 서비스가 시작되고 대시보드에 처음 설정이 열립니다. Apple Silicon용 파일은 `agentdesk-darwin-aarch64.tar.gz`입니다. |
 | Linux | **Windows and Linux Native Runtime**의 설치기로 빈 폴더에 설치하거나 `agentdesk-linux-x86_64.tar.gz`를 푸세요. 실행 파일이 있는 폴더에서 `export AGENTDESK_ROOT_DIR="$PWD"`와 `./agentdesk guide onboarding`을 차례로 실행하세요. |
 | Windows | `agentdesk-windows-x86_64.zip`을 푸세요. PowerShell에서 실행 파일이 있는 폴더로 이동한 뒤 `$env:AGENTDESK_ROOT_DIR = $PWD.Path`와 `.\agentdesk.exe guide onboarding`을 차례로 실행하세요. |
+
+Claude Code나 Codex를 쓰려면 연결 프로그램과 Node.js 22 이상도 필요합니다. 설치 안내(`docs/native-installation.md`)의 **Install the Claude and Codex connection programs**를 따라 설치하세요.
 
 봇과 채널을 연결하세요. Linux와 Windows에서는 안내에 따라 서비스를 시작하세요. 직접 시작하려면 다른 터미널에서 같은 폴더로 이동해 환경 변수를 다시 설정하세요. Linux에서는 `./agentdesk dcserver`, Windows에서는 `.\agentdesk.exe dcserver`를 실행하세요. 연결한 채널에 질문을 보내 답이 오는지 확인하세요.
 

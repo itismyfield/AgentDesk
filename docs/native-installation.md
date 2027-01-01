@@ -67,11 +67,65 @@ Only after it passes, extract into a new directory. Change to the directory
 with `agentdesk` and `dashboard`, then set `AGENTDESK_ROOT_DIR` to that
 directory with `export AGENTDESK_ROOT_DIR="$PWD"`.
 
+## Install the Claude and Codex connection programs
+
+Claude Code and Codex answer through two connection programs (ACP adapters)
+pinned to each release. Neither the archive nor the macOS installer installs them. Skip this section
+if you only use Antigravity. Install Node.js 22 or later with npm first, as the
+OS account that will run AgentDesk, and open a new shell.
+
+Run the commands for your system from the runtime root. On Linux and Windows
+that is the extracted directory with the executable and `dashboard`. On a new
+installation that root has no `acp-agents` directory yet; do not overwrite an
+existing one.
+
+Linux:
+
+```sh
+cp -R sidecars/acp-agents acp-agents
+(cd acp-agents && npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund && node verify.mjs .)
+```
+
+macOS, after the installer finishes. Change the first line if you chose another
+installation directory:
+
+```sh
+cd "$HOME/.adk/release" && mkdir acp-agents &&
+version=$(./bin/agentdesk --version | awk '{ print $2 }') &&
+for file in package.json package-lock.json .npmrc verify.mjs; do
+  curl -fsSL "https://raw.githubusercontent.com/itismyfield/AgentDesk/v$version/sidecars/acp-agents/$file" -o "acp-agents/$file" || break
+done
+chmod u+x acp-agents/verify.mjs
+(cd acp-agents && npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund && node verify.mjs .)
+```
+
+Windows PowerShell. The ZIP does not contain the four pinned files, so this
+downloads them from the source of the same release:
+
+```powershell
+$version = (Get-Content -LiteralPath .\VERSION -ErrorAction Stop).Trim()
+$source = "https://raw.githubusercontent.com/itismyfield/AgentDesk/v$version/sidecars/acp-agents"
+New-Item -ItemType Directory -Path .\acp-agents -ErrorAction Stop | Out-Null
+foreach ($file in 'package.json', 'package-lock.json', '.npmrc', 'verify.mjs') {
+    Invoke-WebRequest -UseBasicParsing -Uri "$source/$file" -OutFile ".\acp-agents\$file" -ErrorAction Stop
+}
+Push-Location .\acp-agents
+npm.cmd ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
+node .\verify.mjs .
+Pop-Location
+```
+
+The last check starts both programs against a stand-in CLI. It does not check
+your Claude or Codex sign-in. If it fails, fix the reported problem before you
+send a message.
+
 ## Start the dashboard from an archive
 
 1. On Linux or Windows, use the directory and runtime-root setting from
    [Quick Start](../README.md#windows-and-linux-native-runtime). Run the commands
-   below from that directory. Set the same root in every new shell.
+   below from that directory. Set the same root in every new shell. To use
+   Claude Code or Codex, first
+   [install their connection programs](#install-the-claude-and-codex-connection-programs).
 2. For the dashboard-first path on a fresh install, create
    `config/agentdesk.yaml` under that root. Copy only the `database` section
    from the [example configuration](../agentdesk.example.yaml); enable it and
