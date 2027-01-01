@@ -200,7 +200,9 @@ impl State {
             });
         let kind = update.and_then(|u| u["sessionUpdate"].as_str());
         let tool = tool_ended || kind == Some("tool_call");
-        let observed_ms = (matches!(record, Record::Accepted { .. })
+        let dialect = self.idle.dialect();
+        let observed_ms = (matches!(record, Record::Accepted { .. } | Record::Seal)
+            || update.is_some_and(|u| dialect.turn_over(u) || dialect.turn_task(u) == Some(false))
             || tool
             || kind == Some("subagent_update")
                 && self.idle.dialect() == super::dialect::Dialect::Codex
