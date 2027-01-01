@@ -523,7 +523,9 @@ mod forum {
             forum.dms.push(body);
             1
         };
-        Json(message_json(id, discord_mock::BOT_ID, "")).into_response()
+        let mut sent = message_json(id, discord_mock::BOT_ID, "");
+        sent["channel_id"] = json!(DM.to_string());
+        Json(sent).into_response()
     }
 
     async fn dm_history(State(mock): State<Mock>, Query(query): Query<After>) -> Json<Vec<Value>> {
