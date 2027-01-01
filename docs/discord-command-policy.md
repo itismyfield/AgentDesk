@@ -1,6 +1,6 @@
 # Discord command policy
 
-`/help` is open to every user and shows only the number of Mutating commands. The other commands check authorization; `/allowall` also checks that the caller is the bot owner.
+`/help` is open to every user and shows only the number of Mutating commands. The other commands check authorization; `/find` also requires the bot owner or a dashboard user; `/allowall` also checks that the caller is the bot owner.
 
 | Risk | Permission contract |
 | --- | --- |

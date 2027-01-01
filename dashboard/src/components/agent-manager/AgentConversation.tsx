@@ -1,17 +1,18 @@
-import { ArrowDown, ChevronRight } from "lucide-react";
+import { ArrowDown, ChevronRight, Search } from "lucide-react";
 import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ConversationChannel, ConversationPage, ConversationTurn, LiveTurn } from "../../api/agentActivity";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import { Select } from "../../kit/free/select-clean";
+import { TextField } from "../../kit/free/text-field-clean";
 import { formatDurationSeconds } from "../../lib/formatDuration";
 import type { Agent, DispatchedSession } from "../../types";
 import AgentPersona from "../AgentPersona";
 import { DiscordText } from "../common/DiscordText";
 import { Cap, RowButton, StatusDot, cn } from "../common/KitPrimitives";
 import { SectionEmpty, SectionErrorRetry, SectionLoading } from "./AgentInfoCardSections";
-import { channelTitle, threadParentName, useAgentConversation, workingSessions } from "./agentConversationModel";
+import { channelTitle, hitSentence, searchMoreText, threadParentName, useAgentConversation, useConversationSearch, workingSessions, type ConversationSpot } from "./agentConversationModel";
 import { useDiscordChannels } from "./useAgentDetailData";
 
 type Tr = (ko: string, en: string) => string;
@@ -21,6 +22,7 @@ const AgentConversationTools = lazy(() => import("./AgentConversationTools"));
 const ALL = "all";
 const NAMED_THREADS = 12;
 const PINNED_PX = 40;
+const FOUND_TURNS = 20;
 const AWAY_PX = 160;
 const LONG_REQUEST = { chars: 420, lines: 8 };
 
@@ -161,7 +163,7 @@ const Turn = memo(function Turn({ agent, name, turn, place, isKo, tr }: {
   );
 });
 
-function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olderFailed, loadOlder, isKo, tr }: {
+function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olderFailed, loadOlder, spot, onLatest, isKo, tr }: {
   agent: Agent;
   name: string;
   turns: DisplayTurn[];
@@ -171,12 +173,15 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
   loadingOlder: boolean;
   olderFailed: boolean;
   loadOlder: () => void;
+  spot: ConversationSpot | null;
+  onLatest: () => void;
   isKo: boolean;
   tr: Tr;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
+  const pinned = useRef(spot === null);
+  const unseen = useRef(spot?.turnId ?? null);
   const anchor = useRef<{ id: string; top: number } | null>(null);
   const newest = turns.at(-1)?.turn_id ?? null;
   const [leftAt, setLeftAt] = useState<string | null>(null);
@@ -189,6 +194,11 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
     else if (anchor.current) {
       const kept = node.querySelector<HTMLElement>(`[data-turn="${CSS.escape(anchor.current.id)}"]`);
       if (kept) node.scrollTop += kept.offsetTop - anchor.current.top;
+    }
+    if (unseen.current) {
+      const found = node.querySelector<HTMLElement>(`[data-turn="${CSS.escape(unseen.current)}"]`);
+      if (found) node.scrollTop = found.offsetTop;
+      unseen.current = null;
     }
     const first = node.querySelector<HTMLElement>("[data-turn]");
     anchor.current = first ? { id: first.dataset.turn ?? "", top: first.offsetTop } : null;
@@ -209,10 +219,14 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
     const node = scroller.current;
     if (!node) return;
     const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
-    pinned.current = distance < PINNED_PX;
+    pinned.current = spot === null && distance < PINNED_PX;
     setLeftAt((current) => (distance > AWAY_PX ? current ?? newest : null));
   };
   const toLatest = () => {
+    if (spot) {
+      onLatest();
+      return;
+    }
     const node = scroller.current;
     if (!node) return;
     const near = node.scrollHeight - node.scrollTop < node.clientHeight * 3;
@@ -268,7 +282,7 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
           ) : null}
         </div>
       </div>
-      {leftAt !== null ? (
+      {leftAt !== null || spot ? (
         <Button
           variant="secondary"
           size="md"
@@ -276,14 +290,57 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
           onClick={toLatest}
           className="absolute! bottom-4 left-1/2 min-h-10! -translate-x-1/2 shadow-(--shadow-md)"
         >
-          {arrived > 0 ? tr(`새 대화 ${arrived}개`, `${arrived} new`) : tr("최신으로", "Latest")}
+          {arrived > 0 && !spot ? tr(`새 대화 ${arrived}개`, `${arrived} new`) : tr("최신으로", "Latest")}
         </Button>
       ) : null}
     </div>
   );
 }
 
-function ChannelConversation({ agent, name, channelId, channels, places, sessions, onPage, isKo, tr }: {
+function FoundConversations({ search, onOpen, isKo, tr }: {
+  search: ReturnType<typeof useConversationSearch>;
+  onOpen: (spot: ConversationSpot) => void;
+  isKo: boolean;
+  tr: Tr;
+}) {
+  const { hits, reading, failed, more, searchedTo, readMore } = search;
+  return (
+    <div data-testid="agent-conversation-found" className="min-h-0 flex-1 overflow-y-auto px-2 py-3 sm:px-3">
+      <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label={tr("찾은 대화", "Found conversations")}>
+        {hits.map((hit) => {
+          const { before, match, after } = hitSentence(hit);
+          const at = Date.parse(hit.created_at);
+          return (
+            <li key={hit.turn_id} className="min-w-0">
+              <RowButton onClick={() => onOpen({ turnId: hit.turn_id, before: hit.open_before })} className="w-full flex-col items-start gap-1 rounded-(--r-sm) px-2 py-2 text-left text-[13px]">
+                <Cap className="tabular-nums">{`${dayText(at, isKo)} ${timeText(at, isKo)}`}</Cap>
+                <span className="line-clamp-3 min-w-0 break-words">{before}<mark>{match}</mark>{after}</span>
+              </RowButton>
+              {hit.discord_url ? (
+                <a href={hit.discord_url} target="_blank" rel="noreferrer" className="ml-2 inline-flex min-h-8 items-center text-xs text-(--fg-dim) underline">
+                  {tr("Discord의 원래 글", "Original Discord message")}
+                </a>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="px-2 py-2" role="status">
+        {failed ? (
+          <SectionErrorRetry message={tr("대화를 찾지 못했어요.", "Could not search conversations.")} retryLabel={tr("다시 시도", "Retry")} onRetry={readMore} />
+        ) : reading ? (
+          <SectionLoading label={tr("대화를 찾는 중이에요.", "Searching conversations…")} />
+        ) : more ? (
+          <Button variant="secondary" size="md" onClick={readMore}>{searchMoreText(searchedTo, tr)}</Button>
+        ) : hits.length === 0 ? (
+          <SectionEmpty>{tr("최근 90일 대화에 맞는 낱말이 없어요.", "No match in the last 90 days.")}</SectionEmpty>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ChannelConversation({ agent, name, channelId, channels, places, sessions, onPage, spot, onLatest, isKo, tr }: {
   agent: Agent;
   name: string;
   channelId: string | null;
@@ -291,12 +348,14 @@ function ChannelConversation({ agent, name, channelId, channels, places, session
   places: Map<string, string>;
   sessions: DispatchedSession[] | null;
   onPage: (page: ConversationPage) => void;
+  spot: ConversationSpot | null;
+  onLatest: () => void;
   isKo: boolean;
   tr: Tr;
 }) {
-  const { turns, failed, retry, unavailable, ...older } = useAgentConversation(agent.id, channelId, onPage);
+  const { turns, failed, retry, unavailable, ...older } = useAgentConversation(agent.id, channelId, onPage, spot?.before);
   const channel = channels.find((entry) => entry.channel_id === channelId) ?? null;
-  const working = unavailable ? workingSessions(sessions ?? [], channel).filter((session) =>
+  const working = unavailable && !spot ? workingSessions(sessions ?? [], channel).filter((session) =>
     !turns?.some((turn) => running(turn) && turn.session_key === session.session_key)) : [];
   const problem = failed ? (
     <SectionErrorRetry
@@ -324,6 +383,8 @@ function ChannelConversation({ agent, name, channelId, channels, places, session
         places={channelId === null && channels.length > 1 ? places : null}
         working={working}
         {...older}
+        spot={spot}
+        onLatest={onLatest}
         isKo={isKo}
         tr={tr}
       />
@@ -331,14 +392,27 @@ function ChannelConversation({ agent, name, channelId, channels, places, session
   );
 }
 
-export default function AgentConversation({ agent, sessions, locale, isKo, tr }: {
+export default function AgentConversation({ agent, sessions, spot, onSpot, locale, isKo, tr }: {
   agent: Agent;
   sessions: DispatchedSession[] | null;
+  spot: ConversationSpot | null;
+  onSpot: (spot: ConversationSpot | null) => void;
   locale: string;
   isKo: boolean;
   tr: Tr;
 }) {
-  const [channelId, setChannelId] = useState<string | null>(null);
+  const [chosenChannel, setChannelId] = useState<string | null>(null);
+  const channelId = spot ? null : chosenChannel;
+  const [word, setWord] = useState("");
+  const [seenSpot, setSeenSpot] = useState(spot);
+  if (spot !== seenSpot) {
+    setSeenSpot(spot);
+    if (spot) {
+      setChannelId(null);
+      setWord("");
+    }
+  }
+  const search = useConversationSearch(word, agent.id, FOUND_TURNS);
   const [channels, setChannels] = useState<ConversationChannel[]>([]);
   const [read, setRead] = useState<ReadonlySet<string | null>>(new Set());
   const onPage = useCallback((page: ConversationPage) => {
@@ -364,7 +438,7 @@ export default function AgentConversation({ agent, sessions, locale, isKo, tr }:
             className="w-[52%] max-w-64 shrink-0"
             aria-label={tr("대화를 볼 채널", "Channel to show")}
             value={channelId ?? ALL}
-            onChange={(value) => setChannelId(value === ALL ? null : value)}
+            onChange={(value) => { onSpot(null); setChannelId(value === ALL ? null : value); }}
             options={[
               { value: ALL, label: tr("모든 채널", "All channels") },
               ...channels.map((channel) => ({
@@ -376,8 +450,21 @@ export default function AgentConversation({ agent, sessions, locale, isKo, tr }:
           />
         ) : null}
       </div>
-      <ChannelConversation
-        key={`${agent.id}:${channelId ?? ALL}`}
+      <div className="shrink-0 border-b border-(--line-soft) px-4 py-2 sm:px-5">
+        <TextField
+          type="search"
+          size="sm"
+          aria-label={tr("이 에이전트의 대화 찾기", "Search this agent's conversations")}
+          placeholder={tr("최근 90일 대화에서 낱말 찾기", "Search the last 90 days")}
+          prefix={<Search size={14} aria-hidden />}
+          value={word}
+          onChange={(event) => setWord(event.target.value)}
+          clearable
+          onClear={() => setWord("")}
+        />
+      </div>
+      {search.asked ? <FoundConversations search={search} onOpen={onSpot} isKo={isKo} tr={tr} /> : <ChannelConversation
+        key={`${agent.id}:${channelId ?? ALL}:${spot?.turnId ?? ""}`}
         agent={agent}
         name={name}
         channelId={channelId}
@@ -385,9 +472,11 @@ export default function AgentConversation({ agent, sessions, locale, isKo, tr }:
         places={places}
         sessions={sessions}
         onPage={onPage}
+        spot={spot}
+        onLatest={() => onSpot(null)}
         isKo={isKo}
         tr={tr}
-      />
+      />}
     </div>
   );
 }

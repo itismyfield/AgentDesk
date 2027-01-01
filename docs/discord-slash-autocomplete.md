@@ -25,6 +25,9 @@ Discord의 등록 목록은 [`commands::registration::slash_commands`](../src/se
 | `/allowall` | `action` | 기존 choices: on / off / status | `commands/config.rs` | #6486 |
 | `/usage` | `period` | 선택 choices: 한도 기간 / 최근 30일, 생략하면 한도 기간 | `commands/receipt.rs` | #7678-1 |
 | `/usage-footer` | `action` | 선택 choices: on / off, 생략하면 현재 채널의 쿼터 표시를 토글 | `commands/usage_footer.rs` | #8141 |
+| `/find` | `word` | 찾을 낱말. 임의 문자열이라 선택지 제외 | `commands/find.rs` (`cmd_find`) | #13347 |
+| `/find` | `agent` | 선택 autocomplete: 찾을 수 있는 사람에게만 에이전트 이름 / 값 에이전트 id | `commands/find.rs` (`autocomplete_agent`) | #13347 |
+| `/find` | `period` | 선택 choices: 최근 7일 / 최근 30일 / 최근 90일, 생략하면 90일 | `commands/find.rs` | #13347 |
 | `/help` | 없음 | 대상 인자 없음 | `commands/help.rs` | #7678-1 |
 | `/system-prompt` | 없음 | 대상 인자 없음 | `commands/system_prompt.rs` | #7678-1 |
 | `/restart` | 없음 | 대상 인자 없음 | `commands/restart.rs` (`cmd_restart`) | #7678-1 |
@@ -32,7 +35,7 @@ Discord의 등록 목록은 [`commands::registration::slash_commands`](../src/se
 | `/tuimode` | `mode` | 선택 choices: on(화면) / off(공식 통신 방식) / on-new(agy에서 새 대화로 화면), 생략하면 지금 모드 표시. 바꾸면 세션을 끝내고 고른 모드에서 같은 대화를 이어 간다 | `commands/tuimode.rs` (`cmd_tuimode`) | #8834 |
 
 [디스패처 시험](../src/services/discord/connect/gateway_runtime/slash_command_tests.rs)도 같은 목록에서 명령과 인자를 찾는다.
-문자열 인자는 autocomplete나 choices가 필요하며, 명시적 예외는 임의 프롬프트인 `skill.args`다.
+문자열 인자는 autocomplete나 choices가 필요하며, 명시적 예외는 임의 프롬프트인 `skill.args`와 찾을 낱말인 `find.word`다.
 
 권한 검사와 후보 조회는 interaction 생성 시각을 기준으로 같은 기한을 쓴다. 응답 시간과 후보 수, 문자열 길이, 정렬 기준은 [공통 자동완성 처리](../src/services/discord/commands/autocomplete.rs)를 참조한다.
 채널 정보는 interaction payload, 같은 guild cache, REST 순서로 한 번 조회해 안내 후보에도 재사용한다.

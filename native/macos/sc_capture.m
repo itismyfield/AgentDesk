@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ColorSync/ColorSync.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
@@ -281,6 +282,24 @@ char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint
         CFRelease(windows);
     });
     return result;
+}
+
+bool adk_display_bounds(const char *display, double *bounds) {
+    __block bool found = false;
+    adk_guard("display bounds", ^{
+        CFUUIDRef uuid = CFUUIDCreateFromString(NULL, (__bridge CFStringRef)[NSString stringWithUTF8String:display]);
+        if (!uuid) return;
+        CGDirectDisplayID screen = CGDisplayGetDisplayIDFromUUID(uuid);
+        CFRelease(uuid);
+        if (!screen || !CGDisplayIsOnline(screen)) return;
+        CGRect r = CGDisplayBounds(screen);
+        bounds[0] = r.origin.x;
+        bounds[1] = r.origin.y;
+        bounds[2] = r.size.width;
+        bounds[3] = r.size.height;
+        found = !CGRectIsEmpty(r);
+    });
+    return found;
 }
 
 void adk_app_name(pid_t pid, char *name, size_t cap) {

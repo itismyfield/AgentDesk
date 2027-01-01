@@ -310,6 +310,8 @@ export type ToolActivityResponse = { agent_id: string, kind: string, source: str
 export type ToolActivitySeries = { name: string, today_calls: number, total_calls: number, daily: Array<number>, };
 export type TranscriptChannelSummary = { channel_id: string, name: string | null, parent_channel_id: string | null, last_at: string, };
 export type TranscriptEventSummary = { tools: number, errors: number, thinking: number, };
+export type TranscriptHit = { agent_id: string, agent_name: string, channel_id: string | null, turn_id: string, created_at: string, sentence: string, match_start: number, match_length: number, open_before: string, discord_url: string | null, };
+export type TranscriptSearchPage = { results: Array<TranscriptHit>, next_before: string | null, searched_to: string, };
 export type TranscriptView = { id: number, turn_id: string, session_key: string | null, channel_id: string | null, agent_id: string | null, provider: string | null, dispatch_id: string | null, kanban_card_id: string | null, dispatch_title: string | null, card_title: string | null, github_issue_number: number | null, origin?: TurnOrigin, routine_name?: string, user_message: string, assistant_message: string, input_tokens?: number, output_tokens?: number, cache_create_tokens?: number, cache_read_tokens?: number, model?: string, cost_usd?: number, parent_turn_id?: string, child_turn_ids?: Array<string>, events: Array<JsonValue>, event_summary?: TranscriptEventSummary, duration_ms: number | null, created_at: string, };
 export type TurnOrigin = "human" | "routine" | "agent" | "decision";
 export type TurnToolEvent = { kind: string, status: string, tool_name: string | null, summary: string, line: string, };
@@ -387,6 +389,7 @@ export interface DashboardResponses {
   AgentAnchorsResponse: AgentAnchorsResponse;
   AgentTranscriptsResponse: AgentTranscriptsResponse;
   TranscriptView: TranscriptView;
+  TranscriptSearchPage: TranscriptSearchPage;
   AgentTimelineResponse: AgentTimelineResponse;
   AgentTurnResponse: AgentTurnResponse;
   AgentTurnStopResponse: AgentTurnStopResponse;
