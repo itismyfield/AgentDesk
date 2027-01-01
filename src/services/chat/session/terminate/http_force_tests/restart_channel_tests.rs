@@ -2548,13 +2548,28 @@ async fn assert_join_not_replayed(
 
 #[test]
 fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
+    codex_clear_finishes_after_capture(
+        "restart_channel_tests::codex_clear_finishes_when_the_second_input_joins_during_capture_pg",
+        true,
+    );
+}
+
+#[test]
+fn codex_clear_finishes_when_the_turn_settles_during_capture_pg() {
+    codex_clear_finishes_after_capture(
+        "restart_channel_tests::codex_clear_finishes_when_the_turn_settles_during_capture_pg",
+        false,
+    );
+}
+
+fn codex_clear_finishes_after_capture(name: &str, joins: bool) {
     use crate::services::chat::actions::control::native::AFTER_CLEAR_CAPTURE;
-    use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::prepare_steered_group;
+    use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::{
+        RunningTurn, prepare_steered_group,
+    };
     use crate::services::chat::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
 
-    let name =
-        "restart_channel_tests::codex_clear_finishes_when_the_second_input_joins_during_capture_pg";
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
@@ -2582,45 +2597,54 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
         let at = record.location.unwrap();
         let target = json!({"host":at.host, "root":at.socket_addr, "owner":record.owner.logical_key,
             "execution_nonce":record.execution_nonce});
-        let receipt = prepare_steered_group(
-            shared,
-            &root,
-            CHANNEL,
-            target,
-            "",
-            &[(CHANNEL + 2, "second")],
-        )
-        .await;
-        let original = shared
-            .mailbox(channel())
-            .v2_request(|slot| {
-                Ok(slot.as_ref().unwrap().snapshot.retained_inputs[0]
-                    .input
-                    .original
-                    .clone())
-            })
-            .await
-            .unwrap();
+        let (receipt, original) = if joins {
+            let receipt = prepare_steered_group(
+                shared,
+                &root,
+                CHANNEL,
+                target,
+                "",
+                &[(CHANNEL + 2, "second")],
+            )
+            .await;
+            let original = shared
+                .mailbox(channel())
+                .v2_request(|slot| {
+                    Ok(slot.as_ref().unwrap().snapshot.retained_inputs[0]
+                        .input
+                        .original
+                        .clone())
+                })
+                .await
+                .unwrap();
+            (receipt, Some(original))
+        } else {
+            let turn = RunningTurn::start(shared, &root, CHANNEL, target).await;
+            let settling = shared.clone();
+            let receipt: futures::future::BoxFuture<'static, ()> =
+                Box::pin(async move { turn.end(&settling).await });
+            (receipt, None)
+        };
         let clear =
             clear_channel_session_state(turn_io(&http), shared, &provider, channel(), "/clear");
         let report = AFTER_CLEAR_CAPTURE
             .scope(std::cell::Cell::new(Some(receipt)), clear)
             .await
             .unwrap();
-        assert!(
-            shared
-                .turn_view_reconciler
-                .ops()
-                .iter()
-                .any(|op| op.target.message_id.get() == CHANNEL + 2 && op.emoji == '➕' && op.add)
-        );
+        if joins {
+            assert!(shared.turn_view_reconciler.ops().iter().any(|op| {
+                op.target.message_id.get() == CHANNEL + 2 && op.emoji == '➕' && op.add
+            }));
+        }
         assert!(report.confirmed(), "{report:?}");
         assert_eq!(report.discarded_count(), Some(0));
         assert_eq!(
             rig.writes(),
             [(hosted::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
         );
-        assert_join_not_replayed(&node, original).await;
+        if let Some(original) = original {
+            assert_join_not_replayed(&node, original).await;
+        }
         node.finish().await;
     });
 }

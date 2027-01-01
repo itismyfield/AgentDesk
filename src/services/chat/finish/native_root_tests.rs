@@ -1762,10 +1762,19 @@ pub(in crate::services::chat) async fn prepare_steered_group(
     })
 }
 
+fn closing_row(shared: &SharedData) -> String {
+    if shared.provider == ProviderKind::Codex {
+        codex_event("task_complete", "one").to_string()
+    } else {
+        CLOSE.into()
+    }
+}
+
 pub(in crate::services::chat) struct RunningTurn {
     owner: EffectOwner,
     id: AttemptId,
     transcript: File,
+    close: String,
     capture: SupplyCapture,
 }
 
@@ -1790,7 +1799,17 @@ impl RunningTurn {
         )
         .await;
         b2b_active(&f, shared).await;
-        let transcript = primary_rows(&f, false);
+        let transcript = if shared.provider == ProviderKind::Codex {
+            let source = f.ticket.source.as_ref().unwrap();
+            let mut file = File::create(&source.transcript).unwrap();
+            codex_prompt(&mut file, &source.session_id, 1_796_439_600_250);
+            for row in codex_reply("one", "the native answer", "final_answer") {
+                writeln!(file, "{row}").unwrap();
+            }
+            file
+        } else {
+            primary_rows(&f, false)
+        };
         let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
         native_poll(&mut capture, shared).await;
         assert!(!owned_receipts(&owner, &id).await.is_empty());
@@ -1798,6 +1817,7 @@ impl RunningTurn {
             owner,
             id,
             transcript,
+            close: closing_row(shared),
             capture,
         }
     }
@@ -1852,6 +1872,7 @@ impl RunningTurn {
             owner,
             id,
             transcript,
+            close: closing_row(shared),
             capture,
         }
     }
@@ -1883,7 +1904,7 @@ impl RunningTurn {
     }
 
     pub(in crate::services::chat) fn answered(&mut self) {
-        writeln!(self.transcript, "{CLOSE}").unwrap();
+        writeln!(self.transcript, "{}", self.close).unwrap();
     }
 
     pub(in crate::services::chat) async fn assert_retired(self, answered: bool) {
