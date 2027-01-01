@@ -761,6 +761,7 @@ async fn refresh<G>(
         "node identity changed"
     );
     if *old == next && old.hosting == next.hosting && old.tui_bindings == next.tui_bindings {
+        crate::config::session_hosts::refresh_bindings(config)?;
         return Ok(true);
     }
     let changed = old.changed_channels(&next);
