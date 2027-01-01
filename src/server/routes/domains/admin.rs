@@ -56,6 +56,7 @@ fn project_router() -> Router<Site> {
             "/workspaces",
             get(projects::workspaces).layer(from_fn_with_state(PROJECT, shared)),
         )
+        .route("/workspaces/{id}", patch(projects::patch_workspace))
         .route(
             "/projects",
             get(projects::list)
