@@ -47,6 +47,12 @@ pub(super) const OPENED: &str = "recorded_opened";
 
 type PendingChoice = (Value, Option<Value>);
 
+#[derive(PartialEq)]
+enum Owed {
+    Untold,
+    Told,
+}
+
 pub(super) struct Activity {
     since: Instant,
     outgoing: HashMap<Value, Outgoing>,
@@ -57,7 +63,7 @@ pub(super) struct Activity {
     tasks: HashSet<String>,
     subagents: HashMap<String, Instant>,
     holds_turn: bool,
-    owes_report: bool,
+    owed_report: Option<Owed>,
     dialect: Dialect,
     repeating: bool,
     wakes_at: Option<Instant>,
@@ -78,7 +84,7 @@ impl Activity {
             tasks: HashSet::new(),
             subagents: HashMap::new(),
             holds_turn: false,
-            owes_report: false,
+            owed_report: None,
             dialect: Dialect::default(),
             repeating: false,
             wakes_at: None,
@@ -206,7 +212,7 @@ impl Activity {
                     } else if frame["method"] == "session/prompt"
                         && let Some(session) = frame["params"]["sessionId"].as_str()
                     {
-                        self.owes_report = false;
+                        self.owed_report = None;
                         Outgoing::Prompt(session.to_owned())
                     } else {
                         Outgoing::Other
@@ -233,6 +239,9 @@ impl Activity {
                             && !(self.dialect.streams() && reason.completed())
                         {
                             self.tools.retain(|(owner, _)| owner != &session);
+                        }
+                        if reason == wire::StopReason::EndTurn {
+                            self.owed_report.take_if(|owed| *owed == Owed::Told);
                         }
                         if self.holds_turn && reason.completed() {
                             self.subagents.clear();
@@ -274,12 +283,12 @@ impl Activity {
             None => false,
         };
         if self.dialect.turn_task(update) == Some(true) {
-            self.owes_report = false;
+            self.owed_report = None;
         } else if self.dialect.handed_back(update).is_some()
             || (self.dialect.turn_task(update).is_none()
                 && self.dialect.task(update).is_some_and(|(_, open)| !open))
         {
-            self.owes_report = true;
+            self.owed_report = Some(Owed::Untold);
         }
         self.follow_subagent(update);
         if new_call || kind == Some("tool_call_update") {
@@ -299,10 +308,19 @@ impl Activity {
             };
             let key = (session.to_owned(), tool.to_owned());
             match wire::tool_open(new_call, update["status"].as_str()) {
-                Some(true) => self.tools.insert(key),
-                Some(false) => self.tools.remove(&key),
-                None => false,
-            };
+                Some(true) => {
+                    self.tools.insert(key);
+                }
+                Some(false) => {
+                    if self.tools.remove(&key)
+                        && !self.dialect.sent_by_subagent(update)
+                        && let Some(owed) = &mut self.owed_report
+                    {
+                        *owed = Owed::Told;
+                    }
+                }
+                None => {}
+            }
         }
         setup
     }
@@ -443,7 +461,10 @@ pub(in crate::services::agy_acp) fn at_rest(mut prefix: Prefix, end: u64) -> io:
         }
         activity.record(&entry.record, entry.span.start, at);
     }
-    Ok(activity.quiet() && !activity.repeating && !activity.owes_report && activity.resting(now))
+    Ok(activity.quiet()
+        && !activity.repeating
+        && activity.owed_report.is_none()
+        && activity.resting(now))
 }
 
 pub(in crate::services::agy_acp) fn ended(
