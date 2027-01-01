@@ -526,10 +526,8 @@ pub mod services {
         pub use bot_runtime::mark_reconcile_complete_for_test;
         pub(in crate::services::chat) use bot_runtime::saturating_decrement_counter;
         pub(in crate::services::chat) use bot_runtime::saturating_decrement_global_active;
-        use bot_settings_state::CHANNEL_ROSTER_MAX_USERS;
         pub use bot_settings_state::DiscordBotSettings;
         pub use bot_settings_state::ModelPickerPendingState;
-        pub(super) use bot_settings_state::UserRecord;
         pub(in crate::services::chat) use mailbox_finish::mailbox_clear_recovery_marker;
         pub use mailbox_finish::{mailbox_clear_channel, mailbox_finish_judged_turn};
         #[cfg(any(test, feature = "test-support"))]

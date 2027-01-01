@@ -20,7 +20,7 @@ pub(super) fn prompt_manifest_content_sha256(content: &str) -> String {
 fn build_prompt_with_optional_manifest_for() -> BuiltSystemPrompt {
     build_system_prompt_with_manifest(
         "ctx",
-        &[],
+        None,
         "/tmp",
         ChannelId::new(1),
         ChannelId::new(1),
@@ -91,7 +91,7 @@ fn secretary_channel_replaces_peer_directory() {
         let build = |channel, profiles| {
             build_system_prompt_with_manifest(
                 "ctx",
-                &[],
+                None,
                 fixture.root().to_str().unwrap(),
                 channel,
                 secretary,
@@ -341,7 +341,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         let build = |posted, parent, direct, binding: &RoleBinding, profiles| {
             build_system_prompt_with_manifest(
                 ChannelContext::new(None, None, &ProviderKind::Claude, direct),
-                &[],
+                None,
                 fixture.root().to_str().unwrap(),
                 ChannelId::new(posted),
                 ChannelId::new(parent),
@@ -688,7 +688,7 @@ fn issue_4310_role_and_sak_layers_survive_memento_health_changes() {
     ] {
         let prompt = build_system_prompt(
             "ctx",
-            &[],
+            None,
             "/tmp",
             ChannelId::new(1),
             "tok",
@@ -761,7 +761,7 @@ fn build_shared_prompt_profile_for_test(
 ) -> BuiltSystemPrompt {
     build_system_prompt_with_manifest(
         "ctx",
-        &[],
+        None,
         "/nonexistent-shared-prompt-workspace-4560",
         ChannelId::new(1),
         ChannelId::new(1),
@@ -806,7 +806,7 @@ fn tool_output_efficiency_reads_runtime_template() {
         .map(|(context, profiles, claude, channel)| {
             let built = build_system_prompt_with_manifest(
                 context,
-                &[],
+                None,
                 "/tmp",
                 ChannelId::new(channel),
                 ChannelId::new(1),
@@ -956,7 +956,7 @@ fn installed_runtime_guide_fits_after_binding() {
             ] {
                 let built = build_system_prompt_with_manifest(
                     "ctx",
-                    &[],
+                    None,
                     "/tmp",
                     ChannelId::new(id),
                     ChannelId::new(id),
@@ -987,17 +987,56 @@ fn installed_runtime_guide_fits_after_binding() {
     });
 }
 
+#[test]
+fn discord_speakers_and_partial_channel_reads_keep_the_session_prompt() {
+    use crate::domain::ids::UserId;
+    let _root = runtime_with_tool_output_template();
+    let thread = ChannelId::new(860_312_292);
+    session_runtime::remember_thread_parent_for_tests(thread, ChannelId::new(860_312_291));
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
+        for channel in [thread, ChannelId::new(860_312_293)] {
+            let build = |speaker, category| {
+                build_system_prompt_with_manifest(
+                    ChannelContext::new(Some("work"), category, &provider, false),
+                    Some(UserId::new(speaker)),
+                    "/launch",
+                    channel,
+                    channel,
+                    "fixture",
+                    None,
+                    PromptProfiles::foreground(DispatchProfile::Full),
+                    None,
+                    None,
+                    None,
+                    false,
+                    provider == ProviderKind::Claude,
+                    None,
+                    None,
+                )
+                .system_prompt
+            };
+            let start = build(10, Some("group"));
+            assert!(start.contains("channel #work"));
+            assert_eq!(start, build(20, Some("group")));
+            assert_eq!(start, build(30, None));
+        }
+    }
+}
+
 #[tokio::test]
 async fn compact_replaces_only_changed_discord_guide_once_pg() {
     use crate::db::prompt_manifests::save_prompt_manifest;
     use crate::db::provider_session_prompts::{SessionPrompt, fetch, save};
-    use crate::domain::ids::UserId;
     use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
     use chrono::Utc;
     let root = runtime_with_tool_output_template();
     let prompts = root.path().join("prompts");
     let base = prompts.join("base-discord.md");
-    let template = "cards {{channel_id}} parent {{channel.parent_id}}\nChannel participants:{{#each participants}}\n- {{participant.label}}{{/each}}\nCurrent working directory: {{current_path}}";
+    let template = "cards {{channel_id}} parent {{channel.parent_id}}\nCurrent working directory: {{current_path}}";
     std::fs::write(&base, template.replace("cards", "old")).unwrap();
     let runtime = prompts.join("agentdesk-runtime-guide.md");
     std::fs::write(&runtime, "tools {{channel_id}}").unwrap();
@@ -1017,9 +1056,7 @@ async fn compact_replaces_only_changed_discord_guide_once_pg() {
         registry.register("claude".into(), shared.clone()).await;
         (shared, session_guide(Some(registry)))
     };
-    let (started, refresh) = boot().await;
-    started.record_channel_speaker(channel, UserId::new(10), "Alice", false);
-    started.record_channel_speaker(channel, UserId::new(20), "Bob", false);
+    let (_started, refresh) = boot().await;
     let mut event = HookEvent {
         provider: "claude".into(),
         kind: HookEventKind::SessionStart,
@@ -1035,10 +1072,10 @@ async fn compact_replaces_only_changed_discord_guide_once_pg() {
     let run = || refresh(id, &event, deadline);
     assert!(run().await.is_none());
     let tail = "\n\n<adk:rules>shared</adk:rules>\n\nrole\n\n[ANCHOR MEMORY]\n- private";
-    let context = "Channel participants:\n- Alice (ID: 10)\n- Bob (ID: 20)\nCurrent working directory: /launch";
+    let context = "Current working directory: /launch";
     let launch = build_system_prompt_with_manifest(
         ChannelContext::new(None, None, &ProviderKind::Claude, false),
-        &started.channel_roster(channel, UserId::new(10), "Alice"),
+        None,
         "/launch",
         channel,
         channel,
@@ -1089,13 +1126,10 @@ async fn compact_replaces_only_changed_discord_guide_once_pg() {
     );
     assert!(refresh(id, &submit, deadline).await.is_none());
     assert_eq!(run().await.as_ref(), Some(&expected), "second compact");
-    let (restarted, refresh) = boot().await;
+    let (_restarted, refresh) = boot().await;
     let input = || refresh(id, &submit, deadline);
     let (first, concurrent) = tokio::join!(input(), input());
     assert_eq!(first.xor(concurrent).as_ref(), Some(&expected));
-    restarted.record_channel_speaker(channel, UserId::new(10), "Alice", false);
-    assert!(input().await.is_none());
-    restarted.record_channel_speaker(channel, UserId::new(30), "Carol", false);
     assert!(input().await.is_none());
     event.payload["cwd"] = "/another".into();
     let run = || refresh(id, &event, deadline);
@@ -1115,7 +1149,7 @@ async fn compact_replaces_only_changed_discord_guide_once_pg() {
 fn peer_directory_prompt() -> String {
     build_system_prompt(
         "ctx",
-        &[],
+        None,
         "/tmp",
         ChannelId::new(1),
         "tok",
@@ -1330,7 +1364,7 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
         let asks = |provider: &ProviderKind, channel, direct| {
             let prompt = build_system_prompt_with_manifest(
                 ChannelContext::new(None, None, provider, direct),
-                &[],
+                None,
                 "/tmp",
                 ChannelId::new(channel),
                 ChannelId::new(41),
@@ -1360,13 +1394,7 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
         thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Stream)));
         for provider in [&Claude, &Codex] {
             let prompt = ChannelContext::new(None, None, provider, false)
-                .render(
-                    ChannelId::new(42),
-                    std::iter::empty(),
-                    "/tmp",
-                    "full",
-                    false,
-                )
+                .render(ChannelId::new(42), None, "/tmp", "full", false)
                 .unwrap()
                 .text;
             assert!(prompt.contains("facts only, related questions in one call"));
@@ -1389,13 +1417,7 @@ fn forum_decisions_leave_only_an_acknowledgement_in_chat() {
             (Codex, 43, "Do NOT call AskUserQuestion"),
         ] {
             let prompt = ChannelContext::new(None, None, &provider, false)
-                .render(
-                    ChannelId::new(channel),
-                    std::iter::empty(),
-                    "/tmp",
-                    "full",
-                    false,
-                )
+                .render(ChannelId::new(channel), None, "/tmp", "full", false)
                 .unwrap()
                 .text;
             assert!(prompt.contains("바로 실행할 동작 → Button"));

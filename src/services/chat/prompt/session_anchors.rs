@@ -228,7 +228,7 @@ mod tests {
             .unwrap();
             build_system_prompt_with_manifest(
                 "fixture context",
-                &[],
+                None,
                 current_path,
                 channel,
                 channel,

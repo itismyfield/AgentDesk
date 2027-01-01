@@ -30,7 +30,7 @@ use std::sync::atomic::Ordering;
 use crate::services::platform::BinaryResolution;
 mod request;
 use dialect::Dialect;
-pub use request::{ProviderTurnRequest, ToolPolicy, compose_envelope};
+pub use request::{ProviderTurnRequest, ToolPolicy, compose_envelope, refresh_guide};
 
 pub use crate::config::runtime_settings::AgyAcpConfig;
 

@@ -8,9 +8,8 @@ pub(super) type ProviderEntry = super::status::registry::ProviderEntry<Arc<Share
 use super::shared_state::catch_up_retry::CatchUpRetryState;
 use super::status::relay_state::{coord::RelayState, lease::DeliveryLeaseCell};
 use super::{
-    Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
-    DispatchRoutingState, EngineRuntime, RestartLifecycle, SessionOverrideState, UserId,
-    UserRecord, marks, shared_state, turn_completion_events,
+    Arc, ChannelId, ChannelMailboxHandle, DiscordBotSettings, DispatchRoutingState, EngineRuntime,
+    RestartLifecycle, SessionOverrideState, marks, shared_state, turn_completion_events,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{ChannelMailboxRegistry, CoreState, ProviderKind};
@@ -35,7 +34,6 @@ pub struct SharedData {
     pub catch_up_scan_in_progress: dashmap::DashMap<ChannelId, (bool, Option<CatchUpRetryState>)>,
     pub receiver_gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
     pub tenure_gate: super::gateway_tenure::TenureCell,
-    pub channel_rosters: dashmap::DashMap<ChannelId, Vec<UserRecord>>,
     pub http: RuntimeHttpCache,
     pub token_hash: String,
     pub health_registry: std::sync::Weak<HealthRegistry>,
@@ -229,40 +227,6 @@ impl SharedData {
             .delivery_lease
             .clone()
     }
-
-    pub fn record_channel_speaker(
-        &self,
-        channel_id: ChannelId,
-        user_id: UserId,
-        user_name: &str,
-        is_dm: bool,
-    ) {
-        let record = UserRecord::new(user_id, user_name);
-        if is_dm {
-            self.channel_rosters.insert(channel_id, vec![record]);
-            return;
-        }
-
-        let mut roster = self.channel_rosters.entry(channel_id).or_default();
-        if let Some(existing) = roster.iter_mut().find(|user| user.id == user_id) {
-            existing.name = record.name;
-        } else if roster.len() < CHANNEL_ROSTER_MAX_USERS {
-            roster.push(record);
-        }
-    }
-
-    pub fn channel_roster(
-        &self,
-        channel_id: ChannelId,
-        fallback_user_id: UserId,
-        fallback_user_name: &str,
-    ) -> Vec<UserRecord> {
-        self.channel_rosters
-            .get(&channel_id)
-            .map(|entry| entry.clone())
-            .filter(|users| !users.is_empty())
-            .unwrap_or_else(|| vec![UserRecord::new(fallback_user_id, fallback_user_name)])
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -332,7 +296,6 @@ pub fn make_shared_data_for_tests_with_ports(
             gate
         },
         tenure_gate: Default::default(),
-        channel_rosters: dashmap::DashMap::new(),
         http: RuntimeHttpCache::default(),
         token_hash: crate::utils::discord::discord_token_hash("test-token"),
         health_registry: std::sync::Weak::new(),

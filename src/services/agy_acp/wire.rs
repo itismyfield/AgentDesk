@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 use super::dialect::Dialect;
+use crate::services::response_sanitizer::PromptSection;
 
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 
@@ -50,25 +52,98 @@ pub(super) fn parse_session_id(result: &Value) -> Result<String, String> {
         .ok_or_else(|| "agy acp session/new returned no sessionId".to_string())
 }
 
-pub(super) fn system_hash(text: &str) -> blake3::Hash {
-    blake3::hash(text.as_bytes())
+#[derive(Clone, Default)]
+pub(super) struct SystemHash {
+    pub full: Option<blake3::Hash>,
+    pub sections: BTreeMap<String, String>,
+}
+
+fn sections(mut text: &str) -> Option<Vec<(&'static str, &str)>> {
+    let headings = [
+        "[Shared Agent Knowledge]",
+        "[ANCHOR MEMORY]",
+        "[직전 세션",
+        "[이전 대화 복원",
+    ];
+    let mut parts = Vec::new();
+    let mut unframed = "role";
+    while !text.is_empty() {
+        let (key, part, rest) = if text.starts_with("<adk:") {
+            let (section, (part, rest)) = PromptSection::ALL
+                .into_iter()
+                .find_map(|section| Some((section, section.split_prefix(text)?)))?;
+            unframed = match section {
+                PromptSection::LongtermMemory => "longterm_catalog",
+                _ => "role",
+            };
+            (section.boundary().0, part, rest)
+        } else {
+            let key = headings
+                .into_iter()
+                .find(|h| text.starts_with(h))
+                .unwrap_or(unframed);
+            let end = text
+                .match_indices("\n\n")
+                .find_map(|(i, _)| {
+                    let next = &text[i + 2..];
+                    (next.starts_with("<adk:") || headings.iter().any(|h| next.starts_with(h)))
+                        .then_some(i)
+                })
+                .unwrap_or(text.len());
+            (key, &text[..end], &text[end..])
+        };
+        if parts.iter().any(|&(name, _)| name == key) {
+            return None;
+        }
+        parts.push((key, part));
+        text = rest.trim_start_matches('\n');
+    }
+    (parts.len() > 1 || parts.first()?.0 != "role").then_some(parts)
+}
+
+pub(super) fn system_hash(text: &str) -> SystemHash {
+    SystemHash::measure(text, &BTreeMap::new()).0
+}
+
+impl SystemHash {
+    fn measure(text: &str, previous: &BTreeMap<String, String>) -> (Self, Vec<String>) {
+        let mut current = Self {
+            full: Some(blake3::hash(text.as_bytes())),
+            ..Self::default()
+        };
+        let mut delta = Vec::new();
+        for (key, part) in sections(text).unwrap_or_default() {
+            let hash = blake3::hash(part.as_bytes()).to_string();
+            if !previous.is_empty() && previous.get(key) != Some(&hash) {
+                delta.push(part.to_owned());
+            }
+            current.sections.insert(key.to_owned(), hash);
+        }
+        if !current.sections.is_empty() {
+            for key in previous.keys() {
+                if !current.sections.contains_key(key) {
+                    delta.push(format!("{key} 안내를 더 이상 적용하지 않는다."));
+                }
+            }
+        }
+        (current, delta)
+    }
 }
 
 pub(super) fn foreground_prompt(
     session: &str,
     text: &str,
     system: Option<&str>,
-    applied: Option<blake3::Hash>,
-    envelope: fn(&str, &str) -> String,
-) -> (Value, Option<blake3::Hash>) {
-    if let Some((system, hash)) = system
-        .map(|s| (s, system_hash(s)))
-        .filter(|(_, hash)| Some(*hash) != applied)
-    {
-        (prompt_params(session, &envelope(system, text)), Some(hash))
-    } else {
-        (prompt_params(session, text), None)
-    }
+    applied: Option<SystemHash>,
+) -> (Value, Option<SystemHash>) {
+    let previous = applied.unwrap_or_default();
+    let Some(system) = system.filter(|s| Some(blake3::hash(s.as_bytes())) != previous.full) else {
+        return (prompt_params(session, text), None);
+    };
+    let (hash, delta) = SystemHash::measure(system, &previous.sections);
+    let update = (!delta.is_empty()).then(|| super::refresh_guide(&delta.join("\n\n")));
+    let message = super::compose_envelope(update.as_deref().unwrap_or(system), text);
+    (prompt_params(session, &message), Some(hash))
 }
 
 pub(super) fn prompt_params(session: &str, text: &str) -> Value {

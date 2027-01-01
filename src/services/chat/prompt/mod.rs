@@ -58,24 +58,17 @@ pub fn session_guide(
             let row = fetch(pool, provider.as_str(), &id.to_string(), session)
                 .await
                 .ok()??;
-            let (base, runtime) = row
-                .system_prompt
-                .strip_prefix("<adk:base>\n")?
-                .split_once("\n</adk:base>\n\n<adk:runtime-guide>\n")?;
-            if base.contains("</adk:base>") {
-                return None;
-            }
-            let (_, rest) = runtime.split_once("\n</adk:runtime-guide>")?;
-            let (context, roster, path) = ChannelContext::from_base(base, &provider);
+            let (base, runtime) = PromptSection::Base.split_prefix(&row.system_prompt)?;
+            let (_, rest) =
+                PromptSection::RuntimeGuide.split_prefix(runtime.strip_prefix("\n\n")?)?;
+            let (context, requester, path) = ChannelContext::from_base(base, &provider);
             let settings = SettingsChannel::of(channel, context.name.as_deref());
             let role = resolve_role_binding(&settings);
             let agent = role.as_ref().map(|r| r.role_id.as_str());
             let profile = resolve_dispatch_profile(&settings).unwrap_or(DispatchProfile::Full);
             let docs = layer_rendering::workspace_has_agentdesk_docs(path);
             let name = manifest::prompt_manifest_profile(profile);
-            let base = context
-                .render(channel, roster.into_iter(), path, name, docs)?
-                .text;
+            let base = context.render(channel, requester, path, name, docs)?.text;
             let view = runtime_guide::PromptViewModel::new(channel, agent, token);
             let runtime =
                 runtime_guide::render(SharedPromptProfile::for_dispatch(profile), &view)?.text;
@@ -118,9 +111,7 @@ pub fn session_guide(
                 return None;
             }
             tracing::info!(id, session, "refreshed Discord session guide");
-            Some(format!(
-                "아래가 지금의 안내이고 시작할 때 받은 같은 안내를 대신한다.\n{guide}"
-            ))
+            Some(crate::services::agy_acp::refresh_guide(&guide))
         })
     })
 }
@@ -276,7 +267,7 @@ impl PromptProfiles {
 #[allow(clippy::too_many_arguments)]
 pub fn build_system_prompt(
     discord_context: &str,
-    channel_participants: &[UserRecord],
+    dm_requester: Option<UserId>,
     current_path: &str,
     channel_id: ChannelId,
     token: &str,
@@ -290,7 +281,7 @@ pub fn build_system_prompt(
 ) -> String {
     build_system_prompt_with_manifest(
         discord_context,
-        channel_participants,
+        dm_requester,
         current_path,
         channel_id,
         channel_id,
@@ -311,7 +302,7 @@ pub fn build_system_prompt(
 #[allow(clippy::too_many_arguments)]
 pub fn build_system_prompt_with_manifest(
     discord_context: impl Into<ChannelContext>,
-    channel_participants: &[UserRecord],
+    dm_requester: Option<UserId>,
     current_path: &str,
     channel_id: ChannelId,
     memory_scope_channel_id: ChannelId,
@@ -347,7 +338,7 @@ pub fn build_system_prompt_with_manifest(
     let profile_name = manifest::prompt_manifest_profile(profile);
     let base = discord_context.into().render(
         channel_id,
-        channel_participants.iter().map(UserRecord::label),
+        dm_requester.map(|id| format!("(ID: {id})")),
         current_path,
         profile_name,
         docs,

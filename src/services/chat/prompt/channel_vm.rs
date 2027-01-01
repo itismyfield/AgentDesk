@@ -78,7 +78,7 @@ impl ChannelContext {
     pub(super) fn from_base<'a>(
         base: &'a str,
         provider: &ProviderKind,
-    ) -> (Self, Vec<String>, &'a str) {
+    ) -> (Self, Option<String>, &'a str) {
         let field = |key: &str| base.lines().find_map(|line| line.strip_prefix(key));
         let context = field("Discord context: ").unwrap_or_default();
         let name = context
@@ -91,28 +91,27 @@ impl ChannelContext {
                 .or_else(|| s.strip_suffix(')'))
         });
         let channel = Self::new(name, category, provider, context == "DM");
-        let labels = base
-            .lines()
-            .skip_while(|s| *s != "Channel participants:")
-            .skip(1)
-            .map_while(|line| line.strip_prefix("- "))
-            .filter(|s| *s != "none recorded yet")
-            .map(|s| s.trim_end_matches(" [DM requester]").to_owned())
-            .collect();
+        let requester = base.lines().find_map(|line| {
+            Some(
+                line.strip_prefix("- ")?
+                    .strip_suffix(" [DM requester]")?
+                    .to_owned(),
+            )
+        });
         let path = field("Current working directory: ").unwrap_or_default();
-        (channel, labels, path)
+        (channel, requester, path)
     }
 
     pub(super) fn render(
         self,
         id: ChannelId,
-        participants: impl ExactSizeIterator<Item = String>,
+        requester: Option<String>,
         current_path: &str,
         profile: &str,
         docs: bool,
     ) -> Option<Rendered> {
         let direct = self.direct;
-        let requester = direct && participants.len() == 1;
+        let requester = requester.filter(|_| direct);
         let choices = !direct && session_choices(self.provider.as_deref(), id);
         let forms = !direct && question_forms(self.provider.as_deref(), id);
         let values = Bindings::default()
@@ -130,11 +129,14 @@ impl ChannelContext {
             .flag("channel.session_choices", choices)
             .flag("channel.question_forms", forms)
             .flag("dm", direct)
+            .value("dm.requester", requester.clone())
             .flag("workspace.docs", docs)
             .rows(
                 "participants",
                 ["participant.label", "participant.requester"],
-                participants.map(|label| [Some(label), requester.then(|| "true".to_owned())]),
+                requester
+                    .into_iter()
+                    .map(|label| [Some(label), Some("true".into())]),
             );
         render_section(PromptSection::Base, &values)
     }
