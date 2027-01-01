@@ -1834,3 +1834,93 @@ echo final"#,
         },
     );
 }
+
+#[test]
+fn a_full_queue_gives_one_same_notice_while_recovering_or_draining() {
+    use crate::services::chat::shared_state::RestartWork;
+    let branches = [Branch::IdleBacklog, Branch::DrainMode];
+    with_gateway(
+        "a_full_queue_gives_one_same_notice_while_recovering_or_draining",
+        &branches,
+        |root, _, runtime| {
+            let seen = runtime.block_on(async {
+                let mut seen = Vec::new();
+                for branch in branches {
+                    let (message, mut shared) = live_fixture(branch, root).await;
+                    Arc::get_mut(&mut shared).unwrap().owner_wake = |_, _| {};
+                    let channel = ids::channel_id(message.channel_id);
+                    let mailbox = shared.mailbox(channel);
+                    let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
+                    mailbox
+                        .v2_ensure_channel(&persistence, channel)
+                        .await
+                        .unwrap();
+                    for n in 0..30 {
+                        let id = MessageId::new(channel.get() + 100 + n);
+                        let waiting = crate::services::chat::mailbox_ops::soft_input(
+                            id,
+                            UserId::new(message.author.id.get()),
+                            format!("waiting {n}"),
+                            None,
+                            None,
+                            None,
+                        );
+                        let put = crate::services::chat::mailbox_enqueue_intervention(
+                            &shared,
+                            &ProviderKind::Claude,
+                            channel,
+                            waiting,
+                        )
+                        .await;
+                        assert!(put.enqueued, "{n}");
+                    }
+                    match branch {
+                        Branch::DrainMode => shared
+                            .restart
+                            .restart_pending
+                            .store(true, Ordering::Relaxed),
+                        _ => shared.register_restart_recovery([(channel, RestartWork::History)]),
+                    }
+                    let transport = Transport::start().await;
+                    assert!(
+                        shared
+                            .http
+                            .gateway
+                            .set(bot_http::connection(transport.ctx.clone()))
+                            .is_ok()
+                    );
+                    let data = Arc::new(Data {
+                        shared: shared.clone(),
+                        token: "test-token".into(),
+                        provider: ProviderKind::Claude,
+                    });
+                    let id = ids::message_id(message.id);
+                    let event = serenity::FullEvent::Message {
+                        new_message: message,
+                    };
+                    let handled = Box::pin(input::handle_event(&transport.ctx, &event, &data))
+                        .await
+                        .is_ok();
+                    let rows = mailbox
+                        .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+                        .await
+                        .unwrap();
+                    let saved = rows.iter().any(|row| row.message_id == id.get());
+                    let checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
+                    let notices = transport.notices.lock().unwrap().clone();
+                    seen.push((handled, rows.len(), saved, checkpoint, notices));
+                }
+                seen
+            });
+            for (handled, waiting, saved, checkpoint, notices) in &seen {
+                assert!(*handled && !saved, "{seen:#?}");
+                assert_eq!((*waiting, *checkpoint), (30, None), "{seen:#?}");
+                assert_eq!(notices.len(), 1, "{seen:#?}");
+                assert!(
+                    notices[0].contains("글을 접수하지 못해 다시 확인하고 있어요"),
+                    "{seen:#?}"
+                );
+            }
+        },
+    );
+}

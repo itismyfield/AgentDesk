@@ -584,8 +584,7 @@ async fn resume_recorded(
     let channel_folder = request.current_cwd.clone();
     let provider = request.provider.clone();
     let channel = request.channel.get();
-    let restoring = idle.is_some();
-    let (native, cwd, transcript) = tokio::task::spawn_blocking(move || {
+    let (native, cwd, transcript, leaves_current) = tokio::task::spawn_blocking(move || {
         let real = |cwd: &str| std::fs::canonicalize(cwd).ok().filter(|cwd| cwd.is_dir());
         if let Some(previous) = idle {
             let cwd = channel_folder
@@ -599,9 +598,10 @@ async fn resume_recorded(
             )
             .filter(|path| Some(path) == previous.path.as_ref())
             .ok_or_else(resume_refusal)?;
-            return Ok((previous.session_id, cwd, Some((path, false))));
+            return Ok((previous.session_id, cwd, Some((path, false)), true));
         }
         let recorded = agy_delivery::recorded_conversation(&record);
+        let held = recorded.as_ref().map(|(native, _)| native.clone());
         let folder = recorded
             .as_ref()
             .map(|(_, cwd)| cwd.clone())
@@ -632,13 +632,14 @@ async fn resume_recorded(
                 "세션 기록이 만료되었습니다.".into(),
             ));
         }
-        Ok((found.0, folder, transcript))
+        let leaves_current = held.is_some_and(|held| held != found.0);
+        Ok((found.0, folder, transcript, leaves_current))
     })
     .await
     .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
     if requested.is_none()
         && request.current_session.as_ref() == Some(&native)
-        && request.current_cwd.as_ref() == Some(&cwd)
+        && (request.requested_cwd.is_none() || request.current_cwd.as_ref() == Some(&cwd))
     {
         return Err(HostedResumeError::NoPreviousSession);
     }
@@ -652,7 +653,7 @@ async fn resume_recorded(
         return Err(HostedResumeError::BackgroundSession(native));
     }
     let retired;
-    let execution = if restoring && target.live() {
+    let execution = if leaves_current && target.live() {
         retired = agy_delivery::replace_quiet(&target.pool, &target.row)
             .await
             .map_err(|_| HostedResumeError::ActiveTurn)?;

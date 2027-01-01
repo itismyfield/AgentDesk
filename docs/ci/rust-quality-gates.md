@@ -128,7 +128,8 @@ run `--bins --test '*'` and the `ClaudeBinary` compile-fail doctests in
 compare, plan, preflight, record and audit the non-PG lib tests selected by
 `scripts/ci/pg_test_classifier.py` on one worker. Both the macOS and Windows
 jobs run the non-lib targets with `cargo test` and the non-Postgres skips.
-Nightly macOS lib tests are paused due to hosted-runner memory pressure (#6082).
+Nightly macOS lib tests are paused due to hosted-runner memory pressure (#6082),
+except one `adk-runtime` test run by exact name in `full_macos`.
 
 The macOS-only `hosted_loaded_image_macos_` tests currently run outside CI.
 `scripts/ci/hosted_loaded_image_macos_ids.txt` lists them and a static test pins it

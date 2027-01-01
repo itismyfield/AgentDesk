@@ -99,3 +99,60 @@ async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() 
     }
     set_owner_wake_for_tests(channel, previous);
 }
+
+#[tokio::test]
+async fn listed_and_unlisted_skills_both_queue_while_a_turn_runs() {
+    use crate::services::chat::actions::slash_skill_for_test;
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+    let previous = set_owner_wake_for_tests(channel, Some(std::sync::Arc::new(|| {})));
+    let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+    std::sync::Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Claude;
+    shared.settings.write().await.owner_user_id = Some(1);
+    shared.core.lock().await.sessions.insert(
+        channel,
+        crate::services::chat::DiscordSession {
+            session_id: None,
+            memento_context_loaded: false,
+            selector_generation: 0,
+            memento_reflected: false,
+            current_path: None,
+            history: Vec::new(),
+            pending_uploads: Vec::new(),
+            cleared: false,
+            channel_id: Some(channel.get()),
+            channel_name: None,
+            category_name: None,
+            last_active: tokio::time::Instant::now(),
+            worktree: None,
+            born_generation: 0,
+        },
+    );
+    assert!(
+        crate::services::chat::mailbox_ops::mailbox_try_start_turn(
+            &shared,
+            channel,
+            std::sync::Arc::new(crate::services::provider::CancelToken::new()),
+            UserId::new(1),
+            crate::domain::ids::MessageId::new(discord_mock::CHANNEL_ID + 900),
+        )
+        .await
+    );
+    assert!(crate::services::chat::mailbox_probe::channel_runs_turn(&shared, channel).await);
+    let data = Data {
+        shared,
+        token: "busy-skill-test".into(),
+        provider: ProviderKind::Claude,
+    };
+    let prompt = build_provider_skill_prompt(&ProviderKind::Claude, "custody-check", "").unwrap();
+    let mock = discord_mock::DiscordMockState::new();
+    let mut expected = Vec::new();
+    for registered in [true, false] {
+        slash_skill_for_test(&data, channel, UserId::new(1), mock.clone(), registered).await;
+        expected.push(prompt.clone());
+        let queued = crate::services::chat::status::queue_texts(&data.shared, channel.get()).await;
+        assert_eq!(queued, expected, "listed: {registered}");
+    }
+    set_owner_wake_for_tests(channel, previous);
+}
