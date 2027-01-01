@@ -14,7 +14,9 @@ use crate::services::chat::watch::activity::choice_window::{
     admitted_execution, channel_execution,
 };
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
-use crate::services::claude_tui::hook_server::{self, choice_answer, choice_request};
+use crate::services::claude_tui::hook_server::{
+    self, ChoiceRequest, choice_answer, choice_request,
+};
 use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
 use adk_runtime::services::agy_acp::relay::launch::recorded_state_for;
@@ -75,7 +77,15 @@ pub(crate) fn send<W: FnOnce()>(
         return Sent::Changed;
     };
     let Some(record) = &window.record else {
+        let asked = window.question.as_ref().map(|q| &q.request.2);
+        let survey = matches!(asked, Some(ChoiceRequest::Survey(_)));
+        let picked = || {
+            let mut picked = card.answers.clone();
+            picked.push(card.picked_labels(at, &card.selected));
+            picked
+        };
         let label = match choice {
+            Answer::Option(..) | Answer::Select(_) if survey => json!(picked()),
             Answer::Option(_, label) => json!(label),
             Answer::Select(_) => json!(card.selected),
             Answer::Write => json!({"written":card.selected.concat()}),
@@ -83,7 +93,12 @@ pub(crate) fn send<W: FnOnce()>(
             Answer::Deny => json!("deny"),
             Answer::Trust => return Sent::Changed,
         };
-        let name = card.answer_name(at).unwrap_or_default();
+        let name = if survey {
+            let names = picked().into_iter().map(|labels| labels.join(", "));
+            names.collect::<Vec<_>>().join(" · ")
+        } else {
+            card.answer_name(at).unwrap_or_default()
+        };
         let Some(execution) =
             owner().filter(|run| run.execution_nonce == window.nonce && run.owner == window.owner)
         else {

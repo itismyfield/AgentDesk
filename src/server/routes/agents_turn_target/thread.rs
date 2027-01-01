@@ -1,8 +1,6 @@
 use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
-use crate::domain::provider::ProviderKind;
-use crate::services::chat::agentdesk_config::agent_bot_names;
 use axum::{Json, http::StatusCode};
 use serde_json::json;
 
@@ -67,11 +65,7 @@ pub(super) async fn resolve(
                     .iter()
                     .any(|bot| bot.provider == candidate.provider)
                 && !crate::config_live_reload::current().is_some_and(|config| {
-                    agent_bot_names(&config).iter().any(|name| {
-                        let id = config.discord.bots[name].provider.as_deref();
-                        let provider = id.and_then(ProviderKind::from_str);
-                        provider.unwrap_or(ProviderKind::Claude) == candidate.provider
-                    })
+                    config.registered_providers().contains(&candidate.provider)
                 })
             {
                 return Err(target_error(
