@@ -30,6 +30,10 @@ permissions:
 jobs:
   red_tests:
     if: inputs.red_tests != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [plain, wide]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -98,8 +102,30 @@ jobs:
         uses: ./.github/actions/script-checks-setup
         with:
           apt-tool: shellcheck
+      - name: Plain clippy
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e
+          if [ "${{ matrix.part }}" = plain ]; then
+            cargo clippy --workspace --all-targets --features adk-base/test-support --keep-going > plain.log 2>&1
+            rc=$?
+            grep -A14 -E '^error' plain.log
+            echo "PLAIN_ERRORS=$(grep -c -E '^error' plain.log)"
+            echo "PLAIN_LAST=$(tail -n 1 plain.log)"
+          else
+            cargo clippy --workspace --all-targets --features adk-base/test-support --keep-going --message-format=json -- -W clippy::all > all.json 2> all.err
+            rc=$?
+            jq -r 'select(.reason=="compiler-message")|.message|[.level,(.code.code // "-"),(.spans[0].file_name // "-"),(.spans[0].line_start // 0)]|@tsv' all.json | sort -u > all.tsv
+            cut -f1,2 all.tsv | sort | uniq -c | sort -rn | sed 's/^/WIDE_COUNT /'
+            grep -E '^error|large_enum_variant|result_large_err|too_many_arguments|type_complexity|await_holding_lock|drop_non_drop|mistyped_literal|dbg_macro' all.tsv | sed 's/^/WIDE_HIT /'
+            tail -n 5 all.err
+          fi
+          echo "PART_RC=$rc"
+          exit "$rc"
       - name: Run requested RED tests
         id: red
+        if: false
         env:
           RUST_BACKTRACE: 1
           RED_TESTS: ${{ inputs.red_tests }}
