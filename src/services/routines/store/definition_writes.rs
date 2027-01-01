@@ -5,9 +5,9 @@ use super::super::{
     execution_mode::{PROMPT, RunnerSpec, map_definition_write_error},
 };
 use super::{
-    DateTime, ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutineLifecycle,
-    RoutinePatch, RoutineRecord, RoutineStore, Utc, Uuid, anyhow, json, next_due_on,
-    normalize_optional_text, source_message_channel, validate_routine_schedule,
+    DateTime, ExecutionDefinition, NewRoutine, OriginTaken, ProviderChoice, Result,
+    RoutineLifecycle, RoutinePatch, RoutineRecord, RoutineStore, Utc, Uuid, anyhow, json,
+    next_due_on, normalize_optional_text, source_message_channel, validate_routine_schedule,
 };
 
 macro_rules! editable_routine {
@@ -38,10 +38,6 @@ impl RoutinePatch {
             && self.source_message_url.is_none()
     }
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("origin_id belongs to another routine")]
-pub struct OriginTaken;
 
 async fn finish_write(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,

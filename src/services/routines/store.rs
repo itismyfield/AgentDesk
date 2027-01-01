@@ -77,7 +77,6 @@ pub use user_stop::{RunRequest, UserStopped};
 mod automation_inventory;
 
 mod definition_writes;
-pub use definition_writes::OriginTaken;
 mod execution_modes;
 mod hook;
 pub use hook::{HookClaim, RunPlacement, hook_token_hash};
@@ -139,6 +138,10 @@ pub struct ResumeRoutineRequiresNextDueAt;
 pub fn is_resume_routine_requires_next_due_at(error: &anyhow::Error) -> bool {
     error.is::<ResumeRoutineRequiresNextDueAt>()
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("origin_id belongs to another routine")]
+pub struct OriginTaken;
 
 #[derive(Clone)]
 pub struct RoutineStore {
