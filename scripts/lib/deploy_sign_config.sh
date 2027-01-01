@@ -237,15 +237,16 @@ _notify_channel() {
     [ -n "$REPORT_CHANNEL_ID" ] || return 0
 
     local payload
-    payload=$(printf '%s' "$content" | jq -Rs --arg source "${AGENTDESK_DEPLOY_REPORT_SOURCE:-release-deploy}" --arg target "channel:$REPORT_CHANNEL_ID" '{target:$target, content: ., source:$source, bot:"notify"}')
+    payload=$(printf '%s' "$content" | jq -Rs --arg source "${AGENTDESK_DEPLOY_REPORT_SOURCE:-lifecycle_notifier}" --arg target "channel:$REPORT_CHANNEL_ID" '{target:$target, content: ., source:$source, bot:"notify"}')
 
     local rel_port
     rel_port="${REL_PORT:-$(_resolve_release_server_port)}"
-    curl -sf --connect-timeout 2 --max-time 15 -X POST "http://${ADK_DEFAULT_LOOPBACK}:${rel_port}/api/discord/send" \
+    local status
+    status=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 15 -X POST "http://${ADK_DEFAULT_LOOPBACK}:${rel_port}/api/discord/send" \
         -H "Origin: http://${ADK_DEFAULT_LOOPBACK}:${rel_port}" \
         -H 'Content-Type: application/json' \
-        --data-binary "$payload" >/dev/null 2>&1 \
-        || true
+        --data-binary "$payload" 2>/dev/null) || true
+    [[ "$status" == 2* ]] || echo "⚠ Deploy notice was not sent (HTTP ${status:-000})" >&2
 }
 
 _tail_for_summary() {
