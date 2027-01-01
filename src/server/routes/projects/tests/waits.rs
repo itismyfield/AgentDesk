@@ -4366,7 +4366,8 @@ async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
         }
         let created = world.site.done("POST", "/projects", body).await;
         if reason == "repo_unmapped" {
-            let start = json!({"expected_revision":created["project"]["revision"],"status":"active"});
+            let start =
+                json!({"expected_revision":created["project"]["revision"],"status":"active"});
             world.site.done("PATCH", "/projects/code", start).await;
         }
 
