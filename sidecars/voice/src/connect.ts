@@ -69,6 +69,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         purpose: answerRefs?.length === 0 ? 'failure' : undefined }))
     }, player.idle, assign, received, log.missed)
   let agents: Agent[] = [], timer: NodeJS.Timeout | undefined
+  let initialAgents = Promise.resolve()
 
   function assign(job: Job, id: string) {
     job.agent = id
@@ -469,7 +470,10 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (choice !== 'other' && choice !== 'classify') return { key, choice, asking } as const
     if (!scene.opening && murmur(turn.text) && !scene.assistant_asked && (scene.speaking || !scene.waiting_decision)) return { key }
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
-    const seen = observed ?? { foreground: observeWork(turn.text), grave: consequential(scope, turn, io, signal) }
+    const seen = observed ?? {
+      foreground: observeWork(turn.text),
+      grave: consequential(scope, turn, io, signal, initialAgents.then(() => called(turn.text, agents).length === 1)),
+    }
     const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action))
     if (choice === 'classify' && result?.intent === 'chat' && result.uncertain !== 'stop' && result.uncertain !== 'stop_speaking')
       return { key, choice: 'retry', asking } as const
@@ -565,9 +569,9 @@ export function connectVoice(input: Binding, ports: Ports) {
       joined = true
       if (!valid()) return leave()
       player.observe(event)
+      initialAgents = read<{ agents: Agent[] } | null>('/api/agents').then(list => { agents = list?.agents ?? [] }).catch(failed)
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
-      void read<{ agents: Agent[] } | null>('/api/agents').then(list => { agents = list?.agents ?? [] }).catch(failed)
       timer = setInterval(poll, 3000).unref()
       const debts = db.prepare("SELECT ref FROM recent_voice_requests WHERE state='sending' AND owner=? AND channel=? AND room=?")
       for (const { ref } of debts.all(ownerId, channelId, roomId))
