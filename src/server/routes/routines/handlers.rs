@@ -185,12 +185,13 @@ pub async fn pause_routine(
 
 pub async fn resume_routine(
     State(state): State<AppState>,
+    Query(query): Query<ListRoutinesQuery>,
     Path(routine_id): Path<String>,
     Json(body): Json<ResumeRoutineBody>,
 ) -> AppResult<Json<RoutineLifecycleResult>> {
     let routines = routines(&state)?;
     routines
-        .resume(&routine_id, body)
+        .resume(&routine_id, body, query.caller(&state, false).await?)
         .await
         .map_err(request_error)?;
     logged(&state, &routines, routine_id, LifecycleEvent::Resumed).await
