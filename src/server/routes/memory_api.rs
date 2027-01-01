@@ -27,13 +27,16 @@ enum_labels!(
     fn as_str(self) -> &'static str
 );
 
-pub(crate) fn detect_memory_backend() -> MemoryBackend {
+fn configured_memento() -> Option<crate::services::memory::ExternalMemoryBackendState> {
     if crate::utils::env_flag("ADK_FORCE_LOCAL_MEMORY", false) {
-        return MemoryBackend::Local;
+        return None;
     }
+    crate::services::memory::backend_state(MemoryBackendKind::Memento)
+        .filter(|state| state.configured)
+}
 
-    if crate::services::memory::backend_is_active(crate::domain::memory::MemoryBackendKind::Memento)
-    {
+pub(crate) fn detect_memory_backend() -> MemoryBackend {
+    if configured_memento().is_some_and(|state| state.active) {
         MemoryBackend::Memento
     } else {
         MemoryBackend::Local
@@ -114,13 +117,11 @@ pub async fn memory_remember(
         }
     }
 
-    let backend = detect_memory_backend();
-
-    if backend == MemoryBackend::Memento {
+    if let Some(memento) = configured_memento() {
         if let Some(error) = validate_memento_remember_scope(&body) {
             return Err(AppError::bad_request(error));
         }
-        if memento_remember(&body).await.is_err() {
+        if !memento.active || memento_remember(&body).await.is_err() {
             tracing::warn!(target: "memory_api", "memento remember failed");
             return Ok(error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -139,7 +140,7 @@ pub async fn memory_remember(
     Ok(ok(json!({
         "id": id,
         "source": MemoryBackend::Local.as_str(),
-        "detected_backend": backend.as_str(),
+        "detected_backend": MemoryBackend::Local.as_str(),
     })))
 }
 

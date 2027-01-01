@@ -5095,7 +5095,7 @@
   },
   {
     "category": "admin",
-    "description": "Save to active Memento. A failed Memento write returns 503 without inserting into local_memory. Only inactive Memento or ADK_FORCE_LOCAL_MEMORY=1 selects PostgreSQL local storage.",
+    "description": "Save to Memento when configured. Write failures and health-check backoff return 503 without inserting into local_memory. PostgreSQL handles writes only when Memento is unconfigured or ADK_FORCE_LOCAL_MEMORY=1.",
     "example": {
       "request": {
         "body": {
