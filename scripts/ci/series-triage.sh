@@ -130,7 +130,7 @@ series_triage() {
   local repo="$1" event_path="$2" issues candidates count number state body comments marker run_id attempt
   local conclusion docs='[]' newer_green=0 green green_run green_attempt
   local series prefix_name series_label title old_title tested_head result sha_marker latest fail_run fail_attempt
-  series="$(jq -r '.workflow_run.name' "$event_path")"
+  series="$(jq -r '.workflow.name' "$event_path")"
   conclusion="$(jq -r '.workflow_run.conclusion' "$event_path")"
   tested_head="$(jq -r '.workflow_run.head_sha' "$event_path")"
   if [[ "$series" == 'CI Platform' ]]; then

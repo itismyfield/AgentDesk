@@ -617,26 +617,26 @@ run_triage() {
     .repository.full_name == $repo and .workflow_run.head_repository.full_name == $repo and
     .action == "completed" and .workflow_run.status == "completed" and
     .workflow_run.head_branch == "main" and
-    ((.workflow_run.name == "CI Main" and
+    ((.workflow.name == "CI Main" and
       (.workflow_run.event == "push" or .workflow_run.event == "workflow_dispatch")) or
-     (.workflow_run.name == "CI Nightly" and
+     (.workflow.name == "CI Nightly" and
       (.workflow_run.event == "schedule" or .workflow_run.event == "workflow_dispatch")) or
-     (.workflow_run.name == "CI Platform" and
+     (.workflow.name == "CI Platform" and
       (.workflow_run.event == "workflow_run" or .workflow_run.event == "workflow_dispatch")))
   ' "$event_path" >/dev/null; then
     echo 'skip: untrusted or ineligible workflow_run' >&2
     return 0
   fi
-  if [[ "$(jq -r '.workflow_run.name' "$event_path")" != 'CI Main' ]]; then
+  if [[ "$(jq -r '.workflow.name' "$event_path")" != 'CI Main' ]]; then
     case "$(jq -r '.workflow_run.conclusion' "$event_path")" in
       failure | success) series_triage "$repo" "$event_path" ;;
       startup_failure | timed_out)
-        if [[ "$(jq -r '.workflow_run.name' "$event_path")" == "CI Platform" ]]; then series_triage "$repo" "$event_path"; fi ;;
+        if [[ "$(jq -r '.workflow.name' "$event_path")" == "CI Platform" ]]; then series_triage "$repo" "$event_path"; fi ;;
     esac
     return 0
   fi
 
-  workflow_name="$(jq -r '.workflow_run.name // empty' "$event_path")"
+  workflow_name="$(jq -r '.workflow.name // empty' "$event_path")"
   workflow_id="$(jq -r '.workflow_run.workflow_id // empty' "$event_path")"
   current_run_id="$(jq -r '.workflow_run.id // empty' "$event_path")"
   head_branch="$(jq -r '.workflow_run.head_branch // empty' "$event_path")"
@@ -893,7 +893,7 @@ write_event_payload() {
   cat >"$path" <<'EOF'
 {
   "action": "completed",
-  "repository": {"full_name": "test/repo"},
+  "repository": {"full_name": "test/repo"}, "workflow": {"name": "CI Main"},
   "workflow_run": {
     "head_repository": {"full_name": "test/repo"},
     "status": "completed", "event": "push", "run_attempt": 1,
@@ -914,7 +914,7 @@ write_success_event_payload() {
   cat >"$path" <<'EOF'
 {
   "action": "completed",
-  "repository": {"full_name": "test/repo"},
+  "repository": {"full_name": "test/repo"}, "workflow": {"name": "CI Main"},
   "workflow_run": {
     "head_repository": {"full_name": "test/repo"},
     "status": "completed", "event": "push", "run_attempt": 1,
@@ -935,7 +935,7 @@ write_cancelled_event_payload() {
   cat >"$path" <<'EOF'
 {
   "action": "completed",
-  "repository": {"full_name": "test/repo"},
+  "repository": {"full_name": "test/repo"}, "workflow": {"name": "CI Main"},
   "workflow_run": {
     "head_repository": {"full_name": "test/repo"},
     "status": "completed", "event": "push", "run_attempt": 1,
@@ -1761,7 +1761,7 @@ scenario_platform_range_and_late_pass() {
   mkdir -p "$dir/platform"
   install_mock_gh "$dir"; install_mock_curl "$dir"
   write_event_payload "$dir/input.json"
-  jq --arg head "$head" '.workflow_run += {name:"CI Platform",event:"workflow_run",display_title:("CI Platform "+$head)}' "$dir/input.json" >"$dir/event.json"
+  jq --arg head "$head" '.workflow.name = "CI Platform" | .workflow_run += {name:("CI Platform "+$head),event:"workflow_run",display_title:("CI Platform "+$head)}' "$dir/input.json" >"$dir/event.json"
   echo '[]' >"$dir/open-issues.json"
   jobs='{"total_count":1,"jobs":[{"name":"Full tests (windows-latest)","conclusion":"failure","steps":[{"name":"Record Windows command failure","conclusion":"success"}]}]}'
   echo "$jobs" >"$dir/jobs-200.json"
