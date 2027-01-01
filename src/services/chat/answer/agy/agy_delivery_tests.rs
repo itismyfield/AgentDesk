@@ -133,6 +133,7 @@ impl Fixture {
 pub(crate) struct Wire {
     store: Option<(sqlx::PgPool, &'static str)>,
     answers: Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
+    carded: Option<&'static str>,
     titles: Arc<Mutex<Vec<Option<&'static str>>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Arc<Mutex<Vec<(String, u64)>>>,
@@ -204,6 +205,11 @@ pub(crate) fn contents(wire: &Wire) -> Vec<String> {
 }
 
 impl Transport for Wire {
+    async fn answer_display(&self, _: u64, turn: Option<(i64, i64)>, text: &str) -> Option<String> {
+        turn.zip(self.carded)
+            .map(|(_, card)| text.replace(card, ""))
+    }
+
     fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
         self.store
             .as_ref()
@@ -2650,7 +2656,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
 #[tokio::test]
 async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pending_permission() {
     let (footer, _) = recover_permission_turn(None, &Effects::default()).await;
-    assert_eq!(footer, "-# ✅ · Gemini (high) · 📦 37%");
+    assert!(footer.ends_with(" · Gemini (high) · 📦 37%"), "{footer}");
 }
 
 #[tokio::test]
@@ -2658,7 +2664,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
     use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
     use chrono::{Duration, Utc};
 
-    let started = Utc::now() - Duration::minutes(8);
+    let sent = Utc::now() - Duration::minutes(8);
     let source = TranscriptSource {
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
@@ -2667,13 +2673,14 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
         channel_name: None,
         dispatch_id: None,
         user_text: "original".into(),
-        started_at: started.to_rfc3339(),
+        started_at: sent.to_rfc3339(),
         prompt_context: None,
         channel_context: true,
         default_usage_profile: false,
         usage_profile_id: None,
     };
-    let (footer, ended) = recover_permission_turn(Some(source), &Effects::default()).await;
+    let (footer, (started, ended)) =
+        recover_permission_turn(Some(source), &Effects::default()).await;
     assert_eq!(
         footer,
         render(
@@ -2760,7 +2767,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
         };
         let (footer, _) = recover_permission_turn(Some(source), &effects).await;
         assert_completed_footer(&footer);
-        assert!(footer.starts_with("-# ⏱️ 8분"), "{footer}");
+        assert!(footer.starts_with("-# ⏱️ 0초"), "{footer}");
         assert!(footer.contains(" · Gemini (high) · 📦 37%"), "{footer}");
         assert_eq!(
             footer.lines().count(),
@@ -3397,6 +3404,118 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
     db.drop().await;
 }
 
+#[test]
+fn answer_time_starts_at_its_own_first_request_after_failed_setup_and_media_retry() {
+    use crate::services::agy_acp::relay::{
+        Action, Direction, Header, Record, output, steering_tests::fixture_log_observed,
+    };
+    use serde_json::json;
+    let second = chrono::Utc::now().timestamp() - 600;
+    let at = |offset: i64| chrono::DateTime::from_timestamp(second + offset, 0).unwrap();
+    let transcript = TranscriptSource {
+        resumed: Vec::new(),
+        typing_bot: None,
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        started_at: at(0).to_rfc3339(),
+        prompt_context: None,
+        channel_context: true,
+        default_usage_profile: true,
+        usage_profile_id: None,
+    };
+    let status = json!({"kind":"recorded_setup","method":"session/status"});
+    let prompt = "session/prompt";
+    for retried in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("relay");
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let key = turn_lease(7, 200).key;
+        let action_key = output::prompt_action(key);
+        let sessions = [Uuid::new_v4(), Uuid::new_v4()].map(|id| id.to_string());
+        fixture_log_observed(&dir, &header, |append| {
+            let raw = |value| format!("{value}\n").into_bytes();
+            let mut send = |(epoch, id, offset): (u64, u64, i64),
+                            (action_key, body): (String, serde_json::Value),
+                            (method, session): (&str, &str),
+                            reply: serde_json::Value| {
+                let cause = append(Record::Intent { epoch, body }, None).start;
+                let action = Action {
+                    key: action_key,
+                    cause,
+                    members: Vec::new(),
+                    direction: Direction::Request,
+                    rpc_id: Some(id.into()),
+                    raw: raw(json!({"jsonrpc":"2.0","id":id,"method":method,"params":{
+                        "sessionId":session,"prompt":[{"type":"text","text":"original"}]}})),
+                };
+                let observed = at(offset).timestamp_millis();
+                let sent = append(Record::Accepted { epoch, action }, Some(observed));
+                append(
+                    Record::WriteResult {
+                        accepted_start: sent.start,
+                        complete: true,
+                        unsent: false,
+                    },
+                    None,
+                );
+                let mut frame = json!({"jsonrpc":"2.0","id":id});
+                let field = if reply["code"].is_null() {
+                    "result"
+                } else {
+                    "error"
+                };
+                frame[field] = reply;
+                append(
+                    Record::Inbound {
+                        tool_images: Default::default(),
+                        terminal_at: Some(at(100)),
+                        raw: raw(frame),
+                    },
+                    None,
+                );
+            };
+            let [first, second] = [&sessions[0], &sessions[1]];
+            let setup = |id: u64| (format!("setup:{id}"), status.clone());
+            let open = || json!({"status":"open"});
+            let done = || json!({"stopReason":"end_turn"});
+            send((1, 1, 5), setup(1), ("session/status", first), open());
+            send((2, 2, 60), setup(2), ("session/status", first), open());
+            let asked = (action_key.clone(), output::prompt_intent(key));
+            if retried {
+                let refused =
+                    json!({"code":-32000,"message":"request inline media budget exceeded"});
+                send((2, 3, 62), asked, (prompt, first), refused);
+                send((2, 4, 80), setup(4), ("session/status", second), open());
+                let mut body = output::prompt_intent(key);
+                body["kind"] = json!("inline_media_recovery");
+                let again = (format!("{action_key}:media"), body);
+                send((2, 5, 90), again, (prompt, second), done());
+            } else {
+                send((2, 3, 62), asked, (prompt, first), done());
+            }
+            append(Record::Seal, None);
+        });
+        let mut answer = output::recorded_prompt(&dir, &header, key)
+            .unwrap()
+            .unwrap();
+        let accepted = if retried { 90 } else { 62 };
+        assert_eq!(answer.accepted_ms, Some(at(accepted).timestamp_millis()));
+        let closing = |answer: &output::RecordedPrompt, own| {
+            let (times, dated, _) = answer.closing(root.path(), own).unwrap();
+            (times, dated)
+        };
+        let span = Some((at(60), at(100)));
+        let own = || Some(transcript.clone());
+        assert_eq!(closing(&answer, own()), (span, true), "retried={retried}");
+        assert_eq!(closing(&answer, None), (span, false));
+        answer.terminal_at = Some(at(59));
+        assert_eq!(closing(&answer, own()), (None, true));
+    }
+}
+
 fn recorded_fixture_log(
     root: &Path,
     header: &crate::services::agy_acp::relay::Header,
@@ -3683,7 +3802,7 @@ async fn recover_recorded_turn(
 async fn recover_permission_turn(
     source: Option<TranscriptSource>,
     effects: &Effects,
-) -> (String, chrono::DateTime<chrono::Utc>) {
+) -> (String, crate::services::agy_acp::relay::output::AnswerTimes) {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
     use std::process::Stdio;
@@ -3763,13 +3882,14 @@ esac"#])
             tokio::task::yield_now().await;
         }
         running.await.unwrap().unwrap();
-        let ended = output::recorded_prompt(&relay_dir, &header, lease.key)
-            .unwrap().unwrap().terminal_at.expect("recorded prompt terminal time");
+        let prompt = output::recorded_prompt(&relay_dir, &header, lease.key).unwrap().unwrap();
+        let accepted = prompt.accepted_ms.and_then(chrono::DateTime::from_timestamp_millis);
+        let times = accepted.zip(prompt.terminal_at).expect("recorded prompt times");
         let messages = port.messages.lock().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].content, "recovered answer");
         assert_eq!(effects.releases.get(), releases + 1);
-        (messages[1].content.clone(), ended)
+        (messages[1].content.clone(), times)
     }, WAIT_CAP).await
 }
 
