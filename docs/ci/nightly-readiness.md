@@ -76,7 +76,8 @@ work at the cost of native backtrace detail. Panic/assertion text remains.
 The native Windows lib tests run through `scripts/ci/nextest-native.sh`.
 Nightly runs non-PG macOS library tests in one hosted job per workspace crate,
 one at a time after `full_macos`, because the account shares about five macOS
-runners with other repositories; `scripts/ci/pg_test_classifier.py` names the tests left out. Each records elapsed wall time, maximum RSS reported by
+runners with other repositories; `scripts/ci/pg_test_classifier.py` names the tests left out. `cargo nextest` gives every
+test its own process, as in PR, Main and Windows. Each records elapsed wall time, maximum RSS reported by
 Darwin time (bytes, not whole-host memory), and the test exit code. A timeout
 or runner loss can leave the measurement unavailable. Keep a failing crate in
 the matrix until an actual run shows the reason. `full_macos` checks that

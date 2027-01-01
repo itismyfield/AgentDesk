@@ -21,6 +21,7 @@ fn view(card: AppCard) -> serde_json::Value {
         "answered_by": card.answered_by, "answer": card.answer,
         "answerable_until": card.answerable_until, "created_at": card.created_at,
         "after_turn_id": card.after_turn_id,
+        "asks": card.asks, "ended_reason": card.ended_reason,
     })
 }
 
