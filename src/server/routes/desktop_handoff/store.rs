@@ -33,7 +33,7 @@ impl Session {
         }
         super::driver::close(bin, &self.driver).await;
         if let Some(waiting) = self.terminal.take() {
-            super::driver::close_finished_terminal(&waiting);
+            super::driver::release_terminal(&waiting, true);
         }
     }
 }

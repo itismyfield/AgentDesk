@@ -1564,12 +1564,18 @@ esac
         let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
         let _busy = crate::services::chat::status::hold_busy_channel(&runtime, 7_896_451).await;
         remote_tool(dir);
-        let card = json_body(create_link(&app).await).await;
+        let mut body = card_request(false);
+        body["human_only"] = json!("trust");
+        let card = json_body(post_card(&app, body).await).await;
+        let posted = bot.every_write().concat();
+        assert!(posted.contains("이유 · 허용할지 직접 결정해 주세요."));
         let id = card["close_id"].as_str().unwrap();
         std::fs::write(dir.join("second"), []).unwrap();
         for (x, display) in [
             (100, Some("00000000-0000-4000-8000-000000000002")),
+            (1180, Some("side")),
             (1300, Some("side")),
+            (2300, Some("far")),
             (100, None),
         ] {
             let bounds = json!({"x":x,"y":10,"width":300,"height":200}).to_string();

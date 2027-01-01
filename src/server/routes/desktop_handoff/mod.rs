@@ -3,6 +3,7 @@ mod card;
 mod driver;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::window_list;
+pub(crate) use driver::release_terminal;
 mod error;
 mod store;
 #[cfg(test)]

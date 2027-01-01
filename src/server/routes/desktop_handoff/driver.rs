@@ -59,7 +59,7 @@ pub(super) struct Target {
     pub terminal: Option<PathBuf>,
 }
 
-pub(super) fn close_finished_terminal(waiting: &Path) {
+pub(crate) fn release_terminal(waiting: &Path, close: bool) {
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -69,15 +69,17 @@ pub(super) fn close_finished_terminal(waiting: &Path) {
         }
         let mut options = fs::OpenOptions::new();
         options
+            .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        if let Ok(mut finished) = options.open(waiting) {
-            let _ = finished.write_all(b"close\n");
+        let mut finished = options.open(waiting);
+        if let Ok(finished) = &mut finished {
+            let _ = finished.write_all(if close { b"close\n" } else { b"stay\n" });
         }
         let _ = fs::remove_file(waiting);
     }
     #[cfg(not(unix))]
-    let _ = waiting;
+    let _ = (waiting, close);
 }
 
 enum Front {
@@ -457,23 +459,29 @@ impl Desktop {
         displays: &'a [Value],
     ) -> Option<&'a Value> {
         let window = args["window_id"].as_u64()?;
-        bounds["x"].as_f64()?;
-        let layout = self.backend.layout(None, window).ok()?;
-        if overlaps(bounds, &layout["main"]) {
-            return displays.iter().find(|d| d["primary"] == true);
-        }
-        if let Some(display) = virtual_id(displays) {
-            let screen = self.backend.virtual_screen().await?;
-            let layout = self.backend.layout(Some(screen), window).ok()?;
-            if overlaps(bounds, &layout["display"]) {
-                return Some(display);
+        let main = self.backend.layout(None, window).ok()?["main"].take();
+        let (primary, others): (Vec<_>, Vec<_>) =
+            displays.iter().partition(|d| d["primary"] == true);
+        let mut best = (0., None);
+        for display in primary.into_iter().chain(others) {
+            let area = if display["primary"] == true {
+                Some(main.clone())
+            } else if display["name"] == VIRTUAL_DISPLAY {
+                let screen = self.backend.virtual_screen().await;
+                screen
+                    .and_then(|screen| self.backend.layout(Some(screen), window).ok())
+                    .map(|mut layout| layout["display"].take())
+            } else {
+                display["id"]
+                    .as_str()
+                    .and_then(|id| self.backend.display_bounds(id))
+            };
+            let shown = area.and_then(|area| shared_area(bounds, &area));
+            if let Some(shown) = shown.filter(|shown| *shown > best.0) {
+                best = (shown, Some(display));
             }
         }
-        let mut others = displays
-            .iter()
-            .filter(|d| d["primary"] != true && d["name"] != VIRTUAL_DISPLAY);
-        let only = others.next();
-        only.filter(|_| others.next().is_none())
+        best.1
     }
 
     async fn release_previous(&self, hash: &str, args: &Value) -> Result<(), Reply> {
@@ -994,6 +1002,15 @@ fn screen_error(error: HandoffError) -> Reply {
             "The screen control app refused the request.",
         ),
     }
+}
+
+fn shared_area(a: &Value, b: &Value) -> Option<f64> {
+    let shared = |at: &str, size: &str| {
+        let (a_start, b_start) = (a[at].as_f64()?, b[at].as_f64()?);
+        let end = (a_start + a[size].as_f64()?).min(b_start + b[size].as_f64()?);
+        Some((end - a_start.max(b_start)).max(0.))
+    };
+    Some(shared("x", "width")? * shared("y", "height")?)
 }
 
 fn overlaps(a: &Value, b: &Value) -> bool {

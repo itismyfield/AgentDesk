@@ -1,4 +1,4 @@
-use super::driver::{CARDS, Desktop, Target, close_finished_terminal};
+use super::driver::{CARDS, Desktop, Target, release_terminal};
 use super::error::HandoffError::{self, Unavailable};
 use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
@@ -236,7 +236,7 @@ impl Card {
         let saved = receipt.split_once('\n').map(|(_, saved)| saved);
         let saved: Option<Value> = saved.and_then(|saved| serde_json::from_str(saved).ok());
         if let Some(terminal) = saved.as_ref().and_then(|saved| saved["terminal"].as_str()) {
-            close_finished_terminal(Path::new(terminal));
+            release_terminal(Path::new(terminal), true);
         }
         Some(Self {
             http: author?,
