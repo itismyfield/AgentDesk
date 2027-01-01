@@ -57,6 +57,7 @@ fn refusal(host: TurnHost) -> HostedRefusal {
 #[tokio::test]
 async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and_an_unread_row() {
     choose_screen(CHANNEL);
+    choose_screen(7);
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini"), (7, "mac-book")]);
     let _open = force_admission(Admission::new(true, None));
     let judge = |provider: ProviderKind, channel| async move {
@@ -434,13 +435,16 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
     use crate::services::session_host::thread_host::{Execution, current_execution_cached};
     let (parent, child) = (8_118_330, 8_118_331);
     let _child = force_relation_for_test(child, Relation::Child { parent });
+    choose_screen(child);
     {
         let _own = force_hosts(Some("mac-mini"), &[(child, "mac-book")]);
         let host = for_turn(None, &ProviderKind::Claude, child, Some(SESSION_KEY)).await;
-        assert!(matches!(
+        assert_eq!(
             refusal(host),
-            HostedRefusal::EndpointNotLocal { .. }
-        ));
+            HostedRefusal::EndpointNotLocal {
+                node: "mac-book".into()
+            }
+        );
     }
     let _parent = force_hosts(Some("mac-mini"), &[(parent, "mac-mini")]);
     assert_eq!(current_execution_cached(child), Execution::Unknown);
