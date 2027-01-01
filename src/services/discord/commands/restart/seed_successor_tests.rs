@@ -76,7 +76,7 @@ fn hosted_resume_rejects_eight_day_id_and_skips_to_six_day_source() {
     let host = crate::config::test_env::pin_runtime_host_for_test();
     let root = crate::config::runtime_root().unwrap();
     let cwd = host.root.path().canonicalize().unwrap();
-    let home = host.claude_home.path().canonicalize().unwrap();
+    let home = host.claude_home.path().to_path_buf();
     let channel = 92992001_u64;
     let mut owner = owner(&channel.to_string());
     owner.runtime_root = root.display().to_string();

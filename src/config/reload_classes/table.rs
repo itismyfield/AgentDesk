@@ -145,7 +145,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("mobile", Restart, "`src/server/routes/mobile.rs` caller, relay_key and card answers (AppState.config Arc built in server::run)"),
     row("agy_acp.enabled", Restart, "`src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots)"),
     row("agy_acp.thinking_translate_endpoint", Live, "`src/services/chat/answer/agy/translate.rs` configured_endpoint (current())"),
-    row("session_idle.close_minutes", Live, "`src/config.rs` session_idle (each sweep and termination check)"),
+    row("session_idle.close_minutes", Live, "`src/config.rs` session_idle (each terminal sweep and structured relay retirement request)"),
     row("session_idle.new_session_hours", Live, "`src/services/tui_input/human_frame/history/v2/transcript_evidence.rs` auto_clear_expired_at (each resume decision)"),
     row("session_hosts", Restart, "`src/config/session_hosts.rs` install (endpoints at boot, channel assignments via refresh_bindings)"),
     row("integrations.google_calendar", Restart, "`src/server/routes/personal_site.rs` Site (owner, calendar and OAuth credential file captured at boot)"),
