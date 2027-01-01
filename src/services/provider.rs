@@ -38,6 +38,8 @@ pub enum CancelSource {
     Other,
 }
 
+pub const CLEAR_STOP: &str = "clear_explicit_stop";
+
 impl CancelSource {
     pub fn as_label(self) -> &'static str {
         match self {
@@ -313,6 +315,10 @@ impl CancelToken {
             .cancel_source_kind
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn stopped_by_clear(&self) -> bool {
+        self.cancel_source().as_deref() == Some(CLEAR_STOP)
     }
 
     pub fn user_stopped(&self) -> bool {
