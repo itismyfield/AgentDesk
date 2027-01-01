@@ -39,7 +39,7 @@ verify_helper_hash scripts/ci/generated_artifact_steps.rb 682955f0c5347641eb0255
 verify_helper_hash scripts/ci/main_script_check_shards.rb 32d90f76589c27a595f1dd48b4faff44b07b404d8f44aef56a00005b3a6260c8 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py df4e0cc36fb7a81282fb64b59a2a4e8f419e00b786961abfd18ea65357c81791 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
-verify_helper_hash scripts/ci/prepare-fake-e2e.sh 1a787fdae9c352db20f46edb4d602bce341634fe8c29a6842967f0a4c495864b || exit 1
+verify_helper_hash scripts/ci/prepare-fake-e2e.sh 0ca640bd9662165040834c405ffb0b23e07eb2189f6b1bfcaa7836ed1a27a193 || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb b923b9b4b974b302e2692540f3f1b94aa9867de73b272340204b8609cea145a9 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
