@@ -825,9 +825,7 @@ impl SharedData {
         use crate::logging::observation::{Change, Observations};
         use std::sync::LazyLock;
         static DELAYS: LazyLock<Observations<ChannelId, String>> = LazyLock::new(Default::default);
-        static NOTIFIED: LazyLock<Observations<ChannelId, u64>> = LazyLock::new(Default::default);
         let mut delay = None;
-        let mut failed = None;
         let mut refresh_error = None;
         let mut wake = None;
         let result: Result<bool, Error> = async {
@@ -916,18 +914,7 @@ impl SharedData {
                 }
             }
             use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-            let target = match self.channel_runtime(channel, &next).await {
-                Ok(runtime) => runtime.shared,
-                Err(error) => {
-                    if let Ok(runtime) = self.channel_runtime(channel, &previous).await
-                        && let Ok(Some(mailbox)) = runtime.shared.observed_mailbox(channel).await
-                        && let Some(front) = mailbox.v2_front
-                    {
-                        failed = Some((runtime.shared, front.source.0));
-                    }
-                    return Err(error);
-                }
-            };
+            let target = self.channel_runtime(channel, &next).await?.shared;
             let source = match self.channel_runtime(channel, &previous).await {
                 Ok(runtime) => runtime.shared,
                 Err(_) if prior.is_some() && !remote && owned() && bot_removed(&previous) => {
@@ -1032,7 +1019,6 @@ impl SharedData {
                         )
                         .await;
                 } else if !moved {
-                    failed = Some((source.clone(), id));
                     return Ok(false);
                 }
             }
@@ -1086,15 +1072,6 @@ impl SharedData {
         }
         if let Some(target) = &wake {
             target.owner_wake(channel);
-        }
-        if let Some((source, id)) = failed
-            && NOTIFIED.record(channel, id) != Change::Repeated
-        {
-            let _ = source.lifecycle_notice(
-                channel, Some(MessageId::new(id)),
-                "새 AI에 이 글을 전달했는지 확인하지 못했어요. 대기열에 보관 중이니 다시 보내지 마세요.",
-                format!("channel-ai-{id}"), "transfer-waiting".into(), None,
-            ).await;
         }
         if result? && let Some(pool) = &self.pg_pool {
             crate::db::agents::wake_switch_receiver(pool, channel.get()).await?;

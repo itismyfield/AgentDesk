@@ -2835,6 +2835,25 @@ test('voice_only_routes_to_the_named_worker_when_addressed_and_keeps_external_se
   assert.equal(f.state.handoffs.length, indirect.length + direct.length)
 })
 
+test('voice_resolves_nested_recipients_before_assigning', async t => {
+  for (const [text, route] of [
+    ['연출한테 현황판 보고 조사하라고 해', 'helper'],
+    ['팀장한테 현황판 보고 조사하라고 해', 'agent'],
+    ['현황판 보고 팀장보고 조사하라고 해', 'agent'],
+    ['물결한테 연출한테 메일 보내라고 해', 'archive'],
+  ] as const) await t.test(text, async child => {
+    const f = await room(child)
+    f.state.agents[1].peer_keywords = ['호칭:연출']
+    f.state.agents[2].peer_keywords = ['호칭:현황판', '호칭:물결']
+    Object.assign(f.state, { answer: 'work', route })
+    await f.say(text)
+    await f.drain()
+    assert.deepEqual(f.state.routed, [text])
+    assert.equal(f.state.internalAssignments.has(text), false)
+    assert.deepEqual(f.state.handoffs.map(h => h.to), [route])
+  })
+})
+
 test('voice_recognizes_assignments_across_request_forms_even_on_the_first_turn', async t => {
   const f = await room(t)
   await f.leave()
