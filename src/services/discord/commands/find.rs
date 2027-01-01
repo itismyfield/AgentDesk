@@ -182,7 +182,7 @@ async fn find(
 
 #[doc = "에이전트들과 나눈 최근 90일의 대화에서 낱말을 찾아요. 결과는 나에게만 보여요"]
 #[poise::command(slash_command, rename = "find")]
-pub(in crate::services::chat) async fn cmd_find(
+pub(crate) async fn cmd_find(
     ctx: Context<'_>,
     #[description = "찾을 낱말 (일부만 적어도 돼요)"] word: String,
     #[description = "이 에이전트의 대화에서만 찾기"]

@@ -179,13 +179,11 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         #[path = "host/teardown_fixture_test_host.rs"]
         pub mod host_teardown_fixture_test_host;
-        #[path = "../discord/model_picker_interaction.rs"]
-        pub mod model_picker_interaction;
         #[cfg(test)]
         #[path = "settings/org_writer.rs"]
         mod org_writer;
         #[path = "../discord/picker_components.rs"]
-        mod picker_components;
+        pub mod picker_components;
         #[path = "../discord/reaction_cleanup.rs"]
         mod reaction_cleanup;
         #[path = "../discord/safety_refusal.rs"]
@@ -565,7 +563,7 @@ pub mod services {
         pub(crate) use receipt_settle::settle_v2_drops;
         #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
-        use session_runtime::DiscordSession;
+        pub use session_runtime::DiscordSession;
 
         use settings::{RoleBinding, load_last_session_path_async};
         pub use settings::{

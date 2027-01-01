@@ -3,8 +3,6 @@ use crate::services::chat::ids;
 #[path = "session/autocomplete.rs"]
 mod autocomplete;
 use crate::services::chat::actions::resume_key::resume_key;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use autocomplete::session_choices;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
 #[cfg(all(test, unix))]
 #[path = "session/resume_key_tests.rs"]
@@ -12,14 +10,13 @@ mod resume_key_tests;
 
 use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
-pub(super) use autocomplete::{PROVIDERS, selectable_providers};
 
 const RESUME_SESSION_KEY_UNRESOLVED: &str =
     "이 채널에서 이어 갈 대화를 찾지 못했어요. 채널에 글을 한 번 보낸 뒤 다시 시도해 주세요.";
 
 #[doc = "이 채널에서 이전 대화를 이어갑니다"]
 #[poise::command(slash_command, rename = "resume")]
-pub(in crate::services::chat) async fn cmd_resume(
+pub(crate) async fn cmd_resume(
     ctx: Context<'_>,
     #[description = "이어갈 세션 번호 (비우면 직전 세션을 선택해요)"]
     #[autocomplete = "autocomplete_session"]

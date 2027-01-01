@@ -32,7 +32,7 @@ fn format_local_skill_prompt(provider_name: &str, skill: &str, args_str: &str) -
     }
 }
 
-pub(in crate::services::chat) fn build_provider_skill_prompt(
+pub(crate) fn build_provider_skill_prompt(
     provider: &ProviderKind,
     skill: &str,
     args_str: &str,
@@ -204,7 +204,7 @@ async fn dispatch_confirmed_skill(
 
 #[doc = "선택한 스킬을 실행합니다"]
 #[poise::command(slash_command, rename = "skill")]
-pub(in crate::services::chat) async fn cmd_skill(
+pub(crate) async fn cmd_skill(
     ctx: Context<'_>,
     #[description = "실행할 스킬 이름"]
     #[autocomplete = "autocomplete_skill"]

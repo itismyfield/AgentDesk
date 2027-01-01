@@ -104,31 +104,6 @@ pub fn is_forwarded(message: &serenity::Message) -> bool {
             .is_some_and(|reference| reference.kind == serenity::MessageReferenceKind::Forward)
 }
 
-pub fn turn_message(
-    message: &serenity::Message,
-) -> crate::services::chat::turn_admission::TurnMessage<'_> {
-    use serenity::model::channel::MessageType::{InlineReply, Regular};
-    let reply = message.referenced_message.as_ref().map(|m| &m.author);
-    crate::services::chat::turn_admission::TurnMessage {
-        channel: channel_id(message.channel_id),
-        message: message_id(message.id),
-        author: user_id(message.author.id),
-        author_is_bot: message.author.bot,
-        ordinary_or_reply: matches!(message.kind, Regular | InlineReply),
-        interaction_response: message.interaction_metadata.is_some(),
-        human_origin: prompt_origin(message).verified_human(),
-        forwarded: is_forwarded(message),
-        has_attachments: !message.attachments.is_empty(),
-        content: &message.content,
-        people: message
-            .mentions
-            .iter()
-            .chain(reply)
-            .map(|user| (user.id.get(), user.bot))
-            .collect(),
-    }
-}
-
 pub fn content_has_explicit_user_mention(content: &str, user_id: serenity::UserId) -> bool {
     let raw_id = user_id.get();
     content.contains(&format!("<@{raw_id}>")) || content.contains(&format!("<@!{raw_id}>"))

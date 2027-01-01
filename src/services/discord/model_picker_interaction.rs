@@ -10,6 +10,7 @@ use poise::serenity_prelude as serenity;
 use crate::services::chat::models::is_default_picker_value;
 
 use super::actions::channel_settings::save_failed;
+use super::actions::model_options::persist_model_picker_notice;
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
 
@@ -31,22 +32,7 @@ fn model_picker_save_result_response(
     }
 }
 
-pub async fn persist_model_picker_notice(
-    shared: &std::sync::Arc<super::SharedData>,
-    token: &str,
-    channel: ChannelId,
-    provider: &crate::domain::provider::ProviderKind,
-    next: Option<Option<String>>,
-) -> std::io::Result<String> {
-    use super::actions::channel_settings::SettingOutcome::{Failed, Refused};
-    match save_model(shared, token, channel, provider, next).await {
-        Ok((Failed | Refused, notice)) => Err(std::io::Error::other(notice)),
-        Ok((_, notice)) => Ok(notice),
-        Err((_, error)) => Err(error),
-    }
-}
-
-use super::models::settings::{save_auto_model_mode, save_model, validated_model};
+use super::models::settings::{save_auto_model_mode, validated_model};
 pub async fn handle_model_picker_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
@@ -69,7 +55,7 @@ pub async fn handle_model_picker_interaction(
         return ephemeral_reply(ctx, component, "이 봇을 사용할 권한이 없어요.").await;
     }
 
-    let Some((action, target_channel_id)) = super::actions::config::parse_model_picker_custom_id(
+    let Some((action, target_channel_id)) = crate::commands::config::parse_model_picker_custom_id(
         &component.data.custom_id,
         display_channel_id,
     ) else {
@@ -102,7 +88,7 @@ pub async fn handle_model_picker_interaction(
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
         .await?;
-    use super::actions::config::ModelPickerAction;
+    use crate::commands::config::ModelPickerAction;
     let selected = if action == ModelPickerAction::Cancel {
         None
     } else {
@@ -185,7 +171,7 @@ pub async fn handle_model_picker_interaction(
             let next = if reset {
                 Some(None)
             } else {
-                super::actions::config::model_picker_pending_to_override(model)
+                crate::commands::config::model_picker_pending_to_override(model)
             };
             let result = async {
                 if action == ModelPickerAction::Auto {
@@ -223,7 +209,7 @@ pub async fn handle_model_picker_interaction(
             }
             .await;
             if result.is_ok() {
-                super::actions::config::clear_model_picker_pending(&data.shared, message_id);
+                crate::commands::config::clear_model_picker_pending(&data.shared, message_id);
             }
             match model_picker_save_result_response(result) {
                 serenity::CreateInteractionResponse::UpdateMessage(edit) => {
@@ -241,7 +227,7 @@ pub async fn handle_model_picker_interaction(
             return Ok(());
         }
         ModelPickerAction::Cancel => {
-            super::actions::config::clear_model_picker_pending(&data.shared, message_id);
+            crate::commands::config::clear_model_picker_pending(&data.shared, message_id);
             component.delete_response(ctx).await?;
             return Ok(());
         }
@@ -255,13 +241,13 @@ pub async fn handle_model_picker_interaction(
         .and_then(|state| state.pending_model.clone());
 
     let snapshot =
-        super::actions::config::effective_model_snapshot(&current.shared, target_channel_id).await;
-    let auto_mode = super::actions::config::model_picker_auto_mode(
+        crate::commands::config::effective_model_snapshot(&current.shared, target_channel_id).await;
+    let auto_mode = crate::commands::config::model_picker_auto_mode(
         current.shared.pg_pool.as_ref(),
         target_channel_id,
     )
     .await;
-    let embed = super::actions::config::build_model_picker_embed_from_snapshot(
+    let embed = crate::commands::config::build_model_picker_embed_from_snapshot(
         &snapshot,
         &provider,
         pending_model.as_deref(),
@@ -269,7 +255,7 @@ pub async fn handle_model_picker_interaction(
         can_switch,
         &auto_mode,
     );
-    let components = super::actions::config::build_model_picker_components_from_snapshot(
+    let components = crate::commands::config::build_model_picker_components_from_snapshot(
         snapshot,
         target_channel_id,
         provider,
@@ -300,7 +286,7 @@ mod truthful_tests {
         use crate::domain::ids::{MessageId, UserId};
         use crate::domain::provider::ProviderKind;
         use crate::services::chat::actions::control::reset_provider_session_if_pending;
-        use crate::services::chat::admin_host_guard::tests::Recorder;
+        use crate::services::chat::test_fixtures::recorder::Recorder;
 
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let discord = Recorder::start().await;
@@ -382,7 +368,7 @@ mod truthful_tests {
             "{busy}"
         );
         assert!(busy.contains("대화는 그대로 이어져요."), "{busy}");
-        let _e2e = super::super::e2e_control::TestControlGuard::set(true, [channel.get()]);
+        let _e2e = crate::services::chat::e2e_control::TestControlGuard::set(true, [channel.get()]);
         let change = persist_model_picker_notice(
             &shared,
             "test-token",

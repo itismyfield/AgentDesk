@@ -360,3 +360,183 @@ pub async fn update_channel_fast_mode(
     shared.resume_after_settings(runtime_channel_id).await;
     Ok(true)
 }
+
+#[cfg(test)]
+#[path = "../../discord/commands/config"]
+mod config_tests {
+    use super::*;
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::outbound::channel::turn_io;
+
+    #[path = "."]
+    mod provider_settings_host {
+        use super::*;
+        pub(crate) use crate::services::chat::actions::provider_settings::*;
+        mod truthful_tests {
+            use super::super::session_override_cluster_characterization_tests::{
+                isolate_persistence, test_rt,
+            };
+            use super::*;
+            use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+
+            #[test]
+            fn truthful_failed_fast_save_never_publishes_or_resets() {
+                let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
+                let root = tempfile::tempdir().unwrap();
+                let _env = isolate_persistence(root.path());
+                std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
+                let shared = make_shared_data_for_tests();
+                let rt = test_rt();
+                let [fast, channel] = [648611, 6486].map(crate::domain::ids::ChannelId::new);
+                let provider = ProviderKind::Codex;
+                let save =
+                    update_channel_fast_mode(&shared, "test-token", fast, &provider, true, fast);
+                assert!(rt.block_on(save).is_err());
+                let current = shared.channel_fast_mode_setting(fast);
+                assert!(rt.block_on(current).is_none());
+
+                let result = rt.block_on(update_channel_model_override(
+                    &shared,
+                    "test-token",
+                    channel,
+                    &ProviderKind::Codex,
+                    Some("model-a".into()),
+                ));
+                assert!(result.is_err());
+                assert!(!shared.overrides.model_overrides.contains_key(&channel));
+                #[cfg(unix)]
+                rt.block_on(async {
+                    let discord =
+                        crate::services::chat::admin_host_guard::tests::Recorder::start().await;
+                    let _rest =
+                        crate::services::chat::state::test_rest::install(discord.http.clone());
+                    let reset =
+                        crate::services::chat::actions::control::reset_provider_session_if_pending;
+                    for id in [fast, channel] {
+                        assert!(
+                            reset(turn_io(&discord.http), &shared, &provider, id, id, None)
+                                .await
+                                .is_none()
+                        );
+                    }
+                    assert!(discord.take().is_empty());
+                });
+            }
+
+            #[cfg(unix)]
+            #[tokio::test]
+            async fn truthful_foreign_database_owner_is_named_and_blocks_before_save_pg() {
+                let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+                let _hosts = crate::config::session_hosts::force_for_test(Some("gateway"), &[]);
+                let config_root = tempfile::tempdir().unwrap();
+                let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                    "AGENTDESK_CONFIG",
+                    &config_root.path().join("missing.yaml"),
+                );
+                let (db, pool) = crate::services::chat::host_defer_gate::tests::postgres().await;
+                super::revision_tests::seed_worker(&pool, "remote-owner", "online").await;
+                sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat) VALUES ('settings-owner', 'codex', '648640', 'remote-owner', 'idle', NOW())")
+            .execute(&pool).await.unwrap();
+                let shared =
+                    crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                        Some(pool.clone()),
+                    );
+                let channel = crate::domain::ids::ChannelId::new(648640);
+                let error = update_channel_model_override(
+                    &shared,
+                    "test-token",
+                    channel,
+                    &ProviderKind::Codex,
+                    Some("model-a".into()),
+                )
+                .await
+                .unwrap_err();
+                assert!(
+                    error.to_string().contains("컴퓨터 `remote-owner`가 맡은"),
+                    "{error}"
+                );
+                assert!(!shared.overrides.model_overrides.contains_key(&channel));
+                let saved = crate::services::chat::settings::load_bot_settings("test-token");
+                assert!(saved.channel_model_overrides.is_empty());
+                pool.close().await;
+                db.drop().await;
+            }
+        }
+
+        #[path = "provider_settings/revision_tests.rs"]
+        mod revision_tests;
+
+        #[path = "provider_settings_snapshot_tests.rs"]
+        mod snapshot_tests;
+
+        #[path = "provider_settings_thread_owner_tests.rs"]
+        mod thread_owner_tests;
+    }
+    mod session_override_cluster_characterization_tests {
+        use super::*;
+        use crate::services::chat::actions::provider_settings::update_channel_fast_mode;
+
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests;
+
+        const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
+        const AGENTDESK_CONFIG_ENV: &str = "AGENTDESK_CONFIG";
+
+        pub(super) struct EnvGuard;
+
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    std::env::remove_var(AGENTDESK_ROOT_DIR_ENV);
+                    std::env::remove_var(AGENTDESK_CONFIG_ENV);
+                }
+            }
+        }
+
+        pub(super) fn isolate_persistence(tmp: &std::path::Path) -> EnvGuard {
+            unsafe {
+                std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.to_str().unwrap());
+                std::env::set_var(
+                    AGENTDESK_CONFIG_ENV,
+                    tmp.join("config").join("agentdesk.yaml"),
+                );
+            }
+            EnvGuard
+        }
+
+        pub(super) fn test_rt() -> tokio::runtime::Runtime {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        }
+
+        #[test]
+        fn truthful_foreign_owner_cannot_publish_a_setting() {
+            let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
+            let tmp = tempfile::tempdir().unwrap();
+            let _env = isolate_persistence(tmp.path());
+            let _hosts =
+                crate::config::session_hosts::force_for_test(Some("local"), &[(6487, "remote")]);
+            let shared = make_shared_data_for_tests();
+            let channel = ChannelId::new(6487);
+            let rt = test_rt();
+            let result = rt.block_on(update_channel_fast_mode(
+                &shared,
+                "test-token",
+                channel,
+                &ProviderKind::Codex,
+                true,
+                channel,
+            ));
+            assert!(result.is_err());
+            let current = shared.channel_fast_mode_setting(channel);
+            assert!(rt.block_on(current).is_none());
+            let saved = crate::services::chat::settings::load_bot_settings("test-token");
+            assert!(saved.channel_fast_modes.is_empty());
+            assert!(saved.channel_fast_mode_reset_pending.is_empty());
+        }
+    }
+
+    #[path = "effort_settings_tests.rs"]
+    mod effort_settings_tests;
+}

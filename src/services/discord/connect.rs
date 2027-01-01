@@ -67,7 +67,7 @@ mod framework_setup {
         let commands = &framework.options().commands;
         if !commands.is_empty() {
             for guild in &ready.guilds {
-                actions::registration::register(ctx, guild.id, commands).await;
+                crate::commands::registration::register(ctx, guild.id, commands).await;
             }
         }
         tracing::info!("  ✓ Bot connected");
@@ -93,7 +93,7 @@ mod framework_setup {
             provider: provider_for_setup.clone(),
         };
         #[cfg(unix)]
-        super::super::actions::resume_interrupted(&data).await;
+        super::super::actions::mode_switch::resume_interrupted(&data).await;
         super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
             ctx,
             &shared,

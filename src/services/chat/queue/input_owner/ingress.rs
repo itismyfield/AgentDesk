@@ -774,7 +774,7 @@ impl SharedData {
             .await
     }
 
-    pub(in crate::services::chat) async fn accepts_command(
+    pub async fn accepts_command(
         &self,
         author: crate::domain::ids::UserId,
         author_is_bot: bool,

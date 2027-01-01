@@ -1,7 +1,7 @@
-use super::super::super::{Error, check_auth, formatting::Context};
-use super::super::autocomplete;
-use super::super::stop::{FORWARD_FAILED, OFFLINE, UPGRADE};
-use super::super::waiting_owner::{WaitingCall, ask_owner};
+use super::super::{Error, check_auth, formatting::Context};
+use super::autocomplete;
+use super::stop::{FORWARD_FAILED, OFFLINE, UPGRADE};
+use super::waiting_owner::{WaitingCall, ask_owner};
 use crate::domain::ids::MessageId;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, StatusCode};
 use poise::serenity_prelude::{CreateAutocompleteResponse, UserId};
 use serde_json::Value;
 
-pub(in crate::services::chat::actions) fn parse_queued_message_id(raw: &str) -> Option<MessageId> {
+pub(crate) fn parse_queued_message_id(raw: &str) -> Option<MessageId> {
     let raw = raw.trim();
     let id = if let Some(path) = raw.strip_prefix("https://discord.com/channels/") {
         let [guild, channel, message]: [&str; 3] =
@@ -37,7 +37,7 @@ pub(in crate::services::chat::actions) fn parse_queued_message_id(raw: &str) -> 
 
 #[doc = "지정한 대기 중인 글을 취소합니다. 번호를 비우면 기다리는 글만 모두 취소합니다"]
 #[poise::command(slash_command, rename = "cancel-queued")]
-pub(in crate::services::chat) async fn cmd_cancel_queued(
+pub(crate) async fn cmd_cancel_queued(
     ctx: Context<'_>,
     #[description = "대기 중인 글 또는 원문 링크 · 생략하면 모두 취소"]
     #[autocomplete = "autocomplete_cancel_queued"]
@@ -293,4 +293,17 @@ fn excerpt(item: &CancelledInput) -> String {
         .take(100)
         .collect();
     format!("• {text}")
+}
+
+#[cfg(test)]
+mod soft_clear_notify_tests {
+    use super::parse_queued_message_id;
+    use crate::domain::ids::MessageId;
+
+    #[test]
+    fn queued_cancel_parser_accepts_exact_nonzero_ids_only() {
+        assert_eq!(parse_queued_message_id(" 42 "), Some(MessageId::new(42)));
+        assert_eq!(parse_queued_message_id("0"), None);
+        assert_eq!(parse_queued_message_id("stale"), None);
+    }
 }

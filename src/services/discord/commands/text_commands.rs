@@ -3,8 +3,6 @@ use crate::services::chat::formatting::{Context, text_reply};
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
 use crate::services::chat::outbound::channel::turn_io;
-#[path = "text_commands/native_stop.rs"]
-mod native_stop;
 use poise::serenity_prelude as serenity;
 
 use super::super::models::settings::save_auto_model_mode;
@@ -18,7 +16,7 @@ use super::text_command_match::{
 
 #[doc = "현재 작업을 중지하고 대화 세션은 유지합니다"]
 #[poise::command(slash_command, rename = "stop")]
-pub(in crate::services::chat) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
@@ -44,7 +42,7 @@ pub(super) async fn run_authorized_stop(ctx: Context<'_>) -> Result<(), Error> {
 
 #[doc = "현재 대화 기록을 비웁니다"]
 #[poise::command(slash_command, rename = "clear")]
-pub(in crate::services::chat) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
     let data = ctx.data();
     let channel = ids::channel_id(ctx.channel_id());
@@ -130,7 +128,10 @@ pub async fn handle_text_command(
             }
         }
         Some(Kept(TextCommand::Stop)) => {
-            return native_stop::handle(ctx, msg, data, channel_id).await;
+            let actor = ids::user_id(msg.author.id);
+            let send = |text| send_channel_message_reply(&ctx.http, msg, text);
+            super::stop::text_stop(data, channel_id, actor, msg.id.get(), send).await;
+            return Ok(true);
         }
         Some(Kept(TextCommand::Model(provider))) => {
             let target = data.shared.channel_runtime(channel_id, &provider).await;
@@ -163,9 +164,14 @@ pub async fn handle_text_command(
                 .unwrap_or_else(|error| error.to_string())
         }
         Some(Kept(TextCommand::TuiMode(mode))) => {
-            super::tuimode::answer(
+            super::mode_switch::answer(
                 data,
-                (ctx, channel_id, &msg.author),
+                (
+                    turn_io(&provider_http(&data.shared.http, ctx)),
+                    channel_id,
+                    ids::user_id(msg.author.id),
+                    msg.author.name.as_str(),
+                ),
                 msg.id.get(),
                 mode,
                 std::future::ready(Ok(())),

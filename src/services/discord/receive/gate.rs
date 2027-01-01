@@ -1,8 +1,9 @@
 use super::*;
+use crate::inbound::turn_message;
 use crate::services::chat::input::queue_effects as execution;
 use crate::services::chat::turn_admission as policy;
 use chat::ids::is_forwarded;
-use ids::{content_has_explicit_user_mention, turn_message};
+use ids::content_has_explicit_user_mention;
 
 pub(super) use execution::{IntakePosition, LiveBotRoles, left_for_remote_writer};
 use policy::{TurnBotIds, TurnMessageRejection};

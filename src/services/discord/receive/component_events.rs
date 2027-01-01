@@ -1,16 +1,12 @@
 use super::*;
-use crate::services::chat::model_picker_interaction::handle_model_picker_interaction;
+use crate::model_picker_interaction::handle_model_picker_interaction;
 use crate::services::chat::outbound::channel::turn_io;
 
 pub(super) fn is_model_picker_component_custom_id(
     custom_id: &str,
     fallback_channel_id: ChannelId,
 ) -> bool {
-    crate::services::chat::actions::config::parse_model_picker_custom_id(
-        custom_id,
-        fallback_channel_id,
-    )
-    .is_some()
+    crate::commands::config::parse_model_picker_custom_id(custom_id, fallback_channel_id).is_some()
 }
 
 pub(super) async fn interaction_allowed(

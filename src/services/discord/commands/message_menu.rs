@@ -5,6 +5,7 @@ use crate::db::{chat_cards, intake_outbox, my_tasks};
 use crate::domain::human_input::resend_token;
 use crate::domain::ids::ChannelId;
 use crate::domain::message_split::byte_index_at_discord_message_units;
+use crate::inbound::forwarded_message;
 use crate::services::channel_roles::config_projection::{
     channel_name, find_channel_binding, known_thread_parent,
 };
@@ -12,7 +13,6 @@ use crate::services::chat::bot_runtime::UPLOAD_MAX_AGE;
 use crate::services::chat::button_cards;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
-use crate::services::chat::input::receive::forwarded_message;
 use crate::services::chat::local_api::{self, IntakeFailure};
 use crate::services::chat::queue::waiting_inputs::load_waiting_queue;
 use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;

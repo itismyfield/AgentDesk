@@ -26,7 +26,7 @@ use super::{
     formatting::text_reply,
     http::{RESEND_ID, dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
     pg_wakeup, session_runtime,
-    shared_state::{PortFuture, RuntimeHttpCache},
+    shared_state::{Inbound, PortFuture, RuntimeHttpCache},
     status::HealthRegistry,
 };
 use crate::services::channel_roles::config_projection::find_channel_binding;
@@ -265,9 +265,10 @@ impl SharedData {
             }
             Some(ResendInput::Text(text)) => Some(resend_model(text, Vec::new())),
             Some(ResendInput::Discord) if reference.is_some() => {
+                let inbound = self.messenger(channel).inbound;
                 if let Ok(original) = super::http::human_original(&http, channel, message).await
                     && let Ok((preview, model)) =
-                        original_input(&http, channel, &original, None).await
+                        original_input(&http, inbound, channel, &original, None).await
                 {
                     excerpt = preview;
                     Some(model)
@@ -429,15 +430,14 @@ struct Refusal(&'static str);
 
 async fn original_input(
     http: &Http,
+    inbound: Inbound,
     channel: ChannelId,
     original: &poise::serenity_prelude::Message,
     on_press: Option<&Data>,
 ) -> Result<(String, Value), Refusal> {
-    use super::http::forwarded_message;
     use super::input::dispatch::attachment::prepare_catch_up_uploads;
     use super::input::input_payload::render_input_chunks;
-    use super::outbound::reply_context::build_reply_context;
-    let forwarded = forwarded_message(original);
+    let forwarded = (inbound.forwarded)(original);
     let original = forwarded.as_deref().unwrap_or(original);
     if original.attachments.is_empty() && original.content.trim().is_empty() {
         return Err(Refusal(super::http::MISSING_ORIGINAL));
@@ -455,7 +455,7 @@ async fn original_input(
         }
         return Ok((excerpt, json!({})));
     };
-    let context = build_reply_context(http, channel, original).await;
+    let context = (inbound.reply_context)(http, channel, original).await;
     let prompt = render_input_chunks(&[], context, original.content.clone());
     Ok((excerpt, resend_model(prompt, uploads)))
 }
@@ -525,7 +525,9 @@ async fn resend_press(
     let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
         return Ok(closed());
     };
-    let (_, mut model) = Box::pin(original_input(&http, channel, message, Some(data))).await?;
+    let inbound = data.shared.messenger(channel).inbound;
+    let (_, mut model) =
+        Box::pin(original_input(&http, inbound, channel, message, Some(data))).await?;
     model["source"] = json!(message.id.to_string());
     let token = menu_token(press);
     let provider = data.provider.as_str();
@@ -630,7 +632,8 @@ async fn open_resend(
         if !allowed(data, &original.author).await {
             return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
         }
-        let (_, model) = original_input(http, channel, &original, Some(data)).await?;
+        let inbound = data.shared.messenger(channel).inbound;
+        let (_, model) = original_input(http, inbound, channel, &original, Some(data)).await?;
         card.surface
             .apply(&json!({"version":"1.0","updateDataModel":{
             "surfaceId":card.surface.id(),"value":model}}))?;

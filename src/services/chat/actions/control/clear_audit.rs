@@ -229,7 +229,7 @@ mod command {
     };
     use std::sync::Arc;
     impl ClearCommand {
-        pub(in crate::services::chat) async fn clear_all(
+        pub async fn clear_all(
             self,
             io: &TurnIo,
             data: &crate::services::chat::Data,
@@ -246,7 +246,7 @@ mod command {
             if !report.confirmed() {
                 return Ok(report);
             }
-            for p in super::super::super::session::PROVIDERS {
+            for p in super::super::super::session_choices::PROVIDERS {
                 if p == *provider {
                     continue;
                 }

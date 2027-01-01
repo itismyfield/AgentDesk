@@ -102,7 +102,7 @@ pub(crate) mod actions {
         use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
         use crate::domain::provider::ProviderKind;
         use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
-        pub(crate) use adk_chat::services::chat::actions::node::*;
+        pub(crate) use adk_discord::commands::node::*;
         use poise::serenity_prelude as serenity;
         use std::time::{Duration, Instant};
         use uuid::Uuid;
@@ -110,7 +110,7 @@ pub(crate) mod actions {
     }
     #[path = "../../discord/commands/text_commands"]
     pub(crate) mod text_commands {
-        pub(crate) use adk_chat::services::chat::actions::text_commands::*;
+        pub(crate) use adk_discord::commands::text_commands::*;
         #[path = "clear_refusal_reply_tests.rs"]
         mod clear_refusal_reply_tests;
     }
@@ -479,18 +479,6 @@ mod gateway_tests {
     }
 
     #[cfg(unix)]
-    fn panel<'a>(
-        ctx: &'a serenity::Context,
-        component: &'a serenity::ComponentInteraction,
-        data: &'a Data,
-        name: &'a str,
-    ) -> futures::future::BoxFuture<'a, Result<(), Error>> {
-        Box::pin(adk_discord::receive::handle_command_panel(
-            ctx, component, data, name,
-        ))
-    }
-
-    #[cfg(unix)]
     use adk_chat::services::chat::button_cards::tests as cards;
 
     #[cfg(unix)]
@@ -543,21 +531,5 @@ mod gateway_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn restart_forwards_registered_thread_history_once_in_order_pg() {
         test_fixtures::classification_order_tests::frontier_sweep_tests::scanner_progress_tests::restart_forwards_registered_thread_history_once_in_order_pg(event).await;
-    }
-
-    #[cfg(unix)]
-    use adk_chat::services::chat::actions::diagnostics::recovery_command_tests as diagnostics;
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
-        diagnostics::status_never_probes_tmux_by_name_without_a_stored_execution_pg(panel).await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail() {
-        diagnostics::thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail(panel)
-            .await;
     }
 }

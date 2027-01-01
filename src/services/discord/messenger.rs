@@ -1,32 +1,42 @@
 use crate::services::chat::{
     self,
     outbound::ports,
-    shared_state::{Messenger, RuntimePorts},
+    shared_state::{Inbound, Messenger, RuntimePorts},
 };
 use std::sync::Arc;
 
-pub const DISCORD_MESSENGER: Messenger = Messenger {
-    fallback_notice: chat::terminal::notice_gateway::fallback_notice_sender,
-    deliver_card: |s, p, c, e| Box::pin(chat::terminal::notice_gateway::deliver_card(s, p, c, e)),
-    draw_card: chat::button_cards::draw_card,
-    provider_sender: |s, p, c| {
-        Box::pin(chat::terminal::notice_gateway::channel_provider_sender(
-            s, p, c,
-        ))
-    },
-    outbound: ports::outbound,
-    channel: ports::channel,
-    message: ports::message,
-    marked_message: ports::marked_message,
-    thread_starter: chat::outbound::reply_context::thread_starter,
-    user_name: ports::user_name,
-    safety_refused: ports::safety_refused,
-    archive_threads: ports::archive_threads,
-    safety_reset: ports::safety_reset,
-    typing: ports::typing,
-    open_thread: ports::open_thread,
-    close_thread: ports::close_thread,
-};
+#[cfg(any(test, feature = "test-support"))]
+#[path = "inbound.rs"]
+mod inbound;
+#[cfg(any(test, feature = "test-support"))]
+pub const DISCORD_MESSENGER: Messenger = discord(inbound::INBOUND);
+
+pub const fn discord(inbound: Inbound) -> Messenger {
+    Messenger {
+        fallback_notice: chat::terminal::notice_gateway::fallback_notice_sender,
+        deliver_card: |s, p, c, e| {
+            Box::pin(chat::terminal::notice_gateway::deliver_card(s, p, c, e))
+        },
+        draw_card: chat::button_cards::draw_card,
+        provider_sender: |s, p, c| {
+            Box::pin(chat::terminal::notice_gateway::channel_provider_sender(
+                s, p, c,
+            ))
+        },
+        outbound: ports::outbound,
+        channel: ports::channel,
+        message: ports::message,
+        marked_message: ports::marked_message,
+        inbound,
+        user_name: ports::user_name,
+        safety_refused: ports::safety_refused,
+        archive_threads: ports::archive_threads,
+        safety_reset: ports::safety_reset,
+        typing: ports::typing,
+        open_thread: ports::open_thread,
+        close_thread: ports::close_thread,
+    }
+}
 
 pub fn registry(runtime: RuntimePorts) -> chat::status::HealthRegistry {
     use chat::outbound::bot_http::{BotHandles, clients};

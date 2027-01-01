@@ -299,7 +299,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             }
         };
         let (rejection, deferred_human_rejection) = classification::catch_up_turn_rejection(
-            msg,
+            &(shared.messenger(channel_id).inbound.turn_message)(msg),
             current_bot,
             shared.known_slash_commands.get(),
             &bots.allowed,
@@ -334,7 +334,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(CatchUpClassification::NotAllowed);
             continue;
         }
-        let forwarded = crate::services::chat::http::forwarded_message(msg);
+        let forwarded = (shared.messenger(channel_id).inbound.forwarded)(msg);
         let msg = forwarded.as_deref().unwrap_or(msg);
         let age_reference =
             tenure_gate::credited_reference(shared, reference, *msg.id.created_at());

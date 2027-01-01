@@ -174,7 +174,7 @@ impl HealthRegistry {
         confirm_new: bool,
         actor: &str,
     ) -> Result<(ProviderKind, Option<Mode>, String), ChannelClearError> {
-        use crate::services::chat::actions::tuimode::{TuiMode, apply};
+        use crate::services::chat::actions::mode_switch::{TuiMode, apply};
         let (io, data) = self.settings_runtime(channel).await?;
         let mode = enabled.map(|on| match (on, confirm_new) {
             (false, _) => TuiMode::Off,

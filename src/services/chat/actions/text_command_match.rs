@@ -81,7 +81,7 @@ pub fn match_text_command(text: &str) -> Option<TextCommandMatch> {
     )
 }
 
-pub(super) fn match_text_command_for(text: &str, test_instance: bool) -> Option<TextCommandMatch> {
+pub fn match_text_command_for(text: &str, test_instance: bool) -> Option<TextCommandMatch> {
     let mut words = text.split_whitespace();
     let first = words.next()?;
     if first == "/model"

@@ -12,7 +12,7 @@ path = "../../src/adk_discord_lib.rs"
 workspace = true
 
 [features]
-test-support = ["adk-chat/test-support", "adk-engine/test-support", "adk-runtime/test-support", "dep:adk-test-support"]
+test-support = ["adk-chat/test-support", "adk-engine/test-support", "adk-runtime/test-support", "dep:adk-test-support", "dep:reqwest", "dep:tempfile"]
 
 [dependencies]
 adk-chat = { path = "../adk-chat" }
@@ -22,15 +22,21 @@ adk-runtime = { path = "../adk-runtime" }
 adk-test-support = { path = "../adk-test-support", optional = true }
 anyhow = "1"
 async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros"] }
 blake3 = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+chrono-tz = "0.10"
+dashmap = "6"
+futures = "0.3"
 poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
 rand = "0.8"
 regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query", "multipart"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "native_tls_backend"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros", "chrono", "json", "uuid"] }
+tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
@@ -40,9 +46,8 @@ adk-chat = { path = "../adk-chat", features = ["test-support"] }
 adk-engine = { path = "../adk-engine", features = ["test-support", "dashboard-ts"] }
 adk-runtime = { path = "../adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "../adk-test-support" }
-axum = { version = "0.8", features = ["ws", "macros"] }
+dirs = "6.0.0"
 filetime = "0.2"
-futures = "0.3"
 hex = "0.4"
 libc = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query", "multipart"] }

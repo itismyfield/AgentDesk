@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::AtomicUsize};
 
-use super::super::shared_state::{Messenger, RuntimeHttpCache, RuntimePorts};
+use super::super::shared_state::{Inbound, Messenger, RuntimeHttpCache, RuntimePorts};
 use super::{SharedData, make_shared_data_for_tests_with_ports, test_rest};
 
 fn unexpected_port(port: &str) -> ! {
@@ -66,7 +66,10 @@ pub(in crate::services::chat) const MESSENGER: Messenger = Messenger {
     marked_message: |cache, _| {
         Box::pin(async move { no_http(cache, "marked_message").map_err(|error| (error, false)) })
     },
-    thread_starter: |cache, _| Box::pin(async move { offline(cache, "thread_starter", None) }),
+    inbound: Inbound {
+        thread_starter: |cache, _| Box::pin(async move { offline(cache, "thread_starter", None) }),
+        ..crate::services::chat::messenger::DISCORD_MESSENGER.inbound
+    },
     user_name: |cache, _| Box::pin(async move { offline(cache, "user_name", None) }),
     safety_refused: |cache, _, _| offline(cache, "safety_refused", ()),
     archive_threads: |cache, _| offline(cache, "archive_threads", ()),

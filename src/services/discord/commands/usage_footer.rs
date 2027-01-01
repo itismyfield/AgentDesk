@@ -4,7 +4,7 @@ use poise::CreateReply;
 use super::super::{Error, formatting::Context, runtime_store::usage_footer};
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
-pub(in crate::services::chat) enum UsageFooterAction {
+pub(crate) enum UsageFooterAction {
     #[name = "on"]
     On,
     #[name = "off"]
@@ -13,7 +13,7 @@ pub(in crate::services::chat) enum UsageFooterAction {
 
 /// /usage-footer [on|off] — 이 채널의 턴 푸터 쿼터 표시를 바꿉니다
 #[poise::command(slash_command, rename = "usage-footer")]
-pub(in crate::services::chat) async fn cmd_usage_footer(
+pub(crate) async fn cmd_usage_footer(
     ctx: Context<'_>,
     #[description = "on / off (생략하면 토글)"] action: Option<UsageFooterAction>,
 ) -> Result<(), Error> {

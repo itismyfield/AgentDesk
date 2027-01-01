@@ -9,7 +9,6 @@ use crate::services::chat::{
 use crate::services::turn_summary_line::UNCONFIRMED_TITLE;
 use chat::input::busy_send;
 use chat::input::queue_effects;
-use chat::outbound::reply_context::build_reply_context;
 use chat::session_runtime::scope_intake_reads;
 use poise::serenity_prelude as serenity;
 
@@ -23,11 +22,11 @@ mod live_entry_tests;
 #[path = "receive/remote_agent.rs"]
 pub mod remote_agent;
 
+use crate::inbound::{build_reply_context, forwarded_message, turn_message};
 use gate::{
     should_admit_turn_message, should_skip_for_missing_required_mention,
     should_start_attachment_only_turn, strip_leading_bot_mention, turn_message_rejection,
 };
-use http::forwarded_message;
 
 async fn append_pending_uploads(
     shared: &std::sync::Arc<SharedData>,
@@ -58,7 +57,7 @@ pub async fn handle_command_panel(
         _ if chat::a2ui::command::route(&component.data.custom_id).is_some() => {
             chat::a2ui::command::open(ctx, component, data).await
         }
-        "node" => actions::node::handle_node_picker_interaction(ctx, component, data).await,
+        "node" => crate::commands::node::handle_node_picker_interaction(ctx, component, data).await,
         "sidecar" => {
             chat::sidecar_interaction::handle_sidecar_interaction(ctx, component, data).await
         }
@@ -128,7 +127,7 @@ pub async fn handle_event(
                     return Ok(());
                 }
                 let refused = chat::safety_refusal::component(ctx, component, data, async || {
-                    actions::text_commands::clear_from_component(ctx, component, data).await
+                    crate::commands::text_commands::clear_from_component(ctx, component, data).await
                 });
                 if refused.await?
                     || component_events::handle_component_if_applicable(ctx, component, data).await?
@@ -138,7 +137,7 @@ pub async fn handle_event(
                 if chat::a2ui::command::route(&component.data.custom_id).is_some() {
                     return chat::a2ui::command::open(ctx, component, data).await;
                 }
-                if chat::actions::node::is_node_picker_custom_id(&component.data.custom_id) {
+                if crate::commands::node::is_node_picker_custom_id(&component.data.custom_id) {
                     let settings_snapshot = { data.shared.settings.read().await.clone() };
                     if !session_runtime::provider_handles_channel(
                         &turn_io(&ctx.http),
@@ -292,7 +291,7 @@ pub async fn handle_event(
                     (&dispatch_ctx,id)
                 }
             }else{(ctx,ctx.cache.current_user().id)};
-            let turn_message = ids::turn_message(new_message);
+            let turn_message = turn_message(new_message);
             let original = turn_message.message;
             if !queue_effects::try_begin_arrival(
                 data,
@@ -529,7 +528,7 @@ pub async fn handle_event(
                 .await;
                 upload_records_appended_to_session =
                     append_pending_uploads(&data.shared, channel_id, &upload_records).await;
-                let command = actions::text_commands::handle_text_command(
+                let command = crate::commands::text_commands::handle_text_command(
                     ctx, new_message, data, channel_id, &cmd_text,
                 );
                 let handled = scope_intake_reads(false, command).await?;

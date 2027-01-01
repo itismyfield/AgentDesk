@@ -171,7 +171,9 @@ impl RuntimeHttpCache {
 use crate::domain::provider::{Feature, ProviderDescriptor, ProviderInput, ProviderKind};
 
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
+use super::turn_admission::TurnMessage;
 use super::{ModelPickerPendingState, SharedData};
+use poise::serenity_prelude as serenity;
 
 #[cfg(unix)]
 pub use super::native_owners::ChannelOwners;
@@ -248,6 +250,18 @@ pub enum ThreadOpen {
 }
 
 #[derive(Clone, Copy)]
+pub struct Inbound {
+    pub turn_message: fn(&serenity::Message) -> TurnMessage<'_>,
+    pub forwarded: fn(&serenity::Message) -> Option<Box<serenity::Message>>,
+    pub reply_context: for<'a> fn(
+        &'a serenity::Http,
+        ChannelId,
+        &'a serenity::Message,
+    ) -> PortFuture<'a, Option<String>>,
+    pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
+}
+
+#[derive(Clone, Copy)]
 pub struct Messenger {
     pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
     pub deliver_card: DeliverCardPort,
@@ -257,7 +271,7 @@ pub struct Messenger {
     pub channel: fn(&RuntimeHttpCache, bool) -> Option<TurnIo>,
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
     pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
-    pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
+    pub inbound: Inbound,
     pub user_name: BotPort<UserId, Option<String>>,
     pub safety_refused: fn(&RuntimeHttpCache, u64, &str),
     pub archive_threads: fn(&RuntimeHttpCache, ChannelId),

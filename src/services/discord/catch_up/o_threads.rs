@@ -204,10 +204,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     let source_generation = SourceMessageQueuedGeneration::new(message_id, queued_generation);
     let reply_context = match api.discord_http() {
         Some(http) => {
-            crate::services::chat::outbound::reply_context::build_reply_context(
-                http, channel_id, msg,
-            )
-            .await
+            (shared.messenger(channel_id).inbound.reply_context)(http, channel_id, msg).await
         }
         None => None,
     };
