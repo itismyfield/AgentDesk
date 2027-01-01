@@ -95,7 +95,11 @@ async fn only_the_last_mode_press_goes_on_after_the_running_switch() {
     let second = shared.press_mode(channel);
     let earlier = tokio::spawn({
         let shared = shared.clone();
-        async move { shared.latest_mode_switch(channel, "13272002", &second).await }
+        async move {
+            shared
+                .latest_mode_switch(channel, "13272002", &second)
+                .await
+        }
     });
     tokio::task::yield_now().await;
     let third = shared.press_mode(channel);
