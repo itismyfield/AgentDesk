@@ -614,19 +614,26 @@ mod request_body_tests {
                 sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM local_memory").fetch_one(&pool)
             };
             let before = local_count().await.unwrap();
-            let remember = RememberBody {
-                content: "private fixture".into(),
-                topic: "memory-contract".into(),
-                kind: "fact".into(),
-                workspace: Some("blue-room".into()),
-                ..Default::default()
+            let assert_failed_save = async || {
+                let remember = RememberBody {
+                    content: "private fixture".into(),
+                    topic: "memory-contract".into(),
+                    kind: "fact".into(),
+                    workspace: Some("blue-room".into()),
+                    ..Default::default()
+                };
+                let (status, Json(reply)) = memory_remember(State(state.clone()), Json(remember))
+                    .await
+                    .unwrap();
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(reply, json!({"error": "memento remember unavailable"}));
+                assert_eq!(local_count().await.unwrap(), before);
             };
-            let (status, Json(reply)) = memory_remember(State(state.clone()), Json(remember))
-                .await
-                .unwrap();
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(reply, json!({"error": "memento remember unavailable"}));
-            assert_eq!(local_count().await.unwrap(), before);
+            assert_failed_save().await;
+            for _ in 0..3 {
+                crate::services::memory::refresh_backend_health("outage-backoff").await;
+            }
+            assert_failed_save().await;
         })
         .await;
         drop(state);
