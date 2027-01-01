@@ -172,52 +172,33 @@ export function namesOf(agent: Agent) {
   return [agent.name_ko, agent.name, agent.id, ...aliases].filter((s): s is string => !!s)
 }
 
-const relative = /^\s*(?:보[낸낼]|받[은을]|드[린릴]|[온올준줄]|보내는|받는|주는|오는)\s+/u
-const clause = /한테|에게|께|더러|보고\s|이라고|라고|[,.!?？"'“”‘’\n]/u
+const assignedPattern = (name: string) => new RegExp(
+  `^\\s*${name}(?:\\s*(?:님|씨))?(?:\\s*(?:한테|에게|께)?\\s*(?:맡겨|시켜|물어봐)|(?:더러|보고)\\s[^.,!?]*[^이]라고\\s*해)` +
+  '(?:\\s*(?:줘|줄래|주세요))?[\\s.!?]*$', 'u')
+const mentionPattern = (name: string) => new RegExp(
+  `${name}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고|\\s*(?:맡겨|시켜|물어봐)|(?:야|아)\\s|(?:야|아)?\\s*[.,!?])`, 'u')
 
-function nestedRecipients(text: string) {
-  let previous = ''
-  for (const hit of text.matchAll(new RegExp(clause, 'gu'))) {
-    const rest = text.slice(hit.index + hit[0].length)
-    const marker = hit[0].trim()
-    if (marker === '보고') {
-      if (previous && clause.exec(rest)?.[0] === '라고') return true
-      previous = marker
-    } else if (['한테', '에게', '께', '더러'].includes(marker) && !relative.test(rest)) {
-      if (previous === marker) return true
-      previous = marker
-    } else previous = ''
-  }
-  return false
-}
-
-function addressed(text: string, spoken: string) {
-  const pattern = new RegExp(`${spoken}\\s*(?:님|씨)?(?:(한테|에게|께|더러|보고)|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'gu')
-  for (const match of text.matchAll(pattern)) {
-    if (!match[1]) return true
-    const rest = text.slice(match.index + match[0].length)
-    if (match[1] === '보고' ? /^\s/u.test(rest) && clause.exec(rest)?.[0] === '라고' : !relative.test(rest)) return true
-  }
-  return false
-}
-
-export function called(text: string, agents: Agent[], answering = false) {
-  if (answering && declined.test(text)) return []
+function agentsMatching(text: string, agents: Agent[], pattern: (name: string) => RegExp) {
   const heard = text.normalize('NFKC').toLowerCase()
-  if (!answering && nestedRecipients(heard)) return []
   const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
     const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
     if (key.length < 2 && !(key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name))) return []
-    const hit = answering ? recipientPattern(spoken).test(heard) : addressed(heard, spoken)
-    return hit ? [{ agent, key }] : []
+    return pattern(spoken).test(heard) ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
   return [...new Set(longest.map(hit => hit.agent))]
 }
 
+export function called(text: string, agents: Agent[], answering = false) {
+  if (answering && declined.test(text)) return []
+  return agentsMatching(text, agents, answering ? recipientPattern : assignedPattern)
+}
+
+export const mentioned = (text: string, agents: Agent[]) => agentsMatching(text, agents, mentionPattern)
+
 export function namedRequest(text: string, agents: Agent[], action: boolean) {
   if (!action && !text.includes('달라고')) return false
-  const found = called(text, agents)
+  const found = mentioned(text, agents)
   if (found.length !== 1) return false
   if (action) return !/지\s*(?:마(?:세요)?|말아(?:\s*줘)?)[\s.!?？]*$/.test(text)
   if (/달라고\s*[가-힣]+\s*(?:줘|줄래)[\s.!?？]*$/.test(text)) return true

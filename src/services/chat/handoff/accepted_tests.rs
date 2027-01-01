@@ -14,15 +14,9 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
         let text = body["input"][0]["text"].as_str().unwrap();
         assert_eq!(body["input"], json!([{"type":"text","text":text}]));
         let criteria = &body["questions"]["q"]["criteria"];
-        if text == "달연못한테 푸른섬 보고 조사하라고 해"
-            || text == "팀장한테 푸른섬 보고 조사하라고 해"
-        {
-            let fields = criteria["0"].as_str().unwrap();
-            assert!(fields.contains("호칭:달연못") && fields.contains("호칭:푸른섬"));
-        } else {
-            assert_eq!(criteria["0"], "회의록");
-        }
-        assert_eq!(criteria.as_object().unwrap().len(), 3);
+        let fields = criteria["0"].as_str().unwrap();
+        assert!(fields.ends_with("회의록"));
+        assert!(!text.contains("달연못") || fields.contains("호칭:달연못"));
         for private in [
             "앞 대화",
             "thread-start-agent",
@@ -36,7 +30,15 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
             assert!(!body.to_string().contains(private), "{body}");
         }
         let (answer, p) = match text {
-            "달연못한테 푸른섬 보고 조사하라고 해" => ("0", 1.0),
+            "달연못한테 푸른섬 보고 조사하라고 해"
+            | "달연못한테 일정표 초안 부탁해"
+            | "달연못에게 찾아 달라고 말해 줘"
+            | "모래한테 보낼 편지 초안 달연못한테 맡겨 줘"
+            | "모래 보고 숫자가 맞는지 달연못한테 물어보라고 해"
+            | "달연못한테 일정표 초안 맡겨 줘"
+            | "달연못한테 찾아 줘"
+            | "푸른 섬한테 찾아 줘"
+            | "별한테 찾아 줘" => ("0", 1.0),
             "팀장한테 푸른섬 보고 조사하라고 해" => ("none", 0.0),
             "지난주 회의록을 찾아 줘" => ("0", 0.61),
             "누가 맡을지 애매해" => ("0", 0.6),
@@ -48,14 +50,19 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
             | "드라마 달연못한테 보낼 편지 초안을 써 줘"
             | "드라마 달연못한테 보낼 편지 찾아 줘"
             | "달연못한테 온 편지 찾아 줘"
+            | "달연못에게 전할 안내문 초안을 작성해 줘"
             | "푸른섬 보고 마감이라고 전해 줘"
             | "푸른섬 보고 숫자가 맞는지 조사해 줘" => ("none", 0.0),
             _ => panic!("unexpected routing input: {text}"),
         };
         let other = if answer == "unlisted" { 1.0 } else { 0.0 };
+        let mut probabilities = json!({"0":p,"none":1.0-p-other,"unlisted":other});
+        if criteria.get("1").is_some() {
+            probabilities["1"] = json!(0.0);
+        }
         Ok(Json(
             json!({"answers":{"q":{"type":"choice","choice":answer,"confidence":0.99,
-            "probabilities":{"0":p,"none":1.0-p-other,"unlisted":other}}}}),
+            "probabilities":probabilities}}}),
         ))
     });
     tokio::spawn(async move {
@@ -197,6 +204,7 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         ("드라마 달연못한테 보낼 편지 초안을 써 줘", "secretary"),
         ("드라마 달연못한테 보낼 편지 찾아 줘", "secretary"),
         ("달연못한테 온 편지 찾아 줘", "secretary"),
+        ("달연못에게 전할 안내문 초안을 작성해 줘", "secretary"),
         ("푸른섬 보고 마감이라고 전해 줘", "secretary"),
         ("푸른섬 보고 숫자가 맞는지 조사해 줘", "secretary"),
     ] {
@@ -275,7 +283,6 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     second.peer_directory = true;
     second.peer_keywords = vec!["호칭:모래".into(), "호칭:섬".into()];
     crate::config_live_reload::install(directory);
-    let before = crate::services::decision_gate::usage()["calls"].clone();
     let expert = json!({"ok":true,"to_agent_id":"expert"});
     for (text, expected) in [
         ("달연못한테 일정표 초안 부탁해", expert.clone()),
@@ -292,7 +299,7 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         ("푸른 섬한테 찾아 줘", expert.clone()),
         ("별한테 찾아 줘", expert.clone()),
         (
-            "모래한테 찾아 줘",
+            "모래한테 맡겨 줘",
             json!({"ok":false,"reason":"unlisted","ambiguous":true}),
         ),
     ] {
@@ -310,7 +317,6 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reply, expected);
     }
-    assert_eq!(crate::services::decision_gate::usage()["calls"], before);
     server.abort();
     outbox.abort();
     drop((tui, hosts));
