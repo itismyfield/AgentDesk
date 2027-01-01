@@ -46,10 +46,10 @@ pub(super) fn command(raw: &str, cwd: Option<&str>) -> String {
 }
 
 fn calls(tokens: &[Token]) -> impl Iterator<Item = (&str, Value)> {
-    (0..tokens.len()).filter_map(move |at| call_at(tokens, at, false))
+    (0..tokens.len()).filter_map(move |at| call_at(tokens, at))
 }
 
-fn call_at(tokens: &[Token], at: usize, constants: bool) -> Option<(&str, Value)> {
+fn call_at(tokens: &[Token], at: usize) -> Option<(&str, Value)> {
     let [
         Token::Word(receiver),
         Token::Mark('.'),
@@ -62,7 +62,7 @@ fn call_at(tokens: &[Token], at: usize, constants: bool) -> Option<(&str, Value)
     if receiver != "tools" || is_member(tokens, at) {
         return None;
     }
-    let (input, end) = object(tokens, at + 4, constants)?;
+    let (input, end) = object(tokens, at + 4)?;
     (tokens.get(end) == Some(&Token::Mark(')')) && tool_key(name) != "exec")
         .then_some((name.as_str(), input))
 }
@@ -86,19 +86,19 @@ pub(crate) fn shown_uploads(
     let mut chars = source.chars().peekable();
     let tokens: Vec<_> = std::iter::from_fn(|| next_token(&mut chars)).collect();
     let fully_read = chars.peek().is_none();
-    if chars.collect::<String>().contains("view_image") {
-        return Some(ShownUploads::Private);
-    }
-    let mut uploads = 0;
-    let views = (0..tokens.len()).filter(|&at| {
-        matches!(&tokens[at], Token::Word(name) | Token::String(name) if name == "view_image")
-    });
-    for at in views {
-        let path = at.checked_sub(2).and_then(|at| viewed_path(&tokens, at));
-        let Some(path) = path.filter(|path| !is_private(path)) else {
+    let literal = calls(&tokens).filter_map(|call| viewed_path(&call).map(str::to_owned));
+    let named = NAMED_VIEW.captures_iter(source);
+    let named = named.filter_map(|view| constant_path(source, &view[1]));
+    let (mut views, mut uploads) = (0, 0);
+    for path in literal.chain(named) {
+        if is_private(&path) {
             return Some(ShownUploads::Private);
-        };
+        }
+        views += 1;
         uploads += usize::from(is_upload(&path));
+    }
+    if mentions(source, "view_image") != views {
+        return Some(ShownUploads::Private);
     }
     let image_sources = tokens
         .iter()
@@ -118,9 +118,30 @@ pub(crate) fn shown_uploads(
     Some(ShownUploads::Each(each.collect()))
 }
 
-fn viewed_path(tokens: &[Token], at: usize) -> Option<String> {
-    let (_, input) = call_at(tokens, at, true).filter(|(name, _)| *name == "view_image")?;
-    input["path"].as_str().map(str::to_owned)
+static NAMED_VIEW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\btools\.view_image\(\s*\{\s*(?:path\s*:\s*)?(\w+)\s*,?\s*\}\s*\)")
+        .expect("view_image call with a named path")
+});
+
+fn mentions(source: &str, name: &str) -> usize {
+    let words = source.split(|ch| !word_char(&ch));
+    words.filter(|word| *word == name).count()
+}
+
+fn constant_path(source: &str, name: &str) -> Option<String> {
+    let declared = Regex::new(&format!(r"\bconst\s+{name}\s*=")).ok()?;
+    let mut value = source[declared.find(source)?.end()..].chars().peekable();
+    let Token::String(path) = next_token(&mut value)? else {
+        return None;
+    };
+    let views = NAMED_VIEW.captures_iter(source);
+    let uses = 1 + views.filter(|view| &view[1] == name).count();
+    let only_viewed = mentions(&source.replacen(&path, " ", 1), name) == uses;
+    (only_viewed && next_token(&mut value)? == Token::Mark(';')).then_some(path)
+}
+
+fn viewed_path<'a>((name, input): &'a (&str, Value)) -> Option<&'a str> {
+    input["path"].as_str().filter(|_| *name == "view_image")
 }
 
 fn shown_path(tokens: &[Token], argument: usize) -> Option<String> {
@@ -130,7 +151,7 @@ fn shown_path(tokens: &[Token], argument: usize) -> Option<String> {
         {
             at += 1;
         }
-        viewed_path(tokens, at)
+        viewed_path(&call_at(tokens, at)?).map(str::to_owned)
     };
     if let Some(path) = value(argument) {
         return Some(path);
@@ -149,29 +170,6 @@ fn sole_assignment(tokens: &[Token], variable: &Token) -> Option<usize> {
             && !is_member(tokens, at)
     });
     assigned.next().filter(|_| assigned.next().is_none())
-}
-
-fn constant_text(tokens: &[Token], variable: &Token, used: usize) -> Option<Value> {
-    let at = sole_assignment(tokens, variable)?;
-    let between = tokens.get(at + 3..used)?;
-    let declared = at > 0 && matches!(&tokens[at - 1], Token::Word(kind) if kind == "const");
-    let ended = matches!(between.first()?, Token::Mark(';' | ',') | Token::Word(_));
-    let mut depth = 0;
-    let same_scope = between.windows(2).all(|pair| {
-        match &pair[0] {
-            Token::Mark('{') => depth += 1,
-            Token::Mark('}') => depth -= 1,
-            Token::Mark('=') => return pair[1] != Token::Mark('>'),
-            Token::Word(word) => return word != "for",
-            _ => {}
-        }
-        depth >= 0
-    });
-    match &tokens[at + 2] {
-        _ if !(declared && ended && same_scope && depth == 0) => None,
-        Token::String(text) => Some(Value::String(text.clone())),
-        alias => constant_text(tokens, alias, at),
-    }
 }
 
 fn literal_executable(tokens: &[Token]) -> Option<String> {
@@ -349,31 +347,29 @@ fn literal(chars: &mut Peekable<Chars<'_>>, quote: char) -> Option<Token> {
     })
 }
 
-fn object(tokens: &[Token], open: usize, constants: bool) -> Option<(Value, usize)> {
-    if tokens.get(open) != Some(&Token::Mark('{')) {
+fn object(tokens: &[Token], mut at: usize) -> Option<(Value, usize)> {
+    if tokens.get(at) != Some(&Token::Mark('{')) {
         return None;
     }
-    let constant = |name| constants.then(|| constant_text(tokens, name, open))?;
-    let mut at = open + 1;
+    at += 1;
     let mut map = serde_json::Map::new();
     while tokens.get(at) != Some(&Token::Mark('}')) {
         let key = match tokens.get(at)? {
             Token::Word(key) | Token::String(key) => key,
             _ => return None,
         };
-        let (value, end) = match &tokens[at + 1..] {
-            [Token::Mark(':'), Token::String(value), ..] => (Value::String(value.clone()), at + 3),
-            [Token::Mark(':'), name @ Token::Word(value), ..] => {
-                let value = serde_json::from_str(value).ok();
-                (value.or_else(|| constant(name))?, at + 3)
-            }
-            [Token::Mark(',' | '}'), ..] => (constant(&tokens[at])?, at + 1),
+        if tokens.get(at + 1) != Some(&Token::Mark(':')) {
+            return None;
+        }
+        let value = match tokens.get(at + 2)? {
+            Token::String(value) => Value::String(value.clone()),
+            Token::Word(value) => serde_json::from_str(value).ok()?,
             _ => return None,
         };
         if map.insert(key.clone(), value).is_some() {
             return None;
         }
-        at = end;
+        at += 3;
         match tokens.get(at)? {
             Token::Mark(',') => at += 1,
             Token::Mark('}') => {}

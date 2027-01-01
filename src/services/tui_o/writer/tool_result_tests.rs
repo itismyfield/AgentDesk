@@ -743,7 +743,11 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
     let aliased = format!(
         "const shot = {copy:?};\nconst file = shot;\nimage(await tools.view_image({{path: file}}));"
     );
-    const ALIASED: (&str, &str) = ("image/png", "iVBORw0KGgpuZXcy");
+    let template_brace = format!("text(`${{\"{{\"}}`);\n{}", literal(&opened));
+    let template_call = format!("text(`${{image(await tools.view_image({{path:{opened:?}}}))}}`);");
+    let conditional_in = format!(
+        "const path = {copy:?} in {{}} ? {copy:?} : {opened:?};\nimage(await tools.view_image({{path}}));"
+    );
     let (slow, plain) = (
         "Script running with cell ID 7",
         "Script running with cell ID 8",
@@ -764,8 +768,16 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
         exec("shadowed", shadowed),
         output(script_end, "shadowed", done, Some(JPEG)),
         exec("aliased", aliased),
-        output(script_end, "aliased", done, Some(ALIASED)),
-        exec("plain", format!("// view_image\n{}", literal(&copy))),
+        output(script_end, "aliased", done, Some(PNG)),
+        exec("commented", format!("// view_image\n{}", literal(&copy))),
+        output(script_end, "commented", done, Some(PNG)),
+        exec("template_brace", template_brace),
+        output(script_end, "template_brace", done, Some(JPEG)),
+        exec("template_call", template_call),
+        output(script_end, "template_call", done, Some(JPEG)),
+        exec("conditional_in", conditional_in),
+        output(script_end, "conditional_in", done, Some(JPEG)),
+        exec("plain", literal(&copy)),
         output(script_end, "plain", plain, None),
         wait("plain-last", "8"),
         output(wait_end, "plain-last", done, Some(RESIZED)),
@@ -797,11 +809,10 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
         let png = b"\x89PNG\r\n\x1a\n";
         let expected = [
             &png[..],
-            b"\x89PNG\r\n\x1a\nnew2",
             b"\x89PNG\r\n\x1a\nresized",
             b"\x89PNG\r\n\x1a\nnew",
         ];
-        assert_eq!(posted, expected[..if span.len() == 5 { 0 } else { 4 }]);
+        assert_eq!(posted, expected[..if span.len() == 5 { 0 } else { 3 }]);
     }
 }
 
