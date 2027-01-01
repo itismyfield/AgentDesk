@@ -288,7 +288,6 @@ pub async fn start_reserved_headless_turn_admitted(
             return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
         }
     }
-    shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
     if http_input && recorded_ready && owner.is_none() && !queue_only {
         use crate::services::agy_acp::recorded_steering::SteeringOffer;
         match Box::pin(replay_request.steer()).await {

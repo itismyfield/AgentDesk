@@ -40,7 +40,7 @@ too_many_arguments = "deny"
 type_complexity = "deny"
 
 [features]
-fake-e2e = ["adk-chat/fake-e2e", "adk-engine/fake-e2e"]
+fake-e2e = ["adk-engine/fake-e2e"]
 # Test-only items KE·DL·ROOT tests reach once KRX is its own crate (#7353 KRX-TS). Off by default; the
 # upper packages enable it as a dev-dependency only, so release builds never see it.
 test-support = ["adk-chat/test-support", "adk-engine/test-support", "adk-runtime/test-support", "dep:adk-test-support", "dep:filetime", "dep:tower", "tokio/test-util"]

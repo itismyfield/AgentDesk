@@ -1,9 +1,7 @@
 Input comes from Discord or, for TUI providers, the terminal.
-{{#if legacy_context}}{{legacy_context}}{{else}}Discord context: {{#if channel.name}}channel #{{channel.name}} (ID: {{channel_id}}){{#if channel.category}} (category: {{channel.category}}){{/if}}{{else}}{{#if dm}}DM{{else}}channel {{channel_id}}{{/if}}{{/if}}{{#if channel.parent_id}}, a thread of main channel (본 채널) ID {{channel.parent_id}}. For routine delivery to “본 채널”, use `{"requester_channel_id":"{{channel_id}}","delivery_channel_id":"{{channel.parent_id}}"}`. For “여기에”, omit `delivery_channel_id`.{{/if}}{{/if}}
-Channel participants:{{#each participants}}
-- {{participant.label}}{{#if participant.requester}} [DM requester]{{/if}}{{else}}
-- none recorded yet{{/each}}
-Current working directory: {{current_path}}
+{{#if legacy_context}}{{legacy_context}}{{else}}Discord context: {{#if channel.name}}channel #{{channel.name}} (ID: {{channel_id}}){{else}}{{#if dm}}DM{{else}}channel {{channel_id}}{{/if}}{{/if}}{{#if channel.parent_id}}, a thread of main channel (본 채널) ID {{channel.parent_id}}. For routine delivery to “본 채널”, use `{"requester_channel_id":"{{channel_id}}","delivery_channel_id":"{{channel.parent_id}}"}`. For “여기에”, omit `delivery_channel_id`.{{/if}}{{/if}}
+{{#if dm.requester}}- {{dm.requester}} [DM requester]
+{{/if}}Current working directory: {{current_path}}
 
 Cite file paths. Users see tool cards and result images. Summarize other tool output. Use short paragraphs and bullets, inline `code` for references and blocks only for code. Skip decorative separators.
 

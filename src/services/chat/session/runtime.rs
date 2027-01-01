@@ -212,8 +212,12 @@ pub async fn auto_restore_session_force(
     let restore = Span::current("restore");
     let selected = shared.turn_io();
     let io = selected.as_ref().unwrap_or(gateway);
-    let (live_ch_name, cat_name) =
-        resolve_channel_category(io, shared.http.channel_cache().as_ref(), channel_id).await;
+    let (live_ch_name, cat_name) = channel_routing::read_channel_category(
+        io,
+        shared.http.channel_cache().as_ref(),
+        channel_id,
+    )
+    .await;
     let (existing_channel_name, current_path, snapshot) = {
         let data = intake_stage::lock_wait("restore_lock", shared.core.lock()).await;
         data.sessions
@@ -334,6 +338,14 @@ pub async fn auto_restore_session_force(
         (last_path, provider, hosted_reconciled)
     };
 
+    let apply_channel = |session: &mut DiscordSession| {
+        session.channel_id = Some(channel_id.get());
+        session.last_active = tokio::time::Instant::now();
+        session.channel_name.clone_from(&restore_ch_name);
+        if let Ok(category) = &cat_name {
+            session.category_name.clone_from(category);
+        }
+    };
     let lock = shared.core.lock();
     let mut data = intake_stage::lock_wait("restore_lock_apply", lock).await;
     if let Some(session) = data.sessions.get_mut(&channel_id) {
@@ -349,10 +361,7 @@ pub async fn auto_restore_session_force(
                 session.worktree = None;
             }
         }
-        session.channel_id = Some(channel_id.get());
-        session.last_active = tokio::time::Instant::now();
-        session.channel_name = restore_ch_name.clone();
-        session.category_name = cat_name.clone();
+        apply_channel(session);
         if session.current_path.is_some() || last_path.is_none() {
             let result = if session.current_path.is_some() {
                 "reused"
@@ -375,10 +384,7 @@ pub async fn auto_restore_session_force(
         && session_path_is_usable(&last_path)
     {
         let session = data.session_entry(channel_id);
-        session.channel_id = Some(channel_id.get());
-        session.last_active = tokio::time::Instant::now();
-        session.channel_name = restore_ch_name.clone();
-        session.category_name = cat_name.clone();
+        apply_channel(session);
         session.current_path = Some(last_path.clone());
         reconstruct_managed_worktree_metadata(session, &last_path, configured_path.as_deref());
         intake_stage::after(async {
