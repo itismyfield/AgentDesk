@@ -12,7 +12,6 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 const POLL: Duration = Duration::from_millis(200);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 const LEAVE_LIMIT: Duration = Duration::from_secs(6);
-const SETTLED: Duration = Duration::from_secs(3 * 60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum IdleRelay {
@@ -152,9 +151,6 @@ pub async fn outdated_rest(record: &HostedExecution) -> io::Result<Option<Outdat
     ) else {
         return Ok(None);
     };
-    if prefix.silence()? < SETTLED {
-        return Ok(None);
-    }
     let sent = tokio::task::spawn_blocking(move || promised(&mut prefix, end)).await??;
     let current = dialect.declare(wire::initialize_params());
     if sent.is_none_or(|sent| {

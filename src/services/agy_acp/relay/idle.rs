@@ -57,6 +57,7 @@ pub(super) struct Activity {
     tasks: HashSet<String>,
     subagents: HashMap<String, Instant>,
     holds_turn: bool,
+    owes_report: bool,
     dialect: Dialect,
     repeating: bool,
     wakes_at: Option<Instant>,
@@ -77,6 +78,7 @@ impl Activity {
             tasks: HashSet::new(),
             subagents: HashMap::new(),
             holds_turn: false,
+            owes_report: false,
             dialect: Dialect::default(),
             repeating: false,
             wakes_at: None,
@@ -204,6 +206,7 @@ impl Activity {
                     } else if frame["method"] == "session/prompt"
                         && let Some(session) = frame["params"]["sessionId"].as_str()
                     {
+                        self.owes_report = false;
                         Outgoing::Prompt(session.to_owned())
                     } else {
                         Outgoing::Other
@@ -270,6 +273,14 @@ impl Activity {
             Some((task, false)) => self.tasks.remove(task),
             None => false,
         };
+        if self.dialect.turn_task(update) == Some(true) {
+            self.owes_report = false;
+        } else if self.dialect.handed_back(update).is_some()
+            || (self.dialect.turn_task(update).is_none()
+                && self.dialect.task(update).is_some_and(|(_, open)| !open))
+        {
+            self.owes_report = true;
+        }
         self.follow_subagent(update);
         if new_call || kind == Some("tool_call_update") {
             let called = chrono::Local::now() - self.since.elapsed();
@@ -432,7 +443,7 @@ pub(in crate::services::agy_acp) fn at_rest(mut prefix: Prefix, end: u64) -> io:
         }
         activity.record(&entry.record, entry.span.start, at);
     }
-    Ok(activity.quiet() && !activity.repeating && activity.resting(now))
+    Ok(activity.quiet() && !activity.repeating && !activity.owes_report && activity.resting(now))
 }
 
 pub(in crate::services::agy_acp) fn ended(
