@@ -73,17 +73,34 @@ impl RoutineStore {
              'node',run_spec->'node','input_provider',run_spec->'input_provider',
              'input_channel_id',run_spec->'input_channel_id','input_thread_id',run_spec->'input_thread_id',
              'input_origin',run_spec->'input_origin','watch_checkpoint',run_spec->'watch_checkpoint'))
-             FROM routine_runs WHERE routine_id=$1 AND status='interrupted'
+             FROM routine_runs WHERE routine_id=$1
+             AND (status='interrupted' OR (status='failed' AND run_spec ? 'watch_checkpoint'))
              AND action='agent' AND run_spec->>'input_origin'=$2 AND NOT run_spec ? 'input_absent'
              ORDER BY started_at DESC LIMIT 1")
             .bind(&claimed.routine_id).bind(origin).fetch_optional(self.pool()).await?)
+    }
+
+    pub(in crate::services::routines) async fn previous_watch_thread(
+        &self,
+        routine: &str,
+        checkpoint: Option<&Value>,
+    ) -> Result<Option<u64>> {
+        let thread: Option<Value> = sqlx::query_scalar(
+            "SELECT COALESCE(run_spec->'input_thread_id','null') FROM routine_runs WHERE routine_id=$1
+             AND run_spec->'watch_checkpoint'->'seq'=$2 ORDER BY started_at DESC LIMIT 1",
+        )
+        .bind(routine)
+        .bind(checkpoint.map(|c| &c["seq"]))
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(thread.and_then(|id| id.as_u64()))
     }
 
     pub(in crate::services::routines) async fn confirmed_input_absent(
         &self,
         run: &str,
     ) -> Result<()> {
-        sqlx::query(r#"UPDATE routine_runs SET run_spec=run_spec || '{"input_absent":true}'::jsonb WHERE id=$1 AND status='interrupted'"#)
+        sqlx::query(r#"UPDATE routine_runs SET run_spec=run_spec || '{"input_absent":true}'::jsonb WHERE id=$1 AND status IN ('interrupted','failed')"#)
             .bind(run).execute(self.pool()).await?;
         Ok(())
     }

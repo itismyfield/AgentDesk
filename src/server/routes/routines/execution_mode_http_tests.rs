@@ -2764,6 +2764,19 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     }
     let (_, listed) = call("GET", "/api/routines?agent_id=agent-b", Value::Null).await;
     assert!(listed.to_string().contains("지금은 접속되지 않아요."));
+    sqlx::query("UPDATE routines SET runner=jsonb_set(runner,'{$adk,requested_in_thread}','true') WHERE id=$1")
+        .bind(down)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let logged = crate::services::routines::RoutineDiscordLogger::new(Arc::new(pool.clone()), None)
+        .log_routine_event_by_id(
+            &super::helpers::routine_store(&state).unwrap(),
+            down,
+            crate::services::routines::RoutineLifecycleEvent::Attached,
+        )
+        .await;
+    assert_eq!(logged.status, "ok", "{:?}", logged.warning);
     let told: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM message_outbox WHERE content LIKE '%만들었어요. 지금은 접속되지 않아요.')",
     )

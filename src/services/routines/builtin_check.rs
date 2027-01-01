@@ -18,6 +18,7 @@ const WEB_LIMIT_MIB: usize = 2;
 pub(super) const WEB_PRIVATE: &str = "비공개 주소는 감시할 수 없어요.";
 pub(super) const WEB_OPEN_ERROR: &str = "웹 페이지를 열 수 없어요.";
 pub(super) use super::trigger::CHECK_TIMEOUT_MESSAGE as WEB_TIMEOUT;
+pub const WEB_UNREACHABLE: &str = "지금은 접속되지 않아요.";
 
 pub(super) fn recognizes(script: &str) -> bool {
     matches!(script, PROMPT | WEB | BUILD | MAIL)
@@ -67,6 +68,16 @@ enum Expect {
     Status(u16),
     Contains(String),
     Changed(bool),
+}
+
+impl Expect {
+    fn matched(&self, page: Option<&(u16, String)>) -> bool {
+        match (self, page) {
+            (Self::Status(code), Some((status, _))) => status == code,
+            (Self::Contains(text), Some((_, content))) => content.contains(text),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -151,15 +162,19 @@ async fn register_web(
         "invalid web condition"
     );
     if !once || matches!(web.expect, Expect::Changed(true)) {
-        let (status, content) = read_web(fetch(url), &web.expect).await?;
-        if once {
-            state["baseline"] = json!(content);
-        } else {
-            state["initial_progress"] = match web.expect {
-                Expect::Status(code) => json!({"seq":0,"matched":status == code}),
-                Expect::Contains(text) => json!({"seq":0,"matched":content.contains(&text)}),
-                Expect::Changed(_) => json!({"seq":0,"baseline":content}),
-            };
+        let page = read_web(fetch(url), &web.expect, !once).await?;
+        match (&web.expect, &page) {
+            (Expect::Changed(_), Some((_, content))) if once => state["baseline"] = json!(content),
+            (Expect::Changed(_), Some((_, content))) => {
+                state["initial_progress"] = json!({"seq":0,"baseline":content});
+            }
+            (expect, page) => {
+                state["initial_progress"] =
+                    json!({"seq":0,"matched":expect.matched(page.as_ref())});
+            }
+        }
+        if page.is_none() {
+            state["initial_result"] = json!(WEB_UNREACHABLE);
         }
     }
     Ok(state)
@@ -251,12 +266,22 @@ async fn fetch_web(mut url: Url) -> Result<Response> {
 async fn read_web(
     fetch: impl Future<Output = Result<Response>>,
     expect: &Expect,
-) -> Result<(u16, String)> {
-    tokio::time::timeout(CHECK_TIMEOUT, async {
-        let mut response = fetch.await?;
+    repeating: bool,
+) -> Result<Option<(u16, String)>> {
+    let deadline = tokio::time::Instant::now() + CHECK_TIMEOUT;
+    let mut response = match tokio::time::timeout_at(deadline, fetch)
+        .await
+        .unwrap_or_else(|_| Err(unresponsive(WEB_TIMEOUT).into()))
+    {
+        Err(e) if repeating && !matches!(expect, Expect::Changed(_)) && e.is::<WakeFailure>() => {
+            return Ok(None);
+        }
+        response => response?,
+    };
+    tokio::time::timeout_at(deadline, async {
         let status = response.status();
         if matches!(expect, Expect::Status(_)) {
-            return Ok((status.as_u16(), String::new()));
+            return Ok(Some((status.as_u16(), String::new())));
         }
         ensure!(status.is_success(), "{WEB_OPEN_ERROR} (HTTP {status})");
         let mut remaining = WEB_LIMIT_MIB * 1024 * 1024;
@@ -277,7 +302,7 @@ async fn read_web(
             _ => String::from_utf8(bytes)
                 .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
         };
-        Ok((status.as_u16(), content))
+        Ok(Some((status.as_u16(), content)))
     })
     .await
     .map_err(|_| unresponsive(WEB_TIMEOUT))?
@@ -345,12 +370,13 @@ async fn web_result(
     input: &Value,
     state: &Value,
     previous: &Value,
+    repeating: bool,
     fetch: impl AsyncFnOnce(Url) -> Result<Response>,
-) -> Result<(Option<String>, Option<Value>)> {
+) -> Result<(Option<String>, Option<Value>, bool)> {
     let web: Web = serde_json::from_value(input.clone())?;
     let url = parse_url(&web.url)?;
     let origin = url.origin().ascii_serialization();
-    let (status, content) = read_web(fetch(url), &web.expect).await?;
+    let page = read_web(fetch(url), &web.expect, repeating).await?;
     let edge = |now: bool, label| match previous.get("matched").and_then(Value::as_bool) {
         Some(before) => (
             (!before && now).then_some(label),
@@ -359,15 +385,16 @@ async fn web_result(
         None => (now.then_some(label), None),
     };
     let (reason, progress) = match web.expect {
-        Expect::Status(code) => edge(status == code, "status matched"),
-        Expect::Contains(text) => edge(content.contains(&text), "text found"),
+        Expect::Status(_) => edge(web.expect.matched(page.as_ref()), "status matched"),
+        Expect::Contains(_) => edge(web.expect.matched(page.as_ref()), "text found"),
         Expect::Changed(true) => {
-            let changed = previous
+            let content = page.as_ref().map(|(_, content)| content.as_str());
+            let baseline = previous
                 .get("baseline")
                 .or_else(|| state.get("baseline"))
                 .and_then(Value::as_str)
-                .ok_or_else(|| anyhow!("missing web baseline"))?
-                != content;
+                .ok_or_else(|| anyhow!("missing web baseline"))?;
+            let changed = content.is_some_and(|content| content != baseline);
             (
                 changed.then_some("content changed"),
                 changed.then(|| json!({"baseline":content})),
@@ -376,8 +403,11 @@ async fn web_result(
         _ => bail!("invalid web condition"),
     };
     Ok((
-        reason.map(|reason| format!("Web origin {origin} (HTTP {status}): {reason}")),
+        reason
+            .zip(page.as_ref())
+            .map(|(reason, (status, _))| format!("Web origin {origin} (HTTP {status}): {reason}")),
         progress,
+        page.is_some(),
     ))
 }
 
@@ -404,8 +434,16 @@ async fn evaluate_with_fetch(
         return RoutineAction::validate(json!({"action": "agent", "prompt": prompt_text(input)?}));
     }
     let previous = previous.unwrap_or(&Value::Null);
+    let mut quiet = "check_not_met";
     let (matched, mut checkpoint) = match script {
-        WEB => web_result(input, &state, previous, fetch).await?,
+        WEB => {
+            let (matched, checkpoint, reached) =
+                web_result(input, &state, previous, seq.is_some(), fetch).await?;
+            if !reached {
+                quiet = WEB_UNREACHABLE;
+            }
+            (matched, checkpoint)
+        }
         BUILD => build::evaluate(input, previous, seq.is_none()).await?,
         MAIL => mail_result(input, previous, seq.is_none()).await?,
         _ => bail!("unknown builtin watch"),
@@ -418,7 +456,7 @@ async fn evaluate_with_fetch(
     }
     let Some(detail) = matched else {
         return RoutineAction::validate(
-            json!({"action":"skip","reason":"check_not_met","checkpoint":checkpoint}),
+            json!({"action":"skip","reason":quiet,"checkpoint":checkpoint}),
         );
     };
     let prompt = format!("{name}\n{detail}");

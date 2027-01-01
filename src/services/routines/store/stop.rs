@@ -37,6 +37,7 @@ pub struct AutomationRow {
     pub requester_agent_id: Option<String>,
     pub check_input: Option<Value>,
     pub stoppable: bool,
+    pub last_result: Option<String>,
     pub run_status: Option<String>,
     pub run_action: Option<String>,
     pub run_reason: Option<String>,
@@ -54,7 +55,7 @@ impl RoutineStore {
                     run.result_json->>'reason' AS run_reason, ", rest_until!(), " AS user_stopped_until
              FROM (SELECT id, name, agent_id, provider, script_ref, status, pause_reason, wake_on_check,
                           one_shot, next_due_at, expires_at, requester_user_id, requester_agent_id,
-                          runner #> '{$adk,check_input}' AS check_input, created_at, ",
+                          runner #> '{$adk,check_input}' AS check_input, last_result, created_at, ",
             stoppable!(),
             " AS stoppable FROM routines
                    WHERE CASE WHEN $1::text IS NULL
