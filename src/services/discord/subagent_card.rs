@@ -50,6 +50,11 @@ struct Relay {
     deferred: bool,
 }
 
+fn tail_key(channel: ChannelId, path: &Path) -> (ChannelId, PathBuf) {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    (channel, path)
+}
+
 fn relay_output(row: &Value, pending: &mut VecDeque<Output>) {
     use crate::services::tui_o::writer::render_activity_tool;
     let content = &row["message"]["content"];
@@ -202,7 +207,7 @@ pub(super) mod fixtures {
         message: MessageId,
     ) -> (bool, bool) {
         let card = CARDS.remove(&message).is_some();
-        let tail = TAILS.remove(&(channel, path.to_owned())).is_some();
+        let tail = TAILS.remove(&tail_key(channel, path)).is_some();
         (card, tail)
     }
 
@@ -212,7 +217,7 @@ pub(super) mod fixtures {
         path: &Path,
         since: DateTime<Utc>,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        let tail = TAILS.entry((channel, path.to_owned())).or_default().clone();
+        let tail = TAILS.entry(tail_key(channel, path)).or_default().clone();
         observe_tail(tail, channel, path, since, async move { Some(owner) })
     }
 
@@ -261,7 +266,7 @@ pub(super) async fn owns_notice(
     event: Option<&str>,
     note: &adk_runtime::services::tui_task_card::TaskNotification,
 ) -> bool {
-    let Some(tail) = TAILS.get(&(channel, path)).map(|t| t.clone()) else {
+    let Some(tail) = TAILS.get(&tail_key(channel, &path)).map(|t| t.clone()) else {
         return false;
     };
     let tail = tail.lock().await;
@@ -285,12 +290,12 @@ pub(super) async fn owns_notice(
 
 pub(super) fn observe(shared: &Arc<super::SharedData>, channel: ChannelId, path: &Path) {
     let since = *SINCE.get_or_init(Utc::now);
-    let tail = TAILS.entry((channel, path.to_owned())).or_default().clone();
+    let tail = TAILS.entry(tail_key(channel, path)).or_default().clone();
     let shared = Arc::clone(shared);
     let route = async move {
         shared
             .health_registry()?
-            .shared_for_provider_on_channel(&super::ProviderKind::Claude, channel)
+            .shared_for_provider_on_channel(&shared.provider, channel)
             .await
     };
     drop(observe_tail(tail, channel, path, since, route));
@@ -365,6 +370,7 @@ pub(super) struct Tail {
     closing: Vec<Running>,
     completed_notice_ids: HashSet<String>,
     recovered: Option<Vec<RecordedCard>>,
+    inherited: HashSet<String>,
 }
 
 struct Agent {
@@ -446,7 +452,10 @@ impl Tail {
             let recovered = tokio::task::spawn_blocking(move || {
                 status_panel_orphan_store::for_observation(&token, channel.get(), &parent, since)
             });
-            self.recovered = Some(recovered.await.map_err(std::io::Error::other)?);
+            let recovered = recovered.await.map_err(std::io::Error::other)?;
+            let agents = recovered.iter().filter_map(RecordedCard::agent);
+            self.inherited = agents.map(str::to_owned).collect();
+            self.recovered = Some(recovered);
         }
         if let Some(recovered) = &mut self.recovered {
             let mut index = 0;
@@ -570,7 +579,9 @@ impl Tail {
                 resumed,
                 at,
             } => {
-                if self.invocations.contains_key(&tool) {
+                if self.invocations.contains_key(&tool)
+                    || !resumed && self.inherited.contains(&agent)
+                {
                     return Ok(());
                 }
                 let child = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
@@ -589,7 +600,8 @@ impl Tail {
                 });
                 child.refresh(path, &agent).await?;
                 if resumed && child.running.is_some() {
-                    self.closing.extend(child.finish("확인 불가", None).await);
+                    self.closing
+                        .extend(child.finish("확인 불가", None, Some(Utc::now())).await);
                 }
                 if child.running.is_none() {
                     self.closing.extend(child.early.take());
@@ -605,7 +617,8 @@ impl Tail {
                     if let Some(description) = description {
                         child.description = super::session_notice::preview(&description);
                     }
-                    let (destination, message, view) = child.post(http, channel, at).await?;
+                    let (destination, message, view) =
+                        child.post(http, channel, at, native.is_some()).await?;
                     child.http = http.clone();
                     let source = SubagentSource {
                         parent: path.to_owned(),
@@ -642,6 +655,9 @@ impl Tail {
                 waiting,
                 summary,
             } => {
+                if let Some(agent) = &agent {
+                    self.inherited.remove(agent);
+                }
                 let id = tool
                     .as_ref()
                     .map_or(agent.as_ref(), |tool| self.invocations.get(tool));
@@ -667,9 +683,19 @@ impl Tail {
                     child.wait().await;
                     return Ok(());
                 }
-                let finished = child.finish(terminal_status(success, stopped), summary);
+                let finished = child.finish(terminal_status(success, stopped), summary, Some(at));
                 self.closing.extend(finished.await);
                 self.completed_notice_ids.extend(notice_uuid);
+            }
+            Event::Lost { agent } => {
+                let lost = |id: &String| agent.as_ref().is_none_or(|agent| agent == id);
+                self.inherited.retain(|id| !lost(id));
+                for (_, child) in self.agents.iter_mut().filter(|(id, _)| lost(id)) {
+                    if child.running.is_some() {
+                        self.closing
+                            .extend(child.finish("확인 불가", None, None).await);
+                    }
+                }
             }
         }
         Ok(())
@@ -732,7 +758,9 @@ impl Agent {
             .map_err(std::io::Error::other)?;
             run.child = child;
             if let Some(success) = status {
-                self.early = self.finish(terminal_status(success, false), None).await;
+                self.early = self
+                    .finish(terminal_status(success, false), None, Some(Utc::now()))
+                    .await;
             }
         }
         Ok(())
@@ -742,10 +770,14 @@ impl Agent {
         &mut self,
         status: &'static str,
         summary: Option<SubagentSummary>,
+        ended: Option<DateTime<Utc>>,
     ) -> Option<Running> {
         let mut run = self.running.take().or_else(|| self.early.take())?;
-        let summary = run.source.closing_summary(summary, Utc::now());
-        let detail = render_subagent_usage(&summary).unwrap_or_default();
+        let detail = match ended {
+            Some(ended) => render_subagent_usage(&run.source.closing_summary(summary, ended))
+                .unwrap_or_default(),
+            None => run.view.lock().await.detail.clone(),
+        };
         run.show(status, detail).await;
         self.final_flush = true;
         Some(run)
@@ -768,6 +800,7 @@ impl Agent {
         http: &Arc<serenity::Http>,
         source: ChannelId,
         launched: DateTime<Utc>,
+        linked: bool,
     ) -> serenity::Result<(ChannelId, MessageId, SharedView)> {
         let mut target = timed_channel_read(http, source, "subagent_card_source").await?;
         if let serenity::Channel::Guild(channel) = &target
@@ -780,7 +813,8 @@ impl Agent {
             }
         }
         let host = ids::channel_id(target.id());
-        let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
+        let can_connect = linked
+            && matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
         let title = [self.description.as_str(), LABEL][usize::from(self.description.is_empty())];
         let view = View {
             source,

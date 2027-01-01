@@ -338,6 +338,15 @@ impl Drop for TypingOwner {
     }
 }
 
+pub fn recorded_logs(provider: &str) -> Vec<(u64, std::path::PathBuf)> {
+    let entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    entries
+        .iter()
+        .filter_map(|(channel, turns)| Some((*channel, turns.get(provider)?.log.clone())))
+        .filter(|(_, log)| !log.as_os_str().is_empty())
+        .collect()
+}
+
 pub fn recorded_channels() -> Vec<u64> {
     let entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     entries.keys().copied().collect()

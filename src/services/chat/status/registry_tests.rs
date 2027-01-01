@@ -1230,7 +1230,7 @@ mod subagent_card_regressions {
             finish_first_and_launch_second_after_owner_change(channel, Some("PATCH")).await;
         assert_eq!(subagent_cards(&old_token), [(channel, 871_491)]);
         let restarted = crate::services::chat::discord_fixture::make_shared_data_for_tests();
-        let settle = drain(&old_bot.http, &restarted, &ProviderKind::Claude, &old_token);
+        let settle = drain(&old_bot.http, &restarted, &old_token);
         await_within(settle, WAIT_CAP).await;
         let calls = card_writes(old_bot.successful_requests_for(channel));
         assert!(
@@ -1731,7 +1731,7 @@ mod subagent_card_regressions {
             let mut tail = Tail::for_bot(token.clone());
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             drop(tail);
-            let drain = || store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+            let drain = || store::drain(&mock.http, &shared, token);
             await_within(drain(), WAIT_CAP).await;
             await_within(drain(), WAIT_CAP).await;
             if age == 1 {
@@ -1829,7 +1829,7 @@ mod subagent_card_regressions {
             assert!(displayed().contains("완료"));
         }
         assert_eq!(store::subagent_cards(token), [(channel, message)]);
-        let drain = || store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+        let drain = || store::drain(&mock.http, &shared, token);
         let origin = json!({"kind":"task-notification"});
         let late = task_notification(
             &chrono::Utc::now().to_rfc3339(),
@@ -1899,8 +1899,7 @@ mod subagent_card_regressions {
             let mut tail = Tail::for_bot(token.clone());
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         }
-        let drain =
-            || status_panel_orphan_store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+        let drain = || status_panel_orphan_store::drain(&mock.http, &shared, token);
         notice(
             &mut parent,
             "old",
@@ -2028,12 +2027,7 @@ mod subagent_card_regressions {
                 "2026-12-05T14:08:01Z",
                 outcome,
             );
-            let drain = store::drain(
-                &mock.http,
-                &restarted,
-                &ProviderKind::Claude,
-                &restarted.token_hash,
-            );
+            let drain = store::drain(&mock.http, &restarted, &restarted.token_hash);
             await_within(drain, WAIT_CAP).await;
             let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 2, "{calls:?}");

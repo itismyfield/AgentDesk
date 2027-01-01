@@ -2388,6 +2388,74 @@ async fn codex_subagents_share_the_parent_card_without_repeating_their_output() 
 }
 
 #[tokio::test]
+async fn codex_subagent_keeps_one_timed_card_across_restart() {
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::subagent_card::Tail;
+    use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
+    const AT: &str = "2026-12-05T14:08:00Z";
+    within(async {
+        let mock = MockDiscord::start_with(Arc::new(|method, path| {
+            let mut card = message_json(77, CHANNEL, 44, "", AT);
+            card["components"] = json!([{"type":17,"components":[{"type":10,
+                "content":"### 하위 작업\n-# 상태 · 진행 중 · <t:1:R>\n따로 하실 일은 없어요."}]}]);
+            match (method.as_str(), path) {
+                ("GET", "/api/v10/channels/41") => Some((
+                    200,
+                    json!({"id":CHANNEL,"type":0,"guild_id":"42","name":"test"}),
+                )),
+                ("GET", "/api/v10/users/@me") => Some((
+                    200,
+                    json!({"id":"44","username":"bot","discriminator":"0001","bot":true}),
+                )),
+                (_, path) if path.starts_with("/api/v10/channels/41/messages") => Some((200, card)),
+                _ => None,
+            }
+        }))
+        .await;
+        let mut stream = Stream::settled(Dialect::Codex).await;
+        let log = stream.source().0.join(crate::services::agy_acp::relay::LOG);
+        let child = format!("{THREAD}:subagent:worker");
+        let token = Uuid::new_v4().to_string();
+        let channel = ChannelId::new(CHANNEL);
+        let began = chrono::Utc::now();
+        stream
+            .agent
+            .update(child_state(&child, json!({"state":"running"})))
+            .await;
+        stream.logged("running").await;
+        let mut tail = Tail::for_bot(token.clone());
+        tail.tick(&mock.http, channel, &log, began).await.unwrap();
+        drop(tail);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let restarted = chrono::Utc::now();
+        for state in [
+            json!({"state":"requires_action"}),
+            json!({"state":"running"}),
+            json!({"state":"idle","stopReason":"end_turn"}),
+        ] {
+            stream.agent.update(child_state(&child, state)).await;
+        }
+        stream.logged("end_turn\"}}").await;
+        let mut tail = Tail::for_bot(token);
+        for _ in 0..2 {
+            tail.tick(&mock.http, channel, &log, restarted)
+                .await
+                .unwrap();
+        }
+        let mut writes = mock.successful_requests_for(CHANNEL);
+        writes.retain(|call| !call.starts_with("GET "));
+        assert!(
+            matches!(&writes[..], [posted, ended]
+                if posted.starts_with("POST ") && posted.contains("진행 중")
+                    && !posted.contains("스레드 연결")
+                    && ended.starts_with("PATCH ") && ended.contains("상태 · 완료 · 0초")),
+            "{writes:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn official_permissions_wait_for_one_decision_on_the_current_call() {
     for (dialect, reject) in Dialect::ALL
         .into_iter()

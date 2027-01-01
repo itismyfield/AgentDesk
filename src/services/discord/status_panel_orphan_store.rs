@@ -167,6 +167,11 @@ impl Cursor {
                         }
                         self.waiting = true;
                     }
+                    Event::Lost { agent }
+                        if agent.as_ref().is_none_or(|id| *id == source.agent) =>
+                    {
+                        return fallback(true);
+                    }
                     _ => {}
                 }
             }
@@ -327,6 +332,10 @@ pub struct RecordedCard {
 }
 
 impl RecordedCard {
+    pub fn agent(&self) -> Option<&str> {
+        self.source.as_ref().map(|source| source.agent.as_str())
+    }
+
     fn open(
         token: &str,
         channel: u64,
@@ -602,17 +611,16 @@ pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
 pub async fn drain(
     http: &Arc<serenity::Http>,
     shared: &Arc<crate::services::chat::SharedData>,
-    provider: &ProviderKind,
     token_hash: &str,
 ) -> usize {
-    if provider != &ProviderKind::Claude || shared.token_hash != token_hash {
+    if shared.token_hash != token_hash {
         return 0;
     }
     let pending = {
         let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
             return 0;
         };
-        load_pending_entries_in_root(&root, provider, token_hash)
+        load_pending_entries_in_root(&root, &ProviderKind::Claude, token_hash)
     };
     let bot = crate::services::chat::outbound::bot_http::context(&shared.http)
         .map(|ctx| ctx.cache.current_user().id);

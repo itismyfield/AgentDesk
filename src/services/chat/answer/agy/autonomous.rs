@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -11,9 +11,9 @@ use uuid::Uuid;
 use super::live::{CardChanges, LatePort, LiveReplay};
 use super::recovery::{finish_live_recorded, resumed_cards, unfinished};
 use super::replay::{Error, Progress, Projection, TurnLease};
-use crate::services::agy_acp::relay::launch::{TurnProgress, recorded_state_for};
+use crate::services::agy_acp::relay::launch::{TurnProgress, recorded_logs, recorded_state_for};
 use crate::services::agy_acp::relay::output::{RecordedPrompt, Segments};
-use crate::services::agy_acp::relay::{Controller, Header};
+use crate::services::agy_acp::relay::{Controller, Header, LOG};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
 use crate::services::tui_o::store::agy_delivery::{TurnKey, holds_recorded, survey};
@@ -78,6 +78,15 @@ pub(crate) fn progressing(channel: u64, provider: &str) -> bool {
         .get(&(channel, provider.into()))
         .map(|watch| (watch.activity.borrow().progress, watch.dir.clone()));
     observed.is_some_and(|(progress, dir)| progress.recent(dir.as_deref()))
+}
+
+pub fn relay_logs(provider: &str) -> BTreeSet<(u64, PathBuf)> {
+    let watched: Vec<_> = watches()
+        .iter()
+        .filter(|((_, watched), _)| watched == provider)
+        .filter_map(|((channel, _), watch)| Some((*channel, watch.dir.as_ref()?.join(LOG))))
+        .collect();
+    recorded_logs(provider).into_iter().chain(watched).collect()
 }
 
 pub(crate) fn watching_screen(channel: u64) -> bool {

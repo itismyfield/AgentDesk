@@ -1,3 +1,4 @@
+use crate::services::agy_acp::relay;
 use crate::services::claude_tui::activity::events::{
     agent_id_from_tool_use_result, summary_from_tool_use_result, tool_use_result_is_async_launch,
 };
@@ -6,7 +7,7 @@ use adk_runtime::services::tui_task_card;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::io::{BufRead, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::services::agent_protocol::SubagentSummary;
@@ -31,6 +32,9 @@ pub enum Event {
         waiting: bool,
         summary: Option<SubagentSummary>,
     },
+    Lost {
+        agent: Option<String>,
+    },
 }
 
 pub struct Batch {
@@ -52,6 +56,9 @@ pub fn read_events(
     since: DateTime<Utc>,
 ) -> std::io::Result<Batch> {
     const BATCH_BYTES: u64 = 262_144;
+    if let Some(dir) = relay_dir(path) {
+        return read_relay(path, dir, offset, since);
+    }
     let mut file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     let len = metadata.len();
@@ -93,6 +100,99 @@ pub fn read_events(
     })
 }
 
+fn relay_dir(path: &Path) -> Option<&Path> {
+    path.parent()
+        .filter(|_| path.file_name().is_some_and(|name| name == relay::LOG))
+}
+
+fn read_relay(
+    path: &Path,
+    dir: &Path,
+    offset: Option<u64>,
+    since: DateTime<Utc>,
+) -> std::io::Result<Batch> {
+    let metadata = std::fs::metadata(path)?;
+    let mut log = relay::Prefix::at(dir, offset.unwrap_or_default())?;
+    let (start, end) = (log.position(), log.durable_end()?);
+    let mut events = Vec::new();
+    while let Some(entry) = log.next_until(end)? {
+        events.extend(relay_event(&entry, since));
+    }
+    Ok(Batch {
+        events,
+        start,
+        next: end,
+        modified: (end == metadata.len())
+            .then(|| metadata.modified().ok())
+            .flatten(),
+    })
+}
+
+fn relay_event(entry: &relay::Entry, since: DateTime<Utc>) -> Option<Event> {
+    let raw = match &entry.record {
+        relay::Record::Inbound { raw, .. } => raw,
+        relay::Record::Exit { .. } | relay::Record::Seal => {
+            return Some(Event::Lost { agent: None });
+        }
+        _ => return None,
+    };
+    let frame: Value = serde_json::from_slice(raw).ok()?;
+    let params = &frame["params"];
+    let update = &params["update"];
+    let from_child = params["sessionId"].as_str()?.contains(":subagent:");
+    if from_child || update["sessionUpdate"] != "subagent_update" {
+        return None;
+    }
+    let agent = update["sessionId"].as_str()?.to_owned();
+    let at = DateTime::from_timestamp_millis(entry.observed_ms?)?;
+    let offset = entry.span.start;
+    let state = &update["state"];
+    match (state["state"].as_str()?, state["stopReason"].as_str()) {
+        ("running" | "requires_action", _) => (at >= since).then(|| Event::Start {
+            tool: format!("{agent}@{offset}"),
+            agent,
+            description: None,
+            native: None,
+            offset,
+            resumed: false,
+            at,
+        }),
+        ("idle", Some(reason @ ("end_turn" | "error" | "cancelled"))) => Some(Event::End {
+            tool: None,
+            agent: Some(agent),
+            notice_uuid: Some(offset.to_string()),
+            at,
+            success: reason == "end_turn",
+            stopped: reason == "cancelled",
+            waiting: false,
+            summary: None,
+        }),
+        ("idle" | "unknown", _) => Some(Event::Lost { agent: Some(agent) }),
+        _ => None,
+    }
+}
+
+pub fn native_session(log: &Path) -> std::io::Result<Option<(String, PathBuf)>> {
+    let Some(dir) = relay_dir(log) else {
+        return Ok(None);
+    };
+    let mut log = relay::Prefix::at(dir, 0)?;
+    let end = log.durable_end()?;
+    let mut cwd = None;
+    while let Some(entry) = log.next_until(end)? {
+        let relay::Record::Accepted { action, .. } = entry.record else {
+            continue;
+        };
+        let frame: Value = serde_json::from_slice(&action.raw)?;
+        let params = &frame["params"];
+        cwd = params["cwd"].as_str().map(PathBuf::from).or(cwd);
+        if frame["method"] == "session/prompt" {
+            return Ok(params["sessionId"].as_str().map(str::to_owned).zip(cwd));
+        }
+    }
+    Ok(None)
+}
+
 pub fn recorded_launch(
     path: &Path,
     offset: u64,
@@ -103,6 +203,16 @@ pub fn recorded_launch(
     let mut file = std::fs::File::open(path)?;
     if offset == 0 || offset > file.metadata()?.len() {
         return Ok(None);
+    }
+    if let Some(dir) = relay_dir(path) {
+        let mut log = relay::Prefix::at(dir, offset)?;
+        let end = log.durable_end()?;
+        let started = log
+            .next_until(end)?
+            .and_then(|entry| relay_event(&entry, launched));
+        return Ok(started.filter(|event| {
+            matches!(event, Event::Start { agent: a, tool: t, .. } if a == agent && t == tool)
+        }));
     }
     find_last_complete_line(&mut file, offset, |end, line| {
         let mut events = Vec::new();

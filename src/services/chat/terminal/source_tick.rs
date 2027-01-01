@@ -54,16 +54,48 @@ pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) {
             );
         }
     }
+    structured_source_phase(shared).await;
+}
+
+async fn structured_source_phase(shared: &Arc<SharedData>) {
+    use super::super::{
+        agy_delivery::autonomous::relay_logs, previous_provider_session::channel_transcript,
+        subagent_events::native_session,
+    };
+    static TRANSCRIPTS: LazyLock<dashmap::DashMap<PathBuf, PathBuf>> =
+        LazyLock::new(dashmap::DashMap::new);
+    (shared.runtime_ports.start_observing)();
+    for (channel, log) in relay_logs(shared.provider.as_str()) {
+        let known = TRANSCRIPTS.get(&log).map(|path| path.clone());
+        let source = if shared.provider == ProviderKind::Codex {
+            Some(log)
+        } else if known.is_some() {
+            known
+        } else {
+            let find = move || {
+                let (session, cwd) = native_session(&log).ok()??;
+                let path =
+                    channel_transcript(&ProviderKind::Claude, channel, &session, Some(&cwd))?;
+                TRANSCRIPTS.insert(log, path.clone());
+                Some(path)
+            };
+            tokio::task::spawn_blocking(find).await.ok().flatten()
+        };
+        if let Some(source) = source {
+            (shared.runtime_ports.observe)(shared, ChannelId::new(channel), &source);
+        }
+    }
 }
 
 pub(super) async fn codex_source_phase(
-    shared: &Arc<SharedData>,
+    target: &Arc<SharedData>,
     next_rehydrate: &mut tokio::time::Instant,
 ) {
-    let shared = shared.clone();
+    let shared = target.clone();
     rehydrate_when_due(ProviderKind::Codex, next_rehydrate, move |provider| {
         crate::services::tui_prompt_dedupe::resolve_pending_codex_sources();
         reconnect_restarted_sessions_with_shared(&shared, provider);
     })
     .await;
+    structured_source_phase(target).await;
 }
