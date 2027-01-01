@@ -3,6 +3,7 @@ use super::{
     BaseRefUse, ProjectRepo, git_command, git_stdout_trimmed, restored_worktree_belongs_to_parent,
     upstream_base_ref,
 };
+use crate::config::Config;
 use crate::services::runtime_store::worktrees_root;
 use std::path::{Path, PathBuf};
 
@@ -198,6 +199,23 @@ pub fn project_tree(
         git(path, &["clean", "-fd"])?;
     }
     Ok((path.to_owned(), conflict))
+}
+
+pub async fn missing_files(
+    config: &Config,
+    repo: String,
+    paths: Vec<String>,
+) -> Option<Vec<String>> {
+    let repo = super::project_repo(config, repo).await.ok()?;
+    let check = move || {
+        let base = upstream_base_ref(repo.path(), BaseRefUse::Project).ok()?;
+        let missing = |path: &String| {
+            let spec = format!("{base}:{path}");
+            git_stdout_trimmed(repo.path(), &["cat-file", "-e", &spec]).is_none()
+        };
+        Some(paths.into_iter().filter(missing).collect())
+    };
+    tokio::task::spawn_blocking(check).await.ok()?
 }
 
 pub fn clean_review(path: &str, commit: &str) -> bool {
