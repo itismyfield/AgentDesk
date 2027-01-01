@@ -140,13 +140,57 @@ async fn record_boundary(
 ) -> Result<()> {
     let floor = clear_request_floor();
     let mut tx = begin_channel_clear_boundary_tx(pool).await?;
-    lock_channel_transcript_clear_fence(&mut tx, channel_id)
-        .await
-        .map_err(|error| anyhow!("lock channel clear boundary failed: {error}"))?;
-    persist_context_boundary_tx(&mut tx, channel_id, context, floor, origin).await?;
+    write_boundary(&mut tx, channel_id, context, floor, origin).await?;
     tx.commit()
         .await
         .map_err(|error| anyhow!("commit channel clear boundary failed: {error}"))
+}
+
+pub(crate) async fn record_idle_boundary(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    channel: &str,
+    row: i64,
+    previous: &PreviousProviderSession,
+) -> Result<()> {
+    let context = serde_json::json!({"kind": RecentContextBoundaryKind::ContextSevered, "previous_session": previous, "idle_row": row});
+    write_boundary(tx, channel, context, clear_request_floor(), Origin::Request).await
+}
+
+pub async fn idle_previous(
+    pool: &PgPool,
+    row: i64,
+) -> sqlx::Result<Option<PreviousProviderSession>> {
+    sqlx::query_scalar::<_, sqlx::types::Json<PreviousProviderSession>>(
+        "SELECT b.recent_context->'previous_session' FROM channel_session_clear_boundaries b
+         JOIN sessions s ON s.channel_id=b.channel_id AND b.recent_context->'idle_row'=to_jsonb(s.id)
+         WHERE s.id=$1 AND b.recent_context->'clear_generation'=to_jsonb(b.clear_generation)
+           AND b.recent_context->'previous_session'->>'provider'=s.provider
+           AND b.recent_context->'previous_session'->>'session_id' IS DISTINCT FROM COALESCE(s.raw_provider_session_id, s.claude_session_id)"
+    ).bind(row).fetch_optional(pool).await.map(|previous| previous.map(|v| v.0))
+}
+
+pub async fn pending_idle(pool: &PgPool, channel: u64, key: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS(SELECT FROM channel_session_clear_boundaries boundary
+         JOIN sessions s ON s.channel_id=boundary.channel_id
+         WHERE boundary.channel_id=$1 AND s.session_key=$2 AND COALESCE(s.raw_provider_session_id, s.claude_session_id) IS NULL
+           AND boundary.recent_context->'idle_row'=to_jsonb(s.id)
+           AND boundary.recent_context->'previous_session'->>'provider'=s.provider AND ",
+        pending_context!(), ")"
+    )).bind(channel.to_string()).bind(key).fetch_one(pool).await
+}
+
+async fn write_boundary(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    channel_id: &str,
+    context: serde_json::Value,
+    floor: u64,
+    origin: Origin<'_>,
+) -> Result<()> {
+    lock_channel_transcript_clear_fence(tx, channel_id)
+        .await
+        .map_err(|error| anyhow!("lock channel clear boundary failed: {error}"))?;
+    persist_context_boundary_tx(tx, channel_id, context, floor, origin).await
 }
 
 pub(crate) async fn record_native_context_boundary_tx(

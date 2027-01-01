@@ -533,6 +533,15 @@ fn agy_transcript(home: &std::path::Path, id: &str) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> anyhow::Result<()> {
+    direct_expiry(false).await
+}
+
+#[tokio::test]
+async fn idle_scan_posts_once_without_input_and_survives_restart_pg() -> anyhow::Result<()> {
+    direct_expiry(true).await
+}
+
+async fn direct_expiry(scheduled: bool) -> anyhow::Result<()> {
     use super::{ChannelId, ExpiryTarget, ProviderKind, expire_before_resume};
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::chat::agy_delivery::recorded_resume_selector;
@@ -551,7 +560,10 @@ async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> any
     let pool = db.connect_and_migrate().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(11_360_490);
+    let channel = ChannelId::new(if scheduled { 11_360_491 } else { 11_360_490 });
+    use crate::services::chat::{outbound::test_rest, test_fixtures::discord_http::MockDiscord};
+    let discord = MockDiscord::channel_with_first_post_error(channel.get(), !scheduled).await;
+    let _rest = test_rest::install(discord.http.clone());
     change_surface(&pool, channel.get(), |saved| {
         saved.mode = Some(Mode::Stream)
     })
@@ -592,32 +604,104 @@ async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> any
         )
     };
     assert_eq!(resume().await.as_ref(), Some(&id));
+    use crate::services::chat::session_idle_cleanup::expire_idle_conversations;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let since = SystemTime::now() - Duration::from_secs(50 * 3600);
+    let scan = |start| expire_idle_conversations(&shared, &pool, "test-node", start);
+    scan(SystemTime::now() - Duration::from_secs(48 * 3600)).await;
+    expire_idle_conversations(&shared, &pool, "other-node", since).await;
+    if scheduled {
+        use crate::domain::ids::{MessageId, UserId};
+        use crate::services::{
+            chat::mailbox_ops, provider::CancelToken, turn_orchestrator::ActiveTurnKind,
+        };
+        for kind in [ActiveTurnKind::Background, ActiveTurnKind::UserOrAgent] {
+            let busy = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            assert!(
+                mailbox_ops::mailbox_try_start_turn_kinded(
+                    &busy,
+                    channel,
+                    std::sync::Arc::new(CancelToken::new()),
+                    UserId::new(1),
+                    MessageId::new(2),
+                    kind,
+                )
+                .await
+            );
+            expire_idle_conversations(&busy, &pool, "test-node", since).await;
+            assert_eq!(resume().await.as_ref(), Some(&id));
+        }
+    }
+    {
+        let _thread = force_relation_for_test(channel.get(), Relation::Child { parent: 42 });
+        scan(since).await;
+    }
     let transition = shared
         .session_transition_locks
         .acquire(channel)
         .await
         .unwrap();
-    let (mut session, mut memento, mut reason) = (Some(id), true, "resume");
-    let target = ExpiryTarget {
-        mode: ExecutionMode::Interactive,
-        cwd: cwd.to_str().unwrap(),
-        key: Some(&key),
-        logical: Some(logical),
-        transition: &transition,
-        current: None,
-    };
+    scan(since).await;
+    assert_eq!(resume().await.as_ref(), Some(&id));
+    assert!(discord.every_write().is_empty());
+    if scheduled {
+        drop(transition);
+        scan(since).await;
+        assert_eq!(resume().await, None);
+        scan(since).await;
+        let restarted = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        expire_idle_conversations(&restarted, &pool, "test-node", since).await;
+    } else {
+        let _thread = force_relation_for_test(channel.get(), Relation::Child { parent: 42 });
+        let (mut session, mut memento, mut reason) = (Some(id), true, "resume");
+        let target = ExpiryTarget {
+            mode: ExecutionMode::Interactive,
+            cwd: cwd.to_str().unwrap(),
+            key: Some(&key),
+            logical: Some(logical),
+            transition: &transition,
+            current: None,
+        };
+        assert_eq!(
+            expire_before_resume(
+                &shared,
+                &provider,
+                channel,
+                target,
+                (&mut session, &mut memento, &mut reason)
+            )
+            .await,
+            Ok(true)
+        );
+        assert_eq!((session, resume().await), (None, None));
+    }
+    assert!(crate::db::session_transcripts::pending_idle(&pool, channel.get(), &key).await?);
+    crate::test_support::wait::poll_within(
+        async || {
+            (!discord.every_write().is_empty())
+                .then_some(())
+                .ok_or_else(|| "no card".into())
+        },
+        Duration::from_secs(3),
+        "idle cleanup notice",
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    let writes = discord.every_write();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].starts_with("POST "));
+    let body: serde_json::Value = serde_json::from_str(writes[0].splitn(3, ' ').nth(2).unwrap())?;
+    assert_eq!(body["flags"], 4096);
     assert_eq!(
-        expire_before_resume(
-            &shared,
-            &provider,
-            channel,
-            target,
-            (&mut session, &mut memento, &mut reason)
-        )
-        .await,
-        Ok(true)
+        body["allowed_mentions"],
+        serde_json::json!({"parse":[],"replied_user":false})
     );
-    assert_eq!((session, resume().await), (None, None));
+    assert_eq!(
+        body["embeds"][0]["title"],
+        crate::services::turn_summary_line::NEW_CHAT_TITLE
+    );
+    let text = body["embeds"][0]["description"].as_str().unwrap();
+    assert!(text.contains("48시간") && text.contains("/resume"));
     pool.close().await;
     db.drop().await;
     Ok(())

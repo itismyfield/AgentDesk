@@ -176,7 +176,7 @@ mod recap_cleanup_tests {
     }
 }
 
-pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
+pub async fn cleanup_idle_agy(shared: &Arc<SharedData>, cutoff: std::time::SystemTime) {
     use crate::services::agy_acp::dialect::Dialect;
     use std::sync::atomic::Ordering;
     let Some(dialect) = Dialect::named(shared.provider.as_str()) else {
@@ -236,6 +236,95 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
         if let Err(error) = retire.await {
             tracing::debug!(channel_id = id.get(), %error, "recorded ACP idle execution preserved");
         }
+    }
+    expire_idle_conversations(shared, pool, &node, cutoff).await;
+}
+
+pub(super) async fn expire_idle_conversations(
+    shared: &Arc<SharedData>,
+    pool: &PgPool,
+    node: &str,
+    since: std::time::SystemTime,
+) {
+    use super::previous_provider_session::{ExpiryTarget, expire};
+    use crate::db::dispatched_sessions::hosted_execution::http_force::idle_conversations;
+    use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
+    use crate::services::turn_host::ExecutionMode;
+    let provider = &shared.provider;
+    let rows = idle_conversations(pool, &shared.token_hash, provider.as_str(), node).await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "idle conversations unavailable");
+            return;
+        }
+    };
+    for (raw, key, cwd) in rows {
+        let Ok(id) = raw.parse::<std::num::NonZeroU64>() else {
+            continue;
+        };
+        let channel = ChannelId::from(id);
+        if relation(id.get()) != Relation::NotChild
+            || known_thread_parent(channel).is_some()
+            || !inputs_idle(shared, channel).await
+        {
+            continue;
+        }
+        let _completion = super::input::SessionTransitionCompletion::new(shared, channel);
+        let Ok(guard) = shared
+            .session_transition_locks
+            .lock(channel)
+            .try_lock_owned()
+        else {
+            continue;
+        };
+        if shared.reset_pending(channel).await.unwrap_or(true) {
+            continue;
+        }
+        let logical = super::session_identity::tmux_name_from_session_key(&key);
+        let target = ExpiryTarget {
+            mode: ExecutionMode::for_request(provider, id.get(), logical.as_deref()),
+            key: Some(&key),
+            logical: logical.as_deref(),
+            cwd: &cwd,
+            transition: &guard,
+            current: None,
+        };
+        let selection = (&mut None, &mut false, &mut "");
+        if let Err(error) = expire(shared, provider, channel, target, selection, Some(since)).await
+        {
+            tracing::debug!(%channel, error, "idle conversation retained");
+        }
+    }
+}
+
+pub(super) async fn announce(shared: &SharedData, channel: ChannelId) {
+    use super::{http, outbound::bot_http};
+    use poise::serenity_prelude::MessageFlags;
+    let Some(bot) = bot_http::bot(&shared.http) else {
+        return;
+    };
+    let hours = crate::config::session_idle().new_session_hours;
+    let body = format!(
+        "{hours}시간 동안 글이 없어 대화를 정리했어요. 다음 글부터 새 대화를 시작하고, 불러올 수 있는 최근 대화는 함께 전달해요.\n이전 대화로 돌아가려면 `/resume`을 입력해 주세요."
+    );
+    let mut post = Box::pin(async move {
+        let message = http::outbound_text(
+            &body,
+            MessageFlags::SUPPRESS_NOTIFICATIONS,
+            None,
+            false,
+            None,
+        );
+        let embed = crate::domain::outbound::intent::notice_embed(
+            crate::services::turn_summary_line::NEW_CHAT_TITLE,
+        );
+        if let Err(error) = http::post_embedded(&bot, channel, message, Some(&embed)).await {
+            tracing::warn!(%channel, %error, "idle conversation notice failed");
+        }
+    });
+    if futures::poll!(&mut post).is_pending() {
+        tokio::spawn(post);
     }
 }
 
@@ -462,12 +551,25 @@ async fn idle_agy_local(
     dialect: crate::services::agy_acp::dialect::Dialect,
     channel: ChannelId,
 ) -> bool {
+    inputs_idle(shared, channel).await
+        && shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel)
+            .is_none_or(|session| session.last_active.elapsed() >= dialect.idle_limit())
+}
+
+pub(super) async fn inputs_idle(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     use crate::services::turn_orchestrator::read_channel_queue;
     let mailbox_idle = match shared.mailbox_peek(channel) {
         Some(handle) => handle.try_snapshot().await.is_ok_and(|state| {
             state.cancel_token.is_none()
                 && state.active_turn_nonce.is_none()
                 && state.active_user_message_id.is_none()
+                && !state.queued_message
+                && state.recovery_started_at.is_none()
                 && state
                     .v2_queue
                     .is_none_or(|(depth, held)| depth == 0 && !held)
@@ -476,13 +578,6 @@ async fn idle_agy_local(
     };
     mailbox_idle
         && agy_delivery_idle(shared, channel, false)
-        && shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get(&channel)
-            .is_none_or(|session| session.last_active.elapsed() >= dialect.idle_limit())
         && read_channel_queue(&shared.provider, &shared.token_hash, channel)
             .is_ok_and(|queue| queue.is_none_or(|queue| !queue.holds_input()))
 }

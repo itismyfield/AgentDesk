@@ -2252,6 +2252,29 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
         )
         .await;
         assert_eq!(offered, Some(Vec::new()));
+        if unhosted {
+            std::fs::File::open(&transcripts[0]).unwrap().set_modified(modified).unwrap();
+            let transition = node.shared.session_transition_locks.acquire(channel()).await.unwrap();
+            let mut selected = Some(past.to_owned());
+            let target = previous_provider_session::ExpiryTarget {
+                mode: crate::services::turn_host::ExecutionMode::NonTerminal,
+                cwd: own,
+                key: Some(&node.key),
+                logical: Some(logical),
+                transition: &transition,
+                current: None,
+            };
+            let expired = previous_provider_session::expire_before_resume(
+                &node.shared, &provider, channel(), target, (&mut selected, &mut false, &mut "resume"),
+            ).await;
+            assert_eq!(expired, Ok(true));
+            drop(transition);
+            let restored = resume(ResumePreviousOptions::default()).await.unwrap();
+            assert_eq!(restored.target_session_id, past);
+            assert_eq!(agy_delivery::recorded_resume_selector(
+                &node.pool, &provider, (root.path(), &node.shared.token_hash), (CHANNEL, Some(&node.key)),
+            ).await.as_deref(), Some(past));
+        }
         assert_eq!(node.effects(&rig).await.closes(), 0);
         running.abort();
         node.finish().await;

@@ -509,11 +509,22 @@ pub async fn expire_before_resume(
     provider: &ProviderKind,
     channel: ChannelId,
     target: ExpiryTarget<'_>,
+    selection: (&mut Option<String>, &mut bool, &mut &'static str),
+) -> Result<bool, &'static str> {
+    expire(shared, provider, channel, target, selection, None).await
+}
+
+pub(super) async fn expire(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    target: ExpiryTarget<'_>,
     (session_id, memento_context_loaded, reason): (
         &mut Option<String>,
         &mut bool,
         &mut &'static str,
     ),
+    since: Option<std::time::SystemTime>,
 ) -> Result<bool, &'static str> {
     let relayed = uses_relay(provider, channel.get());
     let recorded_logical = target
@@ -581,6 +592,15 @@ pub async fn expire_before_resume(
     else {
         return Ok(false);
     };
+    if since.is_some_and(|cutoff| {
+        expiry
+            .0
+            .iter()
+            .filter_map(|(_, old)| old.as_ref())
+            .all(|old| old.modified() < cutoff)
+    }) {
+        return Ok(false);
+    }
     if stored_id.is_some_and(|current| current != id) {
         return Err("expired_session_selector_changed");
     }
@@ -595,6 +615,7 @@ pub async fn expire_before_resume(
         provider: provider.clone(),
         channel,
         current: target.current.cloned(),
+        scheduled: since.is_some(),
         #[cfg(unix)]
         cwds,
         #[cfg(unix)]
@@ -627,7 +648,7 @@ pub async fn expire_before_resume(
         None => None,
     };
     #[cfg(unix)]
-    {
+    let recorded = {
         use crate::services::turn_host::TurnHost;
         let host = if relayed { None } else { Some(host.await) };
         let (vacated, row) = match &host {
@@ -674,7 +695,8 @@ pub async fn expire_before_resume(
             tracing::warn!(%channel, reason = why, "skipping automatic expiry; retaining current session");
             return Ok(false);
         }
-    }
+        row.cloned()
+    };
     #[cfg(not(unix))]
     {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
@@ -692,28 +714,36 @@ pub async fn expire_before_resume(
             return Err("expired_session_host_unverified");
         }
     }
-    if let Some(row) = &recorded {
-        turn.forget_recorded_selector(row).await?;
-    }
-    if !turn.cached_selector_matches().await {
+    if !turn.cached_selector_matches().await || !turn.quiet().await {
         return Err("expired_session_selector_changed");
+    }
+    let previous = PreviousProviderSession {
+        provider: provider.as_str().to_owned(),
+        session_id: turn.id.clone(),
+        path: turn.expiry.transcript(),
+    };
+    let confirmed = if let Some(row) = &recorded {
+        turn.forget_recorded_selector(row, &previous).await?
+    } else {
+        false
+    };
+    if turn.scheduled && !confirmed {
+        return Ok(false);
     }
     if let Some(pool) = pool {
         #[cfg(unix)]
         crate::services::session_host::terminal_switch::forget_conversation(pool, channel.get())
             .await
             .map_err(|_| "expired_session_move_unsaved")?;
-        record_boundary(
-            shared,
-            channel,
-            RecentContextBoundaryKind::ContextSevered,
-            Some(PreviousProviderSession {
-                provider: provider.as_str().to_owned(),
-                session_id: turn.id.clone(),
-                path: turn.expiry.transcript(),
-            }),
-        )
-        .await;
+        if !confirmed {
+            record_boundary(
+                shared,
+                channel,
+                RecentContextBoundaryKind::ContextSevered,
+                Some(previous),
+            )
+            .await;
+        }
     }
     let mut core = shared.core.lock().await;
     if let Some(session) = core.sessions.get_mut(&channel) {
@@ -726,6 +756,10 @@ pub async fn expire_before_resume(
     *session_id = None;
     *memento_context_loaded = false;
     *reason = EXPIRED;
+    drop(core);
+    if confirmed {
+        super::session_idle_cleanup::announce(shared, channel).await;
+    }
     Ok(true)
 }
 
@@ -747,6 +781,7 @@ struct ExpiryTurn {
     provider: ProviderKind,
     channel: ChannelId,
     current: Option<Arc<CancelToken>>,
+    scheduled: bool,
     #[cfg(unix)]
     cwds: Vec<String>,
     #[cfg(unix)]
@@ -773,6 +808,11 @@ impl ExpiryTurn {
     }
 
     async fn quiet(&self) -> bool {
+        if self.scheduled
+            && !super::session_idle_cleanup::inputs_idle(&self.shared, self.channel).await
+        {
+            return false;
+        }
         let Some(mailbox) = self.shared.mailbox_peek(self.channel) else {
             return self.current.is_none();
         };
@@ -987,10 +1027,11 @@ impl ExpiryTurn {
     async fn forget_recorded_selector(
         &self,
         row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
-    ) -> Result<(), &'static str> {
+        previous: &PreviousProviderSession,
+    ) -> Result<bool, &'static str> {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
         let HostedRecord::Known(record) = &row.record else {
-            return Ok(());
+            return Ok(false);
         };
         let pool = self.expiry_pool()?;
         let current = if record.state == HostedState::Retired {
@@ -1000,8 +1041,11 @@ impl ExpiryTurn {
                 .await
                 .ok_or("expired_hosted_row_changed")?
         };
-        match current.set_resume_fence_pg(pool, Some(&self.id)).await {
-            Ok(true) => Ok(()),
+        match current
+            .set_resume_fence_pg(pool, Some((previous, self.scheduled)))
+            .await
+        {
+            Ok(true) => Ok(true),
             _ => Err("expired_hosted_row_changed"),
         }
     }

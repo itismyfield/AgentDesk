@@ -853,7 +853,15 @@ impl Selection {
         } else {
             super::input_payload::restore_session(shared, provider, channel, restore).await;
         }
-        if !self.cleared {
+        if !self.cleared
+            && let (Some(pool), Some(key)) = (&shared.pg_pool, &self.key)
+            && crate::db::session_transcripts::pending_idle(pool, channel.get(), key)
+                .await
+                .map_err(|_| "idle_boundary_unavailable")?
+        {
+            self.expired = true;
+            self.mark_expired();
+        } else if !self.cleared {
             let target = ExpiryTarget {
                 mode: ExecutionMode::for_request(provider, channel.get(), self.tmux.as_deref()),
                 cwd: &self.path,
@@ -1176,7 +1184,7 @@ impl TurnStart<'_> {
         let strategy = turn_context::panel_strategy(
             session.session_id.clone(),
             session.reason,
-            recent.as_ref(),
+            recent.as_ref().filter(|_| !session.expired),
         );
         let uploads = self
             .channel_input
