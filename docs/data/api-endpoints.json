@@ -5569,6 +5569,12 @@
         "required": false,
         "type": "string"
       },
+      "terminal": {
+        "description": "Named pipe of the Terminal window opened by screen-handoff --dir. When the card ends, a finished command's window is told to close. A running command's window stays.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "window_id": {
         "description": "ID of the window to capture and control.",
         "location": "body",

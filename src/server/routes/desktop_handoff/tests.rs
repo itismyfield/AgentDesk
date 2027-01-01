@@ -351,6 +351,14 @@ pub(in crate::server::routes) mod fixture {
             }
             Ok(frames)
         }
+        fn display_bounds(&self, id: &str) -> Option<Value> {
+            let x = match id {
+                "side" => 1200,
+                "far" => 2200,
+                _ => return None,
+            };
+            Some(json!({"x":x,"y":0,"width":1000,"height":800}))
+        }
         async fn status(&self, url: &str) -> Option<reqwest::Response> {
             let code = self.status_code?;
             assert_eq!(url, "https://node-a.tail1234.ts.net:7443/api/status");
@@ -362,6 +370,11 @@ pub(in crate::server::routes) mod fixture {
                         .unwrap_or_else(|_| "virtual".into());
                     screens.push(json!({"id":id,"name":"TailRemote Display",
                         "pixelWidth":720,"pixelHeight":960,"virtual":true,"primary":false}));
+                }
+                if path.with_file_name("second").exists() {
+                    for id in ["far", "side"] {
+                        screens.push(json!({"id":id,"name":"Monitor","primary":false}));
+                    }
                 }
                 if path.with_file_name("empty").exists() {
                     json!({})

@@ -21,6 +21,7 @@ pub(super) enum HandoffError {
     Restarting,
     WindowClosed,
     DirectOnly,
+    SecurityPrompt,
     InputRefused,
     NoEffect,
     NoFocusedTextInput,
@@ -61,7 +62,7 @@ impl HandoffError {
             Self::NodeNotServing => (StatusCode::SERVICE_UNAVAILABLE, "handoff_node_not_serving"),
             Self::Restarting => (StatusCode::SERVICE_UNAVAILABLE, "handoff_restart_pending"),
             Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
-            Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
+            Self::DirectOnly | Self::SecurityPrompt => (StatusCode::FORBIDDEN, "direct_only"),
             Self::InputRefused | Self::NoEffect => (StatusCode::CONFLICT, "input_refused"),
             Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
         };
