@@ -23,6 +23,10 @@ pub(crate) struct Access {
 #[error("thread is closed")]
 pub(crate) struct ClosedThread;
 
+#[derive(Debug, thiserror::Error)]
+#[error("person may not answer")]
+pub(crate) struct NotAllowed;
+
 impl SharedData {
     pub(crate) fn choice_access(self: &Arc<Self>) -> Option<Access> {
         Some(Access {
@@ -70,8 +74,10 @@ pub(crate) async fn place(
     }
     let parent = info.parent_id.filter(|_| info.kind == ChannelKind::Thread);
     let settings = access.shared.settings.read().await;
+    if user.is_some_and(|id| !settings.allows_human_input(id)) {
+        return Err(NotAllowed.into());
+    }
     if settings.owner_user_id.is_none_or(|id| id == 0)
-        || user.is_some_and(|id| !settings.allows_human_input(id))
         || settings.provider.as_str() != provider
         || !(bot_settings_allow_channel(&settings, channel)
             || parent.is_some_and(|id| bot_settings_allow_channel(&settings, id)))
@@ -194,7 +200,13 @@ pub(crate) async fn app_answer(
         revision: u64::try_from(press.revision).map_err(|_| Refused::Changed)?,
         part: press.component,
     };
-    let index = row.admit(&access, ask).await?;
+    let index = row
+        .admit(&access, ask)
+        .await
+        .map_err(|refused| match refused {
+            Refused::Unavailable(error) if error.is::<NotAllowed>() => Refused::Unknown,
+            refused => refused,
+        })?;
     let reply = match press.input {
         Input::Button => Reply::Button,
         Input::Choice { values } => Reply::Picked(values),

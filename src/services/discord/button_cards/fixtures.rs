@@ -834,7 +834,13 @@ mod desk {
                 &self.rig.shared.provider,
             )
             .await
-            .unwrap()
+            .unwrap_or_else(|error| {
+                assert_eq!(
+                    session_choice::receipt(Err(error)),
+                    "이 봇을 사용할 권한이 없어요."
+                );
+                false
+            })
         }
 
         pub fn keys(&self) -> Vec<String> {

@@ -25,7 +25,9 @@ use super::http::{
     dispatch_channel_card, dispatch_channel_edit_as, dispatch_channel_files, is_archived_thread,
 };
 use super::questions::Refused;
-use super::questions::accept::{Access, Ask, ClosedThread, Place, Reply, WRITTEN_UNITS, place};
+use super::questions::accept::{
+    Access, Ask, ClosedThread, NotAllowed, Place, Reply, WRITTEN_UNITS, place,
+};
 use super::questions::deliver::{Delivery, MOVED, RETRY, deliver};
 use super::questions::prompt::{
     ATTACHMENT_FAILED, Answer, INCOMPLETE, Prompt, describe, permission_prompt, permission_window,
@@ -259,8 +261,11 @@ async fn pressed(
         revision: if written { card.revision } else { revision },
         part: index,
     };
-    let admitted = row.admit(access, ask).await.ok();
-    Ok(admitted.map(|index| (row, index)))
+    match row.admit(access, ask).await {
+        Ok(index) => Ok(Some((row, index))),
+        Err(Refused::Unavailable(error)) if error.is::<NotAllowed>() => Err(error),
+        _ => Ok(None),
+    }
 }
 
 fn taken(answer: Result<bool, Refused>) -> Result<bool, Error> {
@@ -343,10 +348,11 @@ pub(super) async fn component(
     Ok(true)
 }
 
-fn receipt(taken: Result<bool, Error>) -> &'static str {
+pub(super) fn receipt(taken: Result<bool, Error>) -> &'static str {
     match taken {
         Ok(true) => "답을 전달하는 중이에요. 결과는 카드에 표시할게요.",
         Ok(false) => TAKEN,
+        Err(error) if error.is::<NotAllowed>() => "이 봇을 사용할 권한이 없어요.",
         Err(error) => {
             tracing::warn!(%error, "session choice click unconfirmed");
             "선택을 받았는지 확인하지 못했어요. 카드를 확인해 주세요."
