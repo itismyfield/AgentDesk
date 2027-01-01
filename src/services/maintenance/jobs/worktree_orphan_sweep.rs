@@ -4,6 +4,7 @@ use std::time::Duration;
 
 mod finished;
 mod live_owners;
+mod trees;
 
 use anyhow::Result;
 use sqlx::PgPool;
@@ -12,20 +13,13 @@ use crate::services::git::worktree_cleanup::{
     Preservation, PreservedCounts, Removal, RemovalFailure, RemovalResult, cleanup, log_preserved,
     record_preserved,
 };
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SweepReport {
-    pub scanned_dirs: u64,
-    pub active_cwd_count: u64,
-    pub orphan_count: u64,
-    pub removed_dirs: u64,
-    pub errors: u64,
-    pub managed_scanned: u64,
-    pub managed_removed: u64,
-    pub protected_unmatched: u64,
-    pub protected_fresh: u64,
-    pub preserved: PreservedCounts,
-}
+#[cfg(test)]
+use trees::BLOCKING_CALL_SITE_OBSERVER;
+pub use trees::SweepReport;
+pub(super) use trees::has_live_host_owner;
+use trees::{
+    child_directories, infer_repo_root_from_worktree, is_dir_active, run_blocking_filesystem,
+};
 
 pub async fn run(pool: PgPool) -> Result<()> {
     let worktrees_root = crate::config::runtime_root()
@@ -49,43 +43,6 @@ pub async fn run(pool: PgPool) -> Result<()> {
         "worktree_orphan_sweep completed"
     );
     Ok(())
-}
-
-async fn run_blocking_filesystem<T, F>(operation: F) -> Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    tokio::task::spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        observe_blocking_call_site();
-        operation()
-    })
-    .await
-    .map_err(|error| anyhow::anyhow!("worktree filesystem task failed: {error}"))
-}
-
-fn child_directories(root: &Path) -> impl Iterator<Item = PathBuf> {
-    let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
-    entries
-        .filter(|entry| entry.metadata().is_ok_and(|metadata| metadata.is_dir()))
-        .map(|entry| entry.path())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static BLOCKING_CALL_SITE_OBSERVER: std::sync::Mutex<
-    Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
-> = std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-fn observe_blocking_call_site() {
-    if let Some(observer) = BLOCKING_CALL_SITE_OBSERVER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-    {
-        let _ = observer.send(std::thread::current().id());
-    }
 }
 
 async fn collect_child_directories_off_runtime(root: PathBuf) -> Result<Vec<PathBuf>> {
@@ -255,12 +212,6 @@ pub async fn fetch_resumable_cwds(pool: &PgPool) -> Result<HashSet<String>> {
     Ok(cwds.into_iter().collect())
 }
 
-fn path_equals_or_nested_under(candidate: &str, dir: &str) -> bool {
-    candidate
-        .strip_prefix(dir)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
 const MANAGED_CANCEL_LEAK_BACKSTOP: Duration = Duration::from_secs(60 * 60 * 24);
 
 const MANAGED_FRESH_PROVISION_MIN_AGE: Duration = Duration::from_secs(60 * 30);
@@ -295,13 +246,6 @@ fn is_freshly_provisioned(dir: &Path, min_age: Duration) -> bool {
     !created.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= min_age))
 }
 
-fn is_dir_active(dir: &Path, active_cwds: &HashSet<String>) -> bool {
-    let dir_str = dir.to_string_lossy();
-    active_cwds
-        .iter()
-        .any(|cwd| path_equals_or_nested_under(cwd, dir_str.as_ref()))
-}
-
 fn sweep_preservation(
     dir: &Path,
     kept_cwds: &HashSet<String>,
@@ -314,13 +258,6 @@ fn sweep_preservation(
     } else {
         has_live_host_owner(dir, live_host_paths).then_some("host_owner")
     }
-}
-
-pub(super) fn has_live_host_owner(dir: &Path, live_host_paths: &HashSet<String>) -> bool {
-    is_dir_active(dir, live_host_paths)
-        || dir
-            .canonicalize()
-            .is_ok_and(|canonical| is_dir_active(&canonical, live_host_paths))
 }
 
 pub(super) async fn collect_live_host_paths(
@@ -371,22 +308,6 @@ fn git_pointer_missing(path: &Path) -> bool {
         path.join(".git").symlink_metadata(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound
     )
-}
-
-fn infer_repo_root_from_worktree(path: &Path) -> Option<PathBuf> {
-    let git_file = path.join(".git");
-    let contents = std::fs::read_to_string(&git_file).ok()?;
-    let gitdir = contents
-        .lines()
-        .find_map(|line| line.strip_prefix("gitdir: "))
-        .map(str::trim)?;
-    let gitdir = path.join(gitdir).canonicalize().ok()?;
-    let worktrees = gitdir.parent()?;
-    let repo_dot_git = worktrees.parent()?;
-    if worktrees.file_name()? != "worktrees" || repo_dot_git.file_name()? != ".git" {
-        return None;
-    }
-    repo_dot_git.parent().map(Path::to_path_buf)
 }
 
 #[cfg(test)]

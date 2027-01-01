@@ -6,13 +6,14 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{
+use super::trees::{
     SweepReport, child_directories, has_live_host_owner, infer_repo_root_from_worktree,
-    record_preserved, run_blocking_filesystem,
+    run_blocking_filesystem,
 };
 use crate::db::projects::events::{Place, record};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
+use crate::services::git::worktree_cleanup::record_preserved;
 use crate::services::git::{KeptUntil, ManagedWorktreeCleanup, cleanup_managed_worktree};
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::project_engine::{
