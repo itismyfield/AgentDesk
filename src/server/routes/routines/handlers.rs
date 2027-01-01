@@ -67,7 +67,10 @@ pub async fn list_routines(
             query.agent_id.as_deref(),
             query.status.as_deref(),
             query.caller(&state, true).await?,
-            async |agent, mode, choice| overdue_reason(&state, agent, mode, choice).await,
+            |agent, mode, choice| {
+                let state = state.clone();
+                Box::pin(async move { overdue_reason(&state, agent, mode, choice).await })
+            },
         )
         .await
         .map_err(request_error)?;

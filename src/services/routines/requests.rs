@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Days, Duration, NaiveDate, NaiveTime, Utc};
+use futures::future::BoxFuture;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -339,7 +340,11 @@ impl<'a> Routines<'a> {
         agent_id: Option<&str>,
         status: Option<&str>,
         caller: RoutineRequester,
-        explain: impl AsyncFn(Option<&str>, Option<&str>, &ProviderChoice) -> &'static str,
+        explain: impl for<'e> Fn(
+            Option<&'e str>,
+            Option<&'e str>,
+            &'e ProviderChoice,
+        ) -> BoxFuture<'e, &'static str>,
     ) -> RequestResult<Vec<RoutineListItem>> {
         let routines = self.store.list_routines(agent_id, status, caller).await?;
         let ids: Vec<String> = routines.iter().map(|routine| routine.id.clone()).collect();
