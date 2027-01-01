@@ -480,7 +480,7 @@ export function buildTodoItems({ decisions, waiting, routines, tr, isKo }: {
       tone: state.tone,
       chip: state.text,
       title: plainLine(formatTodoIssueTitle(item.title, item.issue?.number)),
-      detail: join(project.name, waitingLine(item), ago(item.updated_at)),
+      detail: join(project.name, waitingLine(item, tr), ago(item.updated_at)),
       to: waitingPath(project.id, item),
       agentId: item.agent?.id ?? null,
     });
