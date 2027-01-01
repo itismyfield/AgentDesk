@@ -317,7 +317,7 @@ export function namedRequest(text: string, agents: Agent[], action: boolean) {
 }
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
-  say: (text: string, kind: Speech, refs?: string[], title?: string, answerRefs?: string[], missed?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void, received: (job: Job) => void, missed: (refs: string[], cause: string) => void) {
+  say: (text: string, kind: Speech, refs?: string[], title?: string, answerRefs?: string[], missed?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void, received: (job: Job) => void, missed: (refs: string[], cause: string) => void, recipients: (text: string) => Agent[]) {
   const prefix = 'discord:' + channelId + ':'
   const start = BigInt(Date.now() - 1420070400000) << 22n
   const mark = db.prepare('UPDATE voice_requests SET state=?,agent=? WHERE ref=?')
@@ -385,16 +385,22 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const byAgent = candidates.filter(job => job.to && job.to !== self && query.includes(letters(job.to)) && !within(letters(job.to), span))
     return byAgent.length ? byAgent : undefined
   }
-  function singleSubject(matches: Job[], query: string) {
+  function singleSubject(matches: Job[], query: string, text: string) {
     if (!matches.length || /\d+번|첫째|첫번/.test(query)) return matches
     const name = baseName(matches[0].name)
-    const same = name && matches.every(job => baseName(job.name) === name)
-    if (!same && !query.includes('결과')) return matches
-    const active = matches.filter(job => job.state !== 'failed')
-    if (active.length) return active
-    if (!same || !query.includes(letters(name))) return matches
-    const retries = named().filter(job => job.state !== 'failed' && baseName(job.name) === name)
-    return retries.length ? retries : matches
+    if (!name || !matches.every(job => baseName(job.name) === name)) return matches
+    const attempts = query.includes(letters(name)) ? named().filter(job => baseName(job.name) === name) : matches
+    if (attempts.length < 2) return attempts
+    const agents = recipients(text)
+    const addressed = attempts.filter(job => agents.some(agent => agent.id === job.agent ||
+      job.agent === 'auto' && recipients(job.request!).some(other => other.id === agent.id)))
+    const candidates = addressed.length ? addressed : attempts
+    if (/거절|실패|못했|못한|못해|안됐|취소/.test(query)) {
+      const failures = candidates.filter(job => job.state === 'failed')
+      if (failures.length) return failures
+    }
+    const lastSuccess = candidates.findLastIndex(job => job.state !== 'failed')
+    return candidates.filter((job, index) => job.state !== 'failed' || index > lastSuccess)
   }
   function selection(text: string) {
     const query = letters(text)
@@ -412,7 +418,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const unknown = group && rest.map(part => part.replace(/[^\p{L}\p{N}]+/gu, ' ').trim())
       .some((part, index) => !everything.test(part) && (index === rest.length - 1 || !everything.test(part + ' 일')))
     const multiple = collective || /다른일|몇개|어떤일들/.test(query)
-    const selected = matches && !multiple ? singleSubject(matches, query) : matches ?? named()
+    const selected = matches && !multiple ? singleSubject(matches, query, text) : matches ?? named()
     const ambiguous = unknown || (both ? selected.length !== 2 : !multiple && selected.length > 1)
     return { selected, matches, current, group, ambiguous }
   }

@@ -91,7 +91,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (missed && refs?.length) log.missed([refs[0]], missed)
       void say(text, kind, player.stream(generation, ownerId, { kind, refs, title, answerRefs,
         purpose: answerRefs?.length === 0 ? 'failure' : undefined }))
-    }, player.idle, assign, received, log.missed)
+    }, player.idle, assign, received, log.missed, text => mentioned(text, agents))
   let agents: Agent[] = [], timer: NodeJS.Timeout | undefined
   let anchors: Memory[] = []
   let offered: Project[] | undefined
@@ -255,13 +255,15 @@ export function connectVoice(input: Binding, ports: Ports) {
   const conversation = (lines: ReturnType<typeof log.read>, asked: string[] = []) => lines.filter(x => !asked.includes(x.ref)).map(said)
   const memoryContext = (memories: Memory[], asked: string[]) => ({ memories, conversation: conversation(log.read(), asked) })
   const confirmed = (task: Task) => ['sent', 'running', 'done'].includes(task.state)
-  function receiptText(tasks: Task[]) {
-    if (!tasks.some(confirmed)) return tasks.some(task => task.state === 'sending') ? unknown : statusText(tasks)
-    if (tasks.every(confirmed)) return
+  const askingAssignees = (text: string, tasks: Task[]) =>
+    /^(?:그럼|지금|각각|둘다|전부|모두|그일은|그작업은)*(?:누가맡았|누구(?:에게|한테)맡겼|담당(?:자)?(?:는|은|가|이)?누구)(?:어|니|나요|야|지|예요|어요)?$/.test(text.replace(/[\s,.!?？]/g, '')) &&
+    tasks.some(confirmed) && !tasks.every(confirmed)
+  function assignments(tasks: Task[]) {
     return tasks.map(task => {
       if (confirmed(task) && task.to && task.name)
         return task.name + (task.to === self ? ' 작업은 내가 맡았어.' : ' 작업은 ' + task.to + '한테 맡겼어.')
-      return statusText([task])
+      const status = statusText([task])
+      return task.name && task.state !== 'failed' ? task.name + ' 작업은 ' + status : status
     }).join(' ')
   }
   function prepareAnswer(turn: Turn, signal: AbortSignal, memory: boolean, { current, receipts }: ReturnType<typeof observeWork>, factLikely: boolean) {
@@ -282,7 +284,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       })
     } else {
       const read = current(), { tasks, matches } = work.tasks(read ? read() : lastActive, receipts, turn.text)
-      if (matches?.length && !tasks.some(confirmed)) return
+      if (askingAssignees(turn.text, tasks) || matches?.length && !tasks.some(confirmed)) return
       prepare({ conversation: conversation(log.read()), tasks, tasks_unconfirmed: !read || undefined })
       const seek = () => { draft.sought ??= recall(turn, cut.signal, Date.now()) }
       if (factLikely) seek()
@@ -370,8 +372,9 @@ export function connectVoice(input: Binding, ports: Ports) {
       const lines = log.read()
       const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
       const { selected, group, current, ambiguous, tasks, matches } = work.tasks(active, instruction.receipts, text)
-      const receipt = receiptText(tasks)
-      if (instruction.intent === 'chat' && matches?.length && !tasks.some(confirmed) && receipt !== undefined)
+      if (askingAssignees(text, tasks)) return await say(assignments(tasks), 'reply', play)
+      const receipt = tasks.some(confirmed) ? undefined : tasks.some(task => task.state === 'sending') ? unknown : statusText(tasks)
+      if (instruction.intent === 'chat' && matches?.length && receipt !== undefined)
         return await say(receipt, 'reply', play)
       const askingStatus = instruction.intent === 'status'
       if (askingStatus && !tasks.length && !open) {
