@@ -85,7 +85,7 @@ pub use hook::{HookClaim, RunPlacement, hook_token_hash};
 mod observation_values;
 mod observations;
 mod once;
-pub(super) use once::routine_input_origin;
+pub(super) use crate::db::turns::routine_input_origin;
 pub use once::{INPUT_LOCK, bind_run_turn, run_ai_for_turn};
 mod pause_resume;
 mod records;

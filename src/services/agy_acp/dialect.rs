@@ -152,6 +152,10 @@ impl Dialect {
         self != Self::Agy
     }
 
+    pub fn ends_turn_on_refusal(self) -> bool {
+        self == Self::Agy
+    }
+
     pub(super) fn exit_grace(self) -> Duration {
         Duration::from_millis(if self.streams() { 1_000 } else { 200 })
     }

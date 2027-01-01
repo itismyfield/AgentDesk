@@ -46,6 +46,8 @@ pub(super) struct PromptStop {
     pub force: bool,
     #[serde(default)]
     pub explicit: bool,
+    #[serde(default)]
+    pub clear: bool,
 }
 
 pub(super) enum PromptStopProgress {
@@ -186,6 +188,7 @@ impl State {
             key,
             force: false,
             explicit: true,
+            clear: false,
         };
         self.stop_prompt(&stop)
             .map(|progress| matches!(progress, PromptStopProgress::Accepted))
@@ -202,6 +205,7 @@ impl State {
             key: prompt.key.clone(),
             force: false,
             explicit: false,
+            clear: false,
         });
         let cancelling = match open {
             Some(stop) => matches!(self.stop_prompt(&stop)?, PromptStopProgress::Accepted),
@@ -262,7 +266,7 @@ impl State {
             let cause = self
                 .intent(
                     stop.epoch,
-                    json!({"kind": "recorded_cancel", "prompt": stop.id, "explicit": stop.explicit}),
+                    json!({"kind": "recorded_cancel", "prompt": stop.id, "explicit": stop.explicit, "clear": stop.clear}),
                 )?
                 .start;
             let span = self.accept(
