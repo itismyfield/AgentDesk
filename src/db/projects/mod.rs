@@ -7,6 +7,7 @@ pub mod events;
 pub mod items;
 pub mod moving;
 pub mod notices;
+mod opened;
 pub(crate) mod phases;
 pub mod pipelines;
 mod repeats;

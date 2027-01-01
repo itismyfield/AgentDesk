@@ -1,15 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::types::Json;
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 use super::error::{Cause, ProjectError, Result};
 use super::events::record;
-use super::items::Item;
-use super::runs::{NO_SEAT, Open, open};
+use super::items::{Child, Item, children};
+use super::opened::{NO_SEAT, Open, open};
 use super::{Workspaces, invalid, items, named};
 use crate::domain::pipeline::{
     Action, Criterion, ITEMS, ItemInput, ItemStatus, Kind, OutputKind, Run, Spec,
@@ -24,51 +22,6 @@ const SERVER_FILLS: [&str; 6] = [
     "skip",
     "roi",
 ];
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemChild"))]
-pub struct Child {
-    pub id: String,
-    pub title: String,
-    pub status: ItemStatus,
-    pub board_stage: String,
-    pub depends_on: Vec<String>,
-    #[serde(skip_serializing)]
-    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
-    pub(super) acceptance: Vec<Criterion>,
-    #[serde(skip_serializing)]
-    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
-    pub(super) released: bool,
-    #[serde(skip_serializing)]
-    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
-    pub(super) new_files: Value,
-}
-
-pub(super) async fn children(
-    conn: &mut PgConnection,
-    project: &str,
-    ids: &BTreeSet<&str>,
-) -> Result<Vec<Child>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows: Vec<Json<Child>> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id', c.id, 'title', c.title, 'status', c.status,
-             'board_stage', c.board_stage, 'released', c.released_at IS NOT NULL,
-             'acceptance', COALESCE(c.pinned_spec->'acceptance', c.acceptance),
-             'new_files', COALESCE(c.pinned_spec->'input', c.input)->'new_files',
-             'depends_on', COALESCE((SELECT jsonb_agg(d.id ORDER BY d.id)
-                 FROM project_item_deps e JOIN project_items d ON d.uid = e.depends_on_uid
-                 WHERE e.item_uid = c.uid), '[]'))
-         FROM project_items c WHERE c.project_id = $1 AND c.id = ANY($2) ORDER BY c.item_seq",
-    )
-    .bind(project)
-    .bind(Vec::from_iter(ids))
-    .fetch_all(conn)
-    .await?;
-    Ok(rows.into_iter().map(|row| row.0).collect())
-}
 
 pub(super) fn lists(report: &Value) -> bool {
     !report["outputs"][ITEMS].is_null()
