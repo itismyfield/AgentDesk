@@ -2459,7 +2459,13 @@ async fn codex_card_across_restart(reused: bool, observed: bool) {
         tokio::time::sleep(Duration::from_millis(5)).await;
         let restarted = now();
         let mut tail = Tail::for_bot(token);
-        if !observed {
+        if observed {
+            let mut other_bot = Tail::for_bot(Uuid::new_v4().to_string());
+            other_bot
+                .tick(&mock.http, channel, &log, restarted)
+                .await
+                .unwrap();
+        } else {
             tail.tick(&mock.http, channel, &log, restarted)
                 .await
                 .unwrap();
@@ -2486,7 +2492,8 @@ async fn codex_card_across_restart(reused: bool, observed: bool) {
             matches!(&writes[..], [posted, ended]
                 if posted.starts_with("POST ") && posted.contains("진행 중")
                     && !posted.contains("스레드 연결")
-                    && ended.starts_with("PATCH ") && ended.contains("상태 · 완료 · ")),
+                    && ended.starts_with("PATCH ") && ended.contains("상태 · 완료 · ")
+                    && ended.contains("초\\n")),
             "{writes:?}"
         );
     })

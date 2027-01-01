@@ -332,10 +332,6 @@ pub struct RecordedCard {
 }
 
 impl RecordedCard {
-    pub fn source(&self) -> Option<&SubagentSource> {
-        self.source.as_ref()
-    }
-
     fn open(
         token: &str,
         channel: u64,
@@ -480,6 +476,22 @@ impl RecordedCard {
         state.cleared = true;
         forget_subagent_card(&self.key.0, self.key.1, self.key.2);
     }
+}
+
+pub fn recorded_runs(parent: &Path) -> Vec<SubagentSource> {
+    let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
+        return Vec::new();
+    };
+    let provider = ProviderKind::Claude;
+    let bots = fs::read_dir(root.join(provider.as_str()));
+    bots.into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|bot| bot.file_name().into_string().ok())
+        .flat_map(|token| load_pending_entries_in_root(&root, &provider, &token))
+        .filter_map(|(_, entry)| entry.subagent)
+        .filter(|source| source.parent == parent)
+        .collect()
 }
 
 pub fn for_observation(

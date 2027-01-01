@@ -185,10 +185,6 @@ pub struct ChildCompletion {
 }
 
 impl ChildCompletion {
-    pub fn readable(parent: &Path, agent: &str) -> bool {
-        open_child(parent, agent, "jsonl").is_ok()
-    }
-
     pub fn read_output(
         parent: &Path,
         native: Option<&str>,

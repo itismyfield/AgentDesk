@@ -677,6 +677,32 @@ mod subagent_card_regressions {
     }
 
     #[tokio::test]
+    async fn subagent_card_links_only_while_child_output_can_be_relayed() {
+        let channel = 871_498;
+        let mock = discord(channel, None).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        let path = children.join("agent-child.jsonl");
+        let mut child = std::fs::File::create(&path).unwrap();
+        let mut tail = Tail::default();
+        launch(&mut parent);
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let reply = json!({"sessionId":"parent","agentId":"child","type":"assistant",
+            "timestamp":AT,"message":{"content":"reply"}});
+        writeln!(child, "{reply}").unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        std::fs::remove_file(&path).unwrap();
+        notice(&mut parent, "done", "first", AT, "completed");
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let calls = card_writes(mock.requests_for(channel));
+        let linked: Vec<_> = calls.iter().map(|c| c.contains("스레드 연결")).collect();
+        assert_eq!(linked, [false, true, false], "{calls:?}");
+        assert!(calls[2].contains("완료"), "{calls:?}");
+    }
+
+    #[tokio::test]
     async fn subagent_card_ignores_human_task_notification_text() {
         let channel = 871_493;
         let mock = discord(channel, None).await;
@@ -785,7 +811,10 @@ mod subagent_card_regressions {
             let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
             let children = parent.path().with_extension("").join("subagents");
             std::fs::create_dir_all(&children).unwrap();
-            std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+            let mut child = std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+            let reply = json!({"sessionId":"parent","agentId":"child","type":"assistant",
+                "timestamp":AT,"message":{"content":"reply"}});
+            writeln!(child, "{reply}").unwrap();
             let start = if ended_first {
                 json!({"status":"async_launched","agentId":"child"})
             } else {
@@ -796,7 +825,7 @@ mod subagent_card_regressions {
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             let ended = json!({"sessionId":"parent","agentId":"child","type":"assistant",
                 "timestamp":"2026-12-05T14:08:01Z","message":{"stop_reason":"end_turn"}});
-            std::fs::write(children.join("agent-child.jsonl"), format!("{ended}\n")).unwrap();
+            writeln!(child, "{ended}").unwrap();
             if ended_first {
                 assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             }
@@ -1412,7 +1441,8 @@ mod subagent_card_regressions {
         let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
         let children = parent.path().with_extension("").join("subagents");
         std::fs::create_dir_all(&children).unwrap();
-        std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+        let reply = json!({"type":"assistant","message":{"content":"reply"}});
+        std::fs::write(children.join("agent-child.jsonl"), format!("{reply}\n")).unwrap();
         let since = chrono::Utc::now() - chrono::Duration::seconds(2);
         let launched = since - chrono::Duration::seconds(1);
         append_history(
