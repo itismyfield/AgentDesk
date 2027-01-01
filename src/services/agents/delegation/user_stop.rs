@@ -18,7 +18,7 @@ pub async fn stop(
          WHERE id=(SELECT id FROM audit_logs WHERE entity_type='delegation_target'
             AND entity_id IN ($1,$2) ORDER BY id LIMIT 1)
            AND NOT detail ? 'user_stopped_at'
-         RETURNING (detail->>'user_stopped_at')::timestamptz + interval '24 hours'",
+         RETURNING (detail->>'user_stopped_at')::timestamptz + interval '24 hours', pg_notify('adk_delegation_result','')",
     )
     .bind(origin)
     .bind(receipt_reference(origin))
@@ -88,7 +88,8 @@ impl Admission {
             let keys: Vec<String> = sqlx::query_scalar(
                 "UPDATE audit_logs SET detail=detail ||
                 jsonb_build_object('user_released_at',clock_timestamp(),'dirty',true)
-                WHERE id=ANY($1) AND NOT detail ? 'user_released_at' RETURNING entity_id",
+                WHERE id=ANY($1) AND NOT detail ? 'user_released_at'
+                RETURNING entity_id, pg_notify('adk_delegation_result','')",
             )
             .bind(self.0)
             .fetch_all(pool)

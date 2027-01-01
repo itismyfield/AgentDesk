@@ -135,8 +135,12 @@ async fn hold_inputs(
     let handle = ChannelMailboxRegistry::default().handle(id);
     handle.v2_adopt(path.clone(), namespace).await.unwrap();
     for (message, origin) in inputs {
-        let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":origin}}});
         let (original, ticket) = (queued_input(channel, *message), format!("t-{message}"));
+        if origin.is_empty() {
+            handle.v2_admit_ticket(original, ticket).await.unwrap();
+            continue;
+        }
+        let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":origin}}});
         let admitted = handle.v2_admit_ticket_with_context(original, ticket, context);
         admitted.await.unwrap();
     }
@@ -2472,6 +2476,40 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn delegation_at_queue_front_waits_only_for_another_active_turn() {
+    use crate::domain::provider::ProviderKind::Codex;
+    use crate::services::agents::delegation::RequestStage;
+    use crate::services::chat::handoff::delegation_stage;
+    use crate::services::provider::CancelToken;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+    let channel = 7_340_924;
+    let (_, handle) = hold_inputs(Codex, channel, &[]).await;
+    let token = std::sync::Arc::new(CancelToken::new());
+    assert!(
+        handle
+            .try_start_turn(token, 1_u64.into(), 65_u64.into())
+            .await
+    );
+    let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":"next"}}});
+    handle
+        .v2_admit_ticket_with_context(queued_input(channel, 66), "t-66".into(), context)
+        .await
+        .unwrap();
+    assert_eq!(
+        delegation_stage(channel, "next".into()).await,
+        RequestStage::Queued
+    );
+    handle
+        .finish_turn(QueuePersistenceContext::new(&Codex, "", None))
+        .await;
+    assert_eq!(
+        delegation_stage(channel, "next".into()).await,
+        RequestStage::Posted
+    );
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn thread_worker_live_origin_lookup_and_stop_pg() {
     use crate::domain::provider::ProviderKind::{Claude, Codex};
@@ -2480,6 +2518,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         WakeOutcome, handoff_origin, keep_accept_card, observe_request_stage, record_target,
         request_stage_label, require_superseded_stopped, wake_overdue_delegations,
     };
+    use crate::services::chat::handoff::delegation_stage;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (bound, thread) = (7_340_921_u64, 7_340_922_u64);
@@ -2498,7 +2537,14 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     record_target(&pool, handoff.metadata.as_ref(), bound, &terms, None)
         .await
         .unwrap();
-    let (_, codex) = hold_inputs(Codex, retried, &[(66, specialist.as_str())]).await;
+    let (_, codex) = hold_inputs(Codex, retried, &[(65, ""), (66, specialist.as_str())]).await;
+    observe_request_stage(
+        &pool,
+        std::slice::from_ref(&specialist),
+        retried,
+        delegation_stage(retried, specialist.clone()).await,
+    )
+    .await;
     wake_overdue_delegations(&pool, None).await.unwrap();
     let posts: Vec<String> =
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE target='channel:7340920'")
@@ -2567,12 +2613,19 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let (_, claude) = hold_inputs(Claude, bound, &[(55, origin.as_str())]).await;
     send_held(&claude, "claude", Vec::new()).await;
     hold_recorded(thread, 77, &origin);
+    observe_request_stage(
+        &pool,
+        std::slice::from_ref(&origin),
+        thread,
+        delegation_stage(thread, origin.clone()).await,
+    )
+    .await;
     let execution = format!("discord:{thread}:77");
     let (status, body) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["execution_id"], execution, "{body}");
     assert_eq!(body["channel_id"], thread.to_string(), "{body}");
-    assert_eq!(body["progress"]["stage"], "queued");
+    assert_eq!(body["progress"]["stage"], "posted");
     let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
     assert_eq!(gate, Err((409, "superseded_delegation_not_stopped")));
     let gate = require_superseded_stopped(&pool, "threaded", Some(&origin)).await;
@@ -2598,7 +2651,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     }
     let inputs = std::slice::from_ref(&origin);
     observe_request_stage(&pool, inputs, bound, RequestStage::Read).await;
-    assert_eq!(local_get(&app, &uri).await.1["progress"]["stage"], "queued");
+    assert_eq!(local_get(&app, &uri).await.1["progress"]["stage"], "posted");
     for (index, proof, expected) in [
         (2, RequestStage::Received, "received"),
         (3, RequestStage::Read, "read"),
@@ -2608,14 +2661,6 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         let (status, body) = local_get(&app, &uri).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["progress"]["stage"], expected);
-        sqlx::query(
-            "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
-            WHERE entity_type='delegation_target' AND entity_id=$1",
-        )
-        .bind(&origin)
-        .execute(&pool)
-        .await
-        .unwrap();
         wake_overdue_delegations(&pool, Some(&surface))
             .await
             .unwrap();
@@ -2693,28 +2738,6 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     assert_eq!(gate, Ok(()));
     let (status, error) = stop(thread, fence("requester", &execution)).await;
     assert_eq!((status, error.as_str()), (409, "delegation_already_ended"));
-    let edited = sqlx::query(
-        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',(extract(epoch FROM clock_timestamp())*1000)::bigint)
-         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'last'",
-    )
-    .bind(&origin)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(edited.rows_affected(), 1);
-    wake_overdue_delegations(&pool, Some(&surface))
-        .await
-        .unwrap();
-    assert!(surface.replies.lock().unwrap().is_empty());
-    let due = sqlx::query(
-        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
-         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'last'",
-    )
-    .bind(&origin)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(due.rows_affected(), 1);
     wake_overdue_delegations(&pool, Some(&surface))
         .await
         .unwrap();

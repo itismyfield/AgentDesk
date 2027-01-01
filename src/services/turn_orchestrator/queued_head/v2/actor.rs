@@ -43,6 +43,24 @@ impl ChannelMailboxHandle {
         .await
     }
 
+    pub async fn origin_waits_behind(&self, origin: String) -> Result<bool, String> {
+        self.own_turn(move |state| {
+            let Some(owner) = &state.queued_head.v2 else {
+                return Ok(false);
+            };
+            let Some((index, message)) = owner.snapshot.queued_origin(&origin) else {
+                return Ok(false);
+            };
+            if let Some(head) = &owner.snapshot.head_injection {
+                return Ok(!head.members().any(|member| member.message_id == message));
+            }
+            Ok(index > 0
+                || state.cancel_token.is_some()
+                    && state.active_user_message_id.map(|id| id.get()) != Some(message))
+        })
+        .await
+    }
+
     pub async fn v2_input_location(&self, message: u64) -> Result<InputLocation, String> {
         self.v2_request(move |slot| {
             Ok(slot.as_ref().map_or(InputLocation::Unobserved, |owner| {

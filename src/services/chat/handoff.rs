@@ -12,7 +12,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::channel::ChannelInfo;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
-use crate::services::agents::delegation::DelegationTerms;
+use crate::services::agents::delegation::{DelegationTerms, RequestStage};
 use crate::services::chat::command_audit::CommandActor;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 
@@ -395,6 +395,18 @@ pub fn map_turn_start_result(
         Err(HeadlessTurnStartError::Internal(error)) => {
             Err(AgentHandoffError::turn_unavailable(error))
         }
+    }
+}
+
+pub async fn delegation_stage(channel: u64, origin: String) -> RequestStage {
+    use crate::domain::ids::ChannelId;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    if let Some(mailbox) = ChannelMailboxRegistry::global_handle(ChannelId::new(channel))
+        && mailbox.origin_waits_behind(origin).await.unwrap_or(false)
+    {
+        RequestStage::Queued
+    } else {
+        RequestStage::Posted
     }
 }
 

@@ -188,6 +188,8 @@ async fn a_sent_input_reads_running_until_its_attempt_settles() {
     });
     let key = reserved.await.unwrap();
     assert_eq!(waiting(channel, "o-41"), Some(Waiting::Accepted));
+    assert!(!handle.origin_waits_behind("o-41".into()).await.unwrap());
+    assert!(handle.origin_waits_behind("o-42".into()).await.unwrap());
 
     let sent_inputs = || {
         live_origins("claude", channel)
