@@ -353,6 +353,12 @@ fn plan_card(entries: &Value) -> Option<String> {
 }
 
 impl TurnOutput {
+    pub fn compaction_failed(&self) -> bool {
+        self.tools.values().any(|tool| {
+            tool.name.as_deref() == Some("compact") && tool.recorded_status == Some("failed")
+        })
+    }
+
     pub(super) fn screen_call(&mut self, id: String, call: &Value, time: Option<i64>) {
         let name = call["name"].as_str().unwrap_or("Tool");
         let encoded = call["args"]

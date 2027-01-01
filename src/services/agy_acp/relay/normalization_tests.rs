@@ -150,6 +150,21 @@ fn read(id: &str, path: &std::path::Path) -> [Value; 2] {
     ]
 }
 
+fn inline_read(id: &str, path: &std::path::Path, photo: &[u8]) -> [Value; 2] {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    [
+        update(
+            json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"read",
+            "status":"pending","locations":[{"path":path}]}),
+        ),
+        update(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed",
+            "content":[{"type":"content","content":{"type":"image","mimeType":"image/png",
+                "data":STANDARD.encode(photo)}}]}),
+        ),
+    ]
+}
+
 pub fn repeated_image_reads(png: &[u8]) -> TurnOutput {
     let mut log = Recording::new();
     let path = log._tmp.path().join("read.png");
@@ -239,13 +254,15 @@ fn agy_reading_a_user_upload_keeps_no_image_to_repost() {
         ("made", uploads.join("../../made.png")),
         ("project", project.join("generated.png")),
     ] {
-        std::fs::write(&path, b"\x89PNG\r\n\x1a\nphoto").unwrap();
+        let photo = b"\x89PNG\r\n\x1a\nphoto";
+        std::fs::write(&path, photo).unwrap();
         log.append(&read(id, &path));
+        log.append(&inline_read(&format!("inline-{id}"), &path, photo));
     }
     let tools = log.output.turn.tools.iter();
     let kept = tools.filter(|(_, tool)| !tool.images.is_empty());
     let kept: Vec<_> = kept.map(|(id, _)| id.as_str()).collect();
-    assert_eq!(kept, ["made", "project"]);
+    assert_eq!(kept, ["inline-made", "inline-project", "made", "project"]);
 }
 
 #[test]
