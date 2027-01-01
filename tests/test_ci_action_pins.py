@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import tomllib
 import unittest
@@ -273,6 +274,70 @@ class MainHistoryTests(unittest.TestCase):
             self.assertEqual(summary.read_text().splitlines(), [
                 "- main 에서도 실패: `agentdesk a::works` · [day-1](https://runs/1)",
                 "- main 에서도 재시도 통과: `agentdesk a::works` · [day-2](https://runs/2)"])
+
+
+class RequiredGateWiringTests(unittest.TestCase):
+    TOOL = "scripts/ci/sync-required-gate-wiring.py"
+    WORKFLOW = ".github/workflows/ci-pr.yml"
+    DOCUMENT = "docs/agent-maintenance/change-surfaces.md"
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for name in (self.TOOL, "scripts/ci/nextest_required.py", self.WORKFLOW, self.DOCUMENT):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(name, self.root / name)
+        shutil.copytree("scripts/ci/checks.d", self.root / "scripts/ci/checks.d")
+
+    def run_tool(self, *args):
+        return subprocess.run([sys.executable, self.root / self.TOOL, *args], capture_output=True, text=True)
+
+    def rows(self):
+        table = (self.root / self.DOCUMENT).read_text().split("<!-- required-gate-wiring -->\n")[1]
+        lines = table.split("<!-- /required-gate-wiring -->")[0].splitlines()[2:-1]
+        return [[re.findall(r"`([^`]+)`", cell) for cell in line.strip().strip("|").split(" | ")] for line in lines]
+
+    def test_current_workflow_is_written_and_then_checks_clean(self):
+        written = self.run_tool()
+        self.assertEqual(written.returncode, 0, written.stderr)
+        self.assertEqual(self.run_tool("--check").returncode, 0)
+        jobs = yaml.safe_load((self.root / self.WORKFLOW).read_text())["jobs"]
+        described = {name: (needs, condition) for names, needs, condition in self.rows() for name in names}
+        self.assertEqual(sum(len(names) for names, _, _ in self.rows()), len(described))
+        self.assertLessEqual(set(jobs["required_contexts"]["needs"]), set(described))
+        for name, (needs, condition) in described.items():
+            expected = jobs[name].get("needs", [])
+            self.assertEqual(needs, [expected] if isinstance(expected, str) else expected, name)
+            self.assertEqual(condition, [jobs[name]["if"]] if "if" in jobs[name] else [], name)
+
+    def test_only_script_shards_with_equal_needs_and_condition_share_a_row(self):
+        shards = {"scripts": ("changes", "a"), "scripts_windows": ("changes", "b"),
+                  "scripts_guards": ("changes", "a"), "scripts_contracts": (["changes", "lint"], "a")}
+        jobs = {"changes": {}, "lint": {"needs": "changes", "if": "a"},
+                "required_contexts": {"needs": ["changes", "lint", *shards], "if": "always()"}}
+        jobs.update({name: {"needs": needs, "if": condition} for name, (needs, condition) in shards.items()})
+        (self.root / self.WORKFLOW).write_text(yaml.safe_dump({"jobs": jobs}, sort_keys=False))
+        written = self.run_tool()
+        self.assertEqual(written.returncode, 0, written.stderr)
+        self.assertEqual([row for row in self.rows() if row[0] != ["required_contexts"]], [
+            [["changes"], [], []],
+            [["lint"], ["changes"], ["a"]],
+            [["scripts", "scripts_guards"], ["changes"], ["a"]],
+            [["scripts_contracts"], ["changes", "lint"], ["a"]],
+            [["scripts_windows"], ["changes"], ["b"]],
+        ])
+
+    def test_check_exits_one_without_writing_when_the_workflow_moved_on(self):
+        self.assertEqual(self.run_tool().returncode, 0)
+        workflow, document = self.root / self.WORKFLOW, self.root / self.DOCUMENT
+        changed = yaml.safe_load(workflow.read_text())
+        changed["jobs"]["scripts_windows"]["if"] = "changed"
+        workflow.write_text(yaml.safe_dump(changed))
+        before = document.read_text()
+        stale = self.run_tool("--check")
+        self.assertEqual((stale.returncode, stale.stderr), (1, ""))
+        self.assertEqual(document.read_text(), before)
 
 
 class CiActionPinsTests(unittest.TestCase):
