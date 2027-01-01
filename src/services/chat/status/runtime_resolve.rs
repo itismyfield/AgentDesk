@@ -465,6 +465,7 @@ mod direct_channel_candidate_tests {
         use crate::services::chat::outbound::{bot_http, registry::new_registry};
         use crate::services::chat::session_runtime::remember_thread_parent_for_tests;
         use crate::services::chat::settings::channel_runtime_for_binding;
+        use crate::services::chat::status::ThreadTurnRuntime;
         use crate::services::chat::terminal::relay_e2e::discord_mock;
         use crate::services::chat::test_fixtures::serenity_context;
         use std::sync::Arc;
@@ -495,8 +496,13 @@ mod direct_channel_candidate_tests {
         crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
             .await
             .unwrap();
-        let (proxy, gateway, server) =
-            discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let mock = discord_mock::DiscordMockState::new();
+        for parent in [ON_CLAUDE, ON_CODEX, ON_AGY, LEAVING_CLAUDE, NEVER_CHOSEN] {
+            mock.allow_guild_channel(parent, "parent");
+            mock.add_thread(parent + 1, parent);
+            mock.add_thread(parent + 2, parent);
+        }
+        let (proxy, gateway, server) = discord_mock::start(mock).await;
         let select = async |channel: u64, from: &ProviderKind, to: &ProviderKind| {
             channel_ai(&pool, channel, channel, from, Some(to))
                 .await
@@ -574,12 +580,20 @@ mod direct_channel_candidate_tests {
             }
             let passed = built[0].channel_runtime(channel, provider).await;
             let parent = ChannelId::new(parent);
+            let mut started = direct.clone();
+            if online && channel != parent {
+                let read = ThreadTurnRuntime::read(&registry, parent, provider, channel).await;
+                let (observed, thread) = read.unwrap();
+                assert_eq!(observed, Some(parent.get()));
+                started = thread.input_runtime();
+            }
             let bound =
                 channel_runtime_for_binding(&registry, parent, None, false, Some(provider)).await;
             [
                 direct.ok(),
                 taken.ok().map(|found| found.shared),
                 passed.ok().map(|found| found.shared),
+                started.ok(),
                 bound.ok().map(|found| found.shared),
             ]
             .map(|found| {
@@ -589,9 +603,9 @@ mod direct_channel_candidate_tests {
         };
         let outside: &[(u64, Option<&str>)] = &[(ELSEWHERE, None)];
         let mut wrong = Vec::new();
-        let mut check = |case: String, found: [Option<usize>; 4], expected: Option<usize>| {
-            if found != [expected; 4] {
-                wrong.push((case, found, expected));
+        let mut check = |case: String, found: [Option<usize>; 5], expected: Option<usize>| {
+            if found != [expected; 5] {
+                wrong.push((case, found, [expected; 5]));
             }
         };
         for provider in [Claude, Codex, Antigravity] {
@@ -624,6 +638,12 @@ mod direct_channel_candidate_tests {
                 let two = [(parent, None), (parent, None)];
                 let found = answers(&provider, place, false, &two).await;
                 check(format!("{case} two listed"), found, None);
+                let other = [(parent, Some("other"))];
+                let found = answers(&provider, place, false, &other).await;
+                check(format!("{case} listed by another agent"), found, None);
+                let two = [(parent, Some("other")), (parent, None)];
+                let found = answers(&provider, place, false, &two).await;
+                check(format!("{case} listed by two agents"), found, Some(1));
             }
             for (place, online) in [
                 ((NEVER_CHOSEN, NEVER_CHOSEN), false),
@@ -635,6 +655,20 @@ mod direct_channel_candidate_tests {
                 let found = answers(&provider, place, online, outside).await;
                 let case = format!("{provider:?} {} online={online} unchosen", place.1);
                 check(case, found, None);
+            }
+        }
+        select(ON_AGY, &Antigravity, &Codex).await;
+        finish_switch(&pool, ON_AGY, &Antigravity, &Codex)
+            .await
+            .unwrap();
+        for (provider, expected) in [
+            (Antigravity, [Some(0), Some(0), Some(0), Some(0), None]),
+            (Codex, [None, None, None, None, Some(0)]),
+        ] {
+            let found = answers(&provider, (ON_AGY, ON_AGY + 1), true, outside).await;
+            if found != expected {
+                let case = format!("{provider:?} after only the parent moved");
+                wrong.push((case, found, expected));
             }
         }
         pool.close().await;
