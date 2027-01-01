@@ -336,13 +336,17 @@ impl RecordedPrompt {
 
     fn classify(&mut self) {
         let result = match (&self.terminal, &self.rpc_error) {
-            (Some((_, RecordedTerminal::Stop(stop))), _) if !self.output.dialect.streams() => {
-                Ok(stop)
-            }
+            (Some((_, RecordedTerminal::Stop(stop))), _) => Ok(stop),
             (Some((_, RecordedTerminal::Refused)), Some(error)) => Err(error),
             _ => return,
         };
-        self.failure = prompt_failure(self.baseline.as_ref(), result, self.terminal_at);
+        self.failure = prompt_failure(
+            self.output.dialect,
+            &self.session,
+            self.baseline.as_ref(),
+            result,
+            self.terminal_at,
+        );
     }
 
     fn recovery_intent(&self) -> Option<Value> {
