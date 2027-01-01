@@ -142,6 +142,45 @@ pub fn delegation_pool() -> Result<sqlx::PgPool, String> {
         .ok_or_else(|| "delegation store unavailable".into())
 }
 
+pub enum IntakeFailure {
+    Refused(String),
+    Unconfirmed(String),
+}
+
+async fn submit_intake(
+    path: &str,
+    fill: impl FnOnce(RequestBuilder) -> RequestBuilder,
+) -> Result<Value, IntakeFailure> {
+    let response = send(Method::POST, path, fill)
+        .await
+        .map_err(IntakeFailure::Unconfirmed)?;
+    let refused = response.status().is_client_error();
+    read_response(response).await.map_err(|error| {
+        if refused {
+            IntakeFailure::Refused(error)
+        } else {
+            IntakeFailure::Unconfirmed(error)
+        }
+    })
+}
+
+pub async fn schedule_prompt(body: &Value) -> Result<Value, IntakeFailure> {
+    submit_intake("/api/routines", |request| request.json(body)).await
+}
+
+pub async fn hand_off(agent: &str, body: &Value) -> Result<Value, IntakeFailure> {
+    let agent = crate::services::session_forwarding::encode_path_segment(agent);
+    let path = format!("/api/agents/{agent}/handoff");
+    let (name, secret) = human_press();
+    submit_intake(&path, |request| request.header(name, secret).json(body)).await
+}
+
+pub fn human_press() -> (&'static str, &'static str) {
+    static SECRET: OnceLock<String> = OnceLock::new();
+    let secret = SECRET.get_or_init(|| uuid::Uuid::new_v4().simple().to_string());
+    ("x-agentdesk-human-press", secret)
+}
+
 pub async fn stop_automation(id: &str) -> Result<Value, String> {
     let body = serde_json::json!({"action": "stop", "scope": "item", "id": id});
     request_body(Method::POST, "/api/automations/control", &body).await
