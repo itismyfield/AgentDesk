@@ -5754,7 +5754,7 @@ async fn answer_labels(
 async fn answer_buttons_60() {
     let rules = async |text: &str| {
         classify_answer(
-            "codex",
+            "family-trip",
             &ProviderKind::Claude,
             text,
             async |_| unreachable!(),
@@ -5806,7 +5806,7 @@ async fn answer_buttons_60() {
             hits += 1;
         }
     }
-    assert_eq!(skipped, 20);
+    assert_eq!(skipped, 19);
     assert!(hits >= 36);
     let (writer, _guard) = capture_decisions();
     let check = |ai: &str, kind: &str, route: &str, result: &str, reason: &str| {
@@ -5857,14 +5857,14 @@ async fn answer_buttons_60() {
 
     for (prompt, result, reason) in FINAL_ANSWERS {
         let buttons = classify_answer(
-            "codex",
+            "family-SECRET",
             &ProviderKind::Codex,
             prompt,
             async |_| unreachable!(),
         )
         .await;
         assert_eq!(buttons.is_some(), result == "attached");
-        check("codex", "test", "rules", result, reason);
+        check("codex", "other", "rules", result, reason);
     }
     let private = ProviderKind::Unsupported("SECRET".into());
     assert!(
@@ -5890,7 +5890,7 @@ async fn answer_buttons_60() {
     ] {
         assert!(
             classify_answer(
-                "codex-e2e",
+                "family-SECRET",
                 &ProviderKind::Codex,
                 prompt,
                 async |_| unreachable!()
@@ -5898,7 +5898,18 @@ async fn answer_buttons_60() {
             .await
             .is_none()
         );
-        check("codex", "test", "rules", result, reason);
+        check("codex", "other", "rules", result, reason);
+    }
+    for agent in ["claude", "codex", "antigravity", "relay-e2e"] {
+        let text = "SECRET 배포 순서를 확정해 주시면 이어서 하겠습니다.";
+        let reply = json!({"answer":"예아니오","probabilities":{"예아니오":0.9}});
+        let got = classify_answer(agent, &ProviderKind::Codex, text, async |_| Ok(reply)).await;
+        assert_eq!(got.unwrap(), ["네", "아니요"]);
+        check("codex", "test", "classifier", "attached", "yes_no");
+        let text = "SECRET 파일을 삭제할까요?";
+        let got = classify_answer(agent, &ProviderKind::Codex, text, async |_| unreachable!());
+        assert_eq!(got.await, None);
+        check("codex", "test", "classifier", "rule_skip", "danger");
     }
     for (prompt, result, reason) in [
         ("SECRET 평서문입니다.", "not_question", "no_question"),
@@ -5946,12 +5957,46 @@ async fn answer_buttons_60() {
             "목록",
             vec!["①", "②"],
         ),
+        (
+            "저장 방식은 두 가지예요.\n\n- **메모리:** 빠릅니다\n- **디스크:** 오래 남습니다\n\n둘 중 어느 쪽으로 할지 알려 주세요.",
+            "목록",
+            vec!["메모리: 빠릅니다", "디스크: 오래 남습니다"],
+        ),
+        (
+            "한 일\n- 원인 찾기\n- 시험 더하기\n\n캐시를 메모리와 디스크 중 어디에 둘지 정해 주시면 이어서 하겠습니다.",
+            "목록",
+            vec!["메모리", "디스크"],
+        ),
+        (
+            "'지금 방식 유지'와 '새 방식' 중에서 골라 주세요.\n\n시험은 마쳤습니다.\n기록도 남겼습니다.",
+            "목록",
+            vec!["지금 방식 유지", "새 방식"],
+        ),
+        (
+            "방법을 정해 주시면 진행할게요.\n\n- 오늘 배포\n- 내일 배포\n\n추천은 내일이에요.\n기록은 남겼습니다.",
+            "목록",
+            vec!["오늘 배포", "내일 배포"],
+        ),
     ] {
         let labels = answer_labels(agent, prompt, async |_| {
             Ok(json!({"answer":label,"probabilities":{(label):0.9}}))
         })
         .await;
         assert_eq!(labels, expected, "{prompt}");
+    }
+    for prompt in [
+        "- 원인 찾기\n- 시험 더하기\n\n오전에 배포할지 오후에 배포할지 알려 주세요.",
+        "- 원인 찾기\n- 시험 더하기\n- 배포 시각을 정해 주세요.",
+        "1. 원인 찾기\n   - 기록 보기\n   - 시험 보기\n어느 쪽으로 할지 알려 주세요.",
+        "- 메모리\n  - 빠름\n- 디스크\n- 둘 다\n\n어느 쪽으로 할지 알려 주세요.",
+        "로컬 디스크와 메모리 중 어디에 둘지 정해 주세요.",
+        "메모리, 디스크와 원격 중 어디에 둘지 정해 주세요.",
+    ] {
+        let got = classify_answer(agent, &ProviderKind::Claude, prompt, async |_| {
+            Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+        })
+        .await;
+        assert_eq!(got, None, "{prompt}");
     }
 }
 
