@@ -248,8 +248,67 @@ pub struct SessionOverrideState {
 }
 
 pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
-type LiveIntakes =
-    dashmap::DashMap<(UserId, ChannelId), Vec<(MessageId, tokio::sync::watch::Sender<()>)>>;
+#[derive(Default)]
+pub struct LiveIntakes {
+    pub(in crate::services::chat) channels: dashmap::DashMap<ChannelId, ChannelIntakes>,
+    pub(in crate::services::chat) last_sweep: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+#[derive(Default)]
+pub(in crate::services::chat) struct ChannelIntakes {
+    pub(in crate::services::chat) messages: std::collections::BTreeMap<MessageId, IncomingMessage>,
+    pub(in crate::services::chat) transfer: Option<tokio::sync::watch::Sender<()>>,
+    pub(in crate::services::chat) routing: usize,
+    pub(in crate::services::chat) deferred: bool,
+}
+
+#[derive(Default)]
+pub(in crate::services::chat) struct IncomingMessage {
+    pub(in crate::services::chat) pending: Vec<tokio::sync::watch::Sender<()>>,
+    pub(in crate::services::chat) receiver: Option<(String, ProviderKind, std::time::Instant)>,
+}
+
+impl ChannelIntakes {
+    pub(in crate::services::chat) fn idle(&self) -> bool {
+        self.messages.is_empty() && self.transfer.is_none()
+    }
+}
+
+impl LiveIntakes {
+    pub(in crate::services::chat) async fn transfer(
+        &self,
+        channel: ChannelId,
+    ) -> Option<IntakeTransfer<'_>> {
+        loop {
+            let mut earlier = {
+                let mut entry = self.channels.entry(channel).or_default();
+                if entry.routing != 0 {
+                    entry.deferred = true;
+                    return None;
+                }
+                if let Some(transfer) = &entry.transfer {
+                    transfer.subscribe()
+                } else {
+                    entry.deferred = false;
+                    entry.transfer = Some(tokio::sync::watch::channel(()).0);
+                    return Some(IntakeTransfer(self, channel));
+                }
+            };
+            let _ = earlier.changed().await;
+        }
+    }
+}
+
+pub(in crate::services::chat) struct IntakeTransfer<'a>(&'a LiveIntakes, ChannelId);
+
+impl Drop for IntakeTransfer<'_> {
+    fn drop(&mut self) {
+        self.0.channels.remove_if_mut(&self.1, |_, entry| {
+            entry.transfer.take();
+            entry.idle()
+        });
+    }
+}
 
 const COMMAND_REPORT_TTL: std::time::Duration = std::time::Duration::from_secs(1800);
 
@@ -264,10 +323,17 @@ pub struct DispatchRoutingState {
     command_reports: dashmap::DashMap<(ChannelId, MessageId), CommandReport>,
     admissions: dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>,
     pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
-    pub live_intakes: LiveIntakes,
+    pub live_intakes: Arc<LiveIntakes>,
 }
 
 impl DispatchRoutingState {
+    pub(in crate::services::chat) fn with_live_intakes(live_intakes: Arc<LiveIntakes>) -> Self {
+        Self {
+            live_intakes,
+            ..Self::default()
+        }
+    }
+
     pub fn store_command_report(&self, key: (ChannelId, MessageId), owner: UserId, body: String) {
         self.command_reports
             .retain(|_, report| report.created.elapsed() < COMMAND_REPORT_TTL);

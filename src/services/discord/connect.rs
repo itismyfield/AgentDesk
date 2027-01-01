@@ -510,6 +510,7 @@ mod restart_lifecycle_characterization_tests {
                 token_hash: "s3-restart-characterization-token-hash".to_string(),
                 api_port: 9,
                 health_registry,
+                live_intakes: Arc::default(),
                 pg_pool: None,
             },
             ProcessLifecycleCounters {

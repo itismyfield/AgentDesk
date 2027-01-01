@@ -4412,6 +4412,32 @@ const CODEX_SAFEGUARD: &str = r#"  You can choose a rewrite to start a new chat 
   enter select · esc back"#;
 
 #[cfg(unix)]
+const CODEX_SAFEGUARD_SWITCH: &str = r#"  Start a new chat with a rewrite or switch models in this chat.
+
+
+› 1. Overview
+  2. Recovery
+  3. Prevention
+  4. Switch to Sol and enable Daybreak
+  5. Give feedback
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const CODEX_DAYBREAK_SWITCH: &str = r#"ⓘ This content can’t be shown
+  This model doesn’t support Daybreak Blue. You can switch models for
+  authorized security work. Some limits still apply.
+  Learn more: https://help.openai.com/en/articles/20001326
+
+  Turn on Daybreak for this chat?
+
+
+› 1. Switch to Sol and enable Daybreak
+  2. Not now
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
 const CODEX_DAYBREAK: &str = r#"  Turn on Daybreak for your next request?
 
 
@@ -4926,12 +4952,42 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
             &["1. Yes (y)", "2. No (default) (n)"][..],
             "increase?",
         ),
+        (
+            ProviderKind::Codex,
+            CODEX_SAFEGUARD_SWITCH,
+            &[
+                "1. Overview",
+                "2. Recovery",
+                "3. Prevention",
+                "4. Switch to Sol and enable Daybreak",
+                "5. Give feedback",
+            ][..],
+            "Start a new chat with a rewrite or switch models in this chat.",
+        ),
+        (
+            ProviderKind::Codex,
+            CODEX_DAYBREAK_SWITCH,
+            &["1. Switch to Sol and enable Daybreak", "2. Not now"][..],
+            "Turn on Daybreak for this chat?",
+        ),
+        (
+            ProviderKind::Claude,
+            CLAUDE_DEFAULT,
+            &[
+                "1. Default (recommended) ✔",
+                "2. Opus 5.6",
+                "3. Fable 5.2",
+                "4. Sonnet 5.6",
+                "5. Haiku 5.5",
+            ][..],
+            "Your pick is the default for new sessions. For other models, use --model.",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         for thread in [false, true] {
-            let id = 86_032_710 + offset as u64 * 4 + u64::from(thread);
+            let id = 86_033_000 + offset as u64 * 4 + u64::from(thread);
             let parent = thread.then_some(id + 1);
             provider_desk(
                 Some(provider.clone()),
@@ -5043,6 +5099,7 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
         "2. Edit prompt and retry with Fable 5.2",
     ][..];
     let limit = &["1. Stop and wait for limit to reset"][..];
+    let flagged_session = CLAUDE_PAUSED.replace("flagged this message", "flagged this session");
     for (id, screen, labels, described, key) in [
         (
             86_032_828,
@@ -5075,6 +5132,13 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
         ),
         (86_032_820, CLAUDE_PAUSED, paused, "Details: `[cyber]`", "2"),
         (
+            86_032_830,
+            flagged_session.as_str(),
+            paused,
+            "Fable 5.2's safeguards flagged this session.",
+            "2",
+        ),
+        (
             86_032_822,
             CLAUDE_LIMIT,
             limit,
@@ -5082,36 +5146,38 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
             "1",
         ),
     ] {
-        on_desk(host, (id, Some(id + 1)), async |desk| {
-            {
-                let mut world = desk.core.world();
-                world.sessions[0].screen = format!("❯ 고쳐 줘\n\n────\n{screen}");
-                world.on_key = Some(Box::new(|session, _| {
-                    session.screen.clear();
-                    session.report("idle");
-                }));
-            }
-            desk.ask("", "dialog open").await;
-            let card = desk.shown(1).await;
-            let held = super::super::session_choice::waiting(&desk.rig.shared, id).await;
-            assert_eq!(held, Ok(None));
-            assert_eq!(
-                buttons(&card)
-                    .iter()
-                    .map(|b| b.0.as_str())
-                    .collect::<Vec<_>>(),
-                labels
-            );
-            assert!(card.to_string().contains(described), "{card}");
-            let last = labels.len() - 1;
-            let (a, b) = tokio::join!(desk.press(1, &card, last), desk.press(1, &card, last));
-            assert_ne!(a, b);
-            desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
-            desk.tick().await;
-            assert!(!desk.press(1, &card, 0).await);
-            assert_eq!(desk.keys(), [key]);
-            assert_eq!(desk.posts(), 1);
-        });
+        for (id, parent) in [(id, Some(id + 1)), (id + 100, None)] {
+            on_desk(host, (id, parent), async |desk| {
+                {
+                    let mut world = desk.core.world();
+                    world.sessions[0].screen = format!("❯ 고쳐 줘\n\n────\n{screen}");
+                    world.on_key = Some(Box::new(|session, _| {
+                        session.screen.clear();
+                        session.report("idle");
+                    }));
+                }
+                desk.ask("", "dialog open").await;
+                let card = desk.shown(1).await;
+                let held = super::super::session_choice::waiting(&desk.rig.shared, id).await;
+                assert_eq!(held, Ok(None));
+                assert_eq!(
+                    buttons(&card)
+                        .iter()
+                        .map(|b| b.0.as_str())
+                        .collect::<Vec<_>>(),
+                    labels
+                );
+                assert!(card.to_string().contains(described), "{card}");
+                let last = labels.len() - 1;
+                let (a, b) = tokio::join!(desk.press(1, &card, last), desk.press(1, &card, last));
+                assert_ne!(a, b);
+                desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
+                desk.tick().await;
+                assert!(!desk.press(1, &card, 0).await);
+                assert_eq!(desk.keys(), [key]);
+                assert_eq!(desk.posts(), 1);
+            });
+        }
     }
 }
 
