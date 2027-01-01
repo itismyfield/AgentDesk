@@ -34,7 +34,7 @@ pub fn claude_home() -> Option<PathBuf> {
     default_claude_home()
 }
 
-pub fn scoped_worktrees(current_cwd: &str) -> Vec<PathBuf> {
+pub(super) fn scoped_worktrees(current_cwd: &str) -> Vec<PathBuf> {
     scoped_worktree_iter(current_cwd, None).collect()
 }
 

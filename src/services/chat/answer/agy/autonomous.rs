@@ -293,7 +293,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
         let mut segments = open(&relay).await?;
         let mut observed_ms = None;
         let (mut held, mut shown, mut started, mut gone) = (None, None, None, false);
-        let mut worked = true;
+        let mut worked = false;
         loop {
             if owner.borrow_and_update().epoch() != Some(self.epoch) {
                 return Ok(());
@@ -312,7 +312,6 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             }
             let (running, foreground) = (segments.current.is_some(), segments.foreground.clone());
             let background = !gone && segments.holds_background();
-            worked |= running || background || !segments.closed.is_empty();
             activity.send_modify(|state| {
                 state.running = running;
                 state.posting = true;
@@ -337,6 +336,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                 }
             };
             activity.send_modify(|state| state.posting = !posted);
+            worked |= running || background;
             if posted && !running && !background && std::mem::take(&mut worked) {
                 BACKGROUND_CHANGED.send_replace(());
             }

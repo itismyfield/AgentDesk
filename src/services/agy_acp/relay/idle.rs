@@ -91,10 +91,6 @@ impl Activity {
     }
 
     pub(super) fn record(&mut self, record: &Record, start: u64, now: Instant) {
-        use Record::{Barrier, Exit, Header, Seal};
-        if !matches!(record, Barrier { .. } | Exit { .. } | Seal | Header { .. }) {
-            self.since = now;
-        }
         match record {
             Record::Intent { epoch, body } => {
                 let opened = body["kind"] == OPENED
@@ -156,8 +152,11 @@ impl Activity {
                 }
                 Some((false, _)) => self.unreadable |= !complete,
             },
-            Barrier { .. } | Exit { .. } | Seal | Header { .. } => {}
+            Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
+                return;
+            }
         }
+        self.since = now;
     }
 
     fn prompts_for<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a Value> {
@@ -287,12 +286,12 @@ impl Activity {
         } else if let Some(worker) = update["_meta"]["claudeCode"]["parentToolUseId"].as_str()
             && let Some(seen) = self.subagents.get_mut(worker)
         {
-            *seen = self.since;
+            *seen = Instant::now();
         }
         if wire::launches_subagent(update)
             && let Some(worker) = update["toolCallId"].as_str()
         {
-            self.subagents.insert(worker.to_owned(), self.since);
+            self.subagents.insert(worker.to_owned(), Instant::now());
         }
     }
 
@@ -413,20 +412,14 @@ pub(in crate::services::agy_acp) fn background(
     if super::journal::exited(relay)? {
         return Ok(false);
     }
-    let (now, now_ms) = (Instant::now(), chrono::Utc::now().timestamp_millis());
-    let mut activity = Activity::new(now);
-    let mut seen = now;
+    let mut activity = Activity::new(Instant::now());
     while let Some(entry) = prefix.next_until(end)? {
         if matches!(entry.record, Record::Seal | Record::Exit { .. }) {
             return Ok(false);
         }
-        if let Some(at) = entry.observed_ms {
-            let age = Duration::from_millis(now_ms.saturating_sub(at).max(0).unsigned_abs());
-            seen = now.checked_sub(age).unwrap_or(now);
-        }
-        activity.record(&entry.record, entry.span.start, seen);
+        activity.record(&entry.record, entry.span.start, Instant::now());
     }
-    Ok(activity.background(now))
+    Ok(activity.background(Instant::now()))
 }
 
 pub fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {

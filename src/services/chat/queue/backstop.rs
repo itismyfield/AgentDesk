@@ -242,12 +242,14 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
         loop {
             let event = tokio::select! {
                 event = rx.recv() => event,
-                () = async {
-                    tokio::select! { _ = left.changed() => {} _ = sweep.tick() => {} }
-                }, if switches.is_some() => {
+                Ok(()) = left.changed(), if switches.is_some() => {
+                    shared.resume_switches(None).await;
+                    queue_dispatch::kickoff::kickoff_idle_queues(&shared, &provider, true).await;
+                    continue;
+                }
+                _ = sweep.tick(), if switches.is_some() => {
                     if matches!(gate(provider.as_str()).current(), GatewayOwnership::Owned { .. }) {
                         shared.resume_switches(None).await;
-                        queue_dispatch::kickoff::kickoff_idle_queues(&shared, &provider, true).await;
                     }
                     continue;
                 }

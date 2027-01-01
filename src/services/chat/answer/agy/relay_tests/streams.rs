@@ -1814,132 +1814,69 @@ async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_de
 }
 
 #[tokio::test]
-async fn long_codex_command_results_are_each_posted_in_one_message() {
-    let job = |kind: &str, name: &str| {
-        json!({"sessionUpdate": kind, "toolCallId": name, "asyncTaskId": format!("job-{name}"),
-            "taskType": "shell", "name": name, "state": "completed"})
-    };
-    for during_answer in [true, false] {
-        within(async {
-            let mut stream = Stream::start(Dialect::Codex).await;
-            let request = stream.relay.request(None);
-            let (done, _) = stream
-                .turn(request, async |agent: &mut Agent| {
-                    let id = agent.open().await;
-                    for name in ["one", "two"] {
-                        agent
-                            .update(json!({"sessionUpdate": "tool_call", "toolCallId": name,
-                                "kind": "execute", "status": "in_progress"}))
-                            .await;
-                        agent.update(job("async_task_spawned", name)).await;
-                    }
-                    agent.say("first").await;
-                    agent.end(id).await;
-                })
-                .await;
-            done.unwrap();
-            stream.relay.reattach();
-            let finish = async |agent: &mut Agent| {
-                for name in ["one", "two"] {
-                    agent.update(job("async_task_state_update", name)).await;
-                }
-                for name in ["one", "two"] {
-                    let data = format!("{}{name}-end", "abc 😀 ".repeat(500));
-                    agent
-                        .update(
-                            json!({"sessionUpdate": "tool_call_update", "toolCallId": name,
-                            "status": "completed",
-                            "_meta": {"terminal_output_delta": {"data": data}}}),
-                        )
-                        .await;
-                }
-            };
-            let wire = Wire::default();
-            if during_answer {
-                let request = stream.next();
-                let key = request.key;
-                let lease = TurnLease {
-                    key,
-                    revision: NonZeroU64::MIN,
-                };
-                let (done, _) = stream
-                    .turn(request, async |agent: &mut Agent| {
-                        let id = agent.followup().await;
-                        finish(agent).await;
-                        agent.say("second").await;
-                        agent.end(id).await;
-                    })
-                    .await;
-                done.unwrap();
-                let output = snapshot(&stream.relay, key).output;
-                let source = (stream.execution(), &[][..], None);
-                let (root, gate) = (stream.root.path(), stream.gate.as_ref());
-                let mut live = crate::services::chat::agy_delivery::LiveReplay::reserve_recorded(
-                    root,
-                    gate,
-                    stream.epoch,
-                    lease,
-                    source,
-                    None,
-                )
-                .unwrap();
-                live.capture(root, &output, None).unwrap();
-                live.drain_all(&wire, &Delivery).await.unwrap();
-            } else {
-                finish(&mut stream.agent).await;
-                stream.logged("two-end").await;
-                stream.watch(&wire);
-                until(|| stream.sealed().is_some()).await;
-                autonomous::flush(CHANNEL, WAIT_CAP).await;
-                stream.restart().await;
-            }
-            let posted = contents(&wire);
-            for name in ["one-end", "two-end"] {
-                let count = posted.iter().filter(|post| post.contains(name)).count();
-                assert_eq!(count, 1, "{name} {during_answer}");
-            }
-            assert!(
-                posted
-                    .iter()
-                    .all(|post| post.encode_utf16().count() <= 2000)
-            );
-        })
-        .await;
-    }
-}
-
-#[tokio::test]
-async fn work_that_ended_before_the_watch_still_wakes_the_queue() {
+async fn long_codex_command_result_fits_one_message_during_the_next_answer() {
     within(async {
-        let mut stream = Stream::start(Dialect::Claude).await;
+        let job = |kind: &str| {
+            json!({"sessionUpdate": kind, "toolCallId": "build", "asyncTaskId": "job",
+                "taskType": "shell", "name": "build", "state": "completed"})
+        };
+        let mut stream = Stream::start(Dialect::Codex).await;
         let request = stream.relay.request(None);
         let (done, _) = stream
             .turn(request, async |agent: &mut Agent| {
                 let id = agent.open().await;
                 agent
-                    .update(
-                        json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "job",
-                        "toolCallId": "bash", "taskType": "shell", "name": "build"}),
-                    )
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "build",
+                        "kind": "execute", "status": "in_progress"}))
                     .await;
+                agent.update(job("async_task_spawned")).await;
                 agent.say("first").await;
                 agent.end(id).await;
             })
             .await;
         done.unwrap();
         stream.relay.reattach();
-        stream
-            .agent
-            .update(
-                json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": "job",
-                "state": "completed"}),
-            )
+        let request = stream.next();
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.followup().await;
+                agent.update(job("async_task_state_update")).await;
+                let data = format!("{}build-end", "abc 😀 ".repeat(500));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "build",
+                        "status": "completed",
+                        "_meta": {"terminal_output_delta": {"data": data}}}),
+                    )
+                    .await;
+                agent.say("second").await;
+                agent.end(id).await;
+            })
             .await;
-        stream.logged("async_task_state_update").await;
-        let mut changed = crate::services::agy_acp::relay::launch::BACKGROUND_CHANGED.subscribe();
-        stream.watch(&Wire::default());
-        changed.changed().await.unwrap();
-        stream.restart().await;
+        done.unwrap();
+        let output = snapshot(&stream.relay, lease.key).output;
+        let source = (stream.execution(), &[][..], None);
+        let (root, gate) = (stream.root.path(), stream.gate.as_ref());
+        let mut live = crate::services::chat::agy_delivery::LiveReplay::reserve_recorded(
+            root,
+            gate,
+            stream.epoch,
+            lease,
+            source,
+            None,
+        )
+        .unwrap();
+        live.capture(root, &output, None).unwrap();
+        let wire = Wire::default();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+        let posted = contents(&wire);
+        let results: Vec<_> = posted.iter().filter(|p| p.contains("build-end")).collect();
+        assert_eq!(results.len(), 1, "{posted:?}");
+        assert!(results[0].encode_utf16().count() <= 2000);
     })
     .await;
 }

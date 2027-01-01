@@ -24,15 +24,12 @@ async fn inspect(record: &HostedExecution) -> io::Result<Inspected> {
     tokio::task::spawn_blocking(move || read(&scope)).await?
 }
 
-fn named_relay(record: &HostedExecution) -> Option<(Uuid, &str)> {
-    let (id, dir) = (record.source_ref.initial_source.as_deref()?).split_once(':')?;
-    Uuid::parse_str(id).ok().zip(Some(dir))
-}
-
 fn read(record: &HostedExecution) -> io::Result<Inspected> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "recorded ACP identity changed");
-    let owner = &record.owner;
-    let (id, dir) = named_relay(record).ok_or_else(invalid)?;
+    let (owner, source) = (&record.owner, &record.source_ref.initial_source);
+    let (id, dir) =
+        (source.as_deref().and_then(|source| source.split_once(':'))).ok_or_else(invalid)?;
+    let id = Uuid::parse_str(id).map_err(|_| invalid())?;
     let nonce = Uuid::parse_str(&record.execution_nonce).map_err(|_| invalid())?;
     let requested = Path::new(dir);
     if !requested.is_absolute() {
@@ -111,9 +108,6 @@ pub async fn end_relay(record: &HostedExecution, idle: bool) -> io::Result<IdleR
 }
 
 pub async fn holds_background(record: &HostedExecution) -> io::Result<bool> {
-    if named_relay(record).is_none() {
-        return Ok(false);
-    }
     let scope = record.clone();
     tokio::task::spawn_blocking(move || {
         read(&scope)?.map_or(Ok(false), |(dir, _, prefix, end)| {

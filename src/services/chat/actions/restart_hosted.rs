@@ -616,17 +616,6 @@ async fn resume_recorded(
             let id = picked
                 .or_else(|| held.clone())
                 .ok_or(HostedResumeError::NoPreviousSession)?;
-            if let (Some(wanted), Some(folder)) = (&wanted, &channel_folder)
-                && !real(wanted).is_some_and(|wanted| {
-                    crate::services::session_resume::catalog::scoped_worktrees(folder)
-                        .iter()
-                        .any(|cwd| cwd.canonicalize().is_ok_and(|cwd| cwd == wanted))
-                })
-            {
-                return Err(HostedResumeError::TargetTranscriptMissing(format!(
-                    "{wanted} is not a worktree of this channel"
-                )));
-            }
             let (cwd, path) = past_channel_conversation(&provider, channel, &id, &candidate_cwds)?;
             let leaves_current = held.as_ref() != Some(&id);
             return Ok((id, cwd, Some((path, false)), leaves_current));
