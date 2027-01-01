@@ -2262,10 +2262,9 @@ mod joined_turn {
             gate.acquired();
             poll_within(
                 async || {
-                    host::channel_accepts(channel).then_some(()).ok_or_else(|| {
-                        let state = host::process_readiness().writer_state(channel);
-                        format!("{state:?} {:?}", io.alarms.0.lock().unwrap())
-                    })
+                    host::channel_accepts(channel)
+                        .then_some(())
+                        .ok_or_else(|| format!("{:?}", io.alarms.0.lock().unwrap()))
                 },
                 WAIT_CAP,
                 "the screen's answer writer",
