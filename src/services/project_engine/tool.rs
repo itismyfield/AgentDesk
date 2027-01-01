@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
-use std::io::Seek;
-use std::path::PathBuf;
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::{Mutex, Notify, watch};
@@ -18,13 +18,17 @@ use super::{WHY_LIMIT, end, mark, submit, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
-use crate::domain::pipeline::{Executor, Kind, Outcome, Run, Stage, State, TOOL_INTENT};
+use crate::domain::pipeline::{
+    Executor, Kind, Outcome, Run, Stage, State, TOOL_CALLED_AT, TOOL_INTENT,
+};
+use crate::runtime_layout::remove_file_if_present;
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 pub(super) const TOOL_MISSING: &str = "tool_missing";
+const RECALLED: &str = "recalled";
 
 pub struct Runner {
     pub pool: PgPool,
@@ -62,23 +66,52 @@ fn lost() -> Value {
     })
 }
 
-fn run_tool(child: Child, stopped: impl Fn() -> bool) -> Answer {
-    let broken = |why: String| (Outcome::Errored, why);
-    let output = capture_group_output(child, CALL_LIMIT, OUTPUT_LIMIT, stopped);
+fn broken(why: impl Into<String>) -> (Outcome, String) {
+    (Outcome::Errored, why.into())
+}
+
+fn overdue() -> (Outcome, String) {
+    broken("10분 안에 답하지 않았습니다.")
+}
+
+fn read_answer(path: &Path) -> Result<Value, String> {
+    let mut said = Vec::new();
+    let file = File::open(path);
+    let read = file.and_then(|file| file.take(OUTPUT_LIMIT as u64).read_to_end(&mut said));
+    read.map_err(|error| format!("도구의 답을 못 읽음: {error}"))?;
+    let answer: Result<Value, _> = serde_json::from_slice(&said);
+    let answer = answer.map_err(|error| format!("도구의 답을 못 읽음: {error}"))?;
+    let results = answer.get("results").filter(|results| results.is_object());
+    let results = results.ok_or("도구의 답에 results가 없습니다.")?;
+    Ok(results.clone())
+}
+
+fn run_tool(child: Child, path: &Path, stopped: impl Fn() -> bool) -> Answer {
+    let output = capture_group_output(child, CALL_LIMIT, 0, stopped);
     let output = output.map_err(|error| broken(error.to_string()))?;
     match output.stop {
-        GroupStop::Cancelled => return Err((Outcome::Cancelled, "중단했습니다.".to_owned())),
-        GroupStop::TimedOut => return Err(broken("10분 안에 답하지 않았습니다.".to_owned())),
+        GroupStop::Cancelled => Err((Outcome::Cancelled, "중단했습니다.".to_owned())),
+        GroupStop::TimedOut => Err(overdue()),
         GroupStop::Exited if !output.status.success() => {
-            return Err(broken(format!("도구가 {}로 끝났습니다.", output.status)));
+            Err(broken(format!("도구가 {}로 끝났습니다.", output.status)))
         }
-        GroupStop::Exited => {}
+        GroupStop::Exited => read_answer(path).map_err(broken),
     }
-    let answer: Result<Value, _> = serde_json::from_slice(&output.stdout.bytes);
-    let answer = answer.map_err(|error| broken(format!("도구의 답을 못 읽음: {error}")))?;
-    let results = answer.get("results").filter(|results| results.is_object());
-    let results = results.ok_or_else(|| broken("도구의 답에 results가 없습니다.".to_owned()))?;
-    Ok(results.clone())
+}
+
+fn left_answer(path: &Path, run: &Run) -> Option<Result<Answer, String>> {
+    let called = run.evidence[TOOL_CALLED_AT].as_str()?;
+    let called: DateTime<Utc> = called.parse().ok()?;
+    Some(read_answer(path).map(|results| {
+        let wrote = std::fs::metadata(path).and_then(|by| by.modified());
+        let took = wrote
+            .ok()
+            .and_then(|at| at.duration_since(called.into()).ok());
+        match took.is_some_and(|took| took > CALL_LIMIT) {
+            true => Err(overdue()),
+            false => Ok(results),
+        }
+    }))
 }
 
 pub(super) fn pause_restricted(run: &Run, workspace: Option<&WorkspaceConfig>) -> bool {
@@ -178,6 +211,7 @@ impl Runner {
         let name = lead.batch_id.unwrap_or(lead.id);
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(format!("{name}.log"));
+        let answered = path.with_extension("out");
         let log = OpenOptions::new().create(true).append(true).open(&path)?;
         if log.try_lock().is_err() {
             return Ok(());
@@ -200,14 +234,33 @@ impl Runner {
         if opened.is_empty() {
             return Ok(());
         }
-        log.set_len(0)?;
         let whole = opened.iter().any(|(open, run)| {
             open.project.control != Control::Running && unknown_effect(run)
                 || run.external_action()
                 || (run.state == State::Started || run.started_at.is_some()) && run.resource_held
         });
         let mut runs = opened.iter().map(|(_, run)| run);
-        let answer = if !whole && runs.all(|run| run.evidence["cancel"] == true) {
+        let cancelled = !whole && runs.all(|run| run.evidence["cancel"] == true);
+        let left = opened
+            .iter()
+            .filter(|_| !cancelled)
+            .find_map(|(_, run)| Some((run.clone(), left_answer(&answered, run)?)));
+        let mut recalled = None;
+        let left = match left {
+            Some((by, Ok(answer))) => {
+                let same = |run: &Run| run.evidence[TOOL_CALLED_AT] == by.evidence[TOOL_CALLED_AT];
+                opened.retain(|(_, run)| same(run));
+                Some(answer)
+            }
+            lost => {
+                log.set_len(0)?;
+                recalled = lost.and_then(|(_, left)| left.err());
+                None
+            }
+        };
+        let answer = if let Some(answer) = left {
+            answer
+        } else if cancelled {
             Err((Outcome::Cancelled, "중단했습니다.".to_owned()))
         } else {
             let input = self.input(&opened).await?;
@@ -223,7 +276,8 @@ impl Runner {
                 |why| Err(anyhow::anyhow!(why)),
             ) {
                 Ok(command) => {
-                    let launched = self.launch(config, &opened, command, input, whole, &log);
+                    let record = (&log, answered.as_path(), recalled);
+                    let launched = self.launch(config, &opened, command, input, whole, record);
                     let Some(answer) = launched.await? else {
                         return Ok(());
                     };
@@ -232,6 +286,9 @@ impl Runner {
                 Err(error) => Err((Outcome::Errored, error.to_string())),
             }
         };
+        if answer.is_err() {
+            remove_file_if_present(&answered)?;
+        }
         let said = std::fs::read(&path).unwrap_or_default();
         let said = String::from_utf8_lossy(&said);
         let said = safe_suffix(said.trim(), WHY_LIMIT);
@@ -256,7 +313,7 @@ impl Runner {
         mut command: Command,
         input: Value,
         whole: bool,
-        log: &File,
+        (mut log, answered, recalled): (&File, &Path, Option<String>),
     ) -> Result<Option<Answer>> {
         let mut request = tempfile::tempfile()?;
         serde_json::to_writer(&mut request, &input)?;
@@ -341,23 +398,34 @@ impl Runner {
         if uncancelled {
             return Ok(None);
         }
-        sqlx::query(
-            "UPDATE stage_runs SET evidence = evidence || jsonb_build_object($2::text, true)
-             WHERE id = ANY($1) AND evidence->$2 IS DISTINCT FROM 'true'",
-        )
-        .bind(&ids)
-        .bind(TOOL_INTENT)
-        .execute(&mut *intent)
-        .await?;
+        remove_file_if_present(answered)?;
+        let output = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(answered)?;
+        command.stdout(output);
+        let called = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
+        let mut evidence = json!({TOOL_INTENT: true, TOOL_CALLED_AT: called});
+        if let Some(why) = recalled {
+            tracing::warn!(runs = ?ids, %why, "project tool left no whole answer");
+            writeln!(log, "앞선 호출의 답을 이어받지 못해 다시 부릅니다: {why}")?;
+            evidence[RECALLED] = json!(why);
+        }
+        sqlx::query("UPDATE stage_runs SET evidence = evidence || $2 WHERE id = ANY($1)")
+            .bind(&ids)
+            .bind(evidence)
+            .execute(&mut *intent)
+            .await?;
         let child = match command.spawn() {
             Ok(child) => child,
             Err(error) => return Ok(Some(Err((Outcome::Errored, error.to_string())))),
         };
         drop((tx, intent, turn));
         let cancelled = self.cancelled.subscribe();
+        let answered = answered.to_owned();
         let task = tokio::task::spawn_blocking(move || {
             let stopped = || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
-            run_tool(child, stopped)
+            run_tool(child, &answered, stopped)
         });
         Ok(Some(task.await?))
     }
@@ -426,7 +494,6 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
                 .into_iter()
                 .flatten(),
         )
-        .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
     configure_child_process_group(&mut command);
     Ok(command)
