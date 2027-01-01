@@ -188,6 +188,14 @@ pub fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     }
 }
 
+pub fn selectable_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
+    known_models(provider).into_iter().filter(|entry| {
+        is_valid_discord_select_option_value(&entry.value)
+            && !is_auto_picker_value(&entry.value)
+            && !is_default_picker_value(&entry.value)
+    })
+}
+
 fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
     known_models(provider).into_iter().filter(|entry| {
         is_valid_discord_select_option_value(&entry.value)

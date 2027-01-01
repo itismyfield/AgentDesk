@@ -3,7 +3,7 @@ use poise::serenity_prelude as serenity;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::models::{
     AUTO_PICKER_VALUE, DEFAULT_PICKER_VALUE, is_auto_picker_value, is_default_picker_value,
-    is_valid_discord_select_option_value, known_models,
+    selectable_models,
 };
 
 const DISCORD_SELECT_MENU_TEXT_LIMIT: usize = 100;
@@ -64,11 +64,7 @@ pub(super) fn build_model_picker_option_specs(
     default_source: &str,
 ) -> Vec<ModelPickerOptionSpec> {
     let selected = pending_model.or(override_model);
-    let mut options: Vec<_> = known_models(provider)
-        .into_iter()
-        .filter(|e| {
-            is_valid_discord_select_option_value(&e.value) && !is_auto_picker_value(&e.value)
-        })
+    let mut options: Vec<_> = selectable_models(provider)
         .map(|e| ModelPickerOptionSpec {
             selected: selected.is_some_and(|s| s.eq_ignore_ascii_case(&e.value)),
             value: e.value.into_owned(),
