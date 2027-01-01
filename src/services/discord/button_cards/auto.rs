@@ -258,9 +258,12 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
         let items = block.iter().filter_map(|s| BULLET.captures(s)?.get(1));
         found.push(items.map(|m| choice(m.as_str().trim())).collect());
     }
-    let titles = lines.iter().filter_map(|s| TITLE.captures(s));
-    let titles = titles.filter_map(|m| m.get(1).or(m.get(2)));
-    found.push(titles.map(|m| choice(m.as_str().trim())).collect());
+    for level in 0..=6 {
+        let same = |s: &&&str| s.chars().take_while(|c| *c == '#').count() == level;
+        let titles = lines.iter().filter(same).filter_map(|s| TITLE.captures(s));
+        let titles = titles.filter_map(|m| m.get(1).or(m.get(2)));
+        found.push(titles.map(|m| choice(m.as_str().trim())).collect());
+    }
     for table in lines.chunk_by(|a, b| a.starts_with('|') && b.starts_with('|')) {
         if let [head, _, body @ ..] = table
             && head.starts_with('|')
@@ -481,7 +484,7 @@ pub(super) async fn classify(
         json!([
             [
                 "예아니오",
-                "글 어디에서든 그대로 진행할지 말지, 예나 아니오로 답할 수 있는 것을 하나만 묻거나 승인을 청하고 지금 사용자의 답을 기다린다. 이미 제안한 안을 두고 확정해 주시면, 승인해 주시면 진행하겠다는 말도 여기다. 뒤에 다른 보고가 이어져도 여기다. 번호 목록이 있어도 그것이 고를 후보가 아니라 이유, 할 일, 기준이면 여기다. 괜찮으시면 하겠다, 이대로 할지 바꿀지 알려 달라는 말도 여기다. 승인을 청하면서 고칠 점이나 빈칸에 넣을 날짜, 장소를 함께 물어도 여기다"
+                "글 어디에서든 그대로 진행할지 말지, 예나 아니오로 답할 수 있는 것을 하나만 묻거나 승인을 청하고 지금 사용자의 답을 기다린다. 이미 제안한 안을 두고 확정해 주시면, 승인해 주시면 진행하겠다는 말도 여기다. 뒤에 다른 보고가 이어져도 여기다. 번호 목록이 있어도 그것이 고를 후보가 아니라 이유, 할 일, 기준이면 여기다. 괜찮으시면 하겠다, 이대로 할지 바꿀지 알려 달라는 말도 여기다. 승인을 청하면서 고칠 점이나 빈칸에 넣을 날짜, 장소를 함께 물어도 여기다. 사실 몇 가지를 함께 물어도 이대로 괜찮으면 시작하겠다고 하면 여기다"
             ],
             [
                 "목록",
