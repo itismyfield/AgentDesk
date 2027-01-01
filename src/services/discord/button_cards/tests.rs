@@ -5360,6 +5360,10 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
     ];
     let mut high = effort;
     high[2] = "3. High (current)";
+    let orchestrator = AGY_MODELS
+        .replace("> Gemini Neon", "  Gemini Neon")
+        .replace("  Orchestrator", "> Orchestrator")
+        .replace("←/→ effort", "←/→ planner  tab next field");
     for (offset, (provider, screen, labels, description)) in [
         (ProviderKind::Antigravity, AGY_MODELS, agy, "Switch Model"),
         (
@@ -5440,6 +5444,12 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
             ][..],
             "Your pick is the default for new sessions. For other models, use --model.",
         ),
+        (
+            ProviderKind::Antigravity,
+            orchestrator.as_str(),
+            agy,
+            "Switch Model",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -5489,6 +5499,7 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     if provider == ProviderKind::Antigravity {
                         let moved = screen
                             .replace("> Gemini Neon", "  Gemini Neon")
+                            .replace("> Orchestrator", "  Orchestrator")
                             .replace("  Gemini Hydrogen", "> Gemini Hydrogen");
                         desk.core.world().sessions[0].screen = moved;
                         desk.core.world().incomplete_screen = true;
@@ -5586,6 +5597,38 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
   Enter to confirm · Esc to cancel"#,
             &["1. Continue with the fallback model", "2. Wait until reset"][..],
             "You've hit your usage limit for the current model.",
+            "2",
+        ),
+        (
+            86_032_832,
+            r#"  What do you want to do?
+
+  ❯ 1. Stop and wait for limit to reset
+    2. Don’t continue automatically
+    3. Upgrade your plan
+
+  enter to confirm · esc to cancel"#,
+            &[
+                "1. Stop and wait for limit to reset",
+                "2. Don’t continue automatically",
+            ][..],
+            "3. Upgrade your plan",
+            "2",
+        ),
+        (
+            86_032_834,
+            r#"  What do you want to do?
+
+  ❯ 1. Stop and wait for limit to reset
+    2. Wait here, then continue automatically at Jan 5, 9am
+    3. Upgrade your plan
+
+  enter to confirm · esc to cancel"#,
+            &[
+                "1. Stop and wait for limit to reset",
+                "2. Wait here, then continue automatically at Jan 5, 9am",
+            ][..],
+            "3. Upgrade your plan",
             "2",
         ),
         (86_032_820, CLAUDE_PAUSED, paused, "Details: `[cyber]`", "2"),
