@@ -442,17 +442,19 @@ fn listed_path(line: &str) -> Option<&str> {
         None => (text, false),
     };
     let mut words = path.split_whitespace();
-    let program = |word: &str| {
-        word.bytes()
-            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
-    };
-    let command = program(words.next()?) || words.clone().any(|word| word.starts_with("--"));
-    let shaped = match words.next_back() {
-        Some(last) => named && !command && last.contains(['/', '.']),
-        None => named || path.contains(['/', '.']),
-    };
-    let empty = ["없음", "none", "n/a"].contains(&&*path.to_lowercase());
-    let odd = empty || path.starts_with('~') || path.ends_with('.');
+    let command = match (words.next()?, words.next()) {
+        ("bash" | "sh" | "node" | "python" | "python3", Some(arg)) => {
+            arg.starts_with('-') || [".sh", ".js", ".py"].iter().any(|end| arg.ends_with(end))
+        }
+        ("cargo" | "git" | "make" | "npm" | "npx", Some(arg)) => !arg.contains('.'),
+        _ => false,
+    } || path
+        .split(" --")
+        .skip(1)
+        .any(|flag| flag.starts_with(char::is_alphanumeric));
+    let shaped = named || path.contains(['/', '.']) && !path.contains(char::is_whitespace);
+    let empty = ["없음", "해당 없음", "none", "n/a"].contains(&&*path.to_lowercase());
+    let odd = empty || command || path.starts_with('~') || path.ends_with('.');
     let valid = || items::target_files(&json!({"target_files": [path]})).is_ok();
     (shaped && !odd && valid()).then_some(path)
 }
