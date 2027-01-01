@@ -9,7 +9,6 @@ use crate::services::turn_orchestrator::queued_head::v2_types::StartFailureKind;
 mod admission;
 pub(in crate::services::chat) use admission::owner_start;
 mod replay_start;
-pub(super) use replay_start::queued_steering;
 
 mod entrypoints;
 pub use entrypoints::*;
