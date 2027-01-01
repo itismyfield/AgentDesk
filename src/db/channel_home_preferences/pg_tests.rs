@@ -103,6 +103,18 @@ async fn channel_home_concurrent_revision_cas_has_one_winner_pg() {
         1
     );
     assert_eq!(read(&pool, &key).await.unwrap().unwrap().revision, 2);
+    let other = OwnerIdentity::new("claude", "7002");
+    let mut first = pool.begin().await.unwrap();
+    let applied = write_on_tx(&mut first, &key, 2, Uuid::new_v4(), Some("desk-A")).await;
+    assert!(matches!(applied, Ok(WriteOutcome::Applied(_))));
+    let mut second = Box::pin(write(&pool, &other, 2, Uuid::new_v4(), Some("desk-B")));
+    let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut second).await;
+    first.commit().await.unwrap();
+    let second = match early {
+        Ok(finished) => finished,
+        Err(_) => second.await,
+    };
+    assert!(matches!(second, Ok(WriteOutcome::Conflict(_))));
     pool.close().await;
     db.drop().await;
 }

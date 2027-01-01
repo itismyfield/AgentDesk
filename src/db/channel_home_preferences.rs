@@ -80,6 +80,8 @@ pub async fn write_on_tx(
         "inherit"
     };
     crate::db::channel_custody_lock::lock(tx, identity).await?;
+    let channel = OwnerIdentity::new("", identity.raw_channel_id());
+    crate::db::channel_custody_lock::lock(tx, &channel).await?;
     let stored = read(&mut **tx, identity).await?;
     if let Some(previous) = &stored
         && previous.operation_id == operation_id
