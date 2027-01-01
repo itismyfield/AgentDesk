@@ -135,7 +135,8 @@ async fn check_channel_input(
     front: &Front,
 ) -> Attempt {
     use crate::services::chat::actions::control::InputReadiness;
-    let held = match shared.input_readiness(channel, true).await {
+    let readiness = shared.input_readiness(channel, true).await;
+    let held = match readiness {
         InputReadiness::Ready => return Ok(()),
         InputReadiness::Switching => acp_input::hold(mailbox, front.clone(), None, false).await,
         InputReadiness::Unavailable => {
@@ -147,6 +148,11 @@ async fn check_channel_input(
         }
     };
     let _ = shared.transfer_waiting(channel).await;
+    if matches!(readiness, InputReadiness::Switching)
+        && shared.ready_for_input(channel, false).await
+    {
+        shared.owner_wake(channel);
+    }
     held
 }
 
