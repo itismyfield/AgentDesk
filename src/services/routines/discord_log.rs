@@ -249,7 +249,7 @@ impl RoutineDiscordLogger {
         let (channel_id, provider) =
             if thread.is_some() || subject.attention == AttentionTarget::Channel {
                 let (_, route, _) =
-                    routine_thread_route(&self.pool, subject.routine.id.as_str(), agent)
+                    routine_thread_route(&self.pool, subject.routine.id.as_str(), agent, None)
                         .await
                         .map_err(|e| e.to_string())?;
                 let id = match thread {
@@ -289,7 +289,7 @@ impl RoutineDiscordLogger {
     ) -> Result<RoutineLogTarget> {
         let routine_id = subject.routine.id.as_str();
         let (choice, route, channels) =
-            routine_thread_route(&self.pool, routine_id, agent_id).await?;
+            routine_thread_route(&self.pool, routine_id, agent_id, None).await?;
         let provider = &route.provider;
         let saved_thread_id = store
             .get_routine(routine_id)

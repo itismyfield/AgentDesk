@@ -1815,6 +1815,107 @@ async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_de
 }
 
 #[tokio::test]
+async fn long_codex_command_result_fits_one_message_during_the_next_answer() {
+    within(async {
+        let job = |kind: &str| {
+            json!({"sessionUpdate": kind, "toolCallId": "build", "asyncTaskId": "job",
+                "taskType": "shell", "name": "build", "state": "completed"})
+        };
+        let mut stream = Stream::start(Dialect::Codex).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "build",
+                        "kind": "execute", "status": "in_progress"}))
+                    .await;
+                agent.update(job("async_task_spawned")).await;
+                agent.say("first").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        stream.relay.reattach();
+        let request = stream.next();
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.followup().await;
+                agent.update(job("async_task_state_update")).await;
+                let data = format!("{}build-end", "abc 😀 ".repeat(500));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "build",
+                        "status": "completed",
+                        "_meta": {"terminal_output_delta": {"data": data}}}),
+                    )
+                    .await;
+                agent.say("second").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        let output = snapshot(&stream.relay, lease.key).output;
+        let source = (stream.execution(), &[][..], None);
+        let (root, gate) = (stream.root.path(), stream.gate.as_ref());
+        let mut live = crate::services::chat::agy_delivery::LiveReplay::reserve_recorded(
+            root,
+            gate,
+            stream.epoch,
+            lease,
+            source,
+            None,
+        )
+        .unwrap();
+        live.capture(root, &output, None).unwrap();
+        let wire = Wire::default();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+        let posted = contents(&wire);
+        let results: Vec<_> = posted.iter().filter(|p| p.contains("build-end")).collect();
+        assert_eq!(results.len(), 1, "{posted:?}");
+        assert!(results[0].encode_utf16().count() <= 2000);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agy_background_work_is_held_as_soon_as_its_answer_is_out() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Agy).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "one",
+                        "kind": "execute", "status": "in_progress"}))
+                    .await;
+                agent.say("started").await;
+                agent
+                    .update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100}))
+                    .await;
+                let agy = Dialect::Agy.id();
+                until(|| autonomous::holds_background(CHANNEL, agy)).await;
+                assert!(!autonomous::answer_left_background(CHANNEL, agy));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+                        "status": "completed"}),
+                    )
+                    .await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn cards_saved_with_other_ordinals_stay_put_while_the_answer_continues() {
     use crate::services::chat::agy_delivery::{
         LiveReplay, live::visible_cards, record_custody_scan, recover_custody,

@@ -1142,7 +1142,7 @@ pub struct Segments {
     session: SessionOutput<'static>,
     pub requests: BTreeSet<u64>,
     turn_task: bool,
-    compaction: Option<String>,
+    ends_with: Option<String>,
     stopping: bool,
     pub unanswered: PermissionFrames,
     replies: Replies,
@@ -1163,7 +1163,7 @@ impl Segments {
             session: SessionOutput::default(),
             requests: BTreeSet::new(),
             turn_task: false,
-            compaction: None,
+            ends_with: None,
             stopping: false,
             unanswered: PermissionFrames::new(),
             replies: Replies::new(),
@@ -1252,11 +1252,16 @@ impl Segments {
         self.current = Some(segment);
     }
 
+    fn resting(&self) -> bool {
+        self.current.is_none() && self.foreground.is_some() && self.requests.is_empty()
+    }
+
     fn opens(&self, params: &Value) -> bool {
-        if self.current.is_some() || self.foreground.is_none() || !self.requests.is_empty() {
-            return false;
-        }
-        self.session.opens_reply(params)
+        self.resting() && self.session.opens_reply(params)
+    }
+
+    pub fn holds_background(&self) -> bool {
+        !self.ended && !self.session.open_tasks.is_empty()
     }
 
     fn fold(&mut self, entry: &Entry, observed_ms: Option<i64>) -> std::io::Result<()> {
@@ -1344,13 +1349,22 @@ impl Segments {
                 {
                     let (dialect, update) = (self.session.turn.dialect, &params["update"]);
                     let call = update["toolCallId"].as_str();
+                    let reported = self.resting()
+                        && !dialect.speaks_after_task()
+                        && self.session.ends_command(update);
+                    if reported {
+                        self.start(entry);
+                        self.ends_with = call
+                            .filter(|_| update["state"] != "stopped")
+                            .map(str::to_owned);
+                    }
                     if self.opens(&params) {
                         self.start(entry);
-                        self.compaction = call
+                        self.ends_with = call
                             .filter(|_| wire::starts_compaction(update))
                             .map(str::to_owned);
                         if let Some(segment) = &mut self.current {
-                            segment.followup = self.compaction.is_some();
+                            segment.followup = self.ends_with.is_some();
                         }
                     }
                     over = match dialect.turn_task(update) {
@@ -1360,8 +1374,9 @@ impl Segments {
                         }
                         None => !self.turn_task && dialect.turn_over(update),
                     };
-                    over |= self.compaction.is_some()
-                        && self.compaction.as_deref() == call
+                    over |= reported && self.ends_with.is_none();
+                    over |= self.ends_with.is_some()
+                        && self.ends_with.as_deref() == call
                         && wire::tool_open(false, update["status"].as_str()) == Some(false);
                 }
                 _ => {}
