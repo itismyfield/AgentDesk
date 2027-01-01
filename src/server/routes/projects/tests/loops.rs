@@ -199,7 +199,8 @@ async fn check_lane(provider: &str, output: &str) {
     assert!(archived().await.is_empty());
     finish(&turn, outcome).await;
     let done = world.until(&path, "run", |r| r["state"] == "settled").await;
-    if output == "NO_REPLY" || timeout || denied {
+    let failed = output == "NO_REPLY" || timeout || denied;
+    if failed {
         let item = world.status("code", "audit", "failed").await;
         assert_eq!(item["status_reason"]["error"], done["evidence"]["error"]);
         assert_eq!(
@@ -210,9 +211,6 @@ async fn check_lane(provider: &str, output: &str) {
                 "레인의 최종 답변이 없습니다."
             }
         );
-        let lines = super::item_lines(&world).await;
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("실패해 멈췄어요"), "{lines:?}");
     } else {
         assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
         assert_eq!(done["verdict"]["report"]["outputs"]["doc"], "REVIEW_DONE");
@@ -224,8 +222,14 @@ async fn check_lane(provider: &str, output: &str) {
     poll_within(once, WAIT_CAP, "deleted lane thread")
         .await
         .unwrap();
+    drop(server);
+    if failed {
+        let lines = super::item_lines(&world).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("실패해 멈췄어요"), "{lines:?}");
+    }
     assert!(world.quiet());
-    world.close(server).await;
+    world.site.close().await;
 }
 
 #[tokio::test]

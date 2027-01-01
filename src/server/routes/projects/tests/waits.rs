@@ -4316,10 +4316,13 @@ async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_
             assert!(world.quiet());
             moved(0).await;
             assert_eq!(item_lines(&world).await, lines);
+            let called = "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{called_at}',
+                to_jsonb((evidence->>'called_at')::timestamptz - INTERVAL '15 minutes')) WHERE id = $1";
+            world.sql(called, &run).await;
             for aged in [
-                "UPDATE sessions SET last_progress_at = last_progress_at - INTERVAL '11 minutes'",
-                "UPDATE message_outbox SET created_at = created_at - INTERVAL '12 minutes'",
-                "UPDATE project_events SET created_at = created_at - INTERVAL '12 minutes'
+                "UPDATE sessions SET last_progress_at = last_progress_at - INTERVAL '15 minutes'",
+                "UPDATE message_outbox SET created_at = created_at - INTERVAL '15 minutes'",
+                "UPDATE project_events SET created_at = created_at - INTERVAL '15 minutes'
                  WHERE kind = 'owner_woken'",
             ] {
                 sqlx::query(aged).execute(&world.site.pool).await.unwrap();
