@@ -583,16 +583,16 @@ mod tests {
             assert!(errors[0].contains("101자"));
         }
         let mut listed = draft("보인다");
-        listed.target_files = vec!["src/A.rs".into(), "Makefile".into()];
+        listed.target_files = vec!["src/A.rs".into(), "design notes.md".into()];
         let listed = listed.prepare().unwrap();
         assert!(
             listed
                 .body()
-                .ends_with("\n\n## 대상 파일\n- `src/A.rs`\n- `Makefile`")
+                .ends_with("\n\n## 대상 파일\n- `src/A.rs`\n- `design notes.md`")
         );
         assert_eq!(
             target_files(listed.body()),
-            Some(json!(["src/A.rs", "Makefile"]))
+            Some(json!(["src/A.rs", "design notes.md"]))
         );
         assert_eq!(
             acceptance(listed.body()).unwrap().unwrap()[0].text,
@@ -692,16 +692,20 @@ mod tests {
                 Value::Null,
             ),
             (
-                "## 대상 파일\n- `Makefile` 빌드\n- `docs/설치 안내.md` 고침\n- `설치 안내.md`\n- `My Docs/a.md`",
+                "## 대상 파일\n- `Makefile` 빌드\n- `docs/설치 안내.md` 고침\n- `설치 안내.md`\n- `My Docs/a.md`\n- `design notes.md`\n- `release notes/v1 draft`\n- `git notes.md`\n- `docs/a -- b.md`",
                 json!([
                     "Makefile",
                     "docs/설치 안내.md",
                     "설치 안내.md",
-                    "My Docs/a.md"
+                    "My Docs/a.md",
+                    "design notes.md",
+                    "release notes/v1 draft",
+                    "git notes.md",
+                    "docs/a -- b.md"
                 ]),
             ),
             (
-                "## 대상 파일\n- `없음`\n- `없음` 아직\n- `해당 없음`\n- N/A\n- `python3 scripts/a.py`\n- `scripts/a.py --all`\n- `scripts/a.py --to src/b.rs`",
+                "## 대상 파일\n- `없음`\n- `없음` 아직\n- `해당 없음`\n- N/A\n- `python3 scripts/a.py`\n- `scripts/a.py --all`\n- `scripts/a.py --to src/b.rs`\n- `cargo test`\n- `python3 -m pytest a.py`\n- `bash scripts/a.sh src/b.rs`",
                 Value::Null,
             ),
             ("## 대상 파일\n\n## DoD\n- [ ] src/a.rs", Value::Null),

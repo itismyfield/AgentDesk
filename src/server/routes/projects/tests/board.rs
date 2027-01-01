@@ -660,6 +660,11 @@ async fn issue_file_lists_scope_reservations_until_work_starts_pg() {
     site.synced(&issues).await;
     assert!(site.start(&path(19), "make").await.is_some());
     assert_eq!(site.start(&path(20), "make").await, None);
+    issues.push(listed(21, "## 대상 파일\n- src/l.rs\n- `design notes.md`"));
+    issues.push(listed(22, "## 대상 파일\n- src/m.rs\n- `design notes.md`"));
+    site.synced(&issues).await;
+    assert!(site.start(&path(21), "make").await.is_some());
+    assert_eq!(site.start(&path(22), "make").await, None);
     site.close().await;
 }
 
