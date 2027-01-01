@@ -24,6 +24,8 @@ pub mod model;
 pub mod operation_policy;
 mod pane_state;
 #[cfg(unix)]
+mod peer_read;
+#[cfg(unix)]
 mod recover;
 pub mod surface_policy;
 pub mod terminal_choice;

@@ -156,7 +156,7 @@ mod recorded_relay {
     }
 
     fn run_with_fake_agy(name: &str, child: &str, ambient: &[&str]) {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
         let root = temp.path().canonicalize().unwrap();
         for directory in ["home", "tmp"] {
             std::fs::create_dir(root.join(directory)).unwrap();
@@ -400,8 +400,8 @@ mod recorded_relay {
         std::fs::create_dir_all(&bin).unwrap();
         let node = root.join("node22");
         std::fs::create_dir(&node).unwrap();
-        std::os::unix::fs::symlink("/bin/false", root.join("node")).unwrap();
-        std::os::unix::fs::symlink("/bin/true", node.join("node")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/false", root.join("node")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/true", node.join("node")).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

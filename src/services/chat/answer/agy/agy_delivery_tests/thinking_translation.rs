@@ -546,7 +546,7 @@ async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply(
         assert_eq!(shown, expected);
         let between = if wrapped { "\n" } else { "Part two." };
         assert_eq!(stored, Some(format!("Part one. {between}{tail}")));
-        let saved = std::fs::read(turn.turn.dir().join("100.json")).unwrap();
+        let saved = std::fs::read(turn.turn.dir().join("done/100.json")).unwrap();
         let journal: Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(journal["version"], 6, "v5 readers reject posted offsets");
     }
@@ -856,7 +856,7 @@ async fn completed_turn_releases_next_input_before_last_thought_translation_edit
         expected.last().unwrap().1,
         Plan::restore(&state).unwrap().footer.payload
     );
-    let ledger = turn.turn.dir().join("100.json");
+    let ledger = turn.turn.dir().join("done/100.json");
     let sealed = std::fs::read(&ledger).unwrap();
     let translated = thought(SECOND_KO);
     let applied = turn.live().apply_translation(1, 0, translated.clone());

@@ -146,9 +146,13 @@ impl RoutineStore {
                 runner["$adk"][key] = value;
             }
         }
-        let id = Uuid::new_v4().to_string();
+        let id = match &lifecycle.origin_id {
+            Some(origin) => Uuid::new_v5(&Uuid::NAMESPACE_OID, origin.as_bytes()),
+            None => Uuid::new_v4(),
+        }
+        .to_string();
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"
             INSERT INTO routines (
                 id, agent_id, script_ref, name, status, execution_strategy,
@@ -158,6 +162,7 @@ impl RoutineStore {
                 requester_user_id, requester_agent_id, requester_channel_id, source_message_url, last_result
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+            ON CONFLICT (id) DO NOTHING
             "#,
         )
         .bind(&id)
@@ -190,6 +195,9 @@ impl RoutineStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))?;
+        if inserted.rows_affected() == 0 {
+            return finish_write(tx, &id, None, None, None).await;
+        }
         finish_write(
             tx,
             &id,
