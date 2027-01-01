@@ -54,10 +54,22 @@ pub enum IdleFailure {
     Blocked(IdleBlock),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveInput {
+    pub source: String,
+    pub channel: u64,
+    pub message: u64,
+    pub position: usize,
+    pub count: usize,
+    pub digest: [u8; 32],
+}
+
 #[derive(Debug, Serialize, Deserialize, thiserror::Error)]
 #[error("node move blocked (channel {channel}, {reason}, partial={partial})")]
 pub struct IdleBlock {
     pub channel: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Box<MoveInput>>,
     #[serde(default)]
     pub partial: bool,
     #[serde(default)]
@@ -82,6 +94,7 @@ impl IdleBlock {
         let reason = reason.to_owned();
         Self {
             channel,
+            waiting: None,
             reason,
             partial: false,
         }
