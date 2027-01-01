@@ -139,6 +139,14 @@ impl RecordedSeat {
     }
 }
 
+pub fn direct_relay(channel: u64, provider: &ProviderKind) -> bool {
+    super::surface_policy::uses_relay(provider, channel)
+        && matches!(
+            recorded_seat(channel, policy_channel(channel), provider.as_str()),
+            Some(RecordedSeat::Direct)
+        )
+}
+
 pub fn recorded_seat(channel: u64, logical: u64, provider: &str) -> Option<RecordedSeat> {
     resolve_recorded_seat(channel, logical, provider)
         .ok()
