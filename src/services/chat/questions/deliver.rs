@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::accept::{Access, ClosedThread};
 use super::prompt::{Answer, asked_in, permission_prompt, permission_window, released_answer};
-use super::record::{Card, DELIVERY_UNKNOWN, Ended, Row, State};
+use super::record::{Card, DELIVERY_UNKNOWN, Ended, Row, State, TIMED_OUT};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
@@ -332,6 +332,7 @@ pub(crate) async fn deliver(
             return Ok(Delivery::Reopened);
         }
         Sent::Changed => MOVED.to_owned(),
+        Sent::Confirmed(_) if row.card.timed_out() => TIMED_OUT.to_owned(),
         Sent::Confirmed(what) => format!("{who}: {what}"),
         Sent::Elsewhere => "다른 곳에서 먼저 답했어요.".to_owned(),
         Sent::Pending(..) | Sent::DeliveryUnknown => DELIVERY_UNKNOWN.into(),

@@ -21,6 +21,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::decisions::publication::mention;
 use super::http::{
     dispatch_channel_card, dispatch_channel_edit_as, dispatch_channel_files, is_archived_thread,
 };
@@ -31,7 +32,7 @@ use super::questions::accept::{
 use super::questions::deliver::{Delivery, MOVED, RETRY, deliver};
 use super::questions::prompt::{
     ATTACHMENT_FAILED, Answer, INCOMPLETE, Prompt, describe, permission_prompt, permission_window,
-    tool_question,
+    tool_permission, tool_question,
 };
 use super::questions::record::{
     Card, DELIVERY_UNKNOWN, Ended, FIELD, Home, Row, Screen, State, WRITE, WRITTEN,
@@ -96,6 +97,15 @@ impl Card {
                 2,
                 json!({"type":13,"file":{"url":format!("attachment://{COMMAND}")}}),
             );
+        }
+        if let Some(owner) = self.notified {
+            body["components"]
+                .as_array_mut()
+                .ok_or("missing card")?
+                .push(json!({"type":10,"content":mention(Some(owner.into())).trim_end()}));
+            if self.message == 0 {
+                body["allowed_mentions"]["users"] = json!([owner.to_string()]);
+            }
         }
         Ok(body)
     }
@@ -735,6 +745,9 @@ impl Worker {
             row.change(&self.pool, |card| {
                 (card.boot, card.opened) = (self.boot, window.opened);
                 card.prompt = prompt;
+                if card.deadline.is_none() {
+                    card.start_deadline();
+                }
                 if card.state == State::Sending || card.state == State::Clicked && card.recorded() {
                     card.reopen();
                     card.result =
@@ -758,7 +771,10 @@ impl Worker {
         if self.seen().await.flatten().as_ref() != Some(&window) {
             return Ok(());
         }
+        let owner = self.shared.settings.read().await.owner_user_id;
         let mut card = Card {
+            notified: owner.filter(|_| tool_permission(&window)),
+            deadline: None,
             tool_question: tool_question(&window, &prompt),
             home: Some(Home {
                 parent: server.parent,
@@ -814,6 +830,7 @@ impl Worker {
             return Err("Discord card destination changed".into());
         }
         card.message = message.id.get();
+        card.start_deadline();
         self.nonce = Some(card.nonce.clone());
         self.posting = Some(card);
         Ok(())
@@ -910,7 +927,22 @@ impl Worker {
                 self.finish(row, result, true, false).await?;
                 Ok(RETRY)
             }
-            State::Open | State::Closed => Ok(idle),
+            State::Open => {
+                let Some((deny, left)) = row.card.refusal_due() else {
+                    return Ok(idle);
+                };
+                if !left.is_zero() {
+                    return Ok(idle.min(left));
+                }
+                let owner = self.shared.settings.read().await.owner_user_id;
+                let Some(owner) = owner else {
+                    return Ok(idle);
+                };
+                row.change(&self.pool, |card| card.time_out(deny, owner))
+                    .await?;
+                Ok(Duration::ZERO)
+            }
+            State::Closed => Ok(idle),
         }
     }
 
@@ -1185,6 +1217,8 @@ pub(super) mod tests {
             answer_request: None,
             answered_by: None,
             ended: None,
+            notified: None,
+            deadline: None,
         };
         let rendered = card.body().unwrap().to_string();
         assert!(rendered.contains(r#""label":"2. Blue""#), "{rendered}");
