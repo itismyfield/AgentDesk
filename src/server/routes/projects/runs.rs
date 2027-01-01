@@ -9,10 +9,13 @@ use uuid::Uuid;
 
 use super::{Author, Body, Scope, error, json_result, strict_body};
 use crate::db::projects::evals::{self, EvalInput};
-use crate::db::projects::{runs, session_seat};
+use crate::db::projects::{conflict, runs, session_seat};
+use crate::db::session_agent_resolution::{SessionAgentEvidence, try_resolve_session_agent_pg};
+use crate::domain::ids::ChannelId;
 use crate::domain::pipeline::Run;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::services::chat::decisions::project;
+use crate::services::chat::session_runtime::known_thread_parent;
 use crate::services::project_engine::work::brief;
 
 #[derive(Serialize)]
@@ -129,6 +132,73 @@ pub struct ResourceInput {
 pub struct ProjectRunResourceResponse {
     resource: String,
     held: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    holders: Option<String>,
+}
+
+async fn seat_answer(
+    pool: &sqlx::PgPool,
+    resource: String,
+    held: bool,
+) -> AppResult<Json<ProjectRunResourceResponse>> {
+    let holders = match held {
+        true => None,
+        false => session_seat::holders(pool, &resource)
+            .await
+            .map_err(error)?,
+    };
+    Ok(Json(ProjectRunResourceResponse {
+        resource,
+        held,
+        holders,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionResourceInput {
+    execution: String,
+    resource: String,
+    action: session_seat::SeatAction,
+}
+
+pub async fn session_resource(
+    scope: Scope,
+    Author(actor, is_agent): Author,
+    body: Body<SessionResourceInput>,
+) -> AppResult<Json<ProjectRunResourceResponse>> {
+    let body = strict_body(body)?;
+    let session = session_seat::live_session(&scope.pool, &body.execution)
+        .await
+        .map_err(error)?;
+    let thread = session.channel.parse().unwrap_or_default();
+    let parent = known_thread_parent(ChannelId::new(thread)).map(|id| id.to_string());
+    let evidence = SessionAgentEvidence {
+        session_key: Some(&session.key),
+        channel_id: Some(&session.channel),
+        parent_channel_id: parent.as_deref(),
+        ..Default::default()
+    };
+    let agent = try_resolve_session_agent_pg(&scope.pool, evidence)
+        .await
+        .map_err(AppError::database)?;
+    if !is_agent || agent.as_ref() != Some(&actor) {
+        let rule = "이 세션을 맡은 에이전트가 아닙니다.";
+        return Err(error(conflict("session_mismatch", rule)));
+    }
+    let request = session_seat::AgentSeatRequest {
+        session: &session,
+        execution: &body.execution,
+        agent: &actor,
+        resource: &body.resource,
+        action: body.action,
+    };
+    let seats = &scope.config.projects.resources;
+    let held = session_seat::agent_seat(&scope.pool, seats, request)
+        .await
+        .map_err(error)?;
+    seat_answer(&scope.pool, body.resource, held).await
 }
 
 pub async fn resource(
@@ -148,10 +218,7 @@ pub async fn resource(
     let held = session_seat::session_seat(&scope.pool, workspaces, seats, request, &actor)
         .await
         .map_err(error)?;
-    Ok(Json(ProjectRunResourceResponse {
-        resource: body.resource,
-        held,
-    }))
+    seat_answer(&scope.pool, body.resource, held).await
 }
 
 pub async fn evaluate(
