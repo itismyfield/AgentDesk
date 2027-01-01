@@ -985,7 +985,6 @@ fn script_description(loader: &RoutineScriptLoader, script_ref: &str) -> Option<
     let key = script_refs::normalize_script_ref(script_ref)?;
     let script = loader.get_script(&key).ok()??;
     let text = script.metadata.get("description")?.as_str()?.trim();
-    (!text.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
-        && text.chars().any(|ch| ('가'..='힣').contains(&ch)))
-    .then(|| text.to_string())
+    (!text.is_empty() && !text.contains(['\r', '\n', '\u{2028}', '\u{2029}']))
+        .then(|| text.to_string())
 }

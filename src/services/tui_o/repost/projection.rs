@@ -4,7 +4,7 @@ use sqlx::Row;
 use sqlx::postgres::PgPool;
 
 use super::identity::{IDENTITY_VERSION, SPLIT_VERSION, payload_sha256, piece_of};
-use super::o_piece_delivery::{LedgerError, kind_name, provider_name, to_pg};
+use super::o_piece_delivery::{LedgerError, kind_name, to_pg};
 use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceDisposition, PieceRecord};
 
@@ -36,7 +36,7 @@ impl ReceiptOverlay {
         let key = piece_of(record)?;
         let unit = key.unit();
         let stored = (
-            provider_name(unit.provider).to_owned(),
+            unit.provider.provider().as_str().to_owned(),
             unit.native_key.clone(),
             kind_name(unit.kind).to_owned(),
             i64::from(key.piece_index()),

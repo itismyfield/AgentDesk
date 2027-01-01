@@ -7,7 +7,13 @@ use serde_json::json;
 use super::{Engine, end, mark};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open, TOOL_HASH};
-use crate::domain::pipeline::{Kind, Outcome, Run, State};
+use crate::domain::pipeline::{Kind, NODE_STRAINED, Outcome, Run, State};
+
+pub(super) struct Held {
+    pub full: bool,
+    pub resting: bool,
+    pub strained: bool,
+}
 
 impl Engine {
     pub(super) async fn watch(
@@ -16,14 +22,16 @@ impl Engine {
         open: &Open,
         run: &Run,
         offline: &BTreeSet<String>,
-        full: bool,
-        resting: bool,
+        held: &Held,
     ) -> Result<bool> {
         let now = open.case.now;
+        let (resting, strained) = (held.resting, held.strained);
+        let full = held.full || strained;
         if run.agent().is_none() && self.retag(config, run).await? {
             return Ok(true);
         }
         if run.state == State::Reserved {
+            let was_strained = run.evidence[NODE_STRAINED] == true;
             let was_resting = run.evidence["paused_build"] == true;
             let since = run.evidence["unpaused_at"]
                 .as_str()
@@ -43,6 +51,7 @@ impl Engine {
             if waiting != was_waiting
                 || idle != (run.evidence["idle"] == true)
                 || resting != was_resting
+                || strained != was_strained
             {
                 mark(&self.pool, config, run, |run, now| {
                     if run.state != State::Reserved {
@@ -50,6 +59,7 @@ impl Engine {
                     }
                     run.evidence["idle"] = json!(idle);
                     run.evidence["paused_build"] = json!(resting);
+                    run.evidence[NODE_STRAINED] = json!(strained);
                     if let Some(name) = waiting {
                         run.evidence["waiting_resource"] = json!(name);
                         if run.agent().is_some() {

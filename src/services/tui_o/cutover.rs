@@ -219,11 +219,7 @@ pub(crate) async fn record_thread_child_by_id(
         if !snapshot.channels().contains(&hinted_parent) || snapshot.child(channel).is_some() {
             return None;
         }
-        match snapshot.kind(hinted_parent)? {
-            RuntimeHandoffKind::ClaudeTui => Some("claude"),
-            RuntimeHandoffKind::CodexTui => Some("codex"),
-            _ => None,
-        }
+        Some(snapshot.kind(hinted_parent)?.provider()?.as_str())
     });
     let Some(provider) = provider else {
         return Ok(false);
@@ -515,14 +511,10 @@ pub mod test_override {
             self.screen = CHANNELS.with(|cell| {
                 let channels = cell.borrow();
                 let boot = channels.as_ref()?;
-                let bindings = boot.output_channels().into_iter().filter_map(|id| {
-                    let provider = match boot.kind(id)? {
-                        RuntimeHandoffKind::ClaudeTui => "claude",
-                        RuntimeHandoffKind::CodexTui => "codex",
-                        _ => return None,
-                    };
-                    Some((id, provider))
-                });
+                let bindings = boot
+                    .output_channels()
+                    .into_iter()
+                    .filter_map(|id| Some((id, boot.kind(id)?.provider()?.as_str())));
                 Some(Screen::new(bindings))
             });
             self

@@ -174,12 +174,6 @@ mod live {
     }
 }
 pub async fn offered((receiver, data): (&Data, &Data), live: &LiveText<'_>) -> bool {
-    if let Some(pool) = &data.shared.pg_pool
-        && !crate::db::agents::can_join_turn(pool, live.channel_id.get(), data.provider.as_str())
-            .await
-    {
-        return false;
-    }
     if let Some(offer) = self::acp_steer::offer(data, live).await {
         settle((receiver, data), live, offer).await;
         return true;

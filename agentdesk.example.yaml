@@ -374,7 +374,7 @@ remote_agents:
   callers: {}
 
 projects:
-  max_agent_runs: 8
+  max_agent_runs: 8 # 컴퓨터마다 동시에 돌 수 있는 AI 실행 수
   pick_order_command: []
   paused_providers: []
   paused_build_nodes: []
