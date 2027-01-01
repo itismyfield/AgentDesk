@@ -17,7 +17,7 @@ use crate::services::project_engine::{
     DecisionClose, DecisionConclusion,
     agent::parent_of,
     decision::{asker, review_options},
-    rules::{answer_goals, prepare},
+    rules::{answer_goals, check_group, prepare},
 };
 
 fn draft<'a>(open: &'a Open, run: &Run, key: &str) -> Option<&'a Draft> {
@@ -203,6 +203,7 @@ async fn submit_once(
         } else if ready.is_some() {
             return Err(denied());
         } else {
+            check_group(&report["proposals"], &review["groups"])?;
             let (ready, left) =
                 prepare(pool, &mut tx, config, &p, &report["proposals"], None).await?;
             review["automatic"] = ready.into_iter().map(|(edit, _, _)| edit).collect();

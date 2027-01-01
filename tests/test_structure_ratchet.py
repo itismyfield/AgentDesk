@@ -112,6 +112,10 @@ class ProviderNameTests(unittest.TestCase):
                 ('match x { "claude" | "codex" => true, _ => false }', 2),
                 ('x != "antigravity"', 1), ('ProviderKind::Claude == ProviderKind::Antigravity', 2),
                 ('matches!(x, "claude") || ["codex", "antigravity"].contains(&x) || x == "agy"', 0),
+                ('{ use ProviderKind::{Claude, Codex}; id == Claude || id == Codex }', 2),
+                ('{ use ProviderKind::*; matches!(id, Antigravity) }', 1),
+                ('{ use ProviderKind::{Claude}; true }'
+                 ' && { enum Other { Claude } use Other::*; matches!(Claude, Other::Claude) }', 0),
                 ('x == r#"codex"# || x.as_bytes() == b"claude" || "codex".is_empty()', 0),
             ):
                 with self.subTest(expr=expr):
