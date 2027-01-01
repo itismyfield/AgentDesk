@@ -66,16 +66,43 @@ async fn tell_unopened(pool: &PgPool, channel: u64, asked: Asked) -> Result<(), 
     if !still || switch_mode(channel).is_none() {
         return Ok(());
     }
+    let key = asked.at.to_rfc3339();
+    let notice = (channel, asked.provider.as_str(), key.as_str());
+    tell(pool, notice, "tuimode.pending", UNOPENED.1).await
+}
+
+pub async fn tell(
+    pool: &PgPool,
+    (channel, provider, key): (u64, &str, &str),
+    reason: &str,
+    content: &str,
+) -> Result<(), String> {
     let message = OutboxMessage {
         target: &format!("channel:{channel}"),
-        content: UNOPENED.1,
-        bot: &asked.provider,
+        content,
+        bot: provider,
         source: LIFECYCLE_NOTIFIER_SOURCE,
-        reason_code: Some("tuimode.pending"),
-        session_key: Some(&format!("tuimode:{channel}:{}", asked.at.to_rfc3339())),
+        reason_code: Some(reason),
+        session_key: Some(&format!("tuimode:{channel}:{key}")),
     };
     let queued = enqueue_outbox_pg_returning_id_with_persistent_dedupe(pool, message).await;
     queued.map(drop).map_err(|error| error.to_string())
+}
+
+pub async fn interrupted(
+    pool: &PgPool,
+    provider: &ProviderKind,
+) -> Result<Vec<(u64, Mode, Asked)>, String> {
+    let mut asked = asked_moves(pool).await?;
+    let moves = terminal_moves(pool).await?.into_iter();
+    Ok(moves
+        .filter_map(|(channel, moved)| {
+            let (mode, asked) = (moved.ok()?.mode?, asked.remove(&channel)?);
+            let here = Some(&asked.node) == local_node().as_ref();
+            let waits = here && asked.provider == provider.as_str();
+            (waits && switch_mode(channel).is_none()).then_some((channel, mode, asked))
+        })
+        .collect())
 }
 
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
@@ -167,7 +194,7 @@ async fn read_moves(
             .is_some_and(|(now, mode)| *now != host || moved.mode.is_some_and(|m| m != *mode));
         if original.is_some() || !stayed {
             saved.moving.insert(channel, moved.on(host));
-        } else if only.is_none() {
+        } else if only.is_none() && (moved.mode.is_none() || !asked.contains_key(&channel)) {
             end_terminal_move(pool, channel, None).await?;
         }
     }
@@ -205,6 +232,7 @@ pub struct Switch {
     pool: PgPool,
     told: Option<String>,
     was_screen: bool,
+    new: bool,
     _order: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -434,6 +462,7 @@ impl Switch {
             pool: pool.clone(),
             told: looked.await.map_err(|error| error.to_string())??,
             was_screen,
+            new: matches!(wanted, Some((Mode::Tui, true))),
             _order,
         })
     }
@@ -455,6 +484,7 @@ impl Switch {
             "node": local_node(),
             "provider": self.outcome.provider.as_str(),
             "at": Utc::now(),
+            "new": self.new,
         });
         begin_terminal_move(&self.pool, self.outcome.channel, &saved).await?;
         Ok(Moving(self, moved))
@@ -473,7 +503,7 @@ impl Outcome {
         self.reply.get().map_or("answered", |reply| reply.0)
     }
 
-    pub fn cleanup_failed(&self) -> String {
+    pub fn cleanup_failed(&self, why: &str) -> String {
         let response = self
             .reply
             .get_or_init(|| match mode(&self.provider, self.channel) {
@@ -483,13 +513,13 @@ impl Outcome {
                         Mode::Stream => "mode_cleanup_failed_next_stream",
                     },
                     format!(
-                        "기존 세션은 끝났고 다음 글은 {}에서 이어 가요.",
+                        "모드를 바꾸지 않았어요. {why} 다음 글은 {}에서 이어 가요.",
                         next.label()
                     ),
                 ),
                 Err(_) => (
                     "mode_cleanup_failed_unreadable",
-                    "기존 세션은 끝났지만 다음 글이 어느 방식으로 열릴지 확인하지 못했어요.".into(),
+                    format!("모드를 바꾸지 않았어요. {why} 다음 글이 어느 방식으로 열릴지 확인하지 못했어요."),
                 ),
             });
         response.1.clone()
