@@ -128,9 +128,9 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   writer-protection/aggregate pair, the nextest jobs (`rust_build`,
   `rust_tests`, `test_evidence`) and the `required_contexts` judge. The judge is
   one native job, `CI required`, the only branch-protection check. On every PR
-  event except a label other than `ci-retest` it runs under `always()`, so a failed
-  or cancelled need fails it instead of skipping it. An ignored label skips it under
-  the name `CI required (label ignored)`, because a skipped `CI required` would satisfy
+  event except a draft and a label other than `ci-retest` it runs under `always()`, so a failed
+  or cancelled need fails it instead of skipping it. A draft or an ignored label skips it under
+  the name `CI required (not run)`, because a skipped `CI required` would satisfy
   branch protection. Its judge step runs
   `scripts/ci/nextest_required.py required-gate` over `toJSON(needs)`; each of
   the contexts (`Fake Discord E2E`, `Lint`, `Script checks`, ...) is a sub-verdict printed with
