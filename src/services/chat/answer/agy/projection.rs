@@ -625,6 +625,9 @@ impl Projection for AgyProjection {
                     return Err("agy mailbox release did not confirm the turn".into());
                 }
                 saturating_decrement_global_active(shared);
+                if let Some(io) = shared.turn_io(channel) {
+                    (io.replay.wake)(shared, channel.get());
+                }
                 let projection = AgyProjection(shared.clone());
                 tokio::spawn(async move {
                     projection.note_released(lease).await;
