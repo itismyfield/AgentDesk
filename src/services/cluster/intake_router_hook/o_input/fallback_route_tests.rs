@@ -412,7 +412,8 @@ async fn inputs_right_after_an_ai_switch_reach_a_screen_host_listing_the_old_ai_
                 .map(|input| input.id);
         assert_eq!(claimed, expected);
         if let Some(id) = claimed {
-            done(&f, id).await;
+            accept_input(&f, id).await;
+            cleanup::advance_pending(&f.pool, "codex").await.unwrap();
         }
     }
     f.finish().await;
