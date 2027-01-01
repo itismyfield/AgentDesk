@@ -34,6 +34,11 @@ type Task = { state: string; to?: string; name?: string; result?: string; unconf
 type Listed = { id: string; name: string; private: boolean }
 async function room(t: TestContext, prepare?: (file: string) => void, projects: Listed[] = []) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    const limit = new AbortController()
+    setTimeout(() => limit.abort(), ms).unref()
+    return limit.signal
+  })
   const dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   t.after(() => dir.remove())
   prepare?.(join(dir.path, 'voice.sqlite'))
@@ -69,7 +74,7 @@ async function room(t: TestContext, prepare?: (file: string) => void, projects: 
       state.recalls.push(body)
       state.recallSignals.push(init.signal)
       const result = state.recalled
-      await state.recallWait
+      await Promise.race([state.recallWait, new Promise(resolve => init.signal?.addEventListener('abort', resolve, { once: true }))])
       init.signal?.throwIfAborted()
       return result
     }
@@ -3078,6 +3083,94 @@ test('voice_chat_searches_memory_before_admitting_it_does_not_know', async t => 
     await f.drain()
     assert.deepEqual([f.state.recalls.length, f.played], [1, [fact]])
   })
+  const looking = '아직 찾는 중이야.', unavailable = '지금은 기억을 확인할 수 없어.'
+  for (const setup of [{ answer: 'recall' }, { answer: 'chat', unknownFact: true }]) {
+    const wait = async (child: TestContext, recalled = found()) => {
+      const f = await room(child), searching = Promise.withResolvers<void>()
+      Object.assign(f.state, setup, { recalled, reply: fact, recallWait: searching.promise })
+      await f.say(question)
+      const step = async (ms: number) => { child.mock.timers.tick(ms); await setImmediate() }
+      const recorded = () => f.db.prepare('SELECT recall_ms FROM voice_answers ORDER BY rowid').all().map(row => row.recall_ms)
+      const logged = () => JSON.stringify([f.db.prepare('SELECT * FROM voice_log').all(), [...f.chat.values()]])
+      return { f, step, recorded, logged, arrive: async () => { searching.resolve(); await setImmediate() } }
+    }
+    const late = async (child: TestContext, recalled = found()) => {
+      const call = await wait(child, recalled)
+      await call.step(3200)
+      assert.deepEqual([call.f.played, call.f.state.recallSignals[0]?.aborted], [[looking], false])
+      return call
+    }
+    await t.test('found in one second ' + setup.answer, async child => {
+      const { f, step, arrive, recorded } = await wait(child)
+      await step(1000)
+      await arrive()
+      await f.drain()
+      await step(20_000)
+      assert.deepEqual([f.played, recorded()[0]], [[fact], 1000])
+    })
+    for (const [name, recalled, heard] of [['found', found, fact], ['missing', empty, '기억에서 찾지 못했어.'],
+      ['failed', () => new Response(null, { status: 504 }), unavailable]] as const) await t.test(`${name} in five seconds ` + setup.answer, async child => {
+      const { f, step, arrive, recorded } = await late(child, recalled())
+      const sounded = () => f.db.prepare('SELECT sound_ms FROM voice_answers').get()!.sound_ms
+      await f.drain()
+      assert.equal(sounded(), null)
+      await step(1800)
+      await arrive()
+      await f.drain()
+      assert.deepEqual([f.played, f.state.recalls.length, recorded()[0]], [[looking, heard], 1, 5000])
+      assert.ok(Number(sounded()) >= 5000)
+      if (name === 'found') assert.equal(f.state.asked.length, setup.answer === 'recall' ? 1 : 2)
+    })
+    await t.test('found while still saying so ' + setup.answer, async child => {
+      const { f, arrive } = await late(child)
+      await f.progress(2)
+      await arrive()
+      assert.deepEqual(f.played, [looking])
+      await f.drain()
+      assert.deepEqual(f.played, [looking, fact])
+    })
+    await t.test('nothing within the request limit ' + setup.answer, async child => {
+      const { f, step, recorded } = await late(child)
+      await f.drain()
+      await step(6799)
+      assert.deepEqual(f.played, [looking])
+      await step(1)
+      await f.drain()
+      await step(20_000)
+      assert.deepEqual([f.played, f.state.recalls.length, recorded()[0]], [[looking, unavailable], 1, 10_000])
+    })
+    for (const heard of [true, false]) await t.test(`new speech ${heard ? 'after' : 'while'} saying so ` + setup.answer, async child => {
+      const { f, step, arrive, logged } = await late(child)
+      if (heard) await f.drain()
+      await step(1800)
+      Object.assign(f.state, { recallWait: Promise.resolve(), recalled: found(), answer: 'recall', reply: '문은 파란색이야.' })
+      await f.say('아니, 대문 색 기억해?', owner, true)
+      await arrive()
+      await f.drain()
+      await step(20_000)
+      assert.deepEqual([f.played, f.state.recallSignals[0]?.aborted], [[looking, '문은 파란색이야.'], true])
+      assert.ok(!logged().includes(fact))
+    })
+    await t.test('stopped by voice ' + setup.answer, async child => {
+      const { f, step, arrive, logged } = await late(child)
+      await f.drain()
+      f.state.answer = 'stop_speaking'
+      await f.say('이제 그만 말해')
+      await arrive()
+      await step(20_000)
+      assert.deepEqual([f.played, logged().includes(fact)], [[looking], false])
+    })
+    await t.test('hung up ' + setup.answer, async child => {
+      const { f, step, arrive, logged, recorded } = await late(child)
+      await f.drain()
+      await step(1800)
+      await f.leave()
+      const before = logged()
+      await arrive()
+      await step(20_000)
+      assert.deepEqual([f.played, f.posts, logged(), recorded()[0]], [[looking], [], before, null])
+    })
+  }
   await t.test('speech during the search', async child => {
     const f = await room(child), searching = Promise.withResolvers<void>()
     Object.assign(f.state, { answer: 'chat', unknownFact: true, recalled: found(), reply: fact, recallWait: searching.promise })
