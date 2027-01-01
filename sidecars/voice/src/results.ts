@@ -112,7 +112,7 @@ export function pendingRequests(db: DatabaseSync, live: string, scope: RecoveryS
   return db.prepare(`SELECT r.ref,r.room,r.agent,l.title AS name,CASE r.state WHEN 'posted' THEN 'decision:'||r.decision
     WHEN 'accepted' THEN r.ref WHEN 'sending' THEN r.ref WHEN 'unknown' THEN r.ref END AS origin
     FROM recent_voice_requests r LEFT JOIN recent_voice_log l ON l.ref=r.ref
-    WHERE r.room IS NOT NULL AND r.state IN ('posted','accepted','sending','unknown','ready','held','judging')
+    WHERE r.room IS NOT NULL AND r.server_card=0 AND r.state IN ('posted','accepted','sending','unknown','ready','held','judging')
     AND substr(r.ref,1,length(?))<>? AND r.owner=? AND r.channel=?`
   ).all(live, live, scope.owner, scope.channel) as
     { ref: string; room: string; agent: string; name: string | null; origin: string | null }[]
@@ -121,7 +121,7 @@ export function pendingRequests(db: DatabaseSync, live: string, scope: RecoveryS
 export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (room: string, ref: string, title: string, text: string) => Promise<string>, scope: RecoveryScope) {
   const pending = pendingRequests(db, live, scope)
   let open = pending.length
-  const stillPending = db.prepare("SELECT 1 FROM recent_voice_requests WHERE ref=? AND owner=? AND channel=? AND state IN ('posted','accepted','sending','unknown','ready','held','judging')")
+  const stillPending = db.prepare("SELECT 1 FROM recent_voice_requests WHERE ref=? AND owner=? AND channel=? AND server_card=0 AND state IN ('posted','accepted','sending','unknown','ready','held','judging')")
   for (const { ref, room, agent, name, origin } of pending) {
     if (!snowflake(room)) continue
     try {

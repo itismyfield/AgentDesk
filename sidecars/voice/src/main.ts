@@ -195,6 +195,21 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
         init.signal?.throwIfAborted()
       }
       before?.()
+      if (path.endsWith('/handoff') && typeof init.body === 'string') {
+        const body = JSON.parse(init.body)
+        if (body.delegation && body.origin_id) {
+          db.prepare('UPDATE voice_requests SET server_card=1 WHERE ref=?').run(body.origin_id)
+          const response = await api(path, { ...init, body: JSON.stringify({ ...body, voice_room_id: room }) })
+          let localCard = response.status >= 400 && response.status < 500 && response.status !== 408
+          if (response.ok) {
+            const receipt = await response.clone().json() as { ok?: boolean; origin_id?: string; voice_room_id?: string; accept_card?: { error?: string } }
+            if (receipt.accept_card?.error) failed()
+            localCard = receipt.ok === false || (receipt.origin_id === body.origin_id && receipt.voice_room_id === undefined)
+          }
+          if (localCard) db.prepare('UPDATE voice_requests SET server_card=0 WHERE ref=?').run(body.origin_id)
+          return response
+        }
+      }
       return api(path, init)
     }
     console.error('준비 안 된 문구 ' + phraseClips(budget).missing().length + '개.')

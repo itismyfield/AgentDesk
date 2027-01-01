@@ -36,9 +36,35 @@ pub struct AgentHandoffBody {
     pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
     pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
     pub requester_channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_room_id: Option<String>,
     pub requester_key: Option<String>,
     pub next_check_at: Option<String>,
     pub supersedes_origin_id: Option<String>,
+}
+
+impl AgentHandoffBody {
+    pub(super) fn take_voice_room(&mut self) -> Result<Option<u64>, Reply> {
+        let Some(room) = self.voice_room_id.take() else {
+            return Ok(None);
+        };
+        if self.delegation == Some(true)
+            && self.expect_reply == Some(false)
+            && self
+                .origin_id
+                .as_deref()
+                .is_some_and(|origin| origin.starts_with("voice-"))
+            && self
+                .requester_key
+                .as_deref()
+                .is_some_and(|key| !key.trim().is_empty())
+            && let Ok(id) = room.parse::<u64>()
+            && id != 0
+        {
+            return Ok(Some(id));
+        }
+        Err(crate::utils::api::bad_request("invalid_voice_room"))
+    }
 }
 
 #[derive(Deserialize)]
