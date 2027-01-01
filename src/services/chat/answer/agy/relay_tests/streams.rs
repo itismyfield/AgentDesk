@@ -4836,6 +4836,170 @@ async fn prompt_required_keeps_the_input_at_the_front_pg() {
 }
 
 #[tokio::test]
+async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_threads() {
+    use crate::services::chat::agy_delivery::{LiveReplay, TranscriptSource};
+    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::{shared_state::RegistryPorts, status::HealthRegistry};
+    use crate::test_support::wait::poll_within;
+
+    let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let cases = [
+        (Dialect::Claude, false),
+        (Dialect::Codex, false),
+        (Dialect::Agy, false),
+        (Dialect::Claude, true),
+    ];
+    for (index, (dialect, thread)) in cases.into_iter().enumerate() {
+        within(async {
+            let runtime = crate::config::TestRuntimeRootGuard::new();
+            let root = runtime.path();
+            let channel = 940_000_000_013_346 + 2 * index as u64;
+            let parent = if thread { channel - 1 } else { channel };
+            let (relay, peer) = Peer::start_at(root, dialect.id(), channel, parent).await;
+            let owner = &relay.launch.plan().owner;
+            let mut shared = make_shared_data_for_tests();
+            let settings = Arc::get_mut(&mut shared).unwrap();
+            settings.provider = dialect.provider();
+            settings.set_token_hash_for_test(&owner.discord_token_hash);
+            let registry = HealthRegistry::with_ports(RegistryPorts {
+                clients: Box::new(()),
+                api_timestamps: Default::default(),
+                runtime: crate::services::chat::state::test_fixture::RUNTIME_PORTS,
+                init: |_| {},
+                reply: |_, _| {},
+                identity: |_, _| unreachable!(),
+                messenger: |_| unreachable!(),
+            });
+            registry.register(dialect.id().into(), shared.clone()).await;
+            let read = async |id| {
+                let (turns, error) = registry.live_turns(&shared.provider, id, None).await;
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(turns),
+                }
+            };
+            let gate = shared.receiver_gate.clone();
+            let epoch = gate.acquired();
+            let started = chrono::Utc::now();
+            let session = format!(
+                "{}/{}/{}:{}",
+                owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
+            );
+            let source = TranscriptSource {
+                resumed: Vec::new(),
+                typing_bot: None,
+                session_key: session.clone(),
+                logical_channel: parent,
+                channel_name: None,
+                dispatch_id: None,
+                user_text: "original".into(),
+                started_at: started.to_rfc3339(),
+                channel_context: true,
+                prompt_context: None,
+                default_usage_profile: false,
+                usage_profile_id: None,
+            };
+            let lease = TurnLease {
+                key: relay.key,
+                revision: NonZeroU64::MIN,
+            };
+            let mut live = LiveReplay::reserve_recorded(
+                root,
+                &gate,
+                epoch,
+                lease,
+                (relay.launch.header().execution_nonce, &[], Some(&source)),
+                None,
+            )
+            .unwrap();
+            let mut seen = Seen(|prompt: &output::RecordedPrompt| {
+                live.capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .unwrap();
+            });
+            let mut agent = Agent {
+                dialect,
+                peer,
+                notices: false,
+                forms: false,
+                leaves_subagents_running: false,
+            };
+            let request = relay.request(None);
+            let drive = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen);
+            let (done, ()) = tokio::join!(drive, async {
+                let id = agent.open().await;
+                agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"read",
+                    "kind":"read","title":"Read fixture.txt","rawInput":{"path":"fixture.txt","Path":"fixture.txt"},
+                    "status":"in_progress"})).await;
+                let current = async |name: &str| {
+                    poll_within(
+                        async || {
+                            let turns = read(channel).await?;
+                            let [turn] = turns.as_slice() else {
+                                return Err(format!("expected one live turn, got {}", turns.len()));
+                            };
+                            let has_running = turn.turn.events.as_array().is_some_and(|events| {
+                                events.iter().any(|event| {
+                                    event["kind"] == "tool_use"
+                                        && event["tool_name"] == name
+                                        && event["status"] == "in_progress"
+                                })
+                            });
+                            has_running.then_some(turns).ok_or_else(|| format!("{name} not running"))
+                        },
+                        WAIT_CAP / 2,
+                        "the actual relay appears in live transcripts",
+                    )
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                };
+                let first = current("Read").await;
+                assert_eq!(first.status, "running");
+                assert_eq!(first.turn.channel_id.as_deref(), Some(channel.to_string().as_str()));
+                assert_eq!(first.turn.session_key.as_deref(), Some(session.as_str()));
+                assert_eq!(first.turn.provider.as_deref(), Some(dialect.id()));
+                let at = chrono::DateTime::parse_from_rfc3339(&first.turn.created_at)
+                    .map(|at| at.to_utc())
+                    .or_else(|_| chrono::NaiveDateTime::parse_from_str(
+                        &first.turn.created_at, "%Y-%m-%d %H:%M:%S"
+                    ).map(|at| at.and_utc()))
+                    .unwrap();
+                assert!((at - started).num_seconds().abs() <= 1);
+                agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"read","status":"completed"})).await;
+                agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"run","kind":"execute",
+                    "title":"sleep 30","rawInput":{"command":"sleep 30","CommandLine":"sleep 30"},
+                    "status":"in_progress"})).await;
+                let next = current("Bash").await;
+                assert_eq!(first.turn.turn_id, next.turn.turn_id);
+                assert_eq!(first.turn.created_at, next.turn.created_at);
+                let events = next.turn.events.as_array().unwrap();
+                let reads = events.iter().filter(|event| {
+                    event["kind"] == "tool_use" && event["tool_name"] == "Read"
+                }).count();
+                assert_eq!(reads, 1);
+                assert!(events.iter().any(|event| {
+                    event["kind"] == "tool_result" && event["span_id"] == "read"
+                }));
+                let bash = events.iter().find(|event| {
+                    event["kind"] == "tool_use" && event["tool_name"] == "Bash"
+                }).unwrap();
+                assert!(bash["offset_ms"].as_i64().is_some_and(|ms| ms >= 0));
+                if thread {
+                    assert!(read(parent).await.unwrap().is_empty());
+                }
+                agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"run",
+                    "status":"completed","rawOutput":{"exitCode":0}})).await;
+                agent.say("answer").await;
+                agent.end(id).await;
+            });
+            done.unwrap();
+            assert!(read(channel).await.unwrap().is_empty());
+        }).await;
+    }
+}
+
+#[tokio::test]
 async fn recorded_sessions_settle_for_every_provider_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;

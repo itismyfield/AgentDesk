@@ -409,6 +409,14 @@ impl TurnOutput {
         if self.dialect.streams() {
             return Vec::new();
         }
+        self.spans(started_ms, false)
+    }
+
+    pub fn live_tool_spans(&self, started_ms: i64) -> Vec<RecordedToolSpan> {
+        self.spans(Some(started_ms), true)
+    }
+
+    fn spans(&self, started_ms: Option<i64>, visible_only: bool) -> Vec<RecordedToolSpan> {
         self.activity
             .iter()
             .enumerate()
@@ -416,7 +424,9 @@ impl TurnOutput {
                 let Activity::Tool(id) = activity else {
                     return None;
                 };
-                Some(self.tools.get(id)?.recorded_span(ordinal, id, started_ms))
+                let tool = self.tools.get(id)?;
+                (!visible_only || tool.visible())
+                    .then(|| tool.recorded_span(ordinal, id, started_ms))
             })
             .collect()
     }
