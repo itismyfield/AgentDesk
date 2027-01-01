@@ -58,7 +58,7 @@ pub(super) struct ToolCardRun {
     recorded_cards: BTreeSet<UnitKey>,
     switch: Arc<dyn Fn() -> Level + Send + Sync>,
     rows: Vec<Row>,
-    cwd: Option<String>,
+    pub(super) cwd: Option<String>,
     clock: (Instant, DateTime<Utc>),
     observed_at: Option<DateTime<Utc>>,
     first_at: Option<DateTime<Utc>>,

@@ -164,7 +164,7 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "command_error": "세션을 식별하지 못했어요. 이 채널에서 대화를 시작한 뒤 다시 시도해 주세요.",
-                "error": "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux"
+                "error": "이어 갈 대화를 찾지 못했어요. 채널에서 대화를 시작한 뒤 다시 시도해 주세요."
             })),
         );
     };
