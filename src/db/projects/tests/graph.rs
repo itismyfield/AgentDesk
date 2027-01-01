@@ -493,3 +493,116 @@ async fn cancelling_a_split_item_cancels_only_its_unfinished_items_pg() {
     assert_eq!(lab.names().await, kept);
     lab.close().await;
 }
+
+impl Lab {
+    async fn resplitting(&self, big: Uuid, list: Value, stopped: &[&str]) -> Run {
+        self.finish(big, "design", "", made(json!({"items": list})))
+            .await;
+        self.plan(big).await;
+        let stop = Action::Cancel {
+            reason: "그만".to_owned(),
+        };
+        for id in stopped {
+            act(&self.pool, &self.workspaces, ("code", id), &stop, ME)
+                .await
+                .unwrap();
+        }
+        self.plan(big).await;
+        let asked = self.runs(big).await;
+        let asked = asked
+            .iter()
+            .find(|run| run.kind == crate::domain::pipeline::Kind::Ask)
+            .unwrap();
+        choose(&self.pool, &self.workspaces, asked.id, "go", None, ME)
+            .await
+            .unwrap();
+        self.start(big, "design", "").await
+    }
+
+    async fn offer(&self, design: &Run, items: Value) -> Result<(bool, Plan)> {
+        let token = runs::Submission::Token(design.evidence["token"].as_str());
+        let list = made(json!({"items": items}));
+        submit(
+            &self.pool,
+            &self.workspaces,
+            design.id,
+            token,
+            &list,
+            ME,
+            (clean_review, async |_, paths| Some(paths)),
+        )
+        .await
+    }
+}
+
+fn creating(mut part: Value, files: &[&str]) -> Value {
+    part["input"]["target_files"] = json!(files);
+    part["input"]["new_files"] = json!(files);
+    part
+}
+
+#[tokio::test]
+async fn a_second_split_can_wait_for_an_item_that_is_still_going_pg() {
+    let (lab, big) = Lab::splitting(3).await;
+    let a = creating(part("a", &[1], &[]), &["src/new.rs"]);
+    let b = creating(part("b", &[2], &["a"]), &["src/b.rs"]);
+    let c = creating(part("c", &[3], &["b"]), &["src/c.rs"]);
+    let design = lab.resplitting(big, json!([a, b, c]), &["big-b"]).await;
+    let looped = creating(part("b", &[2], &["c"]), &["src/b.rs"]);
+    let refused = lab.offer(&design, json!([looped])).await.unwrap_err();
+    let text = &refused.message;
+    assert!(text.contains("앞선 일감이 서로를 기다려요."), "{text}");
+    let mut again = part("b", &[2], &["a"]);
+    again["input"]["target_files"] = json!(["src/new.rs", "src/gone.rs"]);
+    let refused = lab.offer(&design, json!([again])).await.unwrap_err();
+    let text = &refused.message;
+    assert!(
+        text.contains("b 일감의 src/gone.rs가 main에 없어요."),
+        "{text}"
+    );
+    assert!(!text.contains("src/new.rs"), "{text}");
+    again["input"]["target_files"] = json!(["src/new.rs"]);
+    assert!(lab.offer(&design, json!([again])).await.unwrap().0);
+    lab.plan(big).await;
+    let back = lab.view("code", "big-b").await;
+    assert_eq!(back.depends_on, ["big-a"]);
+    assert_eq!(back.item.status, ItemStatus::Waiting);
+    assert_eq!(
+        lab.view("code", "big").await.depends_on,
+        ["big-a", "big-b", "big-c"]
+    );
+    let first = lab.view("code", "big-a").await.item.uid;
+    for (stage, output) in [("implement", "commit"), ("land", "main")] {
+        lab.finish(first, stage, "", made(json!({output: 1}))).await;
+    }
+    let back = lab.view("code", "big-b").await;
+    assert_eq!(back.item.status, ItemStatus::Ready);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_second_split_can_turn_the_order_of_cancelled_items_around_pg() {
+    let (lab, big) = Lab::splitting(3).await;
+    let list = json!([
+        part("a", &[1], &[]),
+        part("b", &[2], &["a"]),
+        part("c", &[3], &["b"])
+    ]);
+    let design = lab.resplitting(big, list, &["big-a", "big-b"]).await;
+    let turned = json!([
+        creating(part("a", &[1], &["c"]), &["src/a.rs"]),
+        creating(part("b", &[2], &[]), &["src/b.rs"])
+    ]);
+    assert!(lab.offer(&design, turned).await.unwrap().0);
+    lab.plan(big).await;
+    for (id, needs) in [
+        ("big-a", &["big-c"][..]),
+        ("big-b", &[]),
+        ("big-c", &["big-b"]),
+    ] {
+        assert_eq!(lab.view("code", id).await.depends_on, needs, "{id}");
+    }
+    let next = lab.view("code", "big-b").await;
+    assert_eq!(next.item.status, ItemStatus::Ready);
+    lab.close().await;
+}
