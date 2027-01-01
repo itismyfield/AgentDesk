@@ -8,16 +8,16 @@ use poise::serenity_prelude as serenity;
 
 use super::{ClearReport, clear_channel_session_state};
 use crate::domain::provider::ProviderKind;
+use crate::services::chat::SharedData;
 use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::runtime_store::durable_probe::{Plan, Step, Watch};
-use crate::services::chat::{DiscordSession, SharedData};
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
-pub(super) const SESSION_ID: &str = "provider-session-6233";
-const CHANNEL_NAME: &str = "adk-6233-clear-persist";
+use crate::services::chat::input::test_fixture::CHANNEL_NAME;
+pub(super) use crate::services::chat::input::test_fixture::SESSION_ID;
 
 fn queued(message_id: u64) -> Intervention {
     Intervention {
@@ -27,27 +27,7 @@ fn queued(message_id: u64) -> Intervention {
     }
 }
 
-pub(super) async fn seed_session(shared: &Arc<SharedData>, channel_id: ChannelId) {
-    shared.core.lock().await.sessions.insert(
-        channel_id,
-        DiscordSession {
-            session_id: Some(SESSION_ID.to_string()),
-            memento_context_loaded: false,
-            selector_generation: 0,
-            memento_reflected: false,
-            current_path: None,
-            history: Vec::new(),
-            pending_uploads: Vec::new(),
-            cleared: false,
-            channel_id: Some(channel_id.get()),
-            channel_name: Some(CHANNEL_NAME.to_string()),
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: shared.restart.current_generation,
-        },
-    );
-}
+pub(super) use crate::services::chat::input::test_fixture::seed_session;
 
 pub(super) async fn seed_backlog(
     shared: &Arc<SharedData>,

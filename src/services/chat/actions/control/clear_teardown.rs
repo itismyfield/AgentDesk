@@ -35,14 +35,14 @@ pub(super) async fn finish(
         && (report.conversation_reset
             || !(undone || report.end_unconfirmed || report.selector_only))
     {
-        (shared.runtime_ports.archive_threads)(&shared.http, channel);
+        (shared.messenger(channel).archive_threads)(&shared.http, channel);
     }
     if report.confirmed() {
         let readiness = crate::services::tui_o::writer::host::process_readiness();
         let wait = super::super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
         match tokio::time::timeout(wait, readiness.clear_blocked(channel.get())).await {
             Ok(Ok(())) => {
-                if let Some(retire) = (shared.runtime_ports.safety_reset)(channel.get()) {
+                if let Some(retire) = (shared.messenger(channel).safety_reset)(channel.get()) {
                     retire.await;
                 }
             }

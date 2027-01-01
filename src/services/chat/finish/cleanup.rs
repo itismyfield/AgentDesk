@@ -32,7 +32,7 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
         return;
     }
     super::super::task_supervisor::spawn_observed("turn_finalizer_reaction_cleanup", async move {
-        if shared.outbound().is_ok() {
+        if shared.outbound(request.channel_id).is_ok() {
             let _ = super::super::marks::note_intake_turn_cleared(
                 &shared,
                 request.channel_id,

@@ -306,7 +306,7 @@ async fn candidate_profile(
         .await?;
     if shared.provider != *provider
         || !shared.delivery_ready(input.channel)
-        || shared.turn_io().is_none()
+        || shared.turn_io(input.channel).is_none()
     {
         return None;
     }

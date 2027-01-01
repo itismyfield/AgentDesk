@@ -7,7 +7,7 @@ mod owner_port;
 #[cfg(all(test, unix))]
 #[path = "answer_host/thread_lookup_tests.rs"]
 mod thread_lookup_tests;
-pub(in crate::services::chat) use owner_port::prepare as prepare_owner_rest;
+pub(crate) use owner_port::prepare as prepare_owner_rest;
 type ExecutionPermits = BTreeMap<u64, Result<Arc<OwnerPermit>, String>>;
 use crate::services::chat::ids::channel_info;
 use adk_runtime::services::discord_http::admitted;
@@ -133,10 +133,11 @@ impl HostIo for GatewayHost {
         let rest = self.rest.clone();
         async move {
             let scoped_port = |http, bot_id| {
-                let mut port = GatewayPort::new(http, bot_id);
-                port.runtime = Arc::downgrade(&shared);
-                port.owner = scope;
-                Arc::new(port)
+                let port = GatewayPort::new(http, bot_id).with_runtime(&shared);
+                Arc::new(match scope {
+                    Some(scope) => port.with_owner_scope(scope),
+                    None => port,
+                })
             };
             #[cfg(any(test, feature = "test-support"))]
             if let Some(http) = rest {
@@ -514,7 +515,7 @@ pub fn spawn(
 pub(super) mod test_host {
     use super::*;
 
-    pub(in crate::services::chat::connect) fn over(
+    pub(in crate::connect) fn over(
         shared: Arc<SharedData>,
         self_id_wait: Duration,
         configured_id: Option<&str>,
@@ -532,7 +533,7 @@ pub(super) mod test_host {
         }
     }
 
-    pub(in crate::services::chat::connect) fn claude_parts(
+    pub(in crate::connect) fn claude_parts(
         shared: &Arc<SharedData>,
         rest: Arc<serenity::Http>,
         configured_id: &str,
@@ -597,9 +598,7 @@ pub mod fence_tests {
         .await
         .unwrap();
         let shared =
-            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
+            crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let host = GatewayHost {
             shared,
             alarms: Arc::new(AlarmRouter::for_process(None, None)),
@@ -672,7 +671,7 @@ mod legacy_busy_tests {
 
     #[tokio::test]
     async fn legacy_busy_counts_input_the_v2_owner_holds() {
-        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+        let shared = crate::discord_fixture::make_shared_data_for_tests();
         let gateway = GatewayHost {
             shared: Arc::clone(&shared),
             alarms: Arc::new(AlarmRouter::for_process(None, None)),
@@ -701,7 +700,7 @@ mod legacy_busy_tests {
     }
 }
 
-pub(in crate::services::chat) fn spawn_execution(
+pub(crate) fn spawn_execution(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
@@ -723,7 +722,7 @@ pub(in crate::services::chat) fn spawn_execution(
 pub use crate::services::chat::recovery::boot::owner_execution::execution_candidates;
 use crate::services::chat::recovery::boot::owner_execution::gateway_candidates;
 
-pub(in crate::services::chat) async fn resume_gateway(
+pub(crate) async fn resume_gateway(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,

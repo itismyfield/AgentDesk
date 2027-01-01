@@ -424,7 +424,7 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
     if config_change {
         resolve(id - 10).await?;
     }
-    let io = shared.turn_io().unwrap();
+    let io = shared.turn_io(channel).unwrap();
     let session = Selection::settle(
         (&io, &shared, &Antigravity),
         (channel, None),

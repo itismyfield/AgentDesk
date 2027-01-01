@@ -4,7 +4,7 @@ use super::gateway_lease_recovery::{
     gateway_lease_application_name_for, recover_cancelled_promotion, restart_file_nonce,
     standby_until_fenced, try_create_restart_marker,
 };
-use crate::services::chat::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::restart_terminal_proof::request_artifact_path;
 
 static PROMOTION_FLAG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -48,11 +48,10 @@ impl PromotionFixture {
         let pool = crate::db::postgres::connect_test_pool_and_migrate(&database_url, label)
             .await
             .expect("connect isolated promotion database");
-        let registry =
-            std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let registry = std::sync::Arc::new(crate::new_registry());
         let mut runtimes = Vec::new();
         for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-            let mut runtime = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+            let mut runtime = crate::discord_fixture::make_shared_data_for_tests();
             let runtime_mut = std::sync::Arc::get_mut(&mut runtime)
                 .expect("fresh runtime is uniquely owned before registry install");
             runtime_mut.provider = provider.clone();
@@ -291,8 +290,8 @@ async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_
 async fn supersession_chain_keeps_owner_until_final_cancel_and_recovers_all_runtimes() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
     STANDBY_PROMOTION.send_replace(StandbyPromotionState::InProgress);
-    let runtime_a = crate::services::chat::discord_fixture::make_shared_data_for_tests();
-    let runtime_b = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+    let runtime_a = crate::discord_fixture::make_shared_data_for_tests();
+    let runtime_b = crate::discord_fixture::make_shared_data_for_tests();
     let runtimes = vec![runtime_a.clone(), runtime_b.clone()];
     for runtime in &runtimes {
         runtime.restart.intake_worker_lifecycle.fence_admission();

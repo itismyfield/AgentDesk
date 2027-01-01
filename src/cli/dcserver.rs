@@ -1,6 +1,6 @@
-use crate::services::chat::connect::{RunBotContext, run_bot};
 use crate::services::chat::recovery::boot::startup_doctor::ReconcileBarrier;
 use crate::services::session_host::ensure_sessions_dir_on_startup;
+use adk_discord::connect::{RunBotContext, run_bot};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -532,8 +532,7 @@ pub fn handle_dcserver(token: Option<String>) {
         let global_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let global_finalizing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        let health_registry =
-            std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let health_registry = std::sync::Arc::new(adk_discord::new_registry());
         health_registry.init_bot_tokens().await;
 
         let discord_pg_pool = {
