@@ -255,6 +255,13 @@ impl Tool {
         }
     }
 
+    pub(super) fn permission_name(&self) -> Option<&str> {
+        let kind = self.kind.as_deref();
+        let name = self.name.as_deref();
+        name.filter(|name| kind != Some("execute") || *name == "Bash")
+            .or(kind)
+    }
+
     fn card_name(&self) -> Option<&str> {
         self.name.as_deref().or(match self.kind.as_deref() {
             Some("execute") => Some("Bash"),

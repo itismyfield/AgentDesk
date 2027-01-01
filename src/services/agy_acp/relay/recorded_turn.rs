@@ -572,7 +572,7 @@ impl TurnDisplay {
                 ..
             } = request
             {
-                if !permission || request != wire::approval(p) {
+                if !permission {
                     return None;
                 }
                 let (id, notify) = match picked {
@@ -2794,6 +2794,14 @@ impl Driver<'_> {
         self.prompt_reader.as_ref()?.prompt()
     }
 
+    fn named_permission(&self, params: &Value) -> Option<Value> {
+        let call = params["toolCall"]["toolCallId"].as_str()?;
+        let name = self.prompt()?.output.tools.get(call)?.permission_name()?;
+        let mut named = params.clone();
+        named["_meta"]["claudeCode"]["toolName"] = json!(name);
+        Some(named)
+    }
+
     async fn reply_pending(
         &mut self,
         after: u64,
@@ -2829,6 +2837,10 @@ impl Driver<'_> {
         after: u64,
     ) -> Result<bool, String> {
         let permission = method == "session/request_permission";
+        let named = (permission && !wire::names_tool(params))
+            .then(|| self.named_permission(params))
+            .flatten();
+        let params = named.as_ref().unwrap_or(params);
         let session = self.session.as_deref();
         let matches = session.is_some_and(|s| params["sessionId"] == s);
         let active = matches && !self.cancelling && !cancel_requested(self.cancel);

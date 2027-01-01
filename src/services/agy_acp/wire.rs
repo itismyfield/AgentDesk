@@ -323,6 +323,17 @@ pub(super) fn permission_outcome(option: Option<&str>) -> Value {
     }
 }
 
+pub(super) fn names_tool(p: &Value) -> bool {
+    let call = &p["toolCall"];
+    [
+        &call["kind"],
+        &p["_meta"]["claudeCode"]["toolName"],
+        &call["_meta"]["claudeCode"]["toolName"],
+    ]
+    .iter()
+    .any(|name| name.as_str().is_some_and(|name| !name.is_empty()))
+}
+
 pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::ChoiceRequest {
     let call = &p["toolCall"];
     let options = p["options"]
@@ -356,7 +367,9 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         .as_str()
         .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
         .filter(|name| kind != "execute" || *name == "Bash")
-        .unwrap_or(kind);
+        .or((!kind.is_empty()).then_some(kind))
+        .or(input["command"].is_string().then_some("execute"))
+        .unwrap_or_default();
     let identified = call["toolCallId"]
         .as_str()
         .is_some_and(|s| !s.trim().is_empty());
