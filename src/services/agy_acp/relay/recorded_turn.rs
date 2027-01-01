@@ -79,6 +79,10 @@ pub trait RecordedObserver: Send {
         std::future::ready(Ok(()))
     }
 
+    fn moved(&mut self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     fn background_ready(&mut self) -> impl Future<Output = ()> + Send {
         pending()
     }
@@ -1377,6 +1381,7 @@ impl Screen {
         let mut rested = None::<Instant>;
         let mut unsure = 0u32;
         let mut beat = Instant::now();
+        let (mut caught_up, mut moved) = (!resumed, false);
         loop {
             let mut open = seat.closing().await;
             let seen = self.status().await?;
@@ -1394,6 +1399,8 @@ impl Screen {
             if let Ok((next, steps)) = read {
                 log = next;
                 changed = !steps.is_empty();
+                moved |= caught_up && changed;
+                caught_up = true;
                 turn.restore_notices(&mut prompt.output);
                 for step in steps {
                     turn.apply(step, &mut prompt.output, &mut prompt.steered);
@@ -1537,7 +1544,9 @@ impl Screen {
             if ended {
                 return Ok(Some(prompt));
             }
-            heartbeat_if_due(observer, &mut beat).await?;
+            if heartbeat_if_due(observer, &mut beat).await? && std::mem::take(&mut moved) {
+                observer.moved().await;
+            }
             while_observing(observer, tokio::time::sleep(POLL)).await?;
         }
     }
@@ -1909,8 +1918,11 @@ async fn drive(
                                 prompt.output.has_open_tool(),
                             )),
                             _ = tick.tick() => {
-                                if (open_tool || advanced) && heartbeat_if_due(observer, &mut last_heartbeat).await? {
-                                    advanced = false;
+                                if (open_tool || advanced)
+                                    && heartbeat_if_due(observer, &mut last_heartbeat).await?
+                                    && std::mem::take(&mut advanced)
+                                {
+                                    observer.moved().await;
                                 }
                             },
                             _ = observer.background_ready() => observer.flush_background().await?,
@@ -1935,6 +1947,7 @@ async fn drive(
                 open_tool = has_open_tool;
                 if !terminal && advanced && heartbeat_if_due(observer, &mut last_heartbeat).await? {
                     advanced = false;
+                    observer.moved().await;
                 }
                 if !recover
                     && !context_lost
@@ -2193,6 +2206,7 @@ async fn observe_recovered(
     }
     let mut previous = None;
     let mut driven = true;
+    let (mut seen, mut beat) = (None, Instant::now());
     loop {
         let reader = read_prompt(previous.take(), relay).await?;
         if !driven {
@@ -2204,6 +2218,13 @@ async fn observe_recovered(
         }
         if let Some(open) = reader.prompt().filter(|prompt| prompt.terminal.is_none()) {
             observer.observed(open).await?;
+            let progress = open.output.progress;
+            if *seen.get_or_insert(progress) < progress
+                && heartbeat_if_due(observer, &mut beat).await?
+            {
+                seen = Some(progress);
+                observer.moved().await;
+            }
         }
         previous = Some(reader);
         driven = while_observing(observer, progress.changed()).await?.is_ok();

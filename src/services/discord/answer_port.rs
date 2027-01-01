@@ -374,7 +374,7 @@ impl DiscordPort for GatewayPort {
                     if let (Some(id), Some(bot)) = (resend_to.filter(|_| resume), runtime.upgrade())
                     {
                         let at = (channel.into(), id, message.id.get(), content);
-                        (bot.runtime_ports.auto_continue)(&bot.http, at).await;
+                        crate::services::chat::cards::receipt::auto_continue(&bot.http, at).await;
                     }
                     PostOutcome::Created(seen(message))
                 }

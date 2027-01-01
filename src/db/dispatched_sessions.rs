@@ -583,7 +583,7 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub use provider_session_selector::SelectorClear;
+pub use provider_session_selector::{SelectorClear, session_moved_pg};
 
 pub async fn reset_provider_session_pg(
     pool: &PgPool,
