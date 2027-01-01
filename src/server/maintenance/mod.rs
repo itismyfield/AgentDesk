@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, TimeZone, Utc};
 use sqlx::PgPool;
 
+mod database;
 mod nightly_replay;
 
 use super::worker_registry::WorkerExecutionScope::{self, LeaderOnly, WorkerLocal};
@@ -96,7 +97,7 @@ pub(crate) async fn check_ops_alerts(
                     Some(agent),
                     Some("channel"),
                     &Default::default(),
-                    cluster,
+                    (cluster.instance_id(), cluster.is_clustered()),
                 )
                 .await
                 .ok()?
@@ -430,14 +431,22 @@ pub(crate) async fn scheduler_loop(
     registry: Option<Arc<HealthRegistry>>,
     cluster: ClusterRuntime,
 ) {
-    let table = job_table(prompt_manifest_retention, registry, cluster);
+    let table = job_table(prompt_manifest_retention, registry.clone(), cluster.clone());
     tracing::info!(
         scope = scope.as_doc_str(),
         job_count = jobs_in(&table, scope).count(),
         "maintenance scheduler started"
     );
     let node = crate::services::platform::hostname_short();
-    run_scheduler_loop(&pg_pool, &table, scope, &node, pg_pool.as_ref(), None).await;
+    let scheduler = run_scheduler_loop(&pg_pool, &table, scope, &node, pg_pool.as_ref(), None);
+    if scope == WorkerLocal && let Some(registry) = registry {
+        tokio::select! {
+            () = scheduler => {},
+            () = database::run(&pg_pool, &registry, &cluster) => {},
+        }
+    } else {
+        scheduler.await;
+    }
 }
 
 async fn run_scheduler_loop(
@@ -776,6 +785,41 @@ mod registry_membership_tests {
         assert_eq!(receipts(), Vec::<std::path::PathBuf>::new());
         pool.close().await;
         db.drop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn database_notices_use_the_last_healthy_leader_only_for_a_sustained_outage() {
+        let mut clocks = [database::Watch::<u8>::default(), database::Watch::default()];
+        let mut down = Vec::new();
+        let mut back = Vec::new();
+        for (seconds, received) in [(30, true), (60, true), (120, true), (120, false)] {
+            let begin = tokio::time::Instant::now();
+            for (i, watch) in clocks.iter_mut().enumerate() {
+                assert_eq!(watch.healthy((i == 0).then_some(1)), None);
+            }
+            for t in 0..=seconds {
+                for watch in &mut clocks {
+                    if let Some(&channel) = watch.failed(begin + Duration::from_secs(t)) {
+                        down.push(channel);
+                        watch.sent(received);
+                    }
+                }
+            }
+            for (i, watch) in clocks.iter_mut().enumerate() {
+                let new_leader = (i == 1).then_some(2);
+                back.extend(watch.healthy(new_leader));
+                assert_eq!(watch.healthy(new_leader), None);
+            }
+            assert_eq!(down, if seconds > 60 { vec![1] } else { vec![] });
+            assert_eq!(back, if seconds > 60 && received { vec![1] } else { vec![] });
+            down.clear();
+            back.clear();
+        }
+        let mut restarted = database::Watch::<u8>::default();
+        let when = tokio::time::Instant::now();
+        assert!(restarted.failed(when).is_none());
+        assert!(restarted.failed(when + Duration::from_secs(120)).is_none());
+        assert!(restarted.healthy(Some(1)).is_none());
     }
 
     #[test]

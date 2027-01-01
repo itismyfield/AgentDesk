@@ -99,8 +99,15 @@ impl RoutineStore {
     pub async fn run_delivery_spec(
         &self,
         run_id: &str,
-    ) -> Result<(Option<RoutineExecutionMode>, bool, Option<String>)> {
-        let spec = self.run_spec(run_id).await?;
+    ) -> Result<(Option<RoutineExecutionMode>, bool, Option<String>, Option<DateTime<Utc>>)> {
+        let (spec, late): (Option<Value>, Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT run_spec, CASE WHEN run_spec->'scheduled_start'='true'::jsonb
+                 AND jsonb_typeof(run_spec->'scheduled_for')='number'
+                 AND EXTRACT(EPOCH FROM started_at) - (run_spec->>'scheduled_for')::numeric > 600
+             THEN to_timestamp((run_spec->>'scheduled_for')::double precision) END
+             FROM routine_runs WHERE id=$1"
+        ).bind(run_id).fetch_one(self.pool()).await?;
+        let spec = spec.unwrap_or_default();
         let mode = match &spec["execution_mode"] {
             Value::Null => None,
             raw => Some(
@@ -126,7 +133,7 @@ impl RoutineStore {
                 ));
             }
         };
-        Ok((mode, post_prompt, source_message_url))
+        Ok((mode, post_prompt, source_message_url, late))
     }
 
     pub(in crate::services::routines) async fn check_state(&self, id: &str) -> Result<Value> {

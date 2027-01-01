@@ -280,6 +280,9 @@ pub struct RoutineListItem {
     execution: Option<ExecutionProjection>,
     #[cfg_attr(feature = "dashboard-ts", ts(inline))]
     last_run: Option<RoutineRunSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    overdue_reason: Option<String>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -336,6 +339,7 @@ impl<'a> Routines<'a> {
         agent_id: Option<&str>,
         status: Option<&str>,
         caller: RoutineRequester,
+        explain: impl AsyncFn(Option<&str>, Option<&str>, &ProviderChoice) -> &'static str,
     ) -> RequestResult<Vec<RoutineListItem>> {
         let routines = self.store.list_routines(agent_id, status, caller).await?;
         let ids: Vec<String> = routines.iter().map(|routine| routine.id.clone()).collect();
@@ -348,14 +352,40 @@ impl<'a> Routines<'a> {
             .collect();
         let mut executions = self.store.load_execution_definitions(&ids).await?;
         let loader = self.shared_scripts();
-        Ok(routines
-            .into_iter()
-            .map(|routine| RoutineListItem {
-                last_run: last_runs.remove(&routine.id),
-                execution: executions.remove(&routine.id).map(|row| row.projection()),
+        let threshold = Utc::now() - Duration::minutes(1);
+        let mut items = Vec::with_capacity(routines.len());
+        let default_choice = ProviderChoice::default();
+        let mut reasons = HashMap::new();
+        for routine in routines {
+            let execution = executions.remove(&routine.id);
+            let last_run = last_runs.remove(&routine.id);
+            let overdue_reason = if routine.status == "enabled"
+                && routine.next_due_at.is_some_and(|due| due < threshold)
+                && routine.in_flight_run_id.is_none()
+                && !last_run.as_ref().is_some_and(|run| run.status == "running")
+            {
+                let choice = execution.as_ref().map_or(&default_choice, |row| &row.choice);
+                let key = (routine.agent_id.clone(), routine.execution_mode.clone(), choice.provider.clone(), choice.model.clone());
+                let reason = match reasons.get(&key) {
+                    Some(reason) => *reason,
+                    None => {
+                        let reason = explain(routine.agent_id.as_deref(), routine.execution_mode.as_deref(), choice).await;
+                        reasons.insert(key, reason);
+                        reason
+                    }
+                };
+                Some(reason.to_owned())
+            } else {
+                None
+            };
+            items.push(RoutineListItem {
+                last_run,
+                overdue_reason,
+                execution: execution.map(|row| row.projection()),
                 routine: self.public_record(loader.as_ref(), routine),
-            })
-            .collect())
+            });
+        }
+        Ok(items)
     }
 
     pub async fn view(&self, routine: RoutineRecord) -> RequestResult<Value> {

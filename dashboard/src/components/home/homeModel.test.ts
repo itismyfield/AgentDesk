@@ -224,6 +224,20 @@ describe("home routines and usage", () => {
     ]);
   });
 
+  it("shows overdue schedules from previous days with the reason but not active or paused runs", () => {
+    const now = Date.UTC(2026, 10, 20, 12);
+    const old = new Date(now - 2 * 86_400_000).toISOString();
+    const reason = "맡은 컴퓨터가 꺼져 있어요. 켜지면 실행돼요.";
+    const row = (id: string, extra: Partial<RoutineRecord>) => ({ id, status: "enabled", next_due_at: old, overdue_reason: reason, ...extra }) as RoutineRecord;
+    const rows = buildTodayRoutines([
+      row("offline", {}), row("running", { in_flight_run_id: "run" }), row("paused", { status: "paused" }),
+      row("grace", { next_due_at: new Date(now - 60_000).toISOString() }),
+    ], now, tr);
+    expect(rows.filter(item => item.chip === "밀림").map(item => [item.key, item.reason, item.at])).toEqual([
+      ["offline:due", reason, Date.parse(old)],
+    ]);
+  });
+
   it("turns tracker buckets into bars and reads the auto-run pause", () => {
     const rows = buildUsageRows([
       { provider: "claude", buckets: [{ name: "7d", limit: 100, used: 83, remaining: 17, reset: 0 }, { name: "5h", limit: 100, used: 0, remaining: 100, reset: 0 }], stale: true, fetched_at: 1_795_033_577 },
