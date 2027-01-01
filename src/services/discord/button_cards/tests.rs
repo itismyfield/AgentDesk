@@ -2546,7 +2546,8 @@ async fn check_permission_clicks() {
         allow.message.channel_id = allow.channel_id;
         allow.message.author.bot = true;
         let press = async |click: &ComponentInteraction| {
-            let access = shared.choice_access();
+            let access =
+                shared.choice_access(crate::services::chat::ids::channel_id(click.channel_id));
             session_choice::receipt(session_choice::click(&pool, access, click, &provider).await)
         };
         for (who, reply, change) in refused {

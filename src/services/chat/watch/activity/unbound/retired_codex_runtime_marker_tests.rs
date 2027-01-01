@@ -435,7 +435,8 @@ async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
     input.prompt_origin = crate::services::cluster::intake_turn::IntakePromptOrigin::DiscordHuman;
     let message = input.user_msg_id.get();
     let mut starts = boot_probe::observe_turn_starts();
-    let transport = chat::queue::transport::QueueTransport::from_runtime(shared).unwrap();
+    let transport =
+        chat::queue::transport::QueueTransport::from_runtime(shared, input.channel_id).unwrap();
     let deps = transport.intake_deps(shared);
     boot_probe::dispatch_boot_with_provider_for_tests(&deps, ProviderKind::Codex, input, || {})
         .await

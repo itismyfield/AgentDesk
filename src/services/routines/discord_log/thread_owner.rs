@@ -56,14 +56,14 @@ pub(super) async fn thread_owner_bot(
     );
     let (mut errors, mut transient) = (Vec::new(), false);
     for reader in readers {
-        let resolved = match resolve_routine_thread_http(bot_http, reader.as_str(), agent_id).await
-        {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                errors.push(format!("{}: {error}", reader.as_str()));
-                continue;
-            }
-        };
+        let resolved =
+            match resolve_routine_thread_http(bot_http, reader.as_str(), agent_id, thread).await {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    errors.push(format!("{}: {error}", reader.as_str()));
+                    continue;
+                }
+            };
         let parent = match resolved.target.read_parent(thread).await {
             Ok(Some(parent)) => parent,
             Ok(None) => {
@@ -87,7 +87,7 @@ pub(super) async fn thread_owner_bot(
         if owner == reader {
             return Ok(resolved.bot);
         }
-        return resolve_routine_thread_http(bot_http, owner.as_str(), agent_id)
+        return resolve_routine_thread_http(bot_http, owner.as_str(), agent_id, thread)
             .await
             .map(|owner| owner.bot)
             .map_err(|error| refused(error.to_string()));

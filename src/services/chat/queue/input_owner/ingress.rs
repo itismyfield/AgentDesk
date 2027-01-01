@@ -804,7 +804,7 @@ impl SharedData {
         self.advance_switch(channel, false).await
     }
 
-    pub(in crate::services::chat) async fn resume_switches(&self, notified: Option<u64>) {
+    pub async fn resume_switches(&self, notified: Option<u64>) {
         let Some(pool) = &self.pg_pool else { return };
         let channels = match notified {
             Some(id) => vec![ChannelId::new(id)],

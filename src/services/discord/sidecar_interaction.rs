@@ -336,7 +336,7 @@ pub(in crate::services::chat) fn build_sidecar_components(
     ]
 }
 
-pub(super) fn is_sidecar_custom_id(custom_id: &str) -> bool {
+pub fn is_sidecar_custom_id(custom_id: &str) -> bool {
     custom_id.starts_with("sidecar:")
 }
 

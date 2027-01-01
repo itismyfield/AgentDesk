@@ -136,7 +136,7 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
     use Path::*;
     let shared = rig.shared();
     let channel = ChannelId::new(id);
-    let io = shared.turn_io().unwrap();
+    let io = shared.turn_io(channel).unwrap();
     let mut user = serenity::User::default();
     user.id = serenity::UserId::new(OWNER);
     let clear = |cmd: ClearCommand| cmd.clear_all(&io, &rig.data, channel, &user);

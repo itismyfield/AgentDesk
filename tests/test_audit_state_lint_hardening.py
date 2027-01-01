@@ -367,7 +367,8 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
                        "`serenity` declared in dependencies as `chat_sdk`"),
         }
         files = {}
-        for name, (declaration, _) in {**cases, "clean": ('[dependencies]\nserde = "1"\n', "")}.items():
+        allowed = {"adk-discord": ('[dependencies]\npoise = "0.7"\n', "")}
+        for name, (declaration, _) in {**cases, **allowed, "clean": ('[dependencies]\nserde = "1"\n', "")}.items():
             files[f"crates/{name}/Cargo.toml"] = (
                 f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n{declaration}'
             )

@@ -1,7 +1,7 @@
 use super::super::gateway_lease_recovery::gateway_lease_application_name;
 use super::expiry::gateway_lease_idle_expiry;
+use crate::connect::GatewayHandbackBreaker;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::connect::GatewayHandbackBreaker;
 use crate::services::chat::{
     gateway_holder::discord_gateway_lock_id,
     shared_state::gateway_lease_diagnostics::{Diagnostics, LeaseResult},
@@ -9,7 +9,7 @@ use crate::services::chat::{
 use crate::services::cluster::readiness::{gateway_capable_peer, gateway_execution_reasons};
 use std::time::Duration;
 
-pub(in crate::services::chat::connect) async fn try_acquire_standby_gateway(
+pub(in crate::connect) async fn try_acquire_standby_gateway(
     pool: &sqlx::PgPool,
     token_hash: &str,
     provider: &ProviderKind,
@@ -88,7 +88,7 @@ pub(super) async fn refresh_gateway_waiter(pool: &sqlx::PgPool) -> Result<(), St
     .await
 }
 
-pub(in crate::services::chat::connect) async fn try_acquire_observing_handback(
+pub(in crate::connect) async fn try_acquire_observing_handback(
     pool: &sqlx::PgPool,
     token_hash: &str,
     provider: &ProviderKind,

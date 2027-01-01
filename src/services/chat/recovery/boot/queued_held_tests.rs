@@ -130,7 +130,7 @@ fn standby_boot_restores_local_fifo_without_replaying_foreign_completed_sources_
             (path.clone(), std::fs::read(path).unwrap())
         }).collect();
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-        crate::services::chat::connect::register_standby_and_settle_reconcile(
+        crate::services::chat::recovery::boot::register_standby_and_settle_reconcile(
             &registry, &ProviderKind::Claude, &shared,
             || assert!(!shared.restart.reconcile_done.load(std::sync::atomic::Ordering::Acquire)),
         ).await;
@@ -213,7 +213,7 @@ fn standby_clear_receipts_do_not_hold_the_next_input_pg() {
             .await;
         assert_eq!(owed, Ok(2), "the clear must stop before its receipts settle");
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-        crate::services::chat::connect::register_standby_and_settle_reconcile(
+        crate::services::chat::recovery::boot::register_standby_and_settle_reconcile(
             &registry,
             &ProviderKind::Claude,
             &shared,

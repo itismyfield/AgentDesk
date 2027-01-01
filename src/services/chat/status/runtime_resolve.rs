@@ -132,7 +132,7 @@ async fn find_direct_channel_shared(
                     &current,
                 )
                 .is_ok()
-            } else if let Some(ctx) = shared.gateway_io() {
+            } else if let Some(ctx) = shared.gateway_io(channel_id) {
                 provider_handles_channel(&ctx, owner_provider, &s, channel_id).await
             } else {
                 false
@@ -157,7 +157,7 @@ async fn find_direct_channel_shared(
     }
 
     if let [shared] = shared_candidates
-        && unbound_single_runtime_allowed(shared).await
+        && unbound_single_runtime_allowed(shared, channel_id).await
     {
         return Ok(Some((shared.clone(), true)));
     }
@@ -195,9 +195,11 @@ pub(super) async fn resolve_direct_channel_runtime(
     let shared_candidates = registry.all_shared_for_provider(owner_provider).await;
     let (shared, unbound_fallback) =
         select_direct_channel_shared(&shared_candidates, channel_id, owner_provider).await?;
-    let io = match shared.turn_io() {
+    let io = match shared.turn_io(channel_id) {
         Some(io) => io,
-        None if unbound_fallback => (registry.bots.channel)(registry, provider_name).await?,
+        None if unbound_fallback => {
+            ((registry.bots.messenger)(channel_id).channel)(registry, provider_name).await?
+        }
         None => {
             return Err(runtime_error(format!(
                 "matched runtime is not ready for provider {provider_name} on channel {channel_id}"
@@ -266,8 +268,9 @@ pub(super) async fn resolve_direct_channel_shared(
         .map(|(shared, _)| shared)
 }
 
-async fn unbound_single_runtime_allowed(shared: &SharedData) -> bool {
-    shared.gateway_io().is_some() || shared.settings.read().await.allowed_channel_ids.is_empty()
+async fn unbound_single_runtime_allowed(shared: &SharedData, channel_id: ChannelId) -> bool {
+    shared.gateway_io(channel_id).is_some()
+        || shared.settings.read().await.allowed_channel_ids.is_empty()
 }
 
 #[cfg(test)]
@@ -436,9 +439,9 @@ mod direct_channel_candidate_tests {
     #[tokio::test]
     async fn restricted_worker_cannot_take_an_unbound_channel_during_startup() {
         let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
-        assert!(super::unbound_single_runtime_allowed(&shared).await);
+        assert!(super::unbound_single_runtime_allowed(&shared, ChannelId::new(42)).await);
         shared.settings.write().await.allowed_channel_ids = vec![41];
-        assert!(!super::unbound_single_runtime_allowed(&shared).await);
+        assert!(!super::unbound_single_runtime_allowed(&shared, ChannelId::new(42)).await);
     }
 }
 

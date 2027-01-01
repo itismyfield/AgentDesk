@@ -3,8 +3,9 @@ use crate::services::channel_roles::config_projection::{
     inherited_settings_parent, remember_channel_identity,
 };
 use crate::services::chat::ids::{self, channel_info};
+use crate::services::chat::settings::check_owner;
 use crate::services::chat::{
-    formatting::text_reply, gateway_holder, host_defer_gate, sidecar_interaction,
+    formatting::text_reply, gateway_holder, host_defer_gate, is_sidecar_custom_id,
 };
 use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
 use crate::services::cluster::{
@@ -117,7 +118,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
     .await;
 }
 
-pub(in crate::services::chat) fn run_bot_framework_options(
+pub(crate) fn run_bot_framework_options(
     commands: Vec<poise::Command<Data, Error>>,
 ) -> poise::FrameworkOptions<Data, Error> {
     poise::FrameworkOptions {
@@ -429,7 +430,7 @@ impl CommandBot {
                     name
                 } else if actions::node::is_node_picker_custom_id(id) {
                     "node"
-                } else if sidecar_interaction::is_sidecar_custom_id(id) {
+                } else if is_sidecar_custom_id(id) {
                     "sidecar"
                 } else if actions::config::parse_model_picker_custom_id(id, channel)
                     .is_some_and(|(_, target)| target == channel)
