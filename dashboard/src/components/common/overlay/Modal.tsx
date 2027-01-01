@@ -57,7 +57,7 @@ export function Modal({
       modal
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/30" />
+        <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/30 motion-safe:animate-overlay-fade" />
         <Dialog.Content
           aria-modal="true"
           aria-label={accessibleTitle}
@@ -68,7 +68,7 @@ export function Modal({
             if (!closeOnBackdrop) event.preventDefault();
           }}
           onCloseAutoFocus={returnFocus}
-          className={`fixed left-1/2 top-1/2 z-[100] flex max-h-[85dvh] w-[calc(100vw-2rem)] ${SIZE_CLASS[size]} -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-[var(--bg-2)] text-[var(--fg)] border-[var(--line-soft)] shadow-[var(--shadow-md)] outline-none`}
+          className={`fixed left-1/2 top-1/2 z-[100] flex max-h-[85dvh] w-[calc(100vw-2rem)] ${SIZE_CLASS[size]} -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-[var(--bg-2)] text-[var(--fg)] border-[var(--line-soft)] shadow-[var(--shadow-md)] outline-none motion-safe:animate-overlay-card`}
         >
           {(hideHeader || !title) && (
             <Dialog.Title className="sr-only">{accessibleTitle}</Dialog.Title>
@@ -92,7 +92,7 @@ export function Modal({
               <Dialog.Close asChild>
                 <button
                   type="button"
-                  className="flex size-8 shrink-0 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-1)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] pointer-coarse:size-11"
+                  className="-mr-2 flex size-8 shrink-0 items-center justify-center rounded-[var(--r-sm)] border-0 bg-transparent text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-1)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] pointer-coarse:-mr-3.5 pointer-coarse:size-11"
                   aria-label={resolvedCloseLabel}
                 >
                   <X size={14} />
