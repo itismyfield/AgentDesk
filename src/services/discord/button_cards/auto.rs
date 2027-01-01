@@ -18,6 +18,14 @@ static ASK: LazyLock<Regex> = LazyLock::new(|| {
 static REQUEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"시면|해\s*주세요").unwrap());
 static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)[.)]\s+(.+)$").unwrap());
 
+static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new("[①-⑳]").unwrap());
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)번|번호").unwrap());
+static UNCLEAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:[①-⑳]|\d번)(?:은|는|이|가)\s|완료|끝났|끝난|제외|빼고|말고|이미\s").unwrap()
+});
+static BOLD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\*\*([^\s*](?:[^*]*[^\s*])?)\*\*").unwrap());
+
 pub(super) type Decision = (&'static str, &'static str, Option<Vec<String>>);
 
 pub(super) fn excluded(text: &str) -> Option<Decision> {
@@ -28,11 +36,7 @@ pub(super) fn excluded(text: &str) -> Option<Decision> {
         return Some(("rule_skip", "not_candidate", None));
     }
     let plain = MARKUP.replace_all(text, "");
-    (!ASK.is_match(&plain) && !REQUEST.is_match(&plain)).then_some((
-        "not_question",
-        "no_question",
-        None,
-    ))
+    (!asks(&plain)).then_some(("not_question", "no_question", None))
 }
 
 pub(super) fn question(plain: &str) -> Option<&str> {
@@ -45,8 +49,35 @@ pub(super) fn question(plain: &str) -> Option<&str> {
         .find(|s| ASK.is_match(s))
 }
 
-fn numbered(text: &str) -> Option<Vec<String>> {
-    let plain = MARKUP.replace_all(text, "\0");
+fn asks(text: &str) -> bool {
+    ASK.is_match(text) || REQUEST.is_match(text)
+}
+
+fn asked<'a>(agent: &str, plain: &'a str) -> Option<&'a str> {
+    if !work(agent) {
+        return question(plain);
+    }
+    let lines = || {
+        let lines = plain.lines().rev().map(str::trim);
+        lines.filter(|s| !s.is_empty() && !ITEM.is_match(s))
+    };
+    lines()
+        .find(|s| s.trim_end_matches('*').ends_with(['?', '？']))
+        .or_else(|| lines().find(|s| asks(s)))
+}
+
+pub(super) fn quoted<'a>(
+    token: &str,
+    surface: &'a Surface,
+    text: Option<&'a str>,
+) -> Option<&'a str> {
+    let automatic = token.starts_with("a1157e12a1157e12");
+    let kept = surface.model()["question"].as_str();
+    kept.filter(|_| automatic)
+        .or_else(|| text.and_then(question))
+}
+
+fn numbered(plain: &str) -> Option<Vec<String>> {
     let mut answers = Vec::new();
     let mut ended = false;
     for line in plain.lines().map(str::trim) {
@@ -69,15 +100,36 @@ fn numbered(text: &str) -> Option<Vec<String>> {
     (2..=5).contains(&answers.len()).then_some(answers)
 }
 
-fn circled(text: &str) -> Option<Vec<String>> {
-    let plain = MARKUP.replace_all(text, "");
-    let marks: BTreeSet<char> = plain
-        .chars()
-        .filter(|mark| ('①'..='⑳').contains(mark))
-        .collect();
-    let sequential = marks.iter().copied().eq(('①'..='⑳').take(marks.len()));
-    (plain.contains("번호") && sequential && (2..=5).contains(&marks.len()))
-        .then(|| marks.into_iter().map(String::from).collect())
+fn choices(agent: &str, text: &str) -> Option<Vec<String>> {
+    let plain = MARKUP.replace_all(text, "\0");
+    let line = asked(agent, &plain)?;
+    let sentences = || line.split_inclusive(['.', '?', '!', '？']);
+    let request = sentences().filter(|s| asks(s)).last()?;
+    let marks = |s: &str| -> BTreeSet<String> {
+        MARK.find_iter(s).map(|m| m.as_str().to_owned()).collect()
+    };
+    let (source, found): (&str, Vec<String>) = if MARK.is_match(&plain) {
+        let source = Some(request)
+            .filter(|s| MARK.is_match(s))
+            .or_else(|| sentences().find(|s| marks(s) == marks(line)))?;
+        (source, marks(source).into_iter().collect())
+    } else {
+        let lines = plain.lines().map(str::trim).filter(|s| !s.is_empty());
+        let lines: Vec<&str> = lines.collect();
+        let at = lines.iter().rposition(|s| *s == line)?;
+        let near = &lines[at.saturating_sub(1)..lines.len().min(at + 2)];
+        if !NUMBER.is_match(line) && !near.iter().any(|s| ITEM.is_match(s)) {
+            return None;
+        }
+        let named: Vec<usize> = NUMBER
+            .captures_iter(request)
+            .filter_map(|c| c.get(1)?.as_str().parse().ok())
+            .collect();
+        let items = (1usize..).zip(numbered(&plain)?);
+        let items = items.filter(|(n, _)| named.is_empty() || named.contains(n));
+        (request, items.map(|(_, item)| item).collect())
+    };
+    ((2..=5).contains(&found.len()) && !UNCLEAR.is_match(source)).then_some(found)
 }
 
 pub(super) fn record(agent: &str, provider: &str, (result, reason, _): &Decision) {
@@ -101,7 +153,7 @@ pub(super) async fn classify(
 ) -> Decision {
     let attach = |reason, items| ("attached", reason, Some(items));
     let yes_no = || attach("yes_no", vec!["네".into(), "아니요".into()]);
-    let list = || match numbered(text).or_else(|| circled(text)) {
+    let list = || match choices(agent, text) {
         Some(items) => attach("numbered", items),
         None => ("rule_skip", "missing_numbered", None),
     };
@@ -140,7 +192,7 @@ pub(super) async fn classify(
     }
     let body = json!({"format":"choice","state":text,
     "question":"이 답을 받은 사용자가 지금 어떻게 답하면 되는가?","options":[
-        ["예아니오","마지막에 사용자에게 그대로 진행할지 말지, 예나 아니오로 답할 수 있는 것을 하나만 묻는다. 번호 목록이 있어도 그것이 고를 후보가 아니라 이유, 할 일, 기준이면 여기다"],
+        ["예아니오","글 어디에서든 그대로 진행할지 말지, 예나 아니오로 답할 수 있는 것을 하나만 묻거나 승인을 청하고 지금 사용자의 답을 기다린다. 뒤에 다른 보고가 이어져도 여기다. 번호 목록이 있어도 그것이 고를 후보가 아니라 이유, 할 일, 기준이면 여기다"],
         ["목록","답 안에 적힌 둘 이상의 후보 가운데 하나를 고르라고 묻는다"],
         ["직접","사용자가 글로 써야 답할 수 있거나, 서로 다른 것을 여러 개 묻는다"],
         ["없음","지금 답을 구하는 물음이 없다. 스스로 묻고 답한 글, 다른 곳에서 기다리는 답을 알리는 글도 여기다"],
@@ -199,12 +251,17 @@ pub(super) async fn free(
 pub(super) fn snapshot(answers: &[String], start: DateTime<Utc>) -> Value {
     let mut nodes = vec![json!({"id":"root","component":"Row","children":
         (0..answers.len()).map(|i| format!("b{i}")).collect::<Vec<_>>()})];
-    for (i, text) in answers.iter().enumerate() {
-        let text = text.replace("**", "");
+    let shown: Vec<_> = answers
+        .iter()
+        .map(|s| BOLD.replace_all(s, "$1").into_owned())
+        .collect();
+    let distinct = shown.iter().collect::<BTreeSet<_>>().len() == answers.len();
+    let shown = if distinct { &shown[..] } else { answers };
+    for (i, text) in shown.iter().enumerate() {
         let label = if text.encode_utf16().count() > 80 {
             (i + 1).to_string()
         } else {
-            text
+            text.clone()
         };
         nodes.push(
             json!({"id":format!("b{i}"),"component":"Button","child":format!("t{i}"),
@@ -332,7 +389,12 @@ pub(in crate::services::chat) async fn attach(
             && available().await?
             && binding(parent) == Some((agent.clone(), provider))
         {
-            let card = snapshot(answers, through);
+            let mut card = snapshot(answers, through);
+            let plain = MARKUP.replace_all(&post.text, "");
+            let mut lines = post.text.lines().rev().map(str::trim);
+            let question = asked(agent, &plain)
+                .and_then(|line| lines.find(|raw| MARKUP.replace_all(raw, "").trim() == line));
+            card["createSurface"]["dataModel"]["question"] = json!(question);
             Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
             if cards::show_answer(
                 pool,

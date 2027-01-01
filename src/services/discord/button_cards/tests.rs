@@ -5817,6 +5817,11 @@ async fn answer_buttons_60() {
             vec!["경고: 원인 고치기", "검색: 시험하기"],
         ),
         (
+            "1. **/target\n2. /target\n어느 쪽으로 할까요?",
+            "목록",
+            vec!["**/target", "/target"],
+        ),
+        (
             "- **가져올 것 ①:** 열쇠 나누기\n- **안 맞는 것:** 자체 서버\n- **가져올 것 ②:** 지적 세기\n\n추천 순서는 ②, ①이에요. 진행할 번호를 알려 주시면 시작할게요.",
             "목록",
             vec!["①", "②"],
@@ -5836,6 +5841,30 @@ async fn answer_buttons_60() {
             .collect();
         assert_eq!(labels, expected, "{prompt}");
     }
+}
+
+#[tokio::test]
+async fn finished_item_is_not_a_choice() {
+    let prompt =
+        "① 조사 완료\n② 문서 정리\n③ 시험 추가\n다음에 할 일은 ②와 ③ 중에서 번호를 골라 주세요.";
+    let items = classify_answer(
+        "family-trip",
+        &ProviderKind::Claude,
+        prompt,
+        async |_| unreachable!(),
+    )
+    .await;
+    assert_eq!(items.unwrap(), ["②", "③"]);
+}
+
+#[tokio::test]
+async fn choose_a_time_instead_of_a_check_result() {
+    let prompt = "점검 결과\n1. 빌드 성공\n2. 시험 통과\n\n시작 시각은 ① 오전, ② 오후입니다. 원하는 번호를 말씀해 주시면 예약하겠습니다.";
+    let items = classify_answer("ch-pd", &ProviderKind::Claude, prompt, async |_| {
+        Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+    })
+    .await;
+    assert_eq!(items.unwrap(), ["①", "②"]);
 }
 
 fn answer_scope(
@@ -6195,7 +6224,7 @@ fn answer_delivery_smoke() {
                     original["id"]=json!(id.to_string());
                     original["content"]=json!("이 순서가 맞나요?");
                     f.mock.lock().unwrap().originals.push(original);
-                    let text=format!("{}\n이 순서가 맞나요?", "가".repeat(2100));
+                    let text=format!("{}\n이 순서가 맞나요?\n> 지난 문의는 해결됐나요?", "가".repeat(2100));
                     let port=GatewayPort::new(f.http.clone(),99).with_owner_scope(answer_scope(&f.pool,provider));
                     if index == 0 {
                         let mut pending=auto::snapshot(&[], start);
@@ -6220,13 +6249,22 @@ fn answer_delivery_smoke() {
                     },WAIT_CAP).await;
                     let card = crate::db::chat_cards::app::read(&f.pool, &[&f.token]).await.unwrap().pop().unwrap();
                     assert_eq!(card.after_turn_id, turn);
+                    if index == 1 {
+                        sqlx::query("UPDATE discord_chat_cards SET created_at=created_at-interval '2 days' WHERE card_token=$1")
+                            .bind(&f.token).execute(&f.pool).await.unwrap();
+                    }
                     let mut click=f.click(1,0);
                     click.message.id=poise::serenity_prelude::MessageId::new(id);
                     assert!(accept(&f.pool,&click,provider,None,|parent,agent|parent==41 && agent=="relay").await.unwrap().is_some());
                     f.recover().await.unwrap();
                     let m=f.mock.lock().unwrap();
                     assert_eq!(m.inputs.len(),index as usize+1);
-                    assert_eq!(m.inputs.last().unwrap()["text"],"네");
+                    let sent = m.inputs.last().unwrap()["text"].as_str().unwrap();
+                    if index == 0 {
+                        assert_eq!(sent, "네");
+                    } else {
+                        assert!(sent.ends_with("대한 답이에요.\n> 이 순서가 맞나요?\n\n네"), "{sent}");
+                    }
                     assert!(m.edits.iter().all(|e|e.get("content").is_none()));
                     assert_eq!(m.edits.last().unwrap()["components"],json!([]));
                 }
