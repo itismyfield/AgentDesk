@@ -195,8 +195,8 @@ async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
             .await;
         let agent_id = resolve_memento_agent_id(&role.role_id, source.get());
         let limit = body.limit.unwrap_or(20).clamp(1, 200);
-        let mut args =
-            json!({"workspace":workspace,"agentId":agent_id,"pageSize":limit,"excludeSeen":false});
+        let mut args = json!({"workspace":workspace,"agentId":agent_id,"pageSize":limit,"tokenBudget":8000,
+                "excludeSeen":false});
         let keywords: Vec<_> = body
             .keywords
             .iter()
@@ -534,6 +534,7 @@ mod request_body_tests {
                 args["workspace"].as_str(),
                 args["text"].as_str(),
             ) {
+                (Some("recall"), ..) if args["tokenBudget"] != 8000 => Value::Null,
                 (
                     Some("recall"),
                     Some("cobalt"),
