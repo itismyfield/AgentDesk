@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::*;
 #[cfg(target_os = "linux")]
 fn at(seconds: u64) -> SystemTime {
@@ -17,4 +17,16 @@ fn linux_start_keeps_the_boot_fraction_and_follows_a_clock_step() {
             Some(started + step)
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(unsafe_code)]
+fn mac_reads_the_start_of_another_users_process() {
+    // SAFETY: geteuid takes no arguments and always succeeds.
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run as a regular user");
+    let own = std::process::id();
+    assert_eq!(process_start(own).unwrap(), process_start(own).unwrap());
+    let launchd = process_start(1).expect("another user's process start is readable");
+    assert_ne!(launchd.identity, process_start(own).unwrap().identity);
 }
