@@ -708,6 +708,186 @@ fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
 }
 
 #[test]
+fn mode_switch_after_retirement_pg() {
+    use crate::services::chat::runtime_store::channel_prefs::{change_surface, settle_move};
+    use crate::services::session_host::{
+        surface_policy::mode, terminal_choice::Mode, terminal_switch::restore_mode,
+    };
+
+    const CASE: &str = "ADK_MODE_RETIREMENT_CASE";
+    let Ok(case) = std::env::var(CASE) else {
+        let mut failures = Vec::new();
+        for case in [
+            "claude-rex",
+            "claude-hc",
+            "codex-rex",
+            "codex-hc",
+            "idle",
+            "child",
+            "replay",
+            "dispatch",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let test = concat!(module_path!(), "::mode_switch_after_retirement_pg");
+            let output = hosted::child_command(test, CHANNEL, home.path())
+                .env(CASE, case)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if !output.status.success() || !stdout.contains("1 passed; 0 failed") {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                failures.push(format!("{case}: {stdout}\n{stderr}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        return;
+    };
+    let parent = (case == "dispatch").then_some(CHANNEL + 100);
+    let name = "restart_channel_tests::mode_switch_after_retirement_pg";
+    let (rig, [hc, rex], runtime, _root) = terminal_child(name, parent).unwrap();
+    let provider = if case.starts_with("codex") {
+        ProviderKind::Codex
+    } else {
+        ProviderKind::Claude
+    };
+    let (core, other) = if case.ends_with("rex") {
+        (&rex, &hc)
+    } else {
+        (&hc, &rex)
+    };
+    let dispatch = (case == "dispatch").then_some(DISPATCH);
+    let blocked = matches!(case.as_str(), "child" | "replay" | "dispatch");
+    let run = async {
+        let bound = hosted::HostedState::Bound;
+        let node = Node::bind_booted(&rig, Some(bound), dispatch, &provider, 1).await;
+        seed_selector(&node).await;
+        let row = (&*node.shared.token_hash, &*node.key);
+        let mut record = rig.record_as(row, bound, provider.as_str());
+        let pool = &node.pool;
+        let _hosts = core.take_over_stored(pool, &mut record, &[other]).await;
+        {
+            let session = &mut core.world().sessions[0];
+            session.conversation = SELECTOR.into();
+            session.resumes = match provider {
+                ProviderKind::Claude => ["claude", "--resume"],
+                _ => ["codex", "resume"],
+            };
+        }
+        if let Some(parent) = parent {
+            core.thread_installer((hosted::NODE, &parent.to_string(), &provider), &[other])();
+        }
+        install_owner(&node).await;
+        let mut receipt = None;
+        match case.as_str() {
+            "child" => {
+                sqlx::query("INSERT INTO sessions (session_key, provider, status, parent_session_id)
+                        SELECT 'live-child', provider, 'turn_active', id FROM sessions WHERE session_key=$1")
+                        .bind(&node.key).execute(pool).await.unwrap();
+                change_surface(pool, CHANNEL, |s| s.mode = Some(Mode::Stream))
+                    .await
+                    .unwrap();
+            }
+            "replay" => {
+                let held = crate::db::replay_disposition::tests::receipt_on(
+                    pool,
+                    &CHANNEL.to_string(),
+                    provider.as_str(),
+                    &["9090"],
+                    "withheld",
+                )
+                .await
+                .unwrap();
+                sqlx::query(
+                    "UPDATE sessions SET current_replay_receipt_id=$2 WHERE session_key=$1",
+                )
+                .bind(&node.key)
+                .bind(held)
+                .execute(pool)
+                .await
+                .unwrap();
+                receipt = Some(held);
+            }
+            "dispatch" => {}
+            _ => {
+                sqlx::query(
+                    "UPDATE sessions SET status='idle', active_children=$2 WHERE session_key=$1",
+                )
+                .bind(&node.key)
+                .bind(i32::from(case != "idle"))
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        }
+        restore_mode(pool, CHANNEL).await.unwrap();
+        assert_eq!(mode(&provider, CHANNEL), Ok(Mode::Tui));
+        let db = pool.clone();
+        let host = core.kind();
+        let open = Box::new(move || {
+            Box::pin(async move {
+                settle_move(&db, CHANNEL, Some(host.as_str())).await?;
+                Ok(false)
+            }) as _
+        });
+        let data = data(&node);
+        let switch = switch_mode_for_tests(&data, channel(), "900812853", open);
+        let told = tokio::time::timeout(WAIT, switch).await.unwrap().unwrap();
+        assert!(!core.world().sessions[0].live, "{told:?}");
+        assert_eq!(raw(&node).await["state"], "retired");
+        assert!(terminal_moves(pool).await.unwrap().is_empty());
+        let state: (String, i32, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT status, active_children, active_dispatch_id, current_replay_receipt_id
+                 FROM sessions WHERE session_key=$1",
+        )
+        .bind(&node.key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(state.2.as_deref(), dispatch);
+        assert_eq!(state.3, receipt);
+        let next = mode(&provider, CHANNEL).unwrap();
+        if blocked {
+            assert_ne!(state.0, "disconnected");
+            if case == "child" {
+                let live: bool = sqlx::query_scalar(
+                    "SELECT status='turn_active' AND closed_at IS NULL
+                        FROM sessions WHERE session_key='live-child'",
+                )
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert!(live);
+                assert_eq!(next, Mode::Stream);
+            }
+            assert_eq!(
+                told,
+                [format!(
+                    "기존 세션은 끝났고 다음 글은 {}에서 이어 가요.",
+                    next.label()
+                )]
+            );
+        } else {
+            assert_eq!((state.0.as_str(), state.1), ("disconnected", 0), "{told:?}");
+            assert_eq!(next, Mode::Stream);
+            assert_eq!(selectors(&node).await.1.as_deref(), Some(SELECTOR));
+            assert_eq!(told.last().unwrap(), "공식 통신 방식으로 바꿨어요.");
+        }
+        node.finish().await;
+    };
+    let logs = crate::logging::tests::capture_logs_with_default_filter(|| runtime.block_on(run));
+    let outcome = match case.as_str() {
+        "child" => "mode_cleanup_failed_next_stream",
+        "dispatch" | "replay" => "mode_cleanup_failed_next_tui",
+        _ => "answered",
+    };
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("discord_restart_triggered") && line.contains(outcome)),
+        "{logs}"
+    );
+}
+
+#[test]
 fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
     use crate::services::session_host::terminal_choice::{Mode, switch_mode};
     let Some((rig, cores, runtime, _root)) = terminal_child(
