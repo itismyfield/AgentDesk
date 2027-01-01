@@ -153,13 +153,14 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   The wiring table below is the single statement of the recursive `needs`
   closure of the judge and of each member's `needs` and job-level `if`;
   `scripts/ci/sync-required-gate-wiring.py` writes it from `ci-pr.yml`.
-  `scripts_*` stands for every non-cargo script shard. Every member must
-  exist and omit `continue-on-error`. Changes to the closure require review.
+  `scripts_*` stands for every other script shard with the same `needs` and
+  job-level `if` as `scripts`; a shard that differs has its own row. Every member
+  must exist and omit `continue-on-error`. Changes to the closure require review.
   <!-- required-gate-wiring -->
   | job | needs | job-level `if` |
   |---|---|---|
   | `base_compare` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
-  | `changes` | none | `${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
+  | `changes` | none | `${{ !github.event.pull_request.draft && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') && !(github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'stitch/')) }}` |
   | `check_fast_cross_os` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `check_fast_cross_os_targets` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
   | `dashboard` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}` |
@@ -167,12 +168,13 @@ Changing to `#[ignore]` requires an exact ID. `test_evidence` audits that every 
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `scripts_windows`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
   | `rust_tests` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
   | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
+  | `scripts_windows` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' && needs.changes.outputs.rust_compile == 'true' }}` |
   | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.result != 'skipped' }}` |
   <!-- /required-gate-wiring -->
 
