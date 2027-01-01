@@ -1,15 +1,14 @@
 import { Suspense, lazy, useId, useState, type ReactNode } from "react";
-import { ArrowLeft, X } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import type { Agent } from "../../types";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
-import { IconButton } from "../../kit/free/icon-button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import type { HomeAgentState, HomeTurn } from "../home/homeModel";
 import type { Translator } from "./types";
 import type { AttentionReason } from "./agentsAttention";
-import { AgentOverlay } from "./AgentOverlay";
+import { AgentOverlay, AgentOverlayClose } from "./AgentOverlay";
 import { AgentInfoCardContent } from "./AgentInfoCardContent";
 import { SectionLoading } from "./AgentInfoCardSections";
 import { useAgentDetailShared, useAgentSessions, type AgentDetailShared } from "./useAgentDetailData";
@@ -89,7 +88,7 @@ export default function AgentInfoCard({ onClose, backLabel, ...props }: AgentInf
         ) : (
           <div className="flex min-h-8 items-center justify-between gap-3">
             {views}
-            <IconButton icon={<X size={15} />} label={tr("상세 닫기", "Close details")} onClick={onClose} />
+            <AgentOverlayClose label={tr("상세 닫기", "Close details")} onClick={onClose} />
           </div>
         )
       }

@@ -50,7 +50,7 @@ export default function ProjectList({ projects, workspaceName, isKo, tr }: { pro
         const rows = projects.filter(has);
         return rows.length ? (
           <section key={id} aria-label={tr(...label)} className="grid min-w-0 gap-1.5">
-            <h2 className="m-0 px-1 text-[13px] leading-5 font-semibold">{tr(...label)} <span className="font-medium text-[var(--fg-muted)] tabular-nums">{rows.length}</span></h2>
+            <h2 className="m-0 text-[13px] leading-5 font-semibold">{tr(...label)} <span className="font-medium text-[var(--fg-muted)] tabular-nums">{rows.length}</span></h2>
             <KitCard>{rows.map((project) => <ProjectRow key={project.id} project={project} isKo={isKo} tr={tr} />)}</KitCard>
           </section>
         ) : null;

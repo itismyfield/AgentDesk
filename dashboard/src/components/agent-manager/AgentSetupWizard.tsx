@@ -1,4 +1,4 @@
-import { Check, X } from "lucide-react";
+import { Check } from "lucide-react";
 import type { CliProvider } from "../../types";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { useEffect, useState, type ReactNode } from "react";
@@ -6,11 +6,10 @@ import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
 import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import { StatusDot, cn } from "../common/KitPrimitives";
 import { Button } from "../../kit/free/button-clean";
-import { IconButton } from "../../kit/free/icon-button-clean";
 import { Select } from "../../kit/free/select-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
 import { TextField } from "../../kit/free/text-field-clean";
-import { AgentDetailGate, AgentOverlay } from "./AgentOverlay";
+import { AgentDetailGate, AgentOverlay, AgentOverlayClose } from "./AgentOverlay";
 import AgentPromptEditor from "./AgentPromptEditor";
 import {
   AGENT_ID_RE,
@@ -154,7 +153,7 @@ export default function AgentSetupWizard({
             </div>
             <h2 className="m-0 mt-0.5 text-[15px] font-semibold leading-6 text-(--fg)">{title}</h2>
           </div>
-          <IconButton icon={<X size={15} />} label={tr("닫기", "Close")} onClick={close} />
+          <AgentOverlayClose label={tr("닫기", "Close")} onClick={close} />
         </div>
       }
       footer={
