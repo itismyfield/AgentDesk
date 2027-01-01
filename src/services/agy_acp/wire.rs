@@ -269,6 +269,10 @@ pub(super) fn starts_compaction(update: &Value) -> bool {
         || update["kind"] == "think" && update["title"] == "Compact conversation"
 }
 
+pub(super) fn launches_subagent(update: &Value) -> bool {
+    update["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched"
+}
+
 pub(super) fn tool_open(new_call: bool, status: Option<&str>) -> Option<bool> {
     match status {
         Some("completed" | "failed" | "cancelled" | "canceled") => Some(false),

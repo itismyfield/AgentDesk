@@ -55,6 +55,7 @@ pub(super) struct Activity {
     setup_write_failed: bool,
     tools: HashSet<(String, String)>,
     tasks: HashSet<String>,
+    subagents: HashMap<String, Instant>,
     dialect: Dialect,
     repeating: bool,
     wakes_at: Option<Instant>,
@@ -73,6 +74,7 @@ impl Activity {
             setup_write_failed: false,
             tools: HashSet::new(),
             tasks: HashSet::new(),
+            subagents: HashMap::new(),
             dialect: Dialect::default(),
             repeating: false,
             wakes_at: None,
@@ -220,6 +222,7 @@ impl Activity {
                         if crate::services::agy_acp::rpc::exact_prompt_terminal(&frame)
                             && reason == wire::StopReason::Cancelled
                         {
+                            self.subagents.clear();
                             self.incoming
                                 .retain(|_, prompt| prompt.as_ref() != Some(id));
                             for (_, reply) in self.writes.values_mut() {
@@ -252,6 +255,7 @@ impl Activity {
             Some((task, false)) => self.tasks.remove(task),
             None => false,
         };
+        self.follow_subagent(update);
         if new_call || kind == Some("tool_call_update") {
             match self.dialect.wake(update, chrono::Local::now()) {
                 Some(Wake::Repeating) => self.repeating = true,
@@ -274,6 +278,21 @@ impl Activity {
             };
         }
         setup
+    }
+
+    fn follow_subagent(&mut self, update: &Value) {
+        if let Some(reported) = self.dialect.handed_back(update) {
+            self.subagents.remove(reported);
+        } else if let Some(worker) = update["_meta"]["claudeCode"]["parentToolUseId"].as_str()
+            && let Some(seen) = self.subagents.get_mut(worker)
+        {
+            *seen = Instant::now();
+        }
+        if wire::launches_subagent(update)
+            && let Some(worker) = update["toolCallId"].as_str()
+        {
+            self.subagents.insert(worker.to_owned(), Instant::now());
+        }
     }
 
     pub(super) fn dialect(&self) -> Dialect {
@@ -332,7 +351,12 @@ impl Activity {
     }
 
     fn resting(&self, now: Instant) -> bool {
-        self.tasks.is_empty() && self.wakes_at.is_none_or(|wake| wake <= now)
+        self.tasks.is_empty()
+            && self.wakes_at.is_none_or(|wake| wake <= now)
+            && self
+                .subagents
+                .values()
+                .all(|seen| now.saturating_duration_since(*seen) >= LONG_IDLE)
     }
 
     fn expired(&self, now: Instant) -> bool {
