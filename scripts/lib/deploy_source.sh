@@ -373,6 +373,85 @@ _preflight_release() {
     mkdir -p "$ADK_REL"/{bin,config,data,logs}
 }
 
+_build_release_locally() {
+    [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "${PEER_BINARY_ACCEPTED:-0}" != 1 ] && [ -z "${RUNNER_SOURCE_ID:-}" ]
+}
+
+_select_runner_binary() {
+    _build_release_locally && [ "${DEPLOY_PEER_INVOCATION:-0}" = 0 ] && [ "$DEPLOY_BUILD_PROFILE" = release ] || return 0
+    [ "$(uname -s):$(uname -m)" = Darwin:arm64 ] && [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" != 1 ] || return 0
+    local sha why dirty
+    if ! command -v gh >/dev/null 2>&1; then why="gh unavailable"
+    elif ! sha="$(git -C "$REPO" rev-parse --verify HEAD)" || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || [ "$sha" != "${DEPLOY_TARGET_SHA:-$sha}" ]; then
+        why="checkout does not match target"
+    elif ! dirty="$(git -C "$REPO" status --porcelain)" || [ -n "$dirty" ]; then why="checkout is not clean"
+    elif ! RUNNER_ARTIFACT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-runner.XXXXXX")"; then why="temporary directory unavailable"
+    elif why="$(python3 -IB - "$SCRIPT_DIR" "$sha" "$RUNNER_ARTIFACT_DIR" <<'PYRUN'
+import json
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from release_source import sidecar, verified
+
+sha, directory = sys.argv[2], Path(sys.argv[3])
+repo = "github.com/itismyfield/AgentDesk"
+target = "aarch64-apple-darwin"
+deadline = time.monotonic() + 120
+
+def gh(*args):
+    return subprocess.run(["gh", *args, "--repo", repo], check=True, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          timeout=max(0, deadline - time.monotonic())).stdout
+
+phase = "run lookup"
+try:
+    runs = json.loads(gh("run", "list", "--workflow", "release.yml", "--commit", sha,
+                         "--branch", "main", "--event", "workflow_dispatch", "--limit", "100",
+                         "--json", "databaseId,headSha,headBranch,event,status,conclusion,displayTitle"))
+    eligible = [r for r in runs if (r["headSha"], r["headBranch"], r["event"], r["displayTitle"]) ==
+                (sha, "main", "workflow_dispatch", "Deploy macOS arm64")]
+    run = next((r["databaseId"] for r in eligible if r["status"] == "completed" and r["conclusion"] == "success"), None)
+    if type(run) is not int or run <= 0:
+        raise ValueError("no matching run" if not eligible else
+                         "run not finished" if eligible[0]["status"] != "completed" else "run was unsuccessful")
+    phase = "artifact download"
+    gh("run", "download", str(run), "--name", "deploy-" + target, "--dir", str(directory))
+    phase = "artifact verification"
+    image = directory / "agentdesk"
+    manifest = directory / "release-source.json"
+    if set(directory.iterdir()) != {image, sidecar(image), manifest} or any(
+            not stat.S_ISREG(p.lstat().st_mode) or p.lstat().st_nlink != 1 for p in directory.iterdir()):
+        raise ValueError("unexpected or linked artifact files")
+    if manifest.stat().st_size > 8192:
+        raise ValueError("invalid build manifest")
+    data = json.loads(manifest.read_bytes())
+    if (data["repo_head"], data["build_profile"], data["repo_dirty"]) != (sha, "release", "false"):
+        raise ValueError("wrong build commit or profile")
+    record = verified(sidecar(image), image)
+    if not record or (record["source_sha"], record["target"]) != (sha, target):
+        raise ValueError("source commit, target or SHA256 did not match")
+    phase = "build-info"
+    image.chmod(0o700)
+    subprocess.run([str(image), "build-info"], check=True, timeout=15,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+except (OSError, KeyError, TypeError, ValueError, RecursionError, subprocess.SubprocessError) as error:
+    print(f"{phase}: {error}" if type(error) is ValueError else f"{phase} failed ({type(error).__name__})")
+    sys.exit(1)
+PYRUN
+)"; then
+        SOURCE_RECORD="$RUNNER_ARTIFACT_DIR/agentdesk.source.json"
+        SOURCE_BINARY="${SOURCE_RECORD%.source.json}"
+        RUNNER_SOURCE_ID="$sha aarch64-apple-darwin"
+        echo "▸ Using verified macOS runner binary for $sha"
+        return 0
+    fi
+    echo "▸ macOS runner binary unavailable: $why; building locally"
+}
+
 _select_release_source() {
     _check_repo_remote_freshness
     if _external_artifact_would_skip_o_writer; then
@@ -391,6 +470,7 @@ _select_release_source() {
     # shellcheck disable=SC2034
     DEPLOY_BINARY_PLATFORM="$(_peer_binary_platform)" || DEPLOY_BINARY_PLATFORM=""
     _select_peer_binary || exit 1
+    _select_runner_binary
 }
 
 snapshot_route_calls() {
