@@ -214,7 +214,7 @@ async fn foreign_store_health_requires_all_recorded_replies_to_be_delivered() {
             history.finish(&mut replay).await;
         }
         let dir = root.join("o_store").join(channel.to_string());
-        let path = dir.join("agy-delivery/antigravity/101.json");
+        let path = dir.join("agy-delivery/antigravity/done/101.json");
         let bytes = std::fs::read(&path).unwrap();
         assert!(!halted());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);

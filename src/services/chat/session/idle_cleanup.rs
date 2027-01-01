@@ -195,7 +195,7 @@ pub(super) async fn cleanup_idle_agy(
     .bind(&shared.token_hash)
     .bind(node)
     .bind(dialect.id())
-    .bind(dialect.idle_limit().as_secs_f64())
+    .bind(crate::config::session_idle().close_after().as_secs_f64())
     .fetch_all(pool)
     .await
     {
@@ -312,12 +312,22 @@ async fn retire_idle_agy(
     if selector
         .as_deref()
         .is_some_and(|id| !dialect.is_session_id(id))
-        || !inputs_idle(shared, channel, Some(dialect.idle_limit())).await
+        || !inputs_idle(
+            shared,
+            channel,
+            Some(crate::config::session_idle().close_after()),
+        )
+        .await
     {
         return Ok(());
     }
     if end_agy_relay(record, selector.is_none()).await? != IdleRelay::Sealed
-        || !inputs_idle(shared, channel, Some(dialect.idle_limit())).await
+        || !inputs_idle(
+            shared,
+            channel,
+            Some(crate::config::session_idle().close_after()),
+        )
+        .await
     {
         return Ok(());
     }
@@ -434,9 +444,9 @@ async fn idle_agy_selector(
     record: &HostedExecution,
 ) -> Result<Option<Option<String>>, sqlx::Error> {
     let provider = record.owner.provider.as_str();
-    let Some(dialect) = crate::services::agy_acp::dialect::Dialect::named(provider) else {
+    if crate::services::agy_acp::dialect::Dialect::named(provider).is_none() {
         return Ok(None);
-    };
+    }
     sqlx::query_scalar::<_, Option<String>>(
         "SELECT raw_provider_session_id FROM sessions
          WHERE id=$1 AND hosted_execution=$2 AND provider=$6
@@ -452,7 +462,7 @@ async fn idle_agy_selector(
     .bind(&record.owner.channel_id)
     .bind(&record.owner.owner_node)
     .bind(provider)
-    .bind(dialect.idle_limit().as_secs_f64())
+    .bind(crate::config::session_idle().close_after().as_secs_f64())
     .fetch_optional(tx)
     .await
 }
@@ -460,7 +470,7 @@ async fn idle_agy_selector(
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) -> bool {
     use super::agy_delivery::{Plan, custody_for};
     use crate::services::agy_acp::{dialect::Dialect, recorded_steering::active_for};
-    use crate::services::tui_o::store::agy_delivery::survey;
+    use crate::services::tui_o::store::agy_delivery::active;
     let id = channel.get();
     let provider = shared.provider.as_str();
     if Dialect::ALL
@@ -474,7 +484,7 @@ pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) 
         return !custody_for(id, provider);
     }
     crate::config::runtime_root().is_some_and(|root| {
-        survey(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))
+        active(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))
     })
 }
 

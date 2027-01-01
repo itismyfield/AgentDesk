@@ -359,20 +359,24 @@ impl Activity {
                 .all(|seen| now.saturating_duration_since(*seen) >= LONG_IDLE)
     }
 
-    fn expired(&self, now: Instant) -> bool {
-        let limit = if self.repeating {
-            LONG_IDLE
-        } else {
-            self.dialect.idle_limit()
-        };
+    fn expired_after(&self, now: Instant, limit: Duration) -> bool {
+        let limit = if self.repeating { LONG_IDLE } else { limit };
         self.quiet() && self.resting(now) && now.saturating_duration_since(self.since) >= limit
     }
 }
 
 impl State {
-    pub(super) fn retire_idle(&mut self, header: &Header, end: u64, now: Instant) -> bool {
+    pub(super) fn retire_idle(
+        &mut self,
+        header: &Header,
+        end: u64,
+        now: Instant,
+        limit: Duration,
+    ) -> bool {
         let retiring = header == &self.header && self.progress.borrow().retiring;
-        retiring || self.retire_if(self.idle.expired(now) && self.can_retire_at(header, end))
+        retiring
+            || self
+                .retire_if(self.idle.expired_after(now, limit) && self.can_retire_at(header, end))
     }
 
     pub(super) fn can_retire_quiet(&self, header: &Header, end: u64) -> bool {
@@ -511,6 +515,15 @@ pub(super) fn inactive(
 mod tests {
     use super::*;
 
+    impl Activity {
+        fn expired(&self, now: Instant) -> bool {
+            self.expired_after(
+                now,
+                crate::config::SessionIdleConfig::default().close_after(),
+            )
+        }
+    }
+
     const MIN_IDLE: Duration = Duration::from_secs(30 * 60);
 
     #[test]
@@ -526,11 +539,11 @@ mod tests {
         let began = Instant::now();
         let now = began + MIN_IDLE;
         state.idle = Activity::new(began);
-        assert!(!state.retire_idle(&foreign, end, now));
-        assert!(!state.retire_idle(&header, end - 1, now));
-        assert!(state.retire_idle(&header, end, now));
-        assert!(state.retire_idle(&header, end, now));
-        assert!(!state.retire_idle(&foreign, end, now));
+        assert!(!state.retire_idle(&foreign, end, now, MIN_IDLE));
+        assert!(!state.retire_idle(&header, end - 1, now, MIN_IDLE));
+        assert!(state.retire_idle(&header, end, now, MIN_IDLE));
+        assert!(state.retire_idle(&header, end, now, MIN_IDLE));
+        assert!(!state.retire_idle(&foreign, end, now, MIN_IDLE));
         assert!(state.attach(header, true).is_err());
         assert_eq!(state.log.end(), end);
     }
@@ -589,6 +602,8 @@ mod tests {
             let idle = agent(name, now);
             assert!(!idle.expired(now + 29 * MINUTE), "{name}");
             assert!(idle.expired(now + 30 * MINUTE), "{name}");
+            assert!(!idle.expired_after(now + 4 * MINUTE, 5 * MINUTE));
+            assert!(idle.expired_after(now + 5 * MINUTE, 5 * MINUTE));
         }
 
         let mut idle = agent("claude-agent-acp", now);
@@ -597,6 +612,7 @@ mod tests {
         };
         idle.record(&task("async_task_spawned", "running"), 0, now);
         assert!(idle.quiet() && !idle.expired(now + 600 * MINUTE));
+        assert!(!idle.expired_after(now + 600 * MINUTE, 5 * MINUTE));
         idle.record(&task("async_task_state_update", "completed"), 0, now);
         assert!(!idle.expired(now + 29 * MINUTE) && idle.expired(now + 30 * MINUTE));
     }
@@ -648,6 +664,7 @@ mod tests {
         let cron = serde_json::json!({"cron": "0 9 * * *", "recurring": true});
         idle.record(&schedule("CronCreate", cron), 0, now);
         assert!(!idle.expired(now + 359 * MINUTE) && idle.expired(now + 360 * MINUTE));
+        assert!(!idle.expired_after(now + 5 * MINUTE, 5 * MINUTE));
 
         let mut agy = agent("antigravity", now);
         agy.repeating = true;

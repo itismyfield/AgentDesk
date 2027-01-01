@@ -183,7 +183,7 @@ pub(crate) mod windows {
         check_owner(handle, true)
     }
 
-    fn check_owner(handle: &impl AsRawHandle, private_acl: bool) -> io::Result<()> {
+    pub(crate) fn check_owner(handle: &impl AsRawHandle, private_acl: bool) -> io::Result<()> {
         let mut user = User::default();
         let sid = current_user(&mut user)?;
         let (mut owner, mut acl, mut sd, mut ace) =

@@ -235,6 +235,19 @@ impl SharedData {
                         .await
                         .map_err(|e| format!("{e:?}"))??;
                 }
+                gate.admit(|current| {
+                    (current == epoch).then(|| {
+                        crate::services::tui_o::store::agy_delivery::finish_clear(
+                            &root,
+                            self.provider.as_str(),
+                            lease,
+                            execution,
+                        )
+                    })
+                })
+                .flatten()
+                .transpose()
+                .map_err(problem)?;
             }
         }
         Ok(())

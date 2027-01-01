@@ -84,6 +84,9 @@ mod runtime_results {
         let Some(cutoff) = runtime_retention::cutoff(now) else {
             return;
         };
+        if let Err(error) = crate::services::tui_o::store::agy_delivery::purge_done(root, now) {
+            tracing::warn!(?error, "delivery archive retention held");
+        }
         let runtime = root.join("runtime");
         if !fs::symlink_metadata(&runtime).is_ok_and(|meta| meta.is_dir()) {
             return;
@@ -118,6 +121,63 @@ mod runtime_results {
             "runtime result retention completed"
         );
     }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn an_old_archived_reply_expires_but_live_and_pending_clear_records_remain() {
+            use crate::services::tui_o::store::agy_delivery::{
+                Journal, TurnKey, TurnLease, finish_clear,
+            };
+            use std::{num::NonZeroU64, time::Duration};
+            use uuid::Uuid;
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let make = |n| {
+                let key = TurnKey {
+                    destination: NonZeroU64::new(7).unwrap(),
+                    id: NonZeroU64::new(n).unwrap(),
+                    nonce: Uuid::new_v4(),
+                };
+                let lease = TurnLease {
+                    key,
+                    revision: NonZeroU64::new(1).unwrap(),
+                };
+                let execution = Uuid::new_v4();
+                drop(
+                    Journal::live_for(
+                        root,
+                        lease,
+                        (execution, &[], None),
+                        None,
+                        Some("antigravity"),
+                    )
+                    .unwrap(),
+                );
+                (lease, execution)
+            };
+            let _live = make(20);
+            let (clearing, a) = make(21);
+            assert!(Journal::close_cleared(root, clearing, a, false).unwrap());
+            let (archived, b) = make(22);
+            assert!(Journal::close_cleared(root, archived, b, false).unwrap());
+            finish_clear(root, "antigravity", archived, b).unwrap();
+            let dir = root.join("o_store/7/agy-delivery/antigravity");
+            let done = dir.join("done/22.json");
+            let now = SystemTime::now();
+            sweep(root, now);
+            assert!(done.is_file());
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(dir.join("20.json"), dir.join("done/23.json")).unwrap();
+            sweep(root, now + Duration::from_secs(31 * 86400));
+            assert!(!done.exists());
+            assert!(dir.join("20.json").is_file());
+            assert!(dir.join("21.json").is_file());
+            #[cfg(unix)]
+            assert!(dir.join("done/23.json").is_symlink());
+        }
+    }
+
     fn last_message_checkpoints(root: &Path) -> usize {
         let Ok(providers) = fs::read_dir(root) else {
             return 0;
