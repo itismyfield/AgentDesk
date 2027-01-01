@@ -162,8 +162,9 @@ export function connectVoice(input: Binding, ports: Ports) {
     void respond(job, text + (job.retained ? ' 앞 일이 끝나기를 기다리고 있어.' : ''), title, 'receipt')
   }
   const drop = (job: Job, result: string, state = 'refused') => work.fail(job, result, left && state === 'refused' ? 'held' : state)
+  const endQuestion = (job: Job) => drop(job, '통화가 끝나서 보내지 않았어.')
   function which(job: Job, question: string) {
-    if (left) return work.fail(job, '통화가 끝나서 보내지 않았어.', 'refused')
+    if (left) return endQuestion(job)
     Object.assign(job, { state: 'asking', told: 'full' })
     void respond(job, question)
   }
@@ -549,7 +550,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const listening = receiveAudio(event)
     player.observe(event)
     await listening
-    for (const job of jobs) if (job.state === 'asking') work.fail(job, '통화가 끝나서 보내지 않았어.', 'refused')
+    for (const job of jobs) if (job.state === 'asking') endQuestion(job)
     work.leave()
     await Promise.race([sends, new Promise(done => setTimeout(done, 30_000).unref())])
   }
