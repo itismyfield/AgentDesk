@@ -31,12 +31,27 @@ pub enum WriteError {
     Storage(#[from] sqlx::Error),
 }
 
+pub const CHANNEL_HOMES_SQL: &str = "(SELECT DISTINCT ON (raw_channel_id) * FROM channel_home_preferences ORDER BY raw_channel_id, updated_at DESC, revision DESC)";
+
 pub async fn read<'a>(
     pool: impl sqlx::Executor<'a, Database = Postgres>,
     identity: &OwnerIdentity,
 ) -> Result<Option<Preference>, sqlx::Error> {
-    sqlx::query_as("SELECT mode, home_instance_id, revision, operation_id FROM channel_home_preferences WHERE provider=$1 AND raw_channel_id=$2")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(pool).await
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT mode, home_instance_id, revision, operation_id FROM {CHANNEL_HOMES_SQL} h WHERE raw_channel_id=$1")))
+        .bind(identity.raw_channel_id()).fetch_optional(pool).await
+}
+
+pub async fn merged_choices(pool: &sqlx::PgPool) -> Result<(i64, String), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT count(*), COALESCE(string_agg(channel||'='||picked[1]||' ('||saved||')', '; ' ORDER BY channel) FILTER (WHERE differs), '')
+         FROM (SELECT raw_channel_id AS channel,
+                array_agg(COALESCE(home_instance_id,'auto') ORDER BY updated_at DESC, revision DESC) AS picked,
+                string_agg(provider||'='||COALESCE(home_instance_id,'auto'), ', ' ORDER BY provider) AS saved,
+                count(DISTINCT COALESCE(home_instance_id,'auto'))>1 AS differs
+               FROM channel_home_preferences GROUP BY raw_channel_id HAVING count(*)>1) c",
+    )
+    .fetch_one(pool)
+    .await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -78,6 +93,8 @@ pub async fn write_on_tx(
         "inherit"
     };
     crate::db::channel_custody_lock::lock(tx, identity).await?;
+    let channel = OwnerIdentity::new("", identity.raw_channel_id());
+    crate::db::channel_custody_lock::lock(tx, &channel).await?;
     let stored = read(&mut **tx, identity).await?;
     if let Some(previous) = &stored
         && previous.operation_id == operation_id
@@ -93,9 +110,9 @@ pub async fn write_on_tx(
     if stored.as_ref().map_or(0, |row| row.revision) != expected_revision {
         return Ok(WriteOutcome::Conflict(stored));
     }
-    let saved = sqlx::query_as("INSERT INTO channel_home_preferences (provider,raw_channel_id,mode,home_instance_id,revision,operation_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider,raw_channel_id) DO UPDATE SET mode=EXCLUDED.mode,home_instance_id=EXCLUDED.home_instance_id,revision=EXCLUDED.revision,operation_id=EXCLUDED.operation_id,updated_at=NOW() WHERE channel_home_preferences.revision=$7 RETURNING mode,home_instance_id,revision,operation_id")
+    let saved = sqlx::query_as("INSERT INTO channel_home_preferences (provider,raw_channel_id,mode,home_instance_id,revision,operation_id) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider,raw_channel_id) DO UPDATE SET mode=EXCLUDED.mode,home_instance_id=EXCLUDED.home_instance_id,revision=EXCLUDED.revision,operation_id=EXCLUDED.operation_id,updated_at=NOW() RETURNING mode,home_instance_id,revision,operation_id")
         .bind(identity.provider()).bind(identity.raw_channel_id()).bind(mode).bind(home)
-        .bind(next_revision).bind(operation_id).bind(expected_revision).fetch_one(&mut **tx).await?;
+        .bind(next_revision).bind(operation_id).fetch_one(&mut **tx).await?;
     Ok(WriteOutcome::Applied(saved))
 }
 

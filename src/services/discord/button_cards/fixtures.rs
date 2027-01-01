@@ -169,6 +169,26 @@ pub async fn discord_press(
     pressed.unwrap().is_some()
 }
 
+#[cfg(unix)]
+pub async fn choose(
+    shared: &Arc<SharedData>,
+    custom_id: &str,
+    (guild, channel, message, user): (u64, u64, u64, u64),
+) -> bool {
+    let mut press = click("choice", 0, 0);
+    press.data.custom_id = custom_id.into();
+    press.guild_id = Some(guild.into());
+    press.channel_id = channel.into();
+    press.message.id = message.into();
+    press.message.channel_id = channel.into();
+    press.message.author.bot = true;
+    press.user.id = user.into();
+    let (pool, access) = (shared.pg_pool.as_ref().unwrap(), shared.choice_access());
+    let taken =
+        crate::services::chat::session_choice::click(pool, access, &press, &shared.provider);
+    taken.await.unwrap()
+}
+
 pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
     serde_json::from_value(json!({
         "id":"9001","application_id":"99","type":3,

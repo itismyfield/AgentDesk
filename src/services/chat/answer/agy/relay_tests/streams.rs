@@ -1471,16 +1471,28 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
             let mut stream = Stream::settled(dialect).await;
             let wire = Wire::default();
             if dialect == Dialect::Claude {
-                stream
-                    .agent
-                    .update(json!({"sessionUpdate":"async_task_spawned",
-                    "asyncTaskId":"job", "taskType":"shell", "name":"빌드"}))
-                    .await;
-                for _ in 0..2 {
+                for (id, name) in [
+                    ("job", "API_KEY=fixture cargo test /fixtures/work"),
+                    ("cancel", ""),
+                    ("build", "cargo build --release"),
+                ] {
+                    stream
+                        .agent
+                        .update(json!({"sessionUpdate":"async_task_spawned",
+                            "asyncTaskId":id, "taskType":"shell", "name":name}))
+                        .await;
+                }
+                for (id, state) in [
+                    ("job", "completed"),
+                    ("job", "completed"),
+                    ("build", "stopped"),
+                    ("cancel", "stopped"),
+                    ("build", "failed"),
+                ] {
                     stream
                         .agent
                         .update(json!({"sessionUpdate":"async_task_state_update",
-                        "asyncTaskId":"job","state":"completed"}))
+                            "asyncTaskId":id,"state":state}))
                         .await;
                 }
             }
@@ -1506,16 +1518,81 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
             assert_eq!(body, "late text", "{dialect:?}");
             let mut posted = contents(&wire);
             if dialect == Dialect::Claude {
-                assert_eq!(
-                    crate::domain::outbound::alert_origin::strip_operational_alert_origin(
-                        &posted.remove(0)
-                    )
-                    .0,
-                    "-# ✅ 완료 · 빌드"
-                );
+                for expected in [
+                    "-# ✅ 완료 · 백그라운드 명령",
+                    "-# ❌ 실패 · cargo",
+                    "-# 🛑 멈춤 · 백그라운드 명령",
+                ] {
+                    assert_eq!(
+                        crate::domain::outbound::alert_origin::strip_operational_alert_origin(
+                            &posted.remove(0)
+                        )
+                        .0,
+                        expected
+                    );
+                }
             }
             assert_eq!(posted, [body, footer], "{dialect:?}");
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_description() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Claude).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate":"tool_call","toolCallId":"bash",
+                "_meta":{"claudeCode":{"toolName":"Bash"}}, "kind":"execute","status":"in_progress",
+                "rawInput":{"command":"cargo build /fixtures/work","description":"빌드"}}))
+                    .await;
+                agent
+                    .update(
+                        json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
+                "asyncTaskId":"job","taskType":"shell","name":"cargo build /fixtures/work"}),
+                    )
+                    .await;
+                agent
+                    .update(
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"bash",
+                "status":"completed"}),
+                    )
+                    .await;
+                agent.say("first").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        stream.relay.reattach();
+        stream.agent.say("백그라운드 작업이 끝났").await;
+        for status in ["stopped", "completed"] {
+            stream
+                .agent
+                .update(json!({"sessionUpdate":"async_task_state_update",
+                "asyncTaskId":"job","state":status}))
+                .await;
+        }
+        stream.agent.say("습니다.").await;
+        stream.agent.over().await;
+        stream.logged("USD").await;
+        let wire = Wire::default();
+        stream.watch(&wire);
+        until(|| stream.sealed().is_some()).await;
+        autonomous::flush(CHANNEL, WAIT_CAP).await;
+        let (body, footer, _) = stream.sealed().unwrap();
+        assert_eq!(body, "백그라운드 작업이 끝났습니다.");
+        let posted = contents(&wire);
+        assert_eq!(
+            crate::domain::outbound::alert_origin::strip_operational_alert_origin(&posted[0]).0,
+            "-# ✅ 완료 · 빌드"
+        );
+        assert_eq!(posted[1..], [body, footer]);
+        stream.restart().await;
     })
     .await;
 }
@@ -2480,7 +2557,7 @@ async fn codex_card_across_restart(reused: bool, observed: bool) {
         {
             stream.agent.update(child_state(&child, state)).await;
         }
-        stream.logged("end_turn\"}}").await;
+        stream.logged("end_turn\"}}}").await;
         for _ in 0..2 {
             tail.tick(&mock.http, channel, &log, restarted)
                 .await

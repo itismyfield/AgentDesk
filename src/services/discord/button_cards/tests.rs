@@ -1719,20 +1719,20 @@ fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
                     let _http = restoring.then(|| crate::services::chat::state::test_rest::install(f.http.clone()));
                     shared.settings.write().await.allowed_channel_ids = vec![41];
                     registry.register("claude".into(), shared.clone()).await;
-                    let press = app::Press {
+                    let press = crate::services::chat::questions::Press {
                         card: &f.token,
                         request: "phone",
                         channel: 42,
                         revision: 0,
                         component: "a",
-                        input: app::Input::Button,
+                        input: crate::services::chat::questions::Input::Button,
                     };
                     let live = (!cut_after_press).then_some(&*registry);
-                    let oversized = app::Press {
+                    let oversized = crate::services::chat::questions::Press {
                         card: &f.token, request: "oversized", channel: 42, revision: 0,
-                        component: "a", input: app::Input::Choice { values: vec!["x".repeat(crate::services::chat::a2ui::CARD_BYTES)] },
+                        component: "a", input: crate::services::chat::questions::Input::Choice { values: vec!["x".repeat(crate::services::chat::a2ui::CARD_BYTES)] },
                     };
-                    assert!(matches!(app::press(&f.pool, live, 9, oversized).await, Err(app::Refused::Invalid)));
+                    assert!(matches!(app::press(&f.pool, live, 9, oversized).await, Err(crate::services::chat::questions::Refused::Invalid)));
                     assert_eq!(app::read(&f.pool, &f.token).await.ok().unwrap().revision, 0);
                     assert!(app::press(&f.pool, live, 9, press).await.is_ok());
                     if cut_after_press {
@@ -3449,8 +3449,28 @@ fn survey_answers_once_in_one_card() {
             let labels: Vec<_> = buttons(&first).into_iter().map(|b| b.0).collect();
             assert_eq!(labels, ["1. allow", "2. deny"]);
             assert!(!desk.press_as((78, false), 1, &first, 1).await);
-            let (a, b) = tokio::join!(desk.press(1, &first, 1), desk.press(1, &first, 1));
-            assert_ne!(a, b);
+            if parent.is_some() {
+                use crate::services::chat::questions::{Input, Press, accept::app_answer};
+                let token = format!("{}-1", desk.nonce);
+                let revision = buttons(&first)[1].1.split(':').nth(3).unwrap().parse();
+                let revision = revision.unwrap();
+                let press = |request| Press {
+                    card: &token,
+                    request,
+                    channel: id,
+                    revision,
+                    component: "1",
+                    input: Input::Button,
+                };
+                let access = || desk.rig.shared.choice_access().unwrap();
+                let taken = app_answer(desk.rig.pool(), access(), 77, press("app-1")).await;
+                assert!(matches!(taken, Ok(true)));
+                let again = app_answer(desk.rig.pool(), access(), 77, press("app-2")).await;
+                assert!(again.is_err());
+            } else {
+                let (a, b) = tokio::join!(desk.press(1, &first, 1), desk.press(1, &first, 1));
+                assert_ne!(a, b);
+            }
             let second = desk.renewed(1, &first).await;
             assert!(second.to_string().contains("Which parts?"), "{second}");
             assert!(!desk.press(1, &first, 0).await);
