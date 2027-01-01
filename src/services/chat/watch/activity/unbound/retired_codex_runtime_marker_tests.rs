@@ -35,7 +35,7 @@ impl RetiredCodex {
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
         let mut rig = Rig::with_live_guard_on(
-            crate::services::chat::make_shared_data_for_tests_with_storage,
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage,
             id,
             true,
             false,

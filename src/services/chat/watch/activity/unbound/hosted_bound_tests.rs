@@ -133,7 +133,7 @@ fn unname(rig: &Rig, id: u64) {
 
 async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
     let rig = Rig::new_on(
-        crate::services::chat::make_shared_data_for_tests_with_storage,
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage,
         id,
         true,
         false,
@@ -196,7 +196,7 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     use crate::services::session_host::thread_host;
     let id = 71_340_599;
     let rig = Rig::new_on(
-        crate::services::chat::make_shared_data_for_tests_with_storage,
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage,
         id,
         true,
         false,
@@ -314,7 +314,7 @@ fn the_next_quiet_supervisor_tick_sees_the_reconnected_run_without_input_pg() {
     let id = 71_340_598;
     let runtime = presence_runtime(id);
     runtime.block_on(async {
-        let make = crate::services::chat::make_shared_data_for_tests_with_storage;
+        let make = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
         let rig = Rig::new_on(make, id, true, false).await;
         let provider = ProviderKind::Claude;
         let name = rig.name();
@@ -448,7 +448,7 @@ async fn restarted_channel_with_only_archived_session_evidence_drains_pg() {
     ];
     for (id, legacy, thread) in rows {
         let rig = Rig::new_on(
-            crate::services::chat::make_shared_data_for_tests_with_storage,
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage,
             id,
             legacy,
             false,
@@ -503,7 +503,7 @@ async fn restarted_channel_with_only_archived_session_evidence_drains_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_hosted_legacy_row_holds_only_while_it_may_run_pg() {
-    let make = crate::services::chat::make_shared_data_for_tests_with_storage;
+    let make = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     let rig = Rig::new_on(make, 71_340_421, true, false).await;
     let name = rig.name();
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
@@ -528,7 +528,7 @@ async fn restarted_hosted_legacy_row_holds_only_while_it_may_run_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    let make = crate::services::chat::make_shared_data_for_tests_with_storage;
+    let make = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     for (id, thread) in [(71_340_430, false), (71_340_431, true)] {
         let rig = Rig::new_on(make, id, true, false)
             .await
@@ -560,7 +560,7 @@ async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_session_pg() {
-    let make = crate::services::chat::make_shared_data_for_tests_with_storage;
+    let make = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     for (id, named, host) in [
         (71_340_440, true, "herdr_core"),
         (71_340_441, false, "herdr_core"),
@@ -604,7 +604,7 @@ async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_sess
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
     let id = 71_340_410;
-    let make = crate::services::chat::make_shared_data_for_tests_with_storage;
+    let make = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     let rig = Rig::new_on(make, id, false, false).await;
     let name = rig.name();
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
@@ -631,7 +631,7 @@ struct RoutineThread {
 
 async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    let make = crate::services::chat::make_shared_data_for_tests_with_storage;
+    let make = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     let rig = Rig::new_on(make, id, false, false)
         .await
         .with_owner_wake_probe();
@@ -815,7 +815,7 @@ fn hosted_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change
 
     let id = 71_340_597;
     presence_runtime(id).block_on(async {
-        let make = crate::services::chat::make_shared_data_for_tests_with_storage;
+        let make = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
         let rig = Rig::new_on(make, id, true, false).await;
         let provider = ProviderKind::Claude;
         let name = rig.name();

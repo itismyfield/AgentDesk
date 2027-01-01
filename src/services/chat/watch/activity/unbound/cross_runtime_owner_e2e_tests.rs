@@ -1,6 +1,6 @@
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::make_shared_data_for_tests_with_storage as make;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage as make;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::chat::watch::activity::unbound::live::{fixture_tests::Rig, marker_path};
 use crate::services::chat::watch::activity::{Activity, observed, reading_now};

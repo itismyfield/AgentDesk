@@ -59,9 +59,10 @@ def _snippet_context(text: str, offset: int, match_text: str) -> str:
 
 def _raw_http(allowlist: set[str]) -> Iterable[Finding]:
     from ci.rust_test_sources import production_tokens
-    from ..common import production_rust_files
+    from ..common import REPO_ROOT, is_test_rs, production_rust_files
 
-    for path in production_rust_files():
+    crates = (path for path in sorted((REPO_ROOT / "crates").rglob("*.rs")) if not is_test_rs(path))
+    for path in (*production_rust_files(), *crates):
         rel = rel_posix(path)
         if rel.startswith(RAW_HTTP_PARENTS):
             continue
@@ -72,12 +73,16 @@ def _raw_http(allowlist: set[str]) -> Iterable[Finding]:
         tokens = production_tokens(path) or []
         values = [token.value for token in tokens]
         for index, token in enumerate(tokens):
-            constructor = values[index : index + 4] == ["HttpOutbound", ":", ":", "new"]
+            literal = (
+                values[index : index + 2] == ["HttpOutbound", "{"]
+                and values[max(index - 1, 0)] not in {"struct", "impl", "for", ">"}
+            )
+            constructor = literal or values[index : index + 4] == ["HttpOutbound", ":", ":", "new"]
             if not constructor and token.value not in _RAW_HTTP_NAMES:
                 continue
             if token.kind == "string" or is_allowlisted(allowlist, rel, token.line, key):
                 continue
-            name = "HttpOutbound::new" if constructor else token.value
+            name = "HttpOutbound" if constructor else token.value
             yield Finding(
                 rule="direct_discord_sends",
                 severity="error",
