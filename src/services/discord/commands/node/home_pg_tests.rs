@@ -1037,10 +1037,7 @@ mod movement_tests {
                     use chat::queue::input_owner::drive::grant_stalled_for_tests as wake;
                     assert!(wake(mailbox.clone(), child).await.is_none());
                     let again = [login(&shared).await, login(gateway).await];
-                    assert!(
-                        !again.contains(&Some(false)),
-                        "second login notice: {again:?}"
-                    );
+                    assert_eq!(again, [None, None], "a second login notice");
                     let original = output::Scope {
                         pool: pool.clone(),
                         provider: provider.as_str().into(),

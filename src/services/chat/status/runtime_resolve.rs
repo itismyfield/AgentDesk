@@ -544,11 +544,17 @@ mod direct_channel_candidate_tests {
                     "{reason}"
                 );
             }
+            let direct = super::resolve_direct_channel_shared(&registry, channel, provider).await;
+            if online {
+                let stoppable = registry.shared_for_provider_on_channel(provider, channel);
+                assert!(stoppable.await.is_some(), "a running turn can be stopped");
+            }
             let passed = built[0].channel_runtime(channel, provider).await;
             let parent = ChannelId::new(parent);
             let bound =
                 channel_runtime_for_binding(&registry, parent, None, false, Some(provider)).await;
             [
+                direct.ok(),
                 taken.ok().map(|found| found.shared),
                 passed.ok().map(|found| found.shared),
                 bound.ok().map(|found| found.shared),
@@ -560,8 +566,8 @@ mod direct_channel_candidate_tests {
         };
         let outside: &[(u64, Option<&str>)] = &[(ELSEWHERE, None)];
         let mut wrong = Vec::new();
-        let mut check = |case: String, found: [Option<usize>; 3], expected: Option<usize>| {
-            if found != [expected; 3] {
+        let mut check = |case: String, found: [Option<usize>; 4], expected: Option<usize>| {
+            if found != [expected; 4] {
                 wrong.push((case, found, expected));
             }
         };
@@ -596,13 +602,16 @@ mod direct_channel_candidate_tests {
                 let found = answers(&provider, place, false, &two).await;
                 check(format!("{case} two listed"), found, None);
             }
-            for place in [
-                (NEVER_CHOSEN, NEVER_CHOSEN),
-                (NEVER_CHOSEN, NEVER_CHOSEN + 2),
-                (ELSEWHERE + 1, ELSEWHERE + 1),
+            for (place, online) in [
+                ((NEVER_CHOSEN, NEVER_CHOSEN), false),
+                ((NEVER_CHOSEN, NEVER_CHOSEN), true),
+                ((NEVER_CHOSEN, NEVER_CHOSEN + 2), false),
+                ((NEVER_CHOSEN, NEVER_CHOSEN + 2), true),
+                ((ELSEWHERE + 1, ELSEWHERE + 1), false),
             ] {
-                let found = answers(&provider, place, false, outside).await;
-                check(format!("{provider:?} {} unchosen", place.1), found, None);
+                let found = answers(&provider, place, online, outside).await;
+                let case = format!("{provider:?} {} online={online} unchosen", place.1);
+                check(case, found, None);
             }
         }
         pool.close().await;

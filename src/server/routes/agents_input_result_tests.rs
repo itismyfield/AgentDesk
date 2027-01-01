@@ -937,6 +937,17 @@ async fn routine_starts_on_standby_and_rejects_a_replaced_owner_pg() {
         .unwrap();
     current.start_agent_turn(&target, request()).await.unwrap();
     assert_eq!(queue_texts(&shared, channel).await, ["routine input"]);
+    let claude = crate::domain::provider::ProviderKind::Claude;
+    crate::db::agents::channel_ai(&pool, channel, channel, &claude, None)
+        .await
+        .unwrap();
+    shared.settings.write().await.allowed_channel_ids = vec![channel + 1];
+    let chosen = current.input_target("claude", channel, false).await;
+    assert!(
+        chosen.is_ok(),
+        "the chosen AI's only bot: {:?}",
+        chosen.err()
+    );
     pool.close().await;
     db.drop().await;
 }
