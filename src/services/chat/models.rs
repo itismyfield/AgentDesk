@@ -196,6 +196,73 @@ pub fn selectable_models(provider: &ProviderKind) -> impl Iterator<Item = ModelC
     })
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum AutoTier {
+    Lowest,
+    Middle,
+    Highest,
+}
+
+const AUTO_DIFFICULTIES: [(&str, &str, AutoTier, Option<&str>); 4] = [
+    (
+        "하",
+        "짧은 사실 확인이나 간단한 일상 요청",
+        AutoTier::Middle,
+        Some("low"),
+    ),
+    (
+        "중",
+        "일반 업무, 요약, 범위가 분명한 수정",
+        AutoTier::Middle,
+        Some("medium"),
+    ),
+    (
+        "상",
+        "여러 구성 요소의 분석·구현이나 복잡한 추론",
+        AutoTier::Highest,
+        Some("high"),
+    ),
+    (
+        "극상",
+        "고난도 설계, 원인이 불명확한 장애나 어려운 검증",
+        AutoTier::Highest,
+        None,
+    ),
+];
+const AUTO_USUAL_DIFFICULTY: &str = AUTO_DIFFICULTIES[1].0;
+
+static AUTO_FAMILIES: [(ProviderKind, AutoTier, &[&str]); 9] = [
+    (ProviderKind::Claude, AutoTier::Lowest, &["haiku"]),
+    (ProviderKind::Claude, AutoTier::Middle, &["sonnet"]),
+    (ProviderKind::Claude, AutoTier::Highest, &["fable"]),
+    (ProviderKind::Codex, AutoTier::Lowest, &["luna"]),
+    (ProviderKind::Codex, AutoTier::Middle, &["sol"]),
+    (ProviderKind::Codex, AutoTier::Highest, &["astra"]),
+    (ProviderKind::Antigravity, AutoTier::Lowest, &["helium"]),
+    (
+        ProviderKind::Antigravity,
+        AutoTier::Middle,
+        &["carbon", "flash"],
+    ),
+    (
+        ProviderKind::Antigravity,
+        AutoTier::Highest,
+        &["neon", "pro"],
+    ),
+];
+
+fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
+    AUTO_FAMILIES
+        .iter()
+        .filter(|(company, listed, _)| company == provider && *listed == tier)
+        .flat_map(|(_, _, families)| *families)
+        .any(|family| {
+            model
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|part| part.eq_ignore_ascii_case(family))
+        })
+}
+
 fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
     known_models(provider).into_iter().filter(|entry| {
         is_valid_discord_select_option_value(&entry.value)
@@ -204,8 +271,10 @@ fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntr
             && !entry.value.contains(char::is_control)
             && ![&entry.value, &entry.label].iter().any(|name| {
                 let name = name.to_ascii_lowercase();
-                ["haiku", "luna", "helium"]
-                    .into_iter()
+                AUTO_FAMILIES
+                    .iter()
+                    .filter(|(_, tier, _)| *tier == AutoTier::Lowest)
+                    .flat_map(|(_, _, families)| *families)
                     .any(|family| name.contains(family))
             })
     })

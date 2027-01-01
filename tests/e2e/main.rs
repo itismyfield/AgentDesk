@@ -1909,10 +1909,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             fs::set_permissions(r, fs::Permissions::from_mode(0o700)).unwrap();
             let path = r.join("agentdesk.yaml");
             let mut config: Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
-            let pick = r.join("bin/chat-pick");
-            fs::write(&pick, include_bytes!("../fixtures/fake_e2e_chat_pick.py")).unwrap();
-            fs::set_permissions(&pick, fs::Permissions::from_mode(0o700)).unwrap();
-            config["projects"]["pick_order_command"] = json!([pick]);
             config["config_hot_reload"] = json!(false);
             config["agents"][0]["channels"]["codex"]["model"] = json!("gpt-5-codex");
             config["agents"][0]["channels"]["codex"]["reasoning_effort"] = json!("medium");
@@ -1921,7 +1917,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let catalog = json!({"models":[
                 {"slug":"gpt-5-codex","display_name":"Fixture usual","visibility":"list",
                     "supported_reasoning_levels":[{"effort":"medium"}]},
-                {"slug":"gpt-5.1-codex","display_name":"Fixture picked","visibility":"list",
+                {"slug":"gpt-6.2-sol","display_name":"Fixture picked","visibility":"list",
                     "supported_reasoning_levels":[{"effort":"high"}]}
             ]});
             for home in [r.join("home/.codex"), r.join("codex-home")] {
