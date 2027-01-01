@@ -53,7 +53,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 
 | Vector                                    | Retention                                   | Action                                                      | Maintenance Job                   | Cadence  |
 |-------------------------------------------|---------------------------------------------|-------------------------------------------------------------|-----------------------------------|----------|
-| `o_store/<channel>/agy-delivery/<provider>/done/` | 30 days from file modification | Delete finished replies only; open replies and unfinished clears remain | `storage.tmp_pipeline_sweep` | Daily |
+| `o_store/<channel>/agy-delivery/<provider>/done/` | 30 days from file modification | Delete finished replies and unused reply locks; open replies, unfinished clears, and replies whose relay log (`ar/<execution>`) or agy screen transcript still exists remain | `storage.tmp_pipeline_sweep` | Daily |
 | `target/` (Cargo build outputs)           | 30 days since last access                   | `cargo sweep --time 30`                                      | `storage.target_sweep`            | Monthly  |
 | `~/.adk/release/worktrees/<id>/`          | While a live host pane or the channel's latest resumable session (30 days) uses it | `git worktree remove --force` + `rm -rf` on orphans           | `storage.worktree_orphan_sweep`   | Hourly   |
 | `artifacts/` files and PG `artifacts` rows of project runs | 14 days after the last upload, and only while no run or item input of a project that is not archived names the hash | Delete the row, then files without a row | `storage.project_files` | Daily |

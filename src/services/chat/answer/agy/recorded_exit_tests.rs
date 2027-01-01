@@ -183,6 +183,7 @@ async fn foreign_store_health_requires_all_recorded_replies_to_be_delivered() {
     let epoch = gate.acquired();
     let history = History(root.join("history"), String::new());
     for (channel, fault) in [
+        (12, "expired"),
         (7, "pending"),
         (8, "receipt"),
         (9, "torn"),
@@ -218,6 +219,13 @@ async fn foreign_store_health_requires_all_recorded_replies_to_be_delivered() {
         let bytes = std::fs::read(&path).unwrap();
         assert!(!halted());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        if fault == "expired" {
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(31 * 86400);
+            crate::services::tui_o::store::agy_delivery::purge_done(root, later).unwrap();
+            assert!(!path.exists());
+            assert!(!halted(), "expired history is not undelivered output");
+            continue;
+        }
         match fault {
             "pending" => {
                 seal(103);

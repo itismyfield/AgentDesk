@@ -15,9 +15,10 @@ use crate::services::tui_input::input_key::{SYNTHETIC_KEY_BASE, is_discord_key};
 use uuid::Uuid;
 
 mod archive;
+pub(super) use archive::has_archive;
 pub use archive::{
     archived_clear, archived_for_execution, finish_clear, known_inputs, migrate_completed,
-    new_history, purge_done,
+    purge_done, with_history,
 };
 mod cards;
 pub mod plan;
@@ -739,7 +740,12 @@ impl<'a> Journal<'a> {
 
     fn lock(dir: &Path, key: TurnKey) -> Result<durable::LockedFile, StoreError> {
         let path = dir.join(format!("{}.lock", key.id));
-        Ok(durable::LockedFile::try_lock(Self::lock_file(path)?)?)
+        let file = durable::LockedFile::try_lock(Self::lock_file(path)?)?;
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&file.metadata()?) == 0 {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+        }
+        Ok(file)
     }
 
     fn lock_file(path: PathBuf) -> Result<fs::File, StoreError> {
@@ -1106,8 +1112,8 @@ pub fn survey_read_count<T>(f: impl FnOnce() -> T) -> (T, usize) {
 }
 
 pub fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
-    let mut states = active(root, channel)?;
-    states.extend(new_history(root, channel, &mut Default::default())?);
+    let open = active(root, channel)?;
+    let mut states = with_history(open, root, channel, &mut Default::default())?;
     states.sort_by_key(|s| s.lease().key.id);
     states.dedup_by_key(|s| s.lease().key);
     Ok(states)

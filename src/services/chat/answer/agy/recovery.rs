@@ -55,15 +55,18 @@ pub fn record_custody_scan(root: &Path, channels: impl IntoIterator<Item = u64>)
 }
 
 fn scan_channels(root: &Path, channels: impl IntoIterator<Item = u64>) -> Result<(), StoreError> {
+    let migrated = channels
+        .into_iter()
+        .try_for_each(|channel| migrate_completed(root, channel));
     let mut scanned = CUSTODY_SCANNED
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    scanned.remove(root);
-    for channel in channels {
-        migrate_completed(root, channel)?;
+    if migrated.is_ok() {
+        scanned.insert(root.to_owned());
+    } else {
+        scanned.remove(root);
     }
-    scanned.insert(root.to_owned());
-    Ok(())
+    migrated
 }
 
 pub fn idle_scan_complete(root: &Path) -> bool {

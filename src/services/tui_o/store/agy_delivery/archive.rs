@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 const DONE: &str = "done";
@@ -17,6 +17,20 @@ fn done(dir: &Path, create: bool) -> Result<Option<PathBuf>, StoreError> {
         }
     }
     Ok(directory_exists(&path, true)?.then_some(path))
+}
+
+pub(in crate::services::tui_o::store) fn has_archive(
+    root: &Path,
+    channel: u64,
+) -> Result<bool, StoreError> {
+    for provider in PROVIDERS {
+        if let Some(dir) = scoped(root, channel, provider, false)?
+            && done(&dir, false)?.is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn lookup(dir: &Path, id: NonZeroU64) -> Result<(PathBuf, Option<State>), StoreError> {
@@ -73,13 +87,19 @@ pub(super) fn read_display(path: &Path) -> Result<Option<(Hash, Hash, String)>, 
 
 fn move_file(src: &Path, dst: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    {
-        fs::rename(src, dst)?;
-        fsync_parent_dir(dst)?;
-        fsync_parent_dir(src)
-    }
+    return fs::rename(src, dst);
     #[cfg(windows)]
     windows::rename_write_through(src, dst)
+}
+
+fn sync_moves(archive: &Path, dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    for dir in [archive, dir] {
+        fsync_parent_dir(&dir.join(DONE))?;
+    }
+    #[cfg(windows)]
+    let _ = (archive, dir);
+    Ok(())
 }
 
 pub(super) fn forget_unsent(dir: &Path, id: NonZeroU64) -> Result<(), StoreError> {
@@ -99,24 +119,70 @@ fn proof_lock(dir: &Path) -> Result<durable::LockedFile, StoreError> {
     )?)?)
 }
 
-fn mark(dir: &Path, name: String, modified: SystemTime) -> Result<(), StoreError> {
-    let _lock = proof_lock(dir)?;
-    let path = dir.join(name);
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if !meta.is_file() => return Err(damage("invalid delivery proof")),
-        Ok(meta) if meta.modified()? >= modified => return Ok(()),
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => (),
+fn proofs(state: &State) -> impl Iterator<Item = String> {
+    let turn = state
+        .live
+        .as_ref()
+        .filter(|_| !state.autonomous())
+        .map(|live| {
+            let kind = if state.last_seq == 0 {
+                "empty"
+            } else {
+                "worked"
+            };
+            format!("{}.{kind}", live.execution_nonce)
+        });
+    let cleared = state
+        .cleared()
+        .then(|| format!("{}.cleared", state.key.nonce));
+    turn.into_iter().chain(cleared)
+}
+
+fn mark(archive: &Path, proofs: BTreeMap<String, SystemTime>) -> Result<(), StoreError> {
+    if proofs.is_empty() {
+        return Ok(());
     }
-    let temp = dir.join(format!("{}.tmp", Uuid::new_v4().simple()));
-    let file = crate::services::platform::private_file::create_private(&temp, false)?;
-    let guard = crate::domain::atomic_write::UnpublishedTemp::new(&temp);
-    file.set_modified(modified)?;
-    file.sync_all()?;
-    drop(file);
-    move_file(&temp, &path)?;
-    guard.published();
+    let _lock = proof_lock(archive)?;
+    for (name, modified) in proofs {
+        let path = archive.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() => return Err(damage("invalid delivery proof")),
+            Ok(meta) if meta.modified()? >= modified => continue,
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => (),
+        }
+        let temp = archive.join(format!("{}.tmp", Uuid::new_v4().simple()));
+        let file = crate::services::platform::private_file::create_private(&temp, false)?;
+        let guard = crate::domain::atomic_write::UnpublishedTemp::new(&temp);
+        file.set_modified(modified)?;
+        drop(file);
+        move_file(&temp, &path)?;
+        guard.published();
+    }
+    #[cfg(unix)]
+    fsync_parent_dir(&archive.join(DONE))?;
     Ok(())
+}
+
+fn relocate(dir: &Path, archive: &Path, id: NonZeroU64) -> Result<Option<PathBuf>, StoreError> {
+    let path = dir.join(format!("{id}.json"));
+    let dst = archive.join(format!("{id}.json"));
+    if dst.try_exists()? {
+        forget_unsent(dir, id)?;
+        if dst.try_exists()? {
+            tracing::warn!(path = %path.display(), "archived journal identity collision; record stays open");
+            return Ok(None);
+        }
+    }
+    let display = path.with_extension("display");
+    match fs::symlink_metadata(&display) {
+        Ok(meta) if meta.is_file() => move_file(&display, &dst.with_extension("display"))?,
+        Ok(_) => return Err(damage("invalid recorded display")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    move_file(&path, &dst)?;
+    Ok(Some(dst))
 }
 
 pub(super) fn publish(path: &mut PathBuf, state: &State) -> Result<(), StoreError> {
@@ -127,40 +193,15 @@ pub(super) fn publish(path: &mut PathBuf, state: &State) -> Result<(), StoreErro
         return Ok(());
     }
     let archive = done(dir, true)?.ok_or_else(|| damage("missing delivery archive"))?;
-    let dst = archive.join(format!("{}.json", state.key.id));
-    if dst.try_exists()? {
-        forget_unsent(dir, state.key.id)?;
-        if dst.try_exists()? {
-            return Err(damage("archived journal identity collision"));
-        }
-    }
     let modified = fs::symlink_metadata(&*path)?.modified()?;
-    if let Some(live) = &state.live
-        && !state.autonomous()
-    {
-        let kind = if state.last_seq == 0 {
-            "empty"
-        } else {
-            "worked"
-        };
-        mark(
-            &archive,
-            format!("{}.{kind}", live.execution_nonce),
-            modified,
-        )?;
+    mark(
+        &archive,
+        proofs(state).map(|name| (name, modified)).collect(),
+    )?;
+    if let Some(dst) = relocate(dir, &archive, state.key.id)? {
+        sync_moves(&archive, dir)?;
+        *path = dst;
     }
-    if state.cleared() {
-        mark(&archive, format!("{}.cleared", state.key.nonce), modified)?;
-    }
-    let display = path.with_extension("display");
-    match fs::symlink_metadata(&display) {
-        Ok(meta) if meta.is_file() => move_file(&display, &dst.with_extension("display"))?,
-        Ok(_) => return Err(damage("invalid recorded display")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error.into()),
-    }
-    move_file(path, &dst)?;
-    *path = dst;
     Ok(())
 }
 
@@ -199,7 +240,7 @@ pub fn archived_clear(root: &Path, key: TurnKey) -> Result<bool, StoreError> {
     )
 }
 
-pub fn new_history(
+fn new_history(
     root: &Path,
     channel: u64,
     seen: &mut HashSet<PathBuf>,
@@ -224,26 +265,52 @@ pub fn new_history(
     Ok(states)
 }
 
+pub fn with_history(
+    mut open: Vec<State>,
+    root: &Path,
+    channel: u64,
+    seen: &mut HashSet<PathBuf>,
+) -> Result<Vec<State>, StoreError> {
+    open.extend(new_history(root, channel, seen)?);
+    Ok(open)
+}
+
 pub fn migrate_completed(root: &Path, channel: u64) -> Result<(), StoreError> {
     for provider in PROVIDERS {
         let Some(dir) = scoped(root, channel, provider, false)? else {
             continue;
         };
-        for s in read_dir_states(&dir, channel)?
-            .into_iter()
-            .filter(|s| s.is_terminal() && !s.cleared())
-        {
-            let (mut path, _lock, state) = match Journal::locked(&dir, s.key) {
+        let finished = |state: &State| !state.cleared() && plan::Plan::delivered(state);
+        let mut states = read_dir_states(&dir, channel)?;
+        states.retain(finished);
+        if states.is_empty() {
+            continue;
+        }
+        let archive = done(&dir, true)?.ok_or_else(|| damage("missing delivery archive"))?;
+        let mut marks = BTreeMap::new();
+        for state in &states {
+            let modified = match fs::symlink_metadata(dir.join(format!("{}.json", state.key.id))) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                meta => meta?.modified()?,
+            };
+            for name in proofs(state) {
+                let latest = marks.entry(name).or_insert(modified);
+                *latest = modified.max(*latest);
+            }
+        }
+        mark(&archive, marks)?;
+        for s in states {
+            let (path, _lock, current) = match Journal::locked(&dir, s.key) {
                 Err(error) if error.would_block() => continue,
                 result => result?,
             };
-            if let Some(current) = state
-                && current.lease() == s.lease()
-                && !current.cleared()
+            if path.parent() == Some(dir.as_path())
+                && current.is_some_and(|now| now.lease() == s.lease() && finished(&now))
             {
-                publish(&mut path, &current)?;
+                relocate(&dir, &archive, s.key.id)?;
             }
         }
+        sync_moves(&archive, &dir)?;
     }
     Ok(())
 }
@@ -280,6 +347,162 @@ fn journal_id(path: &Path) -> Option<NonZeroU64> {
     (id.to_string() == stem).then_some(id)
 }
 
+fn transcript_open(profile: Option<&Path>, state: &State) -> bool {
+    use crate::services::agy_acp::{relay::launch::Screen, session_files::Folder};
+    let typed = |live: &Live| !live.screen_inputs.is_empty();
+    let (Some(profile), true) = (profile, state.live.as_ref().is_some_and(typed)) else {
+        return false;
+    };
+    let Some(Terminal::Done { conversation, .. }) = state.recorded.as_ref().map(|r| &r.terminal)
+    else {
+        return false;
+    };
+    Screen::transcript(
+        &profile.join(Folder::Shared.name()),
+        &conversation.to_string(),
+    )
+    .is_some_and(|path| path.try_exists().unwrap_or(true))
+}
+
+fn remove_idle(
+    dir: &Path,
+    channel: NonZeroU64,
+    id: NonZeroU64,
+    path: &Path,
+    idle: impl Fn() -> io::Result<bool>,
+) -> Result<bool, StoreError> {
+    if !idle()? {
+        return Ok(false);
+    }
+    let key = TurnKey {
+        destination: channel,
+        id,
+        nonce: Uuid::nil(),
+    };
+    let lock = match Journal::lock(dir, key) {
+        Err(error) if error.would_block() => return Ok(false),
+        result => result?,
+    };
+    if !idle()? {
+        return Ok(false);
+    }
+    if path.extension().is_some_and(|kind| kind == "lock") {
+        let _held = cfg!(unix).then_some(lock);
+        durable::unlink_synced(path, false)?;
+        return Ok(true);
+    }
+    durable::unlink_synced(path, false)?;
+    durable::unlink_synced(&path.with_extension("display"), true)?;
+    Ok(true)
+}
+
+fn purge_archive(
+    root: &Path,
+    channel: NonZeroU64,
+    (dir, archive): (&Path, &Path),
+    profile: Option<&Path>,
+    cutoff: SystemTime,
+) -> Result<usize, StoreError> {
+    let list = |dir: &Path| {
+        let entries = fs::read_dir(dir)?;
+        entries
+            .map(|e| Ok(e?.path()))
+            .collect::<io::Result<Vec<_>>>()
+    };
+    let file = |path: &Path| {
+        fs::symlink_metadata(path)
+            .ok()
+            .filter(fs::Metadata::is_file)
+    };
+    let stale = |path: &Path| {
+        file(path).is_some_and(|meta| meta.modified().is_ok_and(|modified| modified < cutoff))
+    };
+    let kept = |path: &Path, error: StoreError| {
+        tracing::warn!(path = %path.display(), ?error, "delivery archive record kept");
+    };
+    let orphan = |id: NonZeroU64| -> io::Result<bool> {
+        let name = format!("{id}.json");
+        Ok(!archive.join(&name).try_exists()? && !dir.join(&name).try_exists()?)
+    };
+    let files = list(archive)?;
+    let mut records = Vec::new();
+    for path in files.iter().filter(|path| file(path).is_some()) {
+        let Some(id) = journal_id(path) else { continue };
+        match read_state(path) {
+            Ok(Some(state))
+                if READABLE_VERSIONS.contains(&state.version)
+                    && state.valid_live()
+                    && plan::Plan::delivered(&state)
+                    && state.key.id == id
+                    && state.key.destination == channel =>
+            {
+                records.push((path, state));
+            }
+            Ok(None) => {}
+            Ok(Some(_)) => kept(path, damage("invalid archived delivery")),
+            Err(error) => kept(path, error),
+        }
+    }
+    let execution = |state: &State| state.live.as_ref().map(|live| live.execution_nonce);
+    let screens: HashSet<_> = records
+        .iter()
+        .filter(|(_, state)| transcript_open(profile, state))
+        .filter_map(|(_, state)| execution(state))
+        .collect();
+    let replayable = |id: Uuid| {
+        let relay = root.join("ar").join(id.simple().to_string());
+        screens.contains(&id) || relay.try_exists().unwrap_or(true)
+    };
+    let mut removed = 0;
+    for (path, state) in &records {
+        if stale(path) && !execution(state).is_some_and(replayable) {
+            match remove_idle(dir, channel, state.key.id, path, || Ok(stale(path))) {
+                Ok(done) => removed += usize::from(done),
+                Err(error) => kept(path, error),
+            }
+        }
+    }
+    let nonces: HashSet<_> = records
+        .iter()
+        .filter(|(path, _)| path.try_exists().unwrap_or(true))
+        .map(|(_, state)| state.key.nonce)
+        .collect();
+    for path in files.iter().chain(&list(dir)?) {
+        let kind = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let result = match kind {
+            "display" | "lock" => {
+                let Some(id) = journal_id(&path.with_extension("json")) else {
+                    continue;
+                };
+                remove_idle(dir, channel, id, path, || Ok(stale(path) && orphan(id)?)).map(drop)
+            }
+            "worked" | "empty" | "cleared" if stale(path) => {
+                let stem = path.file_stem().and_then(|s| s.to_str());
+                let Some(id) = stem.and_then(|s| Uuid::parse_str(s).ok()) else {
+                    continue;
+                };
+                if nonces.contains(&id) || kind != "cleared" && replayable(id) {
+                    continue;
+                }
+                proof_lock(archive).and_then(|_lock| {
+                    if stale(path) {
+                        durable::unlink_synced(path, true)?;
+                    }
+                    Ok(())
+                })
+            }
+            _ => continue,
+        };
+        if let Err(error) = result {
+            kept(path, error);
+        }
+    }
+    Ok(removed)
+}
+
 pub fn purge_done(root: &Path, now: SystemTime) -> Result<usize, StoreError> {
     let Some(cutoff) = now.checked_sub(Duration::from_secs(30 * 86400)) else {
         return Ok(0);
@@ -288,6 +511,7 @@ pub fn purge_done(root: &Path, now: SystemTime) -> Result<usize, StoreError> {
     if !directory_exists(root, false)? || !directory_exists(&base, false)? {
         return Ok(0);
     }
+    let profile = crate::services::agy_acp::session_files::agy_profile();
     let mut removed = 0;
     for entry in fs::read_dir(&base)? {
         let entry = entry?;
@@ -302,74 +526,17 @@ pub fn purge_done(root: &Path, now: SystemTime) -> Result<usize, StoreError> {
             continue;
         }
         for provider in PROVIDERS {
-            let Some(dir) = scoped(root, channel.get(), provider, false)? else {
-                continue;
-            };
-            let Some(archive) = done(&dir, false)? else {
-                continue;
-            };
-            for entry in fs::read_dir(&archive)? {
-                let entry = entry?;
-                let path = entry.path();
-                let stale = || {
-                    fs::symlink_metadata(&path)
-                        .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|at| at < cutoff))
+            let purged = scoped(root, channel.get(), provider, false).and_then(|dir| {
+                let Some(dir) = dir else { return Ok(0) };
+                let Some(archive) = done(&dir, false)? else {
+                    return Ok(0);
                 };
-                if !stale() {
-                    continue;
-                }
-                if let Some(id) = journal_id(&path) {
-                    let key = TurnKey {
-                        destination: channel,
-                        id,
-                        nonce: Uuid::nil(),
-                    };
-                    let _lock = match Journal::lock(&dir, key) {
-                        Err(e) if e.would_block() => continue,
-                        result => result?,
-                    };
-                    if stale()
-                        && let Some(state) = read_state(&path)?
-                        && READABLE_VERSIONS.contains(&state.version)
-                        && state.valid_live()
-                        && plan::Plan::delivered(&state)
-                        && state.key.id == id
-                        && state.key.destination == channel
-                    {
-                        durable::unlink_synced(&path, false)?;
-                        durable::unlink_synced(&path.with_extension("display"), true)?;
-                        removed += 1;
-                    }
-                } else if matches!(
-                    path.extension().and_then(|s| s.to_str()),
-                    Some("worked" | "empty" | "cleared")
-                ) && path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|id| Uuid::parse_str(id).is_ok())
-                {
-                    let _lock = proof_lock(&archive)?;
-                    if stale() {
-                        durable::unlink_synced(&path, true)?;
-                    }
-                } else if path.extension().and_then(|s| s.to_str()) == Some("display")
-                    && let Some(id) = journal_id(&path.with_extension("json"))
-                {
-                    let key = TurnKey {
-                        destination: channel,
-                        id,
-                        nonce: Uuid::nil(),
-                    };
-                    let _lock = match Journal::lock(&dir, key) {
-                        Err(e) if e.would_block() => continue,
-                        result => result?,
-                    };
-                    if !path.with_extension("json").try_exists()?
-                        && !dir.join(format!("{id}.json")).try_exists()?
-                        && stale()
-                    {
-                        durable::unlink_synced(&path, true)?;
-                    }
+                purge_archive(root, channel, (&dir, &archive), profile.as_deref(), cutoff)
+            });
+            match purged {
+                Ok(count) => removed += count,
+                Err(error) => {
+                    tracing::warn!(channel, provider, ?error, "delivery archive retention held");
                 }
             }
         }

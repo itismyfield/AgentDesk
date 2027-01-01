@@ -155,13 +155,11 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 };
                 let timeout = expired
                     && (host.is_some() || external::detached(&pool, &id).await.unwrap_or(false));
-                use crate::services::tui_o::store::agy_delivery::{active, new_history};
-                let history = new_history(&watcher.root, channel, &mut seen).ok()?;
+                use crate::services::tui_o::store::agy_delivery::{self as journal, with_history};
+                let open = journal::active(&watcher.root, channel).ok()?;
+                let states = with_history(open, &watcher.root, channel, &mut seen).ok()?;
                 let mut blocked = false;
-                for state in history
-                    .into_iter()
-                    .chain(active(&watcher.root, channel).ok()?)
-                {
+                for state in states {
                     match (state.is_terminal(), state.autonomous(), state.sealed()) {
                         (false, true, _) => continue,
                         (false, _, false) => {
