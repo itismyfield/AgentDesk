@@ -259,7 +259,12 @@ fn check_provider_cli(
     runtime: Option<&tokio::runtime::Runtime>,
 ) -> Check {
     let id = provider.doctor_check_id();
-    let name = provider_cli_check_name(&provider);
+    let name = format!(
+        "{} CLI",
+        provider
+            .capabilities()
+            .map_or("provider", |caps| caps.binary_name)
+    );
     let connected = provider_connected(snapshot, &provider);
     let log_hint = dcserver_log_hint();
     let base = CheckTemplate::new(id, CheckGroup::ProviderRuntime, name);
@@ -541,14 +546,5 @@ pub(super) fn check_credential_permissions(cfg: &config::Config) -> Check {
             "chmod 700 ~/.adk/release/credential".to_string(),
             "chmod 600 <credential-file>".to_string(),
         ])
-    }
-}
-
-fn provider_cli_check_name(provider: &ProviderKind) -> &'static str {
-    match provider {
-        ProviderKind::Claude => "claude CLI",
-        ProviderKind::Codex => "codex CLI",
-        ProviderKind::Antigravity => "agy CLI",
-        ProviderKind::Unsupported(_) => "provider CLI",
     }
 }
