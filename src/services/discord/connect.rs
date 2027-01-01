@@ -94,7 +94,7 @@ mod framework_setup {
             provider: provider_for_setup.clone(),
         };
         #[cfg(unix)]
-        super::super::actions::tuimode::resume_interrupted(&data).await;
+        super::super::actions::resume_interrupted(&data).await;
         super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
             ctx,
             &shared,

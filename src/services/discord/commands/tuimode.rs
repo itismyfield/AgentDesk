@@ -170,7 +170,7 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
 }
 
 #[cfg(unix)]
-pub(in crate::services::chat) async fn resume_interrupted(data: &Data) {
+pub async fn resume_interrupted(data: &Data) {
     use crate::services::chat::runtime_store::channel_prefs::end_asked_move;
     use crate::services::session_host::terminal_switch::{interrupted, tell};
     use std::sync::atomic::{AtomicUsize, Ordering};
