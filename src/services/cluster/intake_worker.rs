@@ -306,14 +306,13 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
     let request = match intake_request_from_row(&row) {
         Ok(req) => req,
         Err(error) => {
-            let msg = format!("payload conversion: {error}");
-            tracing::warn!(
-                row_id = row.id,
-                channel_id = row.channel_id,
-                user_msg_id = row.user_msg_id,
-                "[intake_worker] pre-accept payload conversion failed: {msg}"
-            );
-            let _ = mark_failed_pre_accept(pool, row.id, claim_owner, &msg).await?;
+            refuse_claim(
+                pool,
+                &row,
+                claim_owner,
+                format!("payload conversion: {error}"),
+            )
+            .await?;
             return Ok(TickOutcome::Processed);
         }
     };
@@ -334,11 +333,11 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
     let runtime = match (port.resolve_runtime)(shared.as_ref(), request.channel_id).await {
         Ok(runtime) => runtime,
         Err(reason) => {
-            mark_failed_pre_accept(
+            refuse_claim(
                 pool,
-                row.id,
+                &row,
                 claim_owner,
-                &format!("runtime ownership: {reason}"),
+                format!("runtime ownership: {reason}"),
             )
             .await?;
             return Ok(TickOutcome::Processed);
@@ -353,11 +352,11 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
         || cancelled() || shared.intake_lifecycle().admission_is_fenced() || owner_shutdown();
 
     if let Err(reason) = super::execution_requirements::validate_worker(&row) {
-        mark_failed_pre_accept(
+        refuse_claim(
             pool,
-            row.id,
+            &row,
             claim_owner,
-            &format!("execution requirements: {reason}"),
+            format!("execution requirements: {reason}"),
         )
         .await?;
         return Ok(TickOutcome::Processed);
@@ -366,8 +365,7 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
     let uploads = match super::attachment_transfer::worker_uploads(pool, &row).await {
         Ok(uploads) => uploads,
         Err(reason) => {
-            mark_failed_pre_accept(pool, row.id, claim_owner, &format!("attachments: {reason}"))
-                .await?;
+            refuse_claim(pool, &row, claim_owner, format!("attachments: {reason}")).await?;
             return Ok(TickOutcome::Processed);
         }
     };
@@ -484,6 +482,25 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
     #[cfg(any(test, feature = "test-support"))]
     test_executor::checkpoint(test_executor::Checkpoint::FinalDbDone).await;
     outcome
+}
+
+async fn refuse_claim(
+    pool: &PgPool,
+    row: &IntakeOutboxRow,
+    claim_owner: &str,
+    reason: String,
+) -> Result<(), sqlx::Error> {
+    tracing::warn!(
+        row_id = row.id,
+        channel_id = row.channel_id,
+        user_msg_id = row.user_msg_id,
+        provider = row.provider,
+        attempt_no = row.attempt_no,
+        reason,
+        "[intake_worker] refused a forwarded input before accept"
+    );
+    mark_failed_pre_accept(pool, row.id, claim_owner, &reason).await?;
+    Ok(())
 }
 
 async fn release_cancelled_claim(
