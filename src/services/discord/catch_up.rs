@@ -36,6 +36,7 @@ mod classification;
 mod clock;
 #[path = "catch_up/consumed_commands.rs"]
 pub(in crate::services::chat) mod consumed_commands;
+pub use consumed_commands::record as record_consumed_command;
 #[path = "catch_up/deps.rs"]
 mod deps;
 #[path = "catch_up/frontier_evidence.rs"]
@@ -898,7 +899,7 @@ pub(super) async fn queued_items_for_tests(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 #[path = "catch_up/fixtures"]
 pub(in crate::services::chat) mod fixtures {
     use super::*;

@@ -407,7 +407,7 @@ pub(super) async fn human_original(
     Ok(original)
 }
 
-pub(super) enum Handoff {
+pub enum Handoff {
     Ordinary,
     Received(Box<Message>),
     Duplicate,
@@ -460,7 +460,7 @@ pub(super) fn handoff_token(message: &Message) -> Option<&str> {
     custom_id.strip_prefix(HANDOFF_TAG)
 }
 
-pub(super) async fn original_handoff(
+pub async fn original_handoff(
     pool: Option<&sqlx::PgPool>,
     message: &Message,
     command: Option<u64>,
@@ -610,6 +610,34 @@ pub(super) fn notice_card(embeds: &[serenity::Embed]) -> Option<&serenity::Embed
 
 pub(super) fn message_text(message: &Message) -> &str {
     visible_text(&message.content, &message.embeds)
+}
+
+pub fn forwarded_message(message: &serenity::Message) -> Option<Box<serenity::Message>> {
+    if !crate::services::chat::ids::is_forwarded(message) {
+        return None;
+    }
+    let mut input = Box::new(message.clone());
+    if !input.content.trim().is_empty() {
+        input.content.push_str("\n\n");
+    }
+    input.content.push_str("[전달한 글]");
+    let mut readable = false;
+    for snapshot in &mut input.message_snapshots {
+        let text =
+            crate::services::chat::http::visible_text(&snapshot.content, &snapshot.embeds).trim();
+        readable |= !text.is_empty() || !snapshot.attachments.is_empty();
+        for line in text.lines() {
+            input.content.push_str("\n> ");
+            input.content.push_str(line);
+        }
+        input.attachments.append(&mut snapshot.attachments);
+    }
+    if !readable {
+        input.content.push_str(
+            " Discord가 본문이나 첨부를 제공하지 않아 읽을 수 없다고 한 줄로 알려 주세요.",
+        );
+    }
+    Some(input)
 }
 
 pub(super) fn visible_text<'a>(text: &'a str, embeds: &'a [serenity::Embed]) -> &'a str {

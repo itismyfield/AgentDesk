@@ -174,7 +174,7 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
     Ok(())
 }
 
-pub(in crate::services::chat) async fn handle_node_picker_interaction(
+pub async fn handle_node_picker_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,

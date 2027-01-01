@@ -1,6 +1,6 @@
 use super::MessageId;
 use crate::services::turn_orchestrator::Intervention;
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +32,7 @@ use crate::services::turn_orchestrator::{
 };
 
 const CURRENT_BOT_ID: u64 = 9_001;
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 const INFO_BOT_ID: u64 = 1_481_946_848_290_000_000;
 #[cfg(test)]
 const ANNOUNCE_BOT_ID: u64 = 1_481_946_848_290_000_001;
@@ -192,10 +192,10 @@ async fn finished_notice_is_not_recovered_by_the_sweep() {
     assert!(api.expired.lock().unwrap().is_empty());
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 type ScopedRuntimeRoot = crate::config::TestRuntimeRootGuard;
 
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 pub(super) fn scoped_runtime_root() -> ScopedRuntimeRoot {
     ScopedRuntimeRoot::with_isolated_config()
 }
@@ -262,7 +262,7 @@ fn checkpoint_path(
         .join(format!("{}.txt", channel_id.get()))
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 fn write_role_map(root: &std::path::Path, provider: &ProviderKind, channel_id: ChannelId) {
     crate::services::chat::agentdesk_config::write_bindings_for_test(
         root,
@@ -1079,9 +1079,9 @@ async fn phase1_ownerless_allow_all_human_is_not_enqueued() {
     assert_phase1_owner_gate(OwnerlessGrant::Listed, 4_605_903).await;
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 #[path = "frontier_sweep_tests.rs"]
-mod frontier_sweep_tests;
+pub mod frontier_sweep_tests;
 
 #[cfg(test)]
 #[path = "handled_command_tests.rs"]
@@ -1210,7 +1210,7 @@ async fn active_agy_thread(
     (http, server)
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 async fn recording_thread(
     parent: u64,
     thread: ChannelId,
@@ -1371,10 +1371,8 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     assert!(fake.expired.lock().unwrap().is_empty());
 }
 
-#[cfg(test)]
-pub(in crate::services::chat) fn forwarded_inputs(
-    mut base: serenity::Message,
-) -> Vec<serenity::Message> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn forwarded_inputs(mut base: serenity::Message) -> Vec<serenity::Message> {
     use base64::Engine;
     use serde_json::json;
     let url = "https://cdn.discordapp.com/attachments/11393/99/photo.png";

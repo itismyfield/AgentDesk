@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use super::RelayE2eHarness;
+use super::{GatewayEvent, RelayE2eHarness};
 use crate::services::provider::CancelToken;
 
 pub(super) fn recent_snowflake_base() -> u64 {
@@ -29,9 +29,10 @@ pub(super) async fn stop_the_turn_with(
     token: &CancelToken,
     stop: u64,
     text: &str,
+    receive: GatewayEvent,
 ) {
     harness
-        .deliver_user_message(stop, text)
+        .deliver_user_message(stop, text, receive)
         .await
         .expect("live intake handles the command");
     assert!(
@@ -51,8 +52,9 @@ pub(super) fn assert_no_unhandled(harness: &RelayE2eHarness) {
     assert!(unhandled.is_empty(), "{unhandled:?}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stop_interrupts_an_active_turn_when_remote_history_is_unavailable_pg() {
+pub async fn stop_interrupts_an_active_turn_when_remote_history_is_unavailable_pg(
+    receive: GatewayEvent,
+) {
     let mut database = None;
     let harness = RelayE2eHarness::start_bound_on(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -65,7 +67,9 @@ async fn stop_interrupts_an_active_turn_when_remote_history_is_unavailable_pg() 
     let base = recent_snowflake_base();
     let token = harness.hold_turn(base | 1).await;
     harness.shared.pg_pool.as_ref().unwrap().close().await;
-    let result = harness.deliver_user_message(base | 2, "!stop").await;
+    let result = harness
+        .deliver_user_message(base | 2, "!stop", receive)
+        .await;
     assert!(
         token.cancelled.load(Ordering::SeqCst),
         "the active turn must stop even when remote history is unavailable: {result:?}"

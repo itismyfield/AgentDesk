@@ -47,7 +47,7 @@ pub async fn persist_model_picker_notice(
 }
 
 use super::models::settings::{save_auto_model_mode, save_model, validated_model};
-pub(super) async fn handle_model_picker_interaction(
+pub async fn handle_model_picker_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,

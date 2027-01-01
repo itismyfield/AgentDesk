@@ -2052,7 +2052,13 @@ mod movement_tests {
         assert!(mailbox.try_start_turn(cancel, pick.owner, 88.into()).await);
         for id in [foreign, deleted + 1, deleted, child, child] {
             let parent_id = if id == deleted { other } else { parent };
-            api.delete_thread(&shared, id, parent_id).await;
+            api.delete_thread(
+                &shared,
+                id,
+                parent_id,
+                crate::services::chat::terminal::relay_e2e::gateway_receive,
+            )
+            .await;
         }
         socket.abort();
         external_sessions::settle_ended(&shared, &pool, &Claude, None).await;

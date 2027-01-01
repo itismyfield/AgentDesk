@@ -39,6 +39,9 @@ mod services {
     };
 }
 
+#[path = "services/discord/receive.rs"]
+pub mod receive;
+
 #[path = "services/discord/connect.rs"]
 pub mod connect;
 
@@ -59,6 +62,13 @@ const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     },
     prepare_attachments: |pool, id, items| {
         Box::pin(chat::input::start::attachments::prepare_portable_attachments(pool, id, items))
+    },
+    queue_reaction_failed: |channel, shared, message| {
+        Box::pin(
+            chat::outbound::reaction_control::ensure_queue_reaction_or_fallback_http(
+                channel, shared, message, false,
+            ),
+        )
     },
     routine_owner: chat::routine_delivery::routine_owner,
     #[cfg(unix)]

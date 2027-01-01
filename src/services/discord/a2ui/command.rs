@@ -85,7 +85,7 @@ pub(crate) async fn report(
     Ok(id)
 }
 
-pub(crate) async fn open(
+pub async fn open(
     ctx: &discord::Context,
     event: &discord::ComponentInteraction,
     data: &Data,

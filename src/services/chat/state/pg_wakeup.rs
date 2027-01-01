@@ -298,7 +298,7 @@ pub(super) fn subscribe_thread(pool: &PgPool, channel: u64) -> Subscription {
     subscribe_intake(pool, THREAD, &channel.to_string())
 }
 
-pub(super) async fn thread_opened(pool: &PgPool, channel: u64) {
+pub async fn thread_opened(pool: &PgPool, channel: u64) {
     wake_intake(pool, THREAD, &channel.to_string());
     let key = serde_json::json!([THREAD, channel.to_string()]);
     if let Err(error) = sqlx::query("SELECT pg_notify($1, $2)")

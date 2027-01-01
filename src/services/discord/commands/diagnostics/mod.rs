@@ -273,5 +273,5 @@ pub(in crate::services::chat) async fn cmd_queue(
     Ok(())
 }
 
-#[cfg(test)]
-mod recovery_command_tests;
+#[cfg(any(test, all(unix, feature = "test-support")))]
+pub mod recovery_command_tests;

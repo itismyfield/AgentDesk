@@ -18,6 +18,7 @@ pub mod ports;
 mod raw_message;
 pub mod raw_output;
 pub mod reaction_control;
+pub mod reply_context;
 #[path = "../answer_port/repost.rs"]
 pub mod repost;
 pub mod rest;

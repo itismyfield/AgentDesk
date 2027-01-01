@@ -20,11 +20,31 @@ const STARTS_NEW: &str = "이 채널의 agy 대화는 예전 폴더에 있어 �
 #[cfg(not(unix))]
 const OFFICIAL_ONLY: &str = "Windows에서는 화면 모드를 쓸 수 없어요. 공식 통신 방식으로만 답해요.";
 
+#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+pub enum SlashTuiMode {
+    #[name = "on"]
+    On,
+    #[name = "off"]
+    Off,
+    #[name = "on-new"]
+    OnNew,
+}
+
+impl From<SlashTuiMode> for TuiMode {
+    fn from(mode: SlashTuiMode) -> Self {
+        match mode {
+            SlashTuiMode::On => Self::On,
+            SlashTuiMode::Off => Self::Off,
+            SlashTuiMode::OnNew => Self::OnNew,
+        }
+    }
+}
+
 #[doc = "채널이 화면(on)으로 답할지 공식 통신 방식(off)으로 답할지 정합니다"]
 #[poise::command(slash_command, rename = "tuimode")]
 pub(in crate::services::chat) async fn cmd_tuimode(
     ctx: Context<'_>,
-    #[description = "on / off / on-new(agy 새 대화) (비우면 지금 모드)"] mode: Option<TuiMode>,
+    #[description = "on / off / on-new(agy 새 대화) (비우면 지금 모드)"] mode: Option<SlashTuiMode>,
 ) -> Result<(), Error> {
     let (user, data) = (ctx.author(), ctx.data());
     let author = ids::user_id(user.id);
@@ -35,7 +55,7 @@ pub(in crate::services::chat) async fn cmd_tuimode(
     log_command_received!(channel.get(), &user.name, "/tuimode");
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     let at = (ctx.serenity_context(), channel, user);
-    answer(data, at, ctx.id(), mode, ctx.defer(), say).await
+    answer(data, at, ctx.id(), mode.map(Into::into), ctx.defer(), say).await
 }
 
 pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(

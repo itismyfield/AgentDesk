@@ -18,7 +18,7 @@ pub const DISCORD_MESSENGER: Messenger = Messenger {
     channel: ports::channel,
     message: ports::message,
     marked_message: ports::marked_message,
-    thread_starter: chat::input::receive::thread_starter,
+    thread_starter: chat::outbound::reply_context::thread_starter,
     user_name: ports::user_name,
     safety_refused: ports::safety_refused,
     archive_threads: ports::archive_threads,

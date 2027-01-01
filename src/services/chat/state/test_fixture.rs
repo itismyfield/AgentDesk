@@ -31,6 +31,9 @@ pub(in crate::services::chat) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
         Box::pin(drive::steer_waiting(owner_input::drive(shared, channel)))
     },
     prepare_attachments: |_, _, _| unexpected_port("prepare_attachments"),
+    queue_reaction_failed: |channel, shared, message| {
+        Box::pin(crate::services::chat::outbound::reaction_control::ensure_queue_reaction_or_fallback_http(channel, shared, message, false))
+    },
     routine_owner: |cache| offline(cache, "routine_owner", None),
     #[cfg(unix)]
     start_observing: || {},

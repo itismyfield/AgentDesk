@@ -1,13 +1,10 @@
 use crate::domain::host_observation::hosted_kinds;
 use crate::domain::provider::ProviderKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TuiMode {
-    #[name = "on"]
     On,
-    #[name = "off"]
     Off,
-    #[name = "on-new"]
     OnNew,
 }
 
@@ -131,7 +128,7 @@ pub(super) fn match_text_command_for(text: &str, test_instance: bool) -> Option<
         .map(|&(name, replacement)| TextCommandMatch::Retired(name, replacement))
 }
 
-pub(in crate::services::chat) fn is_stop_command(text: &str) -> bool {
+pub fn is_stop_command(text: &str) -> bool {
     matches!(
         match_text_command_for(without_leading_mention(text), false),
         Some(TextCommandMatch::Kept(TextCommand::Stop))

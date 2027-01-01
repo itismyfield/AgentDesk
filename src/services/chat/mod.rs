@@ -151,11 +151,12 @@ pub(crate) mod status {
 #[cfg(test)]
 pub(crate) mod input {
     pub(crate) use adk_chat::services::chat::input::*;
+    pub(crate) use adk_discord::receive::{handle_command_panel, handle_event};
     #[cfg(unix)]
     #[path = "../../discord/receive"]
     mod receive {
         use crate::services::chat::session_runtime;
-        pub(super) use adk_chat::services::chat::input::receive::remote_agent;
+        pub(super) use adk_discord::receive::remote_agent;
         mod decision_guard_tests;
     }
     pub(in crate::services::chat) mod start {
@@ -286,8 +287,105 @@ pub(crate) mod terminal {
         use crate::domain::ids::ChannelId;
         use crate::domain::provider::ProviderKind;
         pub(crate) use adk_chat::services::chat::terminal::relay_e2e::*;
+
+        #[inline(never)]
+        pub(crate) fn gateway_receive<'a>(
+            ctx: &'a poise::serenity_prelude::Context,
+            event: &'a poise::serenity_prelude::FullEvent,
+            data: &'a crate::services::chat::Data,
+        ) -> futures::future::BoxFuture<'a, Result<(), crate::services::chat::Error>> {
+            Box::pin(adk_discord::receive::handle_event(ctx, event, data))
+        }
+
+        #[cfg(unix)]
+        #[cfg(test)]
+        mod agent_text_command_e2e {
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn announce_bot_stop_interrupts_the_active_turn() {
+                adk_chat::services::chat::terminal::relay_e2e::agent_text_command_e2e::announce_bot_stop_interrupts_the_active_turn(
+                    super::gateway_receive,
+                ).await;
+            }
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_clear_stays_a_command_and_never_reaches_chat() {
+                adk_chat::services::chat::terminal::relay_e2e::agent_text_command_e2e::a_clear_stays_a_command_and_never_reaches_chat(
+                    super::gateway_receive,
+                ).await;
+            }
+        }
+        #[cfg(unix)]
+        #[cfg(test)]
+        mod busy_inject_e2e {
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
+                adk_chat::services::chat::terminal::relay_e2e::busy_inject_e2e::a_redelivered_injected_message_ends_at_the_lookup_pg(
+                    super::gateway_receive,
+                ).await;
+            }
+        }
+        #[cfg(test)]
+        mod consumed_command_guard_e2e {
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_command_consumed_after_classification_is_refused_at_the_commit() {
+                adk_chat::services::chat::terminal::relay_e2e::consumed_command_guard_e2e::a_command_consumed_after_classification_is_refused_at_the_commit(
+                    super::gateway_receive,
+                ).await;
+            }
+        }
+        #[cfg(test)]
+        mod stop_command_catch_up_e2e {
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn stop_interrupts_an_active_turn_when_remote_history_is_unavailable_pg() {
+                adk_chat::services::chat::terminal::relay_e2e::stop_command_catch_up_e2e::stop_interrupts_an_active_turn_when_remote_history_is_unavailable_pg(
+                    super::gateway_receive,
+                ).await;
+            }
+        }
+        #[cfg(unix)]
+        #[cfg(test)]
+        mod cancel_backstop_e2e {
+            #[test]
+            fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
+                adk_chat::services::chat::terminal::relay_e2e::cancel_backstop_e2e::
+                    a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it(
+                        super::gateway_receive,
+                        concat!(module_path!(), "::a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it"),
+                    );
+            }
+        }
+        #[cfg(test)]
+        mod queue_recovery_e2e {
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queued_message_holds_the_checkpoint_while_it_waits() {
+                adk_chat::services::chat::terminal::relay_e2e::queue_recovery_e2e::
+                    a_queued_message_holds_the_checkpoint_while_it_waits(
+                        super::gateway_receive,
+                        concat!(module_path!(), "::a_queued_message_holds_the_checkpoint_while_it_waits"),
+                    ).await;
+            }
+        }
+        #[cfg(test)]
+        mod replay_defer_intake_e2e {
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg() {
+                adk_chat::services::chat::terminal::relay_e2e::replay_defer_intake_e2e::
+                    producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg(
+                        super::gateway_receive,
+                        concat!(module_path!(), "::producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg"),
+                    ).await;
+            }
+        }
         #[path = "stale_resume_retry_e2e_tests.rs"]
         mod stale_resume_retry_e2e;
+    }
+    mod local_model_queue_wake_e2e {
+        #[tokio::test]
+        async fn local_model_observation_wakes_idle_durable_queue_through_production_workers_pg() {
+            adk_chat::services::chat::terminal::local_model_queue_wake_e2e::
+                local_model_observation_wakes_idle_durable_queue_through_production_workers_pg(
+                    super::relay_e2e::gateway_receive,
+                ).await;
+        }
     }
     mod session_rotation_settle {
         use crate::domain::ids::ChannelId;
@@ -363,3 +461,103 @@ mod dl_turn_bridge_unix_test_host {
 #[cfg(test)]
 #[path = "../dispatched_sessions/listing_tests.rs"]
 mod dispatched_sessions_listing;
+
+#[cfg(test)]
+mod gateway_tests {
+    #[cfg(unix)]
+    use adk_chat::services::chat::{Data, Error, test_fixtures};
+    #[cfg(unix)]
+    use poise::serenity_prelude as serenity;
+
+    #[cfg(unix)]
+    fn event<'a>(
+        ctx: &'a serenity::Context,
+        event: &'a serenity::FullEvent,
+        data: &'a Data,
+    ) -> futures::future::BoxFuture<'a, Result<(), Error>> {
+        Box::pin(adk_discord::receive::handle_event(ctx, event, data))
+    }
+
+    #[cfg(unix)]
+    fn panel<'a>(
+        ctx: &'a serenity::Context,
+        component: &'a serenity::ComponentInteraction,
+        data: &'a Data,
+        name: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<(), Error>> {
+        Box::pin(adk_discord::receive::handle_command_panel(
+            ctx, component, data, name,
+        ))
+    }
+
+    #[cfg(unix)]
+    use adk_chat::services::chat::button_cards::tests as cards;
+
+    #[cfg(unix)]
+    #[test]
+    fn a2ui_modal_submit_routes_through_intake_gate() {
+        cards::a2ui_modal_submit_routes_through_intake_gate(event);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a2ui_modal_select_is_picked_on_card_and_submitted_with_form() {
+        cards::a2ui_modal_select_is_picked_on_card_and_submitted_with_form(event);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_authorized_discord_humans_can_pick_pg() {
+        cards::only_authorized_discord_humans_can_pick_pg(event);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archived_choice_waits_for_its_thread_to_reopen_pg() {
+        cards::an_archived_choice_waits_for_its_thread_to_reopen_pg(event);
+    }
+
+    #[cfg(unix)]
+    mod clear {
+        use super::event;
+        use adk_chat::services::chat::actions::control::clear_entry_tests as tests;
+
+        #[tokio::test]
+        async fn discord_clear_audits_verified_actor_once_pg() {
+            tests::discord_clear_audits_verified_actor_once_pg(event).await;
+        }
+
+        #[tokio::test]
+        async fn owner_choice_controls_the_session_once_pg() {
+            tests::safety_refusal_choice::owner_choice_controls_the_session_once_pg(event).await;
+        }
+
+        #[tokio::test]
+        async fn only_a_confirmed_slash_clear_forgets_refusals_pg() {
+            tests::safety_refusal_choice::only_a_confirmed_slash_clear_forgets_refusals_pg(event)
+                .await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn restart_forwards_registered_thread_history_once_in_order_pg() {
+        test_fixtures::classification_order_tests::frontier_sweep_tests::scanner_progress_tests::restart_forwards_registered_thread_history_once_in_order_pg(event).await;
+    }
+
+    #[cfg(unix)]
+    use adk_chat::services::chat::actions::diagnostics::recovery_command_tests as diagnostics;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
+        diagnostics::status_never_probes_tmux_by_name_without_a_stored_execution_pg(panel).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail() {
+        diagnostics::thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail(panel)
+            .await;
+    }
+}

@@ -167,6 +167,7 @@ pub mod services {
         pub use catch_up::classification_order_tests::injected_catch_up_tests::{
             history_sweep_for_tests, live_intervention_for_tests,
         };
+        pub use catch_up::record_consumed_command;
         pub use catch_up::{boot_catch_up, catch_up_missed_messages};
         #[path = "../discord/decision_forums.rs"]
         pub mod decision_forums;
@@ -179,7 +180,7 @@ pub mod services {
         #[path = "host/teardown_fixture_test_host.rs"]
         pub mod host_teardown_fixture_test_host;
         #[path = "../discord/model_picker_interaction.rs"]
-        mod model_picker_interaction;
+        pub mod model_picker_interaction;
         #[cfg(test)]
         #[path = "settings/org_writer.rs"]
         mod org_writer;
@@ -188,10 +189,10 @@ pub mod services {
         #[path = "../discord/reaction_cleanup.rs"]
         mod reaction_cleanup;
         #[path = "../discord/safety_refusal.rs"]
-        mod safety_refusal;
+        pub mod safety_refusal;
         #[cfg(unix)]
         #[path = "../discord/session_choice.rs"]
-        mod session_choice;
+        pub mod session_choice;
         #[cfg(unix)]
         pub use session_choice::spawn as spawn_session_choice;
         #[cfg(all(test, unix))]
@@ -200,7 +201,7 @@ pub mod services {
         #[path = "../discord/session_notice_delivery.rs"]
         pub mod session_notice_delivery;
         #[path = "../discord/sidecar_interaction.rs"]
-        mod sidecar_interaction;
+        pub mod sidecar_interaction;
         pub use sidecar_interaction::is_sidecar_custom_id;
         #[cfg(unix)]
         #[path = "../discord/subagent_card.rs"]

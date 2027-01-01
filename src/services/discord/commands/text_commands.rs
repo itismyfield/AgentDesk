@@ -58,7 +58,7 @@ pub(in crate::services::chat) async fn cmd_clear(ctx: Context<'_>) -> Result<(),
     log_command_received!(channel.get(), user_name, "/clear");
     let http = provider_http(&data.shared.http, ctx.serenity_context());
     let report = match ClearCommand::Slash(ctx.id())
-        .clear_all(&turn_io(&http), data, channel, ctx.author())
+        .clear_all(&turn_io(&http), data, channel, user_id, ctx.author().bot)
         .await
     {
         Ok(report) => report,
@@ -79,7 +79,7 @@ pub(in crate::services::chat) async fn cmd_clear(ctx: Context<'_>) -> Result<(),
     Ok(())
 }
 
-pub(in crate::services::chat) async fn clear_from_component(
+pub async fn clear_from_component(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
@@ -89,7 +89,8 @@ pub(in crate::services::chat) async fn clear_from_component(
             &turn_io(&ctx.http),
             data,
             ids::channel_id(component.channel_id),
-            &component.user,
+            ids::user_id(component.user.id),
+            component.user.bot,
         )
         .await
     {
@@ -134,8 +135,14 @@ pub async fn handle_text_command(
         Some(Kept(TextCommand::Model(provider))) => {
             let target = data.shared.channel_runtime(channel_id, &provider).await;
             if let Ok(target) = target
-                && data.shared.accepts_command(&msg.author).await
-                && target.shared.accepts_command(&msg.author).await
+                && data
+                    .shared
+                    .accepts_command(ids::user_id(msg.author.id), msg.author.bot)
+                    .await
+                && target
+                    .shared
+                    .accepts_command(ids::user_id(msg.author.id), msg.author.bot)
+                    .await
                 && data
                     .choose(channel_id, &provider, std::future::ready(Ok(())))
                     .await
@@ -173,7 +180,13 @@ pub async fn handle_text_command(
         }
         Some(Kept(TextCommand::Clear)) => {
             match ClearCommand::Text(msg.id.get())
-                .clear_all(&turn_io(&ctx.http), data, channel_id, &msg.author)
+                .clear_all(
+                    &turn_io(&ctx.http),
+                    data,
+                    channel_id,
+                    ids::user_id(msg.author.id),
+                    msg.author.bot,
+                )
                 .await
             {
                 Ok(report) => report.excluding(ids::message_id(msg.id)).reply(),

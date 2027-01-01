@@ -171,7 +171,7 @@ pub(super) fn policy_channel(provider: &ProviderKind, channel: u64) -> u64 {
 
 pub(super) fn has_attachments(message: &Message) -> bool {
     !message.attachments.is_empty()
-        && (input::receive::is_forwarded(message)
+        && (crate::services::chat::ids::is_forwarded(message)
             || agy_parent(message.channel_id.get()).is_some()
             || cutover::with_boot_channels(|boot| {
                 boot.is_some_and(|b| b.kind(message.channel_id.get()).is_some())
@@ -203,7 +203,12 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     let message_id = ids::message_id(msg.id);
     let source_generation = SourceMessageQueuedGeneration::new(message_id, queued_generation);
     let reply_context = match api.discord_http() {
-        Some(http) => input::receive::build_reply_context(http, channel_id, msg).await,
+        Some(http) => {
+            crate::services::chat::outbound::reply_context::build_reply_context(
+                http, channel_id, msg,
+            )
+            .await
+        }
         None => None,
     };
     let mut intervention = Intervention {

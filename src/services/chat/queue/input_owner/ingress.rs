@@ -776,10 +776,12 @@ impl SharedData {
 
     pub(in crate::services::chat) async fn accepts_command(
         &self,
-        user: &poise::serenity_prelude::User,
+        author: crate::domain::ids::UserId,
+        author_is_bot: bool,
     ) -> bool {
-        let driver = user.bot && matches!(crate::config::test_instance::current(), Ok(Some(_)));
-        self.accepts_author(user.id.get(), driver).await
+        let driver =
+            author_is_bot && matches!(crate::config::test_instance::current(), Ok(Some(_)));
+        self.accepts_author(author.get(), driver).await
     }
 
     async fn accepts_author(&self, id: u64, bot: bool) -> bool {

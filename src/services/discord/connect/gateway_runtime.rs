@@ -18,7 +18,7 @@ use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
 use std::sync::atomic::AtomicBool;
 
-use crate::services::chat::input::receive::handle_event;
+use crate::receive::handle_event;
 
 #[path = "gateway_runtime/command_guard.rs"]
 mod command_guard;
@@ -509,9 +509,7 @@ impl CommandBot {
     async fn run(&self, ctx: &serenity::Context, event: &Interaction, data: &Data, name: &str) {
         match event {
             Interaction::Component(c) => {
-                let result =
-                    crate::services::chat::input::receive::handle_command_panel(ctx, c, data, name)
-                        .await;
+                let result = crate::receive::handle_command_panel(ctx, c, data, name).await;
                 if result.is_err() {
                     tracing::warn!("Command panel interaction failed");
                 }

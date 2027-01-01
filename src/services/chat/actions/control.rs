@@ -402,9 +402,9 @@ mod soft_clear_notify_tests {
 
 #[cfg(test)]
 mod clear_end_tests;
-#[cfg(test)]
-mod clear_entry_tests;
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
+pub mod clear_entry_tests;
+#[cfg(any(test, all(unix, feature = "test-support")))]
 mod clear_persist_failure_tests;
 #[cfg(all(test, unix))]
 mod relaunch_tests;

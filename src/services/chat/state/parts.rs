@@ -231,6 +231,8 @@ pub struct RuntimePorts {
     pub prepare_owner: fn(&SharedData) -> PortFuture<'_, bool>,
     pub steer_waiting: fn(&Arc<SharedData>, ChannelId) -> PortFuture<'_, bool>,
     pub prepare_attachments: PrepareAttachmentsPort,
+    pub queue_reaction_failed:
+        for<'a> fn(ChannelId, &'a Arc<SharedData>, MessageId) -> PortFuture<'a, bool>,
     pub routine_owner: fn(&RuntimeHttpCache) -> Option<RoutineOwner>,
     #[cfg(unix)]
     pub start_observing: fn(),

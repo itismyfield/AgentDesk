@@ -6,6 +6,21 @@ use super::{ProviderKind, queue_dispatch, serenity};
 use crate::services::chat::outbound::bot_http;
 
 #[cfg(unix)]
+pub type GatewayEvent = for<'a> fn(
+    &'a serenity::Context,
+    &'a serenity::FullEvent,
+    &'a super::Data,
+) -> futures::future::BoxFuture<'a, Result<(), super::Error>>;
+
+#[cfg(unix)]
+pub type CommandPanel = for<'a> fn(
+    &'a serenity::Context,
+    &'a serenity::ComponentInteraction,
+    &'a super::Data,
+    &'a str,
+) -> futures::future::BoxFuture<'a, Result<(), super::Error>>;
+
+#[cfg(unix)]
 pub fn input_mailbox_for_test(
     shared: &SharedData,
     channel: u64,

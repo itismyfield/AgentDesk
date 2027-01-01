@@ -219,7 +219,10 @@ mod command {
     use super::super::clear_report::{ClearReport, RemoteClear};
     use super::super::{clear_channel_session_state, clear_with_audit as clear};
     use super::{ClearAudit, ClearCommand, ClearOwnerRefused};
-    use crate::domain::{ids::ChannelId, provider::ProviderKind};
+    use crate::domain::{
+        ids::{ChannelId, UserId},
+        provider::ProviderKind,
+    };
     use crate::services::chat::{
         SharedData, actions::session_owner::remote_clear_owner, queue::input_owner::ingress,
         shared_state::TurnIo,
@@ -231,10 +234,11 @@ mod command {
             io: &TurnIo,
             data: &crate::services::chat::Data,
             channel: ChannelId,
-            user: &poise::serenity_prelude::User,
+            author: UserId,
+            author_is_bot: bool,
         ) -> anyhow::Result<ClearReport> {
             let (shared, provider) = (&data.shared, &data.provider);
-            let actor = user.id.get();
+            let actor = author.get();
             let report = Box::pin(self.clone().run(io, shared, provider, channel, actor)).await?;
             let Some(pool) = &shared.pg_pool else {
                 return Ok(report);
@@ -252,7 +256,7 @@ mod command {
                 let Some(port) = target.shared.turn_io(channel) else {
                     continue;
                 };
-                if !target.shared.accepts_command(user).await
+                if !target.shared.accepts_command(author, author_is_bot).await
                     || !crate::db::agents::has_open_session(pool, channel.get(), p.as_str()).await?
                 {
                     continue;

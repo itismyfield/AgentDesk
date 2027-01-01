@@ -417,7 +417,7 @@ async fn wait_for_sidecar_action<F: Future<Output = io::Result<Output>>>(
     }
 }
 
-pub(super) async fn handle_sidecar_interaction(
+pub async fn handle_sidecar_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,

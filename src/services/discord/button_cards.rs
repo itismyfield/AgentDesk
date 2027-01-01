@@ -37,9 +37,9 @@ pub(super) mod auto;
 pub mod fixtures;
 #[path = "button_cards/owned_messages.rs"]
 mod owned_messages;
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 #[path = "button_cards/tests.rs"]
-mod tests;
+pub mod tests;
 
 pub async fn delete_owned_message(
     registry: &HealthRegistry,
@@ -432,9 +432,10 @@ async fn original_input(
     original: &poise::serenity_prelude::Message,
     on_press: Option<&Data>,
 ) -> Result<(String, Value), Refusal> {
+    use super::http::forwarded_message;
     use super::input::dispatch::attachment::prepare_catch_up_uploads;
     use super::input::input_payload::render_input_chunks;
-    use super::input::receive::{build_reply_context, forwarded_message};
+    use super::outbound::reply_context::build_reply_context;
     let forwarded = forwarded_message(original);
     let original = forwarded.as_deref().unwrap_or(original);
     if original.attachments.is_empty() && original.content.trim().is_empty() {
@@ -787,11 +788,7 @@ async fn submit(m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
     }
 }
 
-pub(super) async fn modal_submit(
-    ctx: &Context,
-    m: &ModalInteraction,
-    data: &Data,
-) -> Result<(), Error> {
+pub async fn modal_submit(ctx: &Context, m: &ModalInteraction, data: &Data) -> Result<(), Error> {
     if !m.data.custom_id.starts_with("a2m:") {
         return Ok(());
     }
@@ -832,7 +829,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     data.shared.deliver_card_answer(pool, &token).await
 }
 
-pub(super) async fn component(
+pub async fn component(
     ctx: &Context,
     i: &ComponentInteraction,
     data: &Data,

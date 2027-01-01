@@ -11,8 +11,8 @@ use crate::db::{
 };
 use crate::services::chat::{
     actions::ClearCommand,
-    input::receive::build_reply_context,
     mailbox_finish_turn, mailbox_try_start_turn_kinded,
+    outbound::reply_context::build_reply_context,
     prompt::{
         ChannelRecentContextManifestInput as History, DispatchProfile, load_channel_recent_context,
     },
@@ -137,9 +137,8 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
     let shared = rig.shared();
     let channel = ChannelId::new(id);
     let io = shared.turn_io(channel).unwrap();
-    let mut user = serenity::User::default();
-    user.id = serenity::UserId::new(OWNER);
-    let clear = |cmd: ClearCommand| cmd.clear_all(&io, &rig.data, channel, &user);
+    let clear =
+        |cmd: ClearCommand| cmd.clear_all(&io, &rig.data, channel, UserId::new(OWNER), false);
     let run = |cmd: ClearCommand| cmd.run(&io, shared, &rig.data.provider, channel, OWNER);
     match path {
         Slash | Text | Background | Notice | Scheduled | Failed | Retry => {

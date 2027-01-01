@@ -58,7 +58,7 @@ pub(super) async fn handle_component_if_applicable(
     }
 
     let settings_snapshot = { data.shared.settings.read().await.clone() };
-    if !crate::services::chat::provider_handles_channel(
+    if !session_runtime::provider_handles_channel(
         &turn_io(&ctx.http),
         &data.provider,
         &settings_snapshot,

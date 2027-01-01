@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+#[cfg(test)]
 mod clear_paths;
 
 use crate::services::chat::status::test_support::queued_for_process;
@@ -15,10 +16,10 @@ use super::super::SESSION_CLEARED_RESPONSE;
 use super::clear_persist_failure_tests::fail_queue_writes;
 use super::clear_persist_failure_tests::{Trap, trap_boundary_writes};
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::admin_host_guard::tests::Recorder;
 use crate::services::chat::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::chat::runtime_store::rename_fault;
 use crate::services::chat::terminal::relay_e2e::discord_mock;
+use crate::services::chat::test_fixtures::{GatewayEvent, recorder::Recorder};
 use crate::services::chat::{Data, SharedData};
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
@@ -244,10 +245,22 @@ impl Rig {
         let author = UserId::new(OWNER);
         match entry {
             Entry::Slash => {
-                let run = super::super::cancel_backstop_tests::invoke_real_slash_action;
+                let run =
+                    super::super::cancel_backstop_tests::invoke_real_slash_action_with_options;
                 let command = super::super::text_commands::cmd_clear();
                 let data = &self.data;
-                assert!(run(&self.ctx, data, channel, author, command, "clear").await);
+                assert!(
+                    run(
+                        &self.ctx,
+                        data,
+                        channel,
+                        author,
+                        command,
+                        "clear",
+                        serde_json::json!([])
+                    )
+                    .await
+                );
             }
             Entry::Text => {
                 let mut message = serenity::Message::default();
@@ -633,8 +646,7 @@ async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
     rig.finish().await;
 }
 
-#[tokio::test]
-async fn discord_clear_audits_verified_actor_once_pg() {
+pub async fn discord_clear_audits_verified_actor_once_pg(handle: GatewayEvent) {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     await_within(
@@ -671,8 +683,7 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                 let event = serenity::FullEvent::Message {
                     new_message: message,
                 };
-                let handle = crate::services::chat::input::handle_event;
-                Box::pin(handle(&rig.ctx, &event, &rig.data))
+                handle(&rig.ctx, &event, &rig.data)
                     .await
                     .expect("route the text clear");
                 let replies = rig.api.take();
@@ -1954,7 +1965,7 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
     rig.finish().await;
 }
 
-mod safety_refusal_choice {
+pub mod safety_refusal_choice {
     use super::*;
     use crate::services::chat::safety_refusal_card::refused;
     use crate::services::provider_hosting::ForcedHosting;
@@ -1994,7 +2005,13 @@ mod safety_refusal_choice {
         [0, 1].map(|at| buttons[at]["custom_id"].as_str().unwrap().to_owned())
     }
 
-    async fn click(rig: &Rig, channel: ChannelId, custom_id: &str, user: u64) -> String {
+    async fn click(
+        rig: &Rig,
+        channel: ChannelId,
+        custom_id: &str,
+        user: u64,
+        handle: GatewayEvent,
+    ) -> String {
         let mut message = discord_mock::user_message(900_001, "card");
         message.channel_id = crate::services::chat::ids::sdk_channel(channel);
         let mut actor = message.author.clone();
@@ -2012,8 +2029,7 @@ mod safety_refusal_choice {
         let application = serenity::ApplicationId::new(discord_mock::BOT_ID);
         rig.ctx.http.set_application_id(application);
         rig.api.take();
-        let handled = crate::services::chat::input::handle_event(&rig.ctx, &event, &rig.data);
-        Box::pin(handled).await.unwrap();
+        handle(&rig.ctx, &event, &rig.data).await.unwrap();
         let calls = rig.api.take();
         let reply = calls.iter().find(|call| call.contains("/webhooks/"));
         let response = body(reply.expect("reply"))["content"]
@@ -2043,8 +2059,7 @@ mod safety_refusal_choice {
         snapshot.v2_queue.map_or(0, |(depth, _)| depth)
     }
 
-    #[tokio::test]
-    async fn owner_choice_controls_the_session_once_pg() {
+    pub async fn owner_choice_controls_the_session_once_pg(handle: GatewayEvent) {
         let mut rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
         let hosting = ForcedHosting::non_terminal("claude");
         let shared = Arc::get_mut(&mut rig.data.shared).unwrap();
@@ -2053,27 +2068,43 @@ mod safety_refusal_choice {
 
         let (kept, _) = rig.channel(45, Fault::Clean).await;
         let [_, proceed] = card(&rig, kept).await;
-        assert!(click(&rig, kept, &proceed, 2).await.contains("소유자만"));
+        assert!(
+            click(&rig, kept, &proceed, 2, handle)
+                .await
+                .contains("소유자만")
+        );
         assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
-        assert!(click(&rig, kept, &proceed, OWNER).await.contains("유지"));
+        assert!(
+            click(&rig, kept, &proceed, OWNER, handle)
+                .await
+                .contains("유지")
+        );
         assert_eq!(WOKEN.swap(0, Ordering::SeqCst), kept.get());
         assert_eq!(rig.stored_selector(kept).await.as_deref(), Some("sid"));
         assert_eq!(queued(&rig, kept).await, 2);
-        assert!(click(&rig, kept, &proceed, OWNER).await.contains("만료"));
+        assert!(
+            click(&rig, kept, &proceed, OWNER, handle)
+                .await
+                .contains("만료")
+        );
         assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
         assert!(refused(kept.get(), "after", Some(rig.api.http.clone())).is_none());
 
         let (cleared, _) = rig.channel(46, Fault::Clean).await;
         let [clear, _] = card(&rig, cleared).await;
-        let reply = click(&rig, cleared, &clear, OWNER).await;
+        let reply = click(&rig, cleared, &clear, OWNER, handle).await;
         assert!(reply.contains(SESSION_CLEARED_RESPONSE), "{reply}");
         assert_eq!(rig.stored_selector(cleared).await, None);
         assert_eq!(queued(&rig, cleared).await, 0);
-        assert!(click(&rig, cleared, &clear, OWNER).await.contains("만료"));
+        assert!(
+            click(&rig, cleared, &clear, OWNER, handle)
+                .await
+                .contains("만료")
+        );
 
         let (failed, _) = rig.channel(47, Fault::Publish(2)).await;
         let [clear, _] = card(&rig, failed).await;
-        let reply = click(&rig, failed, &clear, OWNER).await;
+        let reply = click(&rig, failed, &clear, OWNER, handle).await;
         assert!(reply.contains("직접 `/clear`"), "{reply}");
         drop(hosting);
         rig.finish().await;
@@ -2150,8 +2181,7 @@ mod safety_refusal_choice {
         assert_eq!(posts[2]["components"][0]["type"], 17);
     }
 
-    #[tokio::test]
-    async fn only_a_confirmed_slash_clear_forgets_refusals_pg() {
+    pub async fn only_a_confirmed_slash_clear_forgets_refusals_pg(handle: GatewayEvent) {
         let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
         let hosting = ForcedHosting::non_terminal("claude");
         for (n, fault, forgets) in [(48, Fault::Clean, true), (49, Fault::Publish(2), false)] {
@@ -2159,7 +2189,7 @@ mod safety_refusal_choice {
             let [_, proceed] = card(&rig, channel).await;
             let replies = rig.clear(Entry::Slash, channel).await;
             assert_eq!(!replies[0].contains(FAILED), forgets, "{replies:?}");
-            let reply = click(&rig, channel, &proceed, OWNER).await;
+            let reply = click(&rig, channel, &proceed, OWNER, handle).await;
             assert_eq!(reply.contains("만료"), forgets, "{reply}");
             assert!(refused(channel.get(), "after", Some(rig.api.http.clone())).is_none());
         }

@@ -1,12 +1,17 @@
-use super::*;
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::logging::intake_stage::Span;
 use crate::services::chat::http::message_text;
+use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::bot_http::RuntimeHttpCache;
+use crate::services::chat::prompt::text_trim::truncate_str;
 use crate::services::chat::shared_state::PortFuture;
 use adk_runtime::services::discord_http::admitted;
+use poise::serenity_prelude as serenity;
 use poise::serenity_prelude::http::{LightMethod, Request, Route};
+use std::{sync::Arc, time::Duration};
 
-pub(in crate::services::chat) async fn build_reply_context(
+pub async fn build_reply_context(
     http: &serenity::Http,
     channel_id: ChannelId,
     new_message: &serenity::Message,
@@ -264,6 +269,8 @@ fn format_attachment_reply_content(
 #[path = "reply_context/tests"]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn newest_context_wins_the_budget_and_a_short_heading_keeps_its_body() {

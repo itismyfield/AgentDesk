@@ -1,6 +1,8 @@
-use super::input::receive::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
 use super::restart_notice::is_restart_gap_notice;
 use super::status::UtilityBotUserIdResolution;
+use crate::services::chat::turn_admission::{
+    TurnBotIds, TurnMessageRejection, turn_message_rejection,
+};
 
 pub(super) fn catch_up_turn_rejection(
     message: &poise::serenity_prelude::Message,
@@ -11,7 +13,7 @@ pub(super) fn catch_up_turn_rejection(
     notify: UtilityBotUserIdResolution,
 ) -> (Option<TurnMessageRejection>, DeferredHumanRejection) {
     let rejection = turn_message_rejection(
-        message,
+        &crate::services::chat::ids::turn_message(message),
         current_bot_id,
         commands,
         TurnBotIds {

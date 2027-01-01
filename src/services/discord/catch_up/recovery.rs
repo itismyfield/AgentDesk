@@ -307,7 +307,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             bots.notify,
         );
         if let Some(reason) = rejection {
-            use input::receive::TurnMessageRejection::*;
+            use crate::services::chat::turn_admission::TurnMessageRejection::*;
             let outcome = match reason {
                 SystemKind => CatchUpClassification::SystemKind,
                 SelfAuthored => CatchUpClassification::SelfAuthored,
@@ -319,11 +319,12 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(outcome);
             continue;
         }
-        if input::receive::should_skip_for_missing_required_mention(
-            &*shared.settings.read().await,
+        if crate::services::chat::turn_admission::should_skip_for_missing_required_mention(
+            &shared.settings.read().await.require_mention_channel_ids,
             ChannelId::new(parent),
-            &msg.content,
-            current_bot.map(serenity::UserId::new),
+            current_bot.is_some_and(|id| {
+                ids::content_has_explicit_user_mention(&msg.content, serenity::UserId::new(id))
+            }),
         ) {
             if current_bot.is_none() {
                 pass.defer(context, channel_id, mid, &history, Block::Deferred);
@@ -333,7 +334,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(CatchUpClassification::NotAllowed);
             continue;
         }
-        let forwarded = input::receive::forwarded_message(msg);
+        let forwarded = crate::services::chat::http::forwarded_message(msg);
         let msg = forwarded.as_deref().unwrap_or(msg);
         let age_reference =
             tenure_gate::credited_reference(shared, reference, *msg.id.created_at());

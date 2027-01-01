@@ -997,11 +997,9 @@ fn restricted_bot_is_silent_for_components_and_modals_outside_its_channels() {
             data.shared.settings.write().await.allowed_channel_ids = vec![channel];
             for event in &events {
                 rig.replies.lock().unwrap().clear();
-                Box::pin(crate::services::chat::input::handle_event(
-                    &rig.ctx, event, &data,
-                ))
-                .await
-                .unwrap();
+                Box::pin(crate::receive::handle_event(&rig.ctx, event, &data))
+                    .await
+                    .unwrap();
                 assert_eq!(rig.replies.lock().unwrap().len(), answered);
             }
         }
