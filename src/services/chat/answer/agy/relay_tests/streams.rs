@@ -5042,6 +5042,7 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
             );
             let source = TranscriptSource {
+                person_wrote: false,
                 resumed: Vec::new(),
                 typing_bot: None,
                 session_key: session.clone(),
