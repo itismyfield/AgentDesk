@@ -3,6 +3,7 @@ use crate::config_live_reload::current as live_config;
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::db::{chat_cards, intake_outbox, my_tasks};
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use crate::domain::human_input::resend_token;
 use crate::domain::ids::ChannelId;
 use crate::domain::message_split::byte_index_at_discord_message_units;
 use crate::services::channel_roles::config_projection::{
@@ -10,7 +11,6 @@ use crate::services::channel_roles::config_projection::{
 };
 use crate::services::chat::bot_runtime::UPLOAD_MAX_AGE;
 use crate::services::chat::button_cards;
-use crate::services::chat::cards::receipt::resend_token;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::handoff::handoff_channel;
 use crate::services::chat::ids;

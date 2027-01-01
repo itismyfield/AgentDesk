@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -10,22 +12,28 @@ use crate::db::projects::{
     self, Project, ProjectError, conflict, evals, events, invalid, pipelines,
 };
 use crate::domain::pipeline::{Catalog, digest};
+use crate::services::routines::provider_choice::{AgentProviderChannels, ProviderRouteError};
 
 pub async fn check(
     pool: &PgPool,
     ws: &WorkspaceConfig,
-    resources: &std::collections::BTreeMap<String, u32>,
+    resources: &BTreeMap<String, u32>,
     src: &Value,
 ) -> Result<(), ProjectError> {
     let def = pipelines::parse(src)?;
-    let mut threads = std::collections::BTreeSet::new();
-    for by in def.roles.values().flatten() {
-        let provider = &by.provider;
-        if let Some(who) = &by.agent
-            && agent::parent_of(pool, who, Some(provider)).await.is_ok()
-        {
-            threads.insert((who.clone(), provider.clone()));
-        }
+    let agents = crate::db::agents::load_all_agent_channel_bindings_pg(pool).await?;
+    let agents = agents.into_iter().map(|(id, by)| (id, by.into()));
+    let agents: BTreeMap<String, AgentProviderChannels> = agents.collect();
+    let mut threads = BTreeMap::new();
+    for by in def.candidates() {
+        let Some(who) = &by.agent else { continue };
+        let found = match agents.get(who) {
+            Some(channels) => agent::registered_parent(channels, who, Some(&by.provider))
+                .map(|_| ())
+                .map_err(|error| refusal(&error)),
+            None => Err("등록한 에이전트가 아니에요".to_owned()),
+        };
+        threads.insert((who.clone(), by.provider.clone()), found);
     }
     let tools = ws.regular_tools();
     let issues = def.check(&Catalog {
@@ -35,6 +43,17 @@ pub async fn check(
     });
     let ok = issues.is_empty().then_some(());
     ok.ok_or_else(|| pipelines::refused(issues))
+}
+
+fn refusal(error: &anyhow::Error) -> String {
+    use ProviderRouteError as Route;
+    match error.downcast_ref() {
+        Some(Route::NotConfigured(_) | Route::MissingProviderChannel(_)) => {
+            "이 AI의 채널이 없어요".to_owned()
+        }
+        Some(Route::UnknownProvider(_)) => "쓸 수 없는 AI예요".to_owned(),
+        _ => error.to_string(),
+    }
 }
 
 #[derive(serde::Deserialize)]

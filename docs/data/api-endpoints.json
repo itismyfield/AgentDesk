@@ -2457,6 +2457,12 @@
         "required": false,
         "type": "string"
       },
+      "target_files": {
+        "description": "Repository-relative file paths written last in the body under `## 대상 파일`. Items made from issues that list the same file start one after another. An invalid path returns 422 naming it. The other public fields still refuse paths.",
+        "location": "body",
+        "required": false,
+        "type": "array[string]"
+      },
       "title": {
         "description": "One sentence describing the user-visible change, without category prefixes",
         "location": "body",
@@ -8148,7 +8154,7 @@
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
+        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -8292,7 +8298,7 @@
         "type": "string"
       },
       "input": {
-        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
+        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository that both list the same path do not start making stages together, and an item without a list neither waits nor makes others wait. Items created from an issue take its `## 대상 파일` list and follow it until they start, unless `input` is written with its own `target_files`. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
         "location": "body",
         "required": false,
         "type": "object"

@@ -39,7 +39,7 @@ curl -sS --max-time 30 -w '\nHTTP %{http_code}\n' \
 
 - 필수: `repo`, `title`, `background`, `content`, `dod`. 작업과 완료 기준은 빈 배열일 수 없고 완료 기준은 최대 10개다.
 - `dod`에는 원문을 적는다. 체크 기호를 포함해 100자를 넘거나 내부 이름이 들어간 항목은 `dod_summaries`에 1부터 시작하는 순번과 94자 이내의 표시문을 넣는다. 원문은 자동으로 접힌다.
-- 선택 값은 `summary`(생략 시 제목), `labels`, `agent_id`, `dependencies`(본문 참조), `block_on`(선행 이슈 번호 배열), `risks`, `hints`. `auto_dispatch`는 이 API에서 지원하지 않는다.
+- 선택 값은 `summary`(생략 시 제목), `labels`, `agent_id`, `dependencies`(본문 참조), `block_on`(선행 이슈 번호 배열), `risks`, `hints`, `target_files`(고칠 파일의 저장소 상대 경로 배열. 본문 맨 아래 `## 대상 파일`에 적히고, 같은 파일을 적은 일감끼리만 차례로 시작한다). `auto_dispatch`는 이 API에서 지원하지 않는다.
 - `dry_run: true`는 HTTP 200과 `rendered_body`, `validation_warnings`를 반환하며 이슈를 만들거나 중복을 판정하지 않는다. 실제 등록 요청에서는 `dry_run`을 제거한다. 발행 전에 `rendered_body`의 기준 개수와 순서, 접힌 원문, `applied_labels`를 대조한다. HTTP 201이면 `issue.url`을 반환하고 `announcement_sync_error`가 있으면 이슈 생성과 공지 결과를 구분해 보고한다. HTTP 422는 지적된 필드와 순번을 고쳐 다시 미리 본다. 오류를 직접 발행으로 우회하지 않는다.
 
 ## API 사용이 불가능할 때만: 레거시 `gh`
