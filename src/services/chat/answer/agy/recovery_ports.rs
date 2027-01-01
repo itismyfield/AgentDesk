@@ -212,7 +212,7 @@ impl SharedData {
         let id = channel.get();
         let problem = |error| format!("{error:?}");
         if super::has_clear_work(&root, id, self.provider.as_str()).map_err(problem)?
-            && let Some(io) = self.turn_io()
+            && let Some(io) = self.turn_io(channel)
             && let Ok(Err(error)) =
                 tokio::time::timeout(limit, (io.read)(channel, ReadMode::Direct)).await
             && error.missing
@@ -535,5 +535,466 @@ impl DeliveryLease for ChannelLeases {
         let cell = (self.cell_for)(ChannelId::new(channel));
         let token = cell.acquire(O_LEASE_TTL)?;
         Some(OLeaseHold { cell, token })
+    }
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod delivery_fixture {
+    use super::super::{
+        plan::{Seal, Terminal},
+        replay::{Progress, Replay},
+        *,
+    };
+    use crate::db::session_transcripts::SessionTranscriptEvent;
+    use crate::domain::provider_error::FailureCause;
+    use crate::services::tui_o::writer::confirm::HISTORY_PAGE;
+    use crate::services::tui_o::{
+        ownership::OwnershipGate,
+        store::{
+            ChannelStore, Initialized, OEra, OStore, StoreConfig,
+            agy_delivery::{Stage, TurnKey},
+        },
+        writer::DeliveryLease,
+    };
+    use std::{
+        cell::Cell,
+        io,
+        num::NonZeroU64,
+        path::PathBuf,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        },
+    };
+    use uuid::Uuid;
+    pub(in crate::services::chat::agy_delivery) const fn id(value: u64) -> NonZeroU64 {
+        NonZeroU64::new(value).unwrap()
+    }
+
+    pub(in crate::services::chat::agy_delivery) fn turn_lease(
+        destination: u64,
+        message: u64,
+    ) -> TurnLease {
+        TurnLease {
+            key: TurnKey {
+                destination: id(destination),
+                id: id(message),
+                nonce: Uuid::new_v4(),
+            },
+            revision: id(1),
+        }
+    }
+
+    pub(in crate::services::chat::agy_delivery) struct Fixture {
+        pub(in crate::services::chat::agy_delivery) root: tempfile::TempDir,
+        pub(in crate::services::chat::agy_delivery) store: OStore,
+        pub(in crate::services::chat::agy_delivery) era: OEra,
+        pub(in crate::services::chat::agy_delivery) key: TurnKey,
+        pub(in crate::services::chat::agy_delivery) lease: TurnLease,
+        pub(in crate::services::chat::agy_delivery) gate: OwnershipGate,
+    }
+
+    impl Fixture {
+        pub(in crate::services::chat::agy_delivery) fn new() -> Self {
+            Self::for_turn(turn_lease(7, 100))
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn for_turn(lease: TurnLease) -> Self {
+            let key = lease.key;
+            let root = tempfile::tempdir().unwrap();
+            let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
+                .unwrap()
+                .unwrap();
+            let now = chrono::Utc::now();
+            let era = store
+                .begin_fixture_era(&[key.destination.get()], now, |channel| {
+                    Ok(Initialized {
+                        initial_binding_seq: None,
+                        channel,
+                        at: now,
+                        sources: vec![],
+                        initial_anchor: 0,
+                        build_digest: "test".into(),
+                        policy_parent: None,
+                    })
+                })
+                .unwrap();
+            let gate = OwnershipGate::default();
+            gate.acquired();
+            Self {
+                root,
+                store,
+                era,
+                key,
+                lease,
+                gate,
+            }
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn epoch(&self) -> u64 {
+            self.gate.current().epoch().unwrap()
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn open_store(&self) -> ChannelStore {
+            self.store
+                .open_channel(&self.era, self.key.destination.get())
+                .unwrap()
+                .unwrap()
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn replay<'a>(
+            &'a self,
+            store: &'a mut ChannelStore,
+            plan: &'a Plan,
+        ) -> Replay<'a> {
+            Replay::open(store, &self.gate, self.epoch(), self.lease, plan).unwrap()
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn plan(&self, body: &str) -> Plan {
+            Plan::derive(
+                Seal {
+                    steered: Vec::new(),
+                    key: self.key,
+                    last_seq: 8,
+                    terminal: Terminal::Done {
+                        conversation: self.key.nonce,
+                        body: body.into(),
+                        sha256: hash(body),
+                        split_version: 1,
+                        posted: 0,
+                    },
+                },
+                None,
+            )
+            .unwrap()
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn pane_dir(&self) -> PathBuf {
+            self.root.path().join("o_store/7/agy-delivery")
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn recorded_dir(&self) -> PathBuf {
+            self.pane_dir().join("antigravity")
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Wire {
+        pub(in crate::services::chat::agy_delivery) store: Option<(sqlx::PgPool, &'static str)>,
+        pub(in crate::services::chat::agy_delivery) answers:
+            Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
+        pub(in crate::services::chat::agy_delivery) titles: Arc<Mutex<Vec<Option<&'static str>>>>,
+        pub(in crate::services::chat::agy_delivery) attachments: Mutex<Vec<Vec<u8>>>,
+        pub(in crate::services::chat::agy_delivery) replies: Arc<Mutex<Vec<(String, u64)>>>,
+        pub(in crate::services::chat::agy_delivery) alarms:
+            Option<crate::services::tui_o::alarm::AlarmRouter>,
+        pub(in crate::services::chat::agy_delivery) other_bot: AtomicBool,
+        pub(in crate::services::chat::agy_delivery) messages: Arc<Mutex<Vec<Evidence>>>,
+        pub(in crate::services::chat::agy_delivery) calls: AtomicUsize,
+        pub(in crate::services::chat::agy_delivery) edits: AtomicUsize,
+        pub(in crate::services::chat::agy_delivery) history_access_denied: AtomicBool,
+        pub(in crate::services::chat::agy_delivery) history_failed: AtomicBool,
+        pub(crate) fail_next_history: Arc<AtomicBool>,
+        pub(in crate::services::chat::agy_delivery) history_requests:
+            Mutex<Vec<(u64, Option<NonZeroU64>)>>,
+        pub(in crate::services::chat::agy_delivery) unavailable: Mutex<Option<(NonZeroU64, bool)>>,
+        pub(in crate::services::chat::agy_delivery) next: Mutex<Option<Post>>,
+        pub(in crate::services::chat::agy_delivery) lose_ack_for: Mutex<Option<String>>,
+        pub(in crate::services::chat::agy_delivery) minted: Mutex<Option<NonZeroU64>>,
+        pub(in crate::services::chat::agy_delivery) last_issued: AtomicU64,
+        pub(in crate::services::chat::agy_delivery) after_created:
+            Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        pub(in crate::services::chat::agy_delivery) blocked:
+            Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    impl Wire {
+        pub(in crate::services::chat::agy_delivery) fn for_channel(
+            pool: &sqlx::PgPool,
+            provider: &'static str,
+        ) -> Self {
+            Self {
+                store: Some((pool.clone(), provider)),
+                ..Self::default()
+            }
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn append_unrelated(
+            &self,
+            channel: u64,
+            count: usize,
+        ) {
+            let mut messages = self.messages.lock().unwrap();
+            let start = 1000 + messages.len() as u64;
+            messages.extend((start..start + count as u64).map(|message| Evidence {
+                id: id(message),
+                channel,
+                bot: 8,
+                content: "unrelated Discord message".into(),
+            }));
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn lose_next(&self) {
+            *self.next.lock().unwrap() = Some(Post::Unknown("503".into()));
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn drop_last(&self) {
+            self.messages.lock().unwrap().pop().unwrap();
+        }
+
+        pub(in crate::services::chat::agy_delivery) fn own(&self, message: u64, content: &str) {
+            self.messages.lock().unwrap().push(Evidence {
+                id: id(message),
+                channel: 7,
+                bot: 9,
+                content: content.into(),
+            });
+        }
+
+        pub(crate) fn posts(&self) -> usize {
+            self.calls.load(Ordering::Relaxed)
+        }
+    }
+
+    pub(crate) fn contents(wire: &Wire) -> Vec<String> {
+        let messages = wire.messages.lock().unwrap();
+        messages
+            .iter()
+            .map(|message| message.content.clone())
+            .collect()
+    }
+
+    impl Transport for Wire {
+        fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
+            self.store
+                .as_ref()
+                .map(|(pool, provider)| (pool, *provider))
+        }
+
+        fn recorded_answer(
+            &self,
+            _: u64,
+            start: i64,
+            posted: Option<crate::services::tui_o::writer::PostedAnswer>,
+        ) {
+            if let Some(posted) = posted {
+                self.answers
+                    .lock()
+                    .unwrap()
+                    .push((start, posted.through_ms, posted.after_turn_id));
+            }
+        }
+
+        fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
+            self.alarms.clone()
+        }
+
+        fn bot(&self) -> Option<NonZeroU64> {
+            Some(id(9 + u64::from(self.other_bot.load(Ordering::Relaxed))))
+        }
+
+        async fn post(&self, channel: u64, piece: &Piece) -> Post {
+            self.titles.lock().unwrap().push(piece.title);
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if let Some((_, bytes)) = &piece.attachment {
+                self.attachments.lock().unwrap().push(bytes.clone());
+            }
+            if let Some(message) = piece.reply_to {
+                let reply = (piece.payload.clone(), message);
+                self.replies.lock().unwrap().push(reply);
+            }
+            let outcome = self.next.lock().unwrap().take();
+            if let Some(Post::NotSent(_)) = outcome {
+                return outcome.unwrap();
+            }
+            let message = {
+                let mut wire = self.messages.lock().unwrap();
+                let message = self.minted.lock().unwrap().take().unwrap_or_else(|| {
+                    let after_deleted = self.last_issued.load(Ordering::Relaxed) + 1;
+                    let unused = wire.iter().map(|sent| sent.id.get() + 1);
+                    id(unused.fold(after_deleted.max(1000 + wire.len() as u64), u64::max))
+                });
+                self.last_issued.fetch_max(message.get(), Ordering::Relaxed);
+                wire.push(Evidence {
+                    id: message,
+                    channel,
+                    bot: 9,
+                    content: piece.payload.clone(),
+                });
+                message
+            };
+            if let Some(notice) = self.after_created.lock().unwrap().take() {
+                notice.send(()).unwrap();
+            }
+            let block = self.blocked.lock().unwrap().take();
+            if let Some(block) = block {
+                let _ = block.await;
+            }
+            if self
+                .lose_ack_for
+                .lock()
+                .unwrap()
+                .take_if(|text| text == &piece.payload)
+                .is_some()
+            {
+                return Post::Unknown("ack missing".into());
+            }
+            outcome.unwrap_or(Post::Created(message))
+        }
+
+        async fn history_before(
+            &self,
+            channel: u64,
+            before: Option<NonZeroU64>,
+        ) -> Result<Vec<Evidence>, String> {
+            self.history_requests
+                .lock()
+                .unwrap()
+                .push((channel, before));
+            if self.fail_next_history.swap(false, Ordering::SeqCst)
+                || self.history_failed.load(Ordering::Relaxed)
+            {
+                return Err("history read failed".into());
+            }
+            let messages = self.messages.lock().unwrap();
+            let mut newest_first: Vec<&Evidence> = messages.iter().collect();
+            newest_first.sort_by_key(|item| std::cmp::Reverse(item.id));
+            Ok(newest_first
+                .into_iter()
+                .filter(|item| item.channel == channel && before.is_none_or(|id| item.id < id))
+                .take(HISTORY_PAGE)
+                .map(|item| Evidence {
+                    id: item.id,
+                    channel: item.channel,
+                    bot: item.bot,
+                    content: item.content.trim().to_owned(),
+                })
+                .collect())
+        }
+
+        async fn check_history_access(&self, _channel: u64) -> Result<(), String> {
+            if self.history_access_denied.load(Ordering::Relaxed) {
+                Err("Discord history access denied".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl LiveTransport for Wire {
+        async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
+            let unavailable = *self.unavailable.lock().unwrap();
+            match unavailable {
+                Some((message, true)) if message == id => return std::future::pending().await,
+                Some((message, false)) if message == id => return Err("read failed".into()),
+                _ => {}
+            }
+            Ok(self
+                .messages
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|item| item.channel == channel && item.id == id)
+                .map(|item| Evidence {
+                    id: item.id,
+                    channel: item.channel,
+                    bot: item.bot,
+                    content: item.content.trim().to_owned(),
+                }))
+        }
+
+        async fn edit_activity(
+            &self,
+            channel: u64,
+            id: NonZeroU64,
+            before: &Piece,
+            next: &Piece,
+        ) -> Post {
+            self.edits.fetch_add(1, Ordering::Relaxed);
+            let block = self.blocked.lock().unwrap().take();
+            if let Some(block) = block {
+                let _ = block.await;
+            }
+            let mut messages = self.messages.lock().unwrap();
+            let Some(message) = messages.iter_mut().find(|item| {
+                item.channel == channel
+                    && item.id == id
+                    && item.bot == 9
+                    && item.content == before.payload
+            }) else {
+                return Post::NotSent("mismatch".into());
+            };
+            let outcome = self
+                .next
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or(Post::Created(id));
+            if !matches!(outcome, Post::NotSent(_)) {
+                message.content = next.payload.clone();
+            }
+            outcome
+        }
+    }
+
+    pub(crate) struct Delivery;
+
+    impl DeliveryLease for Delivery {
+        type Held = ();
+        fn try_acquire(&self, _channel: u64, _serial: u64) -> Option<()> {
+            Some(())
+        }
+    }
+
+    pub async fn finish_switch_reply(
+        shared: Arc<crate::services::chat::SharedData>,
+        gate: Arc<OwnershipGate>,
+        message: u64,
+        channel: u64,
+        nonce: &str,
+    ) {
+        let mut lease = turn_lease(channel, message);
+        lease.key.nonce = nonce.parse().unwrap();
+        let fixture = Fixture::for_turn(lease);
+        let plan = fixture.plan("completed reply");
+        let wire = Wire::default();
+        let effects = super::super::projection::AgyProjection(shared);
+        let mut store = fixture.open_store();
+        let epoch = gate.current().epoch().unwrap();
+        let mut replay = Replay::open(&mut store, &gate, epoch, lease, &plan).unwrap();
+        while replay.journal.state().ended != Some(Stage::Queue) {
+            assert_eq!(
+                replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+                Progress::More
+            );
+        }
+        drop(replay);
+        drop(store);
+        let mut store = fixture.open_store();
+        let mut replay = Replay::recover(&mut store, &gate, epoch, &plan).unwrap();
+        let reader = gate.clone();
+        let ((), observed) = tokio::join!(biased;
+            finish(&mut replay, &wire, &effects),
+            async { tokio::task::spawn_blocking(move || reader.current().epoch()).await.unwrap() }
+        );
+        assert_eq!(observed, Some(epoch));
+        let posts = wire.posts();
+        finish(&mut replay, &wire, &effects).await;
+        assert_eq!(wire.posts(), posts);
+    }
+
+    pub(in crate::services::chat::agy_delivery) async fn finish(
+        replay: &mut Replay<'_>,
+        wire: &Wire,
+        effects: &impl Projection,
+    ) {
+        for _ in 0..30 {
+            match replay.advance(wire, &Delivery, effects).await.unwrap() {
+                Progress::More => {}
+                Progress::Complete => return,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        panic!("delivery did not finish");
     }
 }

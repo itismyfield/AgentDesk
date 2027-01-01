@@ -19,7 +19,7 @@ use self::injected_prompt_policy::{
 use super::session_notice::injected_prompt_policy;
 pub mod hook_observer;
 #[path = "../discord/notice_gateway.rs"]
-pub(super) mod notice_gateway;
+pub mod notice_gateway;
 mod task_notification_prompt;
 use self::hook_observer::spawn_tui_prompt_relay_observer;
 
@@ -170,7 +170,7 @@ async fn relay_local_only_control(
         );
         return;
     };
-    let Some(post) = (shared.runtime_ports.fallback_notice)(&shared.http) else {
+    let Some(post) = (shared.messenger(channel_id).fallback_notice)(&shared.http) else {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),

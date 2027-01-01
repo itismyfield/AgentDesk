@@ -609,7 +609,10 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     std::sync::Arc::get_mut(&mut shared)
         .unwrap()
         .runtime_ports
-        .archive_threads = |_, _| {};
+        .messenger = |_| crate::services::chat::shared_state::Messenger {
+        archive_threads: |_, _| {},
+        ..crate::services::chat::discord_fixture::ADAPTER_MESSENGER
+    };
     let provider = ProviderKind::Claude;
     let scheduled = !matches!(
         case,

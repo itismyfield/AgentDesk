@@ -44,11 +44,11 @@ mod tests {
             include_str!("../services/chat/tests/idle_cleanup_selector_tests.rs"),
         ),
         (
-            "services::discord::connect::gateway_handback_integration_tests",
+            "adk_discord::connect::gateway_handback_integration_tests",
             include_str!("../services/discord/connect/gateway_handback_integration_tests.rs"),
         ),
         (
-            "services::discord::connect::gateway_lease_recovery_tests",
+            "adk_discord::connect::gateway_lease_recovery_tests",
             include_str!("../services/discord/connect/gateway_lease_recovery_tests.rs"),
         ),
         (

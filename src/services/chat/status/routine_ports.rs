@@ -222,8 +222,13 @@ impl RoutineBotHttpPort for HealthRegistry {
         })
     }
 
-    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
-        (self.bots.routine)(self, bot)
+    fn resolve<'a>(&'a self, bot: &'a str, channel: u64) -> BoxFuture<'a, RoutineBotHttpResult> {
+        if channel == 0 {
+            return Box::pin(async {
+                Err(("400 Bad Request", "invalid routine destination".to_owned()))
+            });
+        }
+        ((self.bots.messenger)(ChannelId::new(channel)).routine)(self, bot)
     }
 
     fn input_target<'a>(
@@ -268,7 +273,21 @@ impl RoutineBotHttpPort for HealthRegistry {
             }
             validate_bot_channel_routing(&settings, &kind, parent, name.as_deref(), false)
                 .map_err(|error| anyhow!("routine bot cannot route this channel: {error:?}"))?;
-            let mut target = (owner_bot.target)();
+            let mut target = (owner_bot.target)().with_private_open({
+                let shared = owner.clone();
+                move |requested_parent, name| {
+                    let shared = shared.clone();
+                    Box::pin(async move {
+                        if requested_parent != parent.get() {
+                            bail!("private thread target differs from admitted parent");
+                        }
+                        (shared.messenger(parent).open_thread)(&shared.http, parent, name, true)
+                            .await
+                            .map(ChannelId::get)
+                            .map_err(anyhow::Error::msg)
+                    })
+                }
+            });
             let (owner, pool) = (owner.clone(), pool.clone());
             target.steer = Some(Box::new(move |channel, seat, message, text| {
                 let (shared, pool) = (owner.clone(), pool.clone());

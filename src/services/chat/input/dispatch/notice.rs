@@ -191,7 +191,7 @@ pub(super) async fn notify_refusal(
     }
     let mut notice = direct_intent(channel, text, false).notice("입력 실패");
     notice.nonce = Some(format!("fail-{input}"));
-    let result = shared.outbound()?.deliver(notice).await;
+    let result = shared.outbound(channel)?.deliver(notice).await;
     if matches!(result, DeliveryResult::ConfirmedMissing { .. }) {
         return settle_without_turn(provider, channel.get(), ids);
     }

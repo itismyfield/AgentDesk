@@ -252,7 +252,7 @@ impl RoutineBotHttpPort for BotHttp {
         panic!("failure attention must not start an agent turn")
     }
 
-    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+    fn resolve<'a>(&'a self, bot: &'a str, _channel: u64) -> BoxFuture<'a, RoutineBotHttpResult> {
         let found = self.0.iter().find(|(name, _)| *name == bot);
         let found = found.map(|(_, http)| http.clone());
         Box::pin(async move {

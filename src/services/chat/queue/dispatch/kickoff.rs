@@ -92,10 +92,10 @@ pub async fn kickoff_idle_queues(
     }
 }
 
-pub async fn queued_owner_name(shared: &SharedData, author: UserId) -> String {
+pub async fn queued_owner_name(shared: &SharedData, channel: ChannelId, author: UserId) -> String {
     match author.get() {
         0 | 1 => "system".to_string(),
-        id => (shared.runtime_ports.user_name)(&shared.http, author)
+        id => (shared.messenger(channel).user_name)(&shared.http, author)
             .await
             .unwrap_or_else(|| format!("user-{id}")),
     }

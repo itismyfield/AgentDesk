@@ -36,7 +36,7 @@ impl TurnViewReconciler {
     ) {
         let generation = shared.restart.current_generation;
         let Some(identity) =
-            self.resolve_identity(shared, target.kind, TurnViewIdentity::IntakeShared, SOURCE)
+            self.resolve_identity(shared, target, TurnViewIdentity::IntakeShared, SOURCE)
         else {
             return;
         };

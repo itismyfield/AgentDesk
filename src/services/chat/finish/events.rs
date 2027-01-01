@@ -92,7 +92,7 @@ pub fn subscribe_turn_completion_events(
 }
 
 #[cfg(unix)]
-pub(in crate::services::chat) fn publish_queue_eligible_completion_event(
+pub fn publish_queue_eligible_completion_event(
     shared: &SharedData,
     channel_id: ChannelId,
     turn_id: Option<u64>,

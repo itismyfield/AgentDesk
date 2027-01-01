@@ -20,9 +20,9 @@ pub struct QueueTransport<'a> {
 }
 
 impl<'a> QueueTransport<'a> {
-    pub fn from_runtime(shared: &'a SharedData) -> Option<Self> {
+    pub fn from_runtime(shared: &'a SharedData, channel: ChannelId) -> Option<Self> {
         Some(Self {
-            io: shared.turn_io()?,
+            io: shared.turn_io(channel)?,
             cache: shared.http.channel_cache(),
             token: shared.http.cached_bot_token.get()?,
         })

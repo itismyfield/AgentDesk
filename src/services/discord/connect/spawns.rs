@@ -1,6 +1,7 @@
 use super::*;
-use crate::services::chat::catch_up::catch_up_missed_messages;
+use crate::services::chat::catch_up_missed_messages;
 use crate::services::chat::mailbox_ops::mailbox_restart_drain_all;
+use crate::services::chat::recovery::boot::periodic_recovery_pass;
 
 use crate::services::chat::recovery::boot::deferred_restart::{
     commit_deferred_restart_sentinel, finish_deferred_restart,
@@ -9,7 +10,7 @@ use crate::services::chat::recovery::boot::deferred_restart::{
     restart_request_matches, rollback_deferred_restart,
 };
 use crate::services::chat::restart_terminal_proof::file_nonce;
-pub(in crate::services::chat) fn run_bot_spawn_execution_runtime_tasks(
+pub(crate) fn run_bot_spawn_execution_runtime_tasks(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
@@ -211,17 +212,6 @@ pub(super) fn run_bot_spawn_upload_cleanup(provider: &ProviderKind) {
             cleanup_old_uploads(UPLOAD_MAX_AGE);
         }
     });
-}
-
-pub(in crate::services::chat) async fn periodic_recovery_pass(
-    is_utility_bot: bool,
-    catch_up: impl AsyncFnOnce(),
-    agy: impl AsyncFnOnce(),
-) {
-    if !is_utility_bot {
-        catch_up().await;
-    }
-    agy().await;
 }
 
 fn periodic_catch_up_interval() -> std::time::Duration {

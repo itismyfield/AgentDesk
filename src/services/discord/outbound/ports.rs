@@ -173,18 +173,59 @@ pub fn typing(cache: &RuntimeHttpCache, channel: ChannelId) -> PortFuture<'_, Re
     })
 }
 
+pub(crate) async fn create_thread(
+    http: &Http,
+    parent: ChannelId,
+    name: String,
+    private: bool,
+    strict: bool,
+    archive: AutoArchiveDuration,
+) -> anyhow::Result<ChannelId> {
+    let parent = sdk_channel(parent);
+    let kind = if private {
+        ChannelType::PrivateThread
+    } else {
+        ChannelType::PublicThread
+    };
+    let builder = CreateThread::new(name.chars().take(100).collect::<String>())
+        .kind(kind)
+        .auto_archive_duration(archive);
+    let thread = admitted(parent.create_thread(http, builder))
+        .await
+        .map_err(|error| {
+            if strict || archive == AutoArchiveDuration::OneWeek {
+                error.into()
+            } else {
+                anyhow::anyhow!("discord create thread in {}: {error}", parent.get())
+            }
+        })?;
+    let verified = thread.parent_id == Some(parent) && thread.kind == kind && thread.id != parent;
+    if !verified && (strict || private) {
+        anyhow::bail!("input thread does not match its parent and requested type");
+    }
+    if verified {
+        crate::services::channel_roles::config_projection::remember_thread_parent(
+            channel_id(thread.id),
+            channel_id(parent),
+        );
+    }
+    Ok(channel_id(thread.id))
+}
+
 pub fn open_thread(
     cache: &RuntimeHttpCache,
     parent: ChannelId,
     name: String,
+    private: bool,
 ) -> PortFuture<'_, Result<ChannelId, String>> {
     Box::pin(async move {
-        let builder = CreateThread::new(name)
-            .kind(ChannelType::PublicThread)
-            .auto_archive_duration(AutoArchiveDuration::OneWeek);
-        admitted(sdk_channel(parent).create_thread(&bot(cache)?, builder))
+        let archive = if private {
+            AutoArchiveDuration::OneDay
+        } else {
+            AutoArchiveDuration::OneWeek
+        };
+        create_thread(&bot(cache)?, parent, name, private, private, archive)
             .await
-            .map(|thread| channel_id(thread.id))
             .map_err(|error| error.to_string())
     })
 }

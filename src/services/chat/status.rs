@@ -31,7 +31,7 @@ pub use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 pub mod recovery;
 pub mod redaction;
 #[path = "../discord/reply_bots.rs"]
-pub(super) mod reply_bots;
+pub mod reply_bots;
 pub mod role_expected;
 pub mod runtime_registry;
 pub use channel_clear::ChannelClearError;
@@ -294,7 +294,7 @@ impl HealthRegistry {
                 )
                 .await
                 .ok_or("ACP channel owner is unconfirmed")?;
-                shared.delivery_io()?;
+                shared.delivery_io(channel)?;
                 super::input::start::agy_recorded_input_readiness(&shared, channel)
             };
             (id, timeout_at(deadline, check).await.unwrap_or(expired))

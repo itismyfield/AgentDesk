@@ -153,9 +153,10 @@ fn bound_route(bindings: &AgentChannelBindings, id: u64) -> Option<ReplyRoute> {
 async fn origin_channel(registry: &HealthRegistry, from: Option<u64>) -> Option<ChannelInfo> {
     use super::shared_state::channel::{ChannelRead, ReadMode};
     let channel = std::num::NonZeroU64::new(from?)?.into();
-    let io = (registry.bots.channel)(registry, UtilityBotRole::Command.alias())
-        .await
-        .ok()?;
+    let io =
+        ((registry.bots.messenger)(channel).channel)(registry, UtilityBotRole::Command.alias())
+            .await
+            .ok()?;
     match (io.read)(channel, ReadMode::Timed("handoff_origin"))
         .await
         .ok()?
@@ -605,7 +606,10 @@ pub async fn send_agent_handoff(
         .filter(|info| !info.name.trim().is_empty())
         .map(|info| format!("#{}", info.name));
     let visible = public_handoff(from_agent_id, to_agent_id, origin.as_deref(), message);
-    let sent = (registry.bots.handoff)(
+    let destination = crate::config::channel_snowflake(&channel_id)
+        .map(ChannelId::new)
+        .ok_or_else(|| AgentHandoffError::bad_request("invalid handoff destination"))?;
+    let sent = ((registry.bots.messenger)(destination).handoff)(
         registry,
         pg_pool,
         (&target, &content, from_agent_id, command),

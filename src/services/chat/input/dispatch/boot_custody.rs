@@ -282,7 +282,7 @@ mod retry {
             if mode == PARENT {
                 use crate::services::chat::session_runtime::validate_queued_channel_routing;
                 let observe = async {
-                    let http = shared.turn_io()?;
+                    let http = shared.turn_io(channel)?;
                     let settings = shared.settings.read().await.clone();
                     let routed =
                         validate_queued_channel_routing(&http, provider, &settings, channel);
@@ -423,7 +423,7 @@ mod retry {
                 let mut embed = crate::domain::outbound::intent::notice_embed(title);
                 embed["footer"] = serde_json::json!({"text":marker});
                 message.embed = Some(embed);
-                match shared.outbound()?.deliver(message).await {
+                match shared.outbound(channel)?.deliver(message).await {
                     DeliveryResult::TransientFailure {
                         reason: error,
                         unsent: true,
@@ -515,7 +515,7 @@ mod retry {
             _ => None,
         };
         if let Some(id) = posted {
-            let outbound = shared.outbound().map_err(|error| (error, false))?;
+            let outbound = shared.outbound(channel).map_err(|error| (error, false))?;
             let delete = OutboundOperationKey::Delete { message_id: id };
             let intent = direct_intent(channel, "", false).with_operation(delete);
             match tokio::time::timeout(DISCORD_TIMEOUT, outbound.deliver(intent)).await {
@@ -546,7 +546,7 @@ mod retry {
             ],
             footer: format!("hold-{input}"),
         };
-        let find = (shared.runtime_ports.marked_message)(&shared.http, wanted);
+        let find = (shared.messenger(channel).marked_message)(&shared.http, wanted);
         tokio::time::timeout(DISCORD_TIMEOUT, find)
             .await
             .unwrap_or_else(|_| Err(("custody notice history lookup timed out".into(), false)))
@@ -627,7 +627,8 @@ pub(in crate::services::chat) async fn writer_boot_held(
                 );
             }
             if let Some(shared) = shared
-                && queue::transport::QueueTransport::from_runtime(shared).is_some()
+                && queue::transport::QueueTransport::from_runtime(shared, ChannelId::new(channel))
+                    .is_some()
             {
                 retry::start(
                     shared,

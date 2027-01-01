@@ -4,21 +4,17 @@ use crate::services::chat::http::{dispatch_channel_card, dispatch_untrusted_chan
 use crate::services::chat::outbound::bot_http::{BotHandles, RuntimeHttpCache};
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::session_runtime::read_thread_parent;
-use crate::services::chat::{ids, thread_api};
+use crate::services::chat::thread_api;
 use adk_engine::services::routines::discord_port::{
     RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
 };
 use anyhow::{Result, anyhow, bail};
-use poise::serenity_prelude::{
-    AutoArchiveDuration, ChannelType, CreateThread, Error, Http, StatusCode,
-};
+use poise::serenity_prelude::{AutoArchiveDuration, Error, Http, StatusCode};
 use serde_json::json;
 use std::sync::Arc;
 
-impl BotHandles {
-    pub async fn routine_bot(&self, bot: &str) -> RoutineBotHttpResult {
-        self.resolve_bot_http(bot).await.map(routine_http_target)
-    }
+pub async fn routine_bot(handles: &BotHandles, bot: &str) -> RoutineBotHttpResult {
+    handles.resolve_bot_http(bot).await.map(routine_http_target)
 }
 
 pub fn routine_owner(
@@ -47,38 +43,16 @@ fn input_target(http: Arc<Http>, owner: Arc<dyn Send + Sync>) -> RoutineInputTar
         move |parent, name, private, strict| {
             let http = open.clone();
             Box::pin(async move {
-                let parent = ids::sdk_channel(ChannelId::new(parent));
-                let kind = if private {
-                    ChannelType::PrivateThread
-                } else {
-                    ChannelType::PublicThread
-                };
-                let builder = CreateThread::new(name.chars().take(100).collect::<String>())
-                    .kind(kind)
-                    .auto_archive_duration(AutoArchiveDuration::OneDay);
-                let thread = adk_runtime::services::discord_http::admitted(
-                    parent.create_thread(&*http, builder),
+                super::outbound::ports::create_thread(
+                    &http,
+                    ChannelId::new(parent),
+                    name,
+                    private,
+                    strict,
+                    AutoArchiveDuration::OneDay,
                 )
                 .await
-                .map_err(|error| {
-                    if strict {
-                        error.into()
-                    } else {
-                        anyhow!("discord create thread in {}: {error}", parent.get())
-                    }
-                })?;
-                let verified =
-                    thread.parent_id == Some(parent) && thread.kind == kind && thread.id != parent;
-                if !verified && strict {
-                    bail!("input thread does not match its parent and requested type");
-                }
-                if verified {
-                    crate::services::channel_roles::config_projection::remember_thread_parent(
-                        ids::channel_id(thread.id),
-                        ids::channel_id(parent),
-                    );
-                }
-                Ok(thread.id.get())
+                .map(ChannelId::get)
             })
         },
         move |thread| {

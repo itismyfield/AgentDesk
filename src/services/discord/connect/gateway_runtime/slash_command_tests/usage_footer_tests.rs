@@ -18,10 +18,9 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
             .unwrap();
         let rig = Rig::new().await;
         let mut data = data(ProviderKind::Claude);
-        data.shared =
-            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-                gateway_pool.clone(),
-            ));
+        data.shared = crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            gateway_pool.clone(),
+        ));
         data.shared.settings.write().await.owner_user_id = Some(42);
         let channel = discord_mock::CHANNEL_ID;
         let mut worker = FooterWriter::new(channel, writer_pool.clone());
@@ -136,9 +135,7 @@ fn first_slash_commands_in_a_thread_start_from_its_parents_settings_pg() {
         let rig = Rig::network("example-cc", network).await;
         let mut data = data(ProviderKind::Claude);
         data.shared =
-            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
-                pool.clone(),
-            ));
+            crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         data.shared.settings.write().await.owner_user_id = Some(42);
         let parent = discord_mock::CHANNEL_ID + 10;
         let model = "claude-parent-choice";

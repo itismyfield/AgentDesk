@@ -1,9 +1,10 @@
+use super::MessageId;
+use crate::services::turn_orchestrator::Intervention;
 #[cfg(test)]
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -16,7 +17,7 @@ use super::api::{CatchUpFetchCursor, CatchUpFetchRequest, FetchError};
 pub(in crate::services::chat) mod i7441_tests;
 #[cfg(test)]
 use super::{
-    CatchUpClassification, CatchUpMessageView, MessageId, catch_up_intervention_text,
+    CatchUpClassification, CatchUpMessageView, catch_up_intervention_text,
     classification::classify_catch_up_message,
 };
 use super::{
@@ -27,7 +28,7 @@ use crate::services::chat::ids;
 use crate::services::chat::status::UtilityBotUserIdResolution;
 #[cfg(test)]
 use crate::services::turn_orchestrator::{
-    Intervention, MAX_INTERVENTIONS_PER_CHANNEL, retry_prompt_codec::RetryPromptContext,
+    MAX_INTERVENTIONS_PER_CHANNEL, retry_prompt_codec::RetryPromptContext,
 };
 
 const CURRENT_BOT_ID: u64 = 9_001;
@@ -37,7 +38,6 @@ const INFO_BOT_ID: u64 = 1_481_946_848_290_000_000;
 const ANNOUNCE_BOT_ID: u64 = 1_481_946_848_290_000_001;
 #[cfg(test)]
 const NOTIFY_BOT_ID: u64 = 1_481_946_848_290_000_002;
-#[cfg(test)]
 const HUMAN_ID: u64 = 9_002;
 #[cfg(test)]
 const UNAUTHORIZED_HUMAN_ID: u64 = 9_003;
@@ -200,7 +200,6 @@ pub(super) fn scoped_runtime_root() -> ScopedRuntimeRoot {
     ScopedRuntimeRoot::with_isolated_config()
 }
 
-#[cfg(test)]
 pub(super) fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
     const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
     let age_ms = i64::try_from(age.as_millis()).expect("test age fits in i64 millis");
@@ -210,7 +209,6 @@ pub(super) fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
     MessageId::new((discord_ms << 22) | sequence)
 }
 
-#[cfg(test)]
 pub(super) fn discord_message(
     channel_id: ChannelId,
     message_id: MessageId,
@@ -673,19 +671,17 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
 #[path = "too_old_drop_pg_tests.rs"]
 mod too_old_drop_pg_tests;
 
-#[cfg(test)]
 async fn queued_sources(
     shared: &crate::services::chat::SharedData,
     channel_id: ChannelId,
 ) -> Vec<MessageId> {
-    crate::services::chat::catch_up::fixtures::queued_items_for_tests(shared, channel_id)
+    super::queued_items_for_tests(shared, channel_id)
         .await
         .iter()
         .flat_map(|intervention| intervention.source_message_ids.clone())
         .collect()
 }
 
-#[cfg(test)]
 fn queued_intervention(message_id: MessageId, index: usize) -> Intervention {
     use crate::services::turn_orchestrator::test_support::queue_input;
     queue_input(

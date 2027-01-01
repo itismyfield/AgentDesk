@@ -54,6 +54,21 @@ impl RoutineInputTarget {
         }
     }
 
+    pub fn with_private_open(
+        mut self,
+        private_open: impl Fn(u64, String) -> BoxFuture<'static, Result<u64>> + Send + Sync + 'static,
+    ) -> Self {
+        let open = self.open;
+        self.open = Box::new(move |parent, name, private, strict| {
+            if private {
+                private_open(parent, name)
+            } else {
+                open(parent, name, false, strict)
+            }
+        });
+        self
+    }
+
     pub fn owns(&self, owner: Arc<dyn Send + Sync>) -> bool {
         Arc::ptr_eq(&self.owner, &owner)
     }
@@ -251,7 +266,7 @@ pub trait RoutineBotHttpPort: Send + Sync {
         target: &'a RoutineInputTarget,
         request: RoutineTurnStartRequest,
     ) -> BoxFuture<'a, Result<RoutineTurnStartOutcome>>;
-    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult>;
+    fn resolve<'a>(&'a self, bot: &'a str, channel: u64) -> BoxFuture<'a, RoutineBotHttpResult>;
 }
 
 pub(super) struct RoutineThreadHttp {
@@ -263,6 +278,7 @@ pub(super) async fn resolve_routine_thread_http(
     bot_http: &dyn RoutineBotHttpPort,
     provider_name: &str,
     agent_id: &str,
+    channel: u64,
 ) -> Result<RoutineThreadHttp> {
     let mut errors = Vec::new();
     let mut tried = Vec::new();
@@ -271,7 +287,7 @@ pub(super) async fn resolve_routine_thread_http(
             continue;
         }
         tried.push(bot);
-        match bot_http.resolve(bot).await {
+        match bot_http.resolve(bot, channel).await {
             Ok(target) => {
                 return Ok(RoutineThreadHttp {
                     target,

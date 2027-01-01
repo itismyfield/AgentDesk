@@ -491,7 +491,7 @@ async fn busy_target(
         })
         .ok_or_else(unobserved)?;
     if InputOrigin::from_context(kept) == InputOrigin::Routine {
-        let http = shared.turn_io().ok_or_else(discord_unavailable)?;
+        let http = shared.turn_io(id).ok_or_else(discord_unavailable)?;
         start_wait::checked_context(shared, (id, &http), mailbox, front).await?;
     }
     Ok(RunningTarget {
@@ -651,7 +651,7 @@ async fn paste_busy(
         }
     }
     if let Some(shared) = &runtime
-        && shared.outbound().is_ok()
+        && shared.outbound(ChannelId::new(channel)).is_ok()
     {
         for item in std::iter::once(head).chain(claim.followers()) {
             crate::services::chat::input::dispatch::watch_notice_sources(
@@ -1026,7 +1026,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
     use crate::services::chat::recovery::session_reader::first_input;
     #[cfg(unix)]
     use owned_busy::dead_bound::DeadBound::{Refused, Reobserve, Retry};
-    let transport = QueueTransport::from_runtime(&shared);
+    let transport = QueueTransport::from_runtime(&shared, channel);
     let deps = transport
         .as_ref()
         .map(|transport| transport.intake_deps(&shared));

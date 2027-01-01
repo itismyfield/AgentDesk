@@ -35,7 +35,8 @@ use gate::{
     should_admit_turn_message, should_start_attachment_only_turn, strip_leading_bot_mention,
 };
 use queue_effects::IntakeGateQueueEffects;
-pub(in crate::services::chat) use reply_context::{build_reply_context, thread_starter};
+pub(in crate::services::chat) use reply_context::build_reply_context;
+pub use reply_context::thread_starter;
 
 impl Data {
     pub(super) fn checkpoint(&self, channel: ChannelId, message: MessageId) -> u64 {

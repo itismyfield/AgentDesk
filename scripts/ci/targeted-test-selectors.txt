@@ -46,7 +46,7 @@ services::chat::queue::
 [High-risk recovery: Codex resume ownership regressions]
 services::tui_prompt_dedupe::runtime_binding::codex_hook::hosted_resume_tests::
 services::codex::tui_session_launch::launch_policy::resume_tests::
-services::chat::connect::answer_host::fence_tests::b1b_fresh_launch_tests::ordinary_restart_tests::
+connect::answer_host::fence_tests::b1b_fresh_launch_tests::ordinary_restart_tests::
 services::chat::krx_tui_o_test_host::host_start::first_init::
 services::chat::krx_claude_tests::codex_hosted_turn_restart_resume::
 services::tui_o::writer::tests::actor::rotation::retire_tests::codex_end_proof_tests::

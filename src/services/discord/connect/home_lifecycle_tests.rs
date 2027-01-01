@@ -5,13 +5,13 @@ use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_f
 use crate::services::tui_o::writer::host::{self, HostParts, ManagedWriterHandle, Readiness};
 use std::time::Duration;
 
-pub(in crate::services::chat::connect) struct Hosted {
-    pub(in crate::services::chat::connect) _root: tempfile::TempDir,
-    pub(in crate::services::chat::connect) ready: Arc<Readiness>,
-    pub(in crate::services::chat::connect) handles: Vec<ManagedWriterHandle>,
+pub(in crate::connect) struct Hosted {
+    pub(in crate::connect) _root: tempfile::TempDir,
+    pub(in crate::connect) ready: Arc<Readiness>,
+    pub(in crate::connect) handles: Vec<ManagedWriterHandle>,
 }
 
-pub(in crate::services::chat::connect) fn hosted(channels: &[u64], sourceless: &[u64]) -> Hosted {
+pub(in crate::connect) fn hosted(channels: &[u64], sourceless: &[u64]) -> Hosted {
     let root = tempfile::tempdir().unwrap();
     let source = |channel: &u64| {
         let transcript = root.path().join(format!("{channel}.jsonl"));
@@ -43,10 +43,7 @@ pub(in crate::services::chat::connect) fn hosted(channels: &[u64], sourceless: &
     }
 }
 
-pub(in crate::services::chat::connect) async fn eventually(
-    seconds: u64,
-    mut done: impl FnMut() -> bool,
-) -> bool {
+pub(in crate::connect) async fn eventually(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
     for _ in 0..seconds * 50 {
         if done() {
             return true;

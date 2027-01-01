@@ -5,19 +5,17 @@ fn shared() -> Arc<SharedData> {
     run_bot_build_shared_data(
         DiscordBotSettings::default(),
         &ProviderKind::Antigravity,
-        RuntimeServices {
-            initial_skills: Vec::new(),
-            token_hash: "thread-lookup-fixture".into(),
-            api_port: 9,
-            health_registry: Arc::new(crate::services::chat::outbound::registry::new_registry()),
-            live_intakes: Arc::default(),
-            pg_pool: None,
-        },
-        ProcessLifecycleCounters {
-            global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            global_finalizing: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            shutdown_remaining: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
-        },
+        RuntimeServices::new(
+            Vec::new(),
+            "thread-lookup-fixture".into(),
+            &ReconcileBarrier::inactive(9, Arc::new(crate::new_registry())),
+            None,
+        ),
+        ProcessLifecycleCounters::new(
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+        ),
         &[],
     )
 }

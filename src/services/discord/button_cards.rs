@@ -521,7 +521,7 @@ async fn eligible(cache: &RuntimeHttpCache, channel: ChannelId, input: u64) -> O
     Some(turn)
 }
 
-pub(super) async fn auto_continue(
+pub async fn auto_continue(
     cache: &RuntimeHttpCache,
     (channel, input, message, notice): (ChannelId, u64, u64, String),
 ) -> Option<()> {
@@ -1081,7 +1081,7 @@ async fn project(
     Ok(())
 }
 
-pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) {
+pub fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) {
     let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(registry));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));

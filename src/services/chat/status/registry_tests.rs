@@ -2094,3 +2094,198 @@ mod subagent_card_regressions {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn messenger_uses_the_destination_and_refuses_unavailable_private_threads_pg() {
+    use crate::config::snapshot_reader_support::{Fixture, isolated};
+    isolated(|| {
+        let fixture = Fixture::new();
+        let config = "agents:
+  - id: messenger-fixture
+    name: Messenger
+    channels:
+      claude: {id: '7991002', thread_inherit: true}";
+        fixture.install(config, config);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(assert_messenger_destinations());
+    });
+}
+#[cfg(unix)]
+async fn assert_messenger_destinations() {
+    use crate::domain::ids::MessageId;
+    use crate::domain::outbound::{
+        OutboundDelivery, OutboundIntent,
+        key::OutboundTargetKey,
+        result::{DeliveredMessage, DeliveryResult},
+    };
+    use crate::services::agents::delegation::{Delegation, DelegationOrigin, DelegationTerms};
+    use crate::services::chat::{
+        handoff::ThreadWorkerHandoff,
+        outbound::{bot_http, ports},
+        shared_state::{Messenger, PortFuture},
+        state::{make_shared_data_for_tests_with_ports, test_fixture::MESSENGER},
+        terminal::relay_e2e::discord_mock,
+        test_fixtures::discord_http::MockDiscord,
+    };
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    const FIRST: u64 = 7_991_001;
+    const SECOND: u64 = 7_991_002;
+    static POSTS: Mutex<Vec<(u64, u64, String)>> = Mutex::new(Vec::new());
+    static PRIVATE: AtomicUsize = AtomicUsize::new(0);
+    struct Sink(u64);
+    impl OutboundDelivery for Sink {
+        fn deliver(&self, intent: OutboundIntent) -> PortFuture<'_, DeliveryResult> {
+            Box::pin(async move {
+                let OutboundTargetKey::Channel { channel } = intent.target;
+                POSTS
+                    .lock()
+                    .unwrap()
+                    .push((self.0, channel.get(), intent.content));
+                DeliveryResult::Sent {
+                    dedup_key: intent.idempotency.key_for(intent.target, intent.operation),
+                    messages: vec![DeliveredMessage::single_raw(channel, "123")],
+                }
+            })
+        }
+    }
+    fn select(channel: ChannelId) -> Messenger {
+        let base = Messenger {
+            channel: ports::channel,
+            ..MESSENGER
+        };
+        match channel.get() {
+            FIRST => Messenger {
+                outbound: |_, _| Some(Arc::new(Sink(FIRST))),
+                open_thread: |_, _, _, _| Box::pin(async { Ok(ChannelId::new(7_991_003)) }),
+                ..base
+            },
+            SECOND => Messenger {
+                outbound: |_, _| Some(Arc::new(Sink(SECOND))),
+                open_thread: |_, parent, _, private| {
+                    Box::pin(async move {
+                        assert_eq!(parent.get(), SECOND);
+                        assert!(private);
+                        PRIVATE.fetch_add(1, Ordering::SeqCst);
+                        Err("private threads are unavailable".into())
+                    })
+                },
+                ..base
+            },
+            _ => panic!("unexpected messenger target {channel}"),
+        }
+    }
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let proxy = MockDiscord::start_with(Arc::new(|method, path| {
+        if *method == axum::http::Method::GET && path.ends_with(&format!("/channels/{SECOND}")) {
+            return Some((200, serde_json::json!({
+                "id": SECOND.to_string(), "guild_id": "999", "name": "messenger-fixture-cc", "type": 0
+            })));
+        }
+        None
+    })).await;
+    let (_, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+    let http = Arc::new(
+        serenity::HttpBuilder::new("fixture-token")
+            .proxy(format!("http://127.0.0.1:{}", proxy.port))
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let ctx = crate::services::chat::gateway_context_for_test(http, gateway).await;
+    let mut registry = crate::services::chat::outbound::registry::new_registry();
+    registry.bots.runtime.messenger = select;
+    let mut shared = make_shared_data_for_tests_with_ports(
+        Some(pool.clone()),
+        Arc::default(),
+        registry.bots.runtime,
+    );
+    let registry = Arc::new(registry);
+    Arc::get_mut(&mut shared).unwrap().health_registry = Arc::downgrade(&registry);
+    shared.settings.write().await.allowed_channel_ids = vec![FIRST, SECOND];
+    shared
+        .http
+        .gateway
+        .set(bot_http::connection(ctx))
+        .ok()
+        .unwrap();
+    shared
+        .http
+        .cached_bot_token
+        .set("fixture-token".into())
+        .unwrap();
+    registry.register("claude".into(), shared.clone()).await;
+
+    for (channel, content) in [(FIRST, "first"), (SECOND, "second"), (FIRST, "again")] {
+        let id = shared
+            .deliver(crate::domain::outbound::intent::direct_intent(
+                ChannelId::new(channel),
+                content,
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(id, Some(MessageId::new(123)));
+    }
+    assert_eq!(
+        *POSTS.lock().unwrap(),
+        vec![
+            (FIRST, FIRST, "first".into()),
+            (SECOND, SECOND, "second".into()),
+            (FIRST, FIRST, "again".into()),
+        ]
+    );
+    POSTS.lock().unwrap().clear();
+    let delegation = Delegation {
+        origin: DelegationOrigin::parse(&format!("dlg:{SECOND}:0123456789abcdef:worker")).unwrap(),
+        requester_provider: ProviderKind::Claude,
+    };
+    let error = ThreadWorkerHandoff {
+        agent_id: "worker",
+        prompt: "private fixture",
+        header: None,
+        expect_reply: Some(false),
+        source: None,
+        metadata: None,
+        terms: DelegationTerms {
+            title: "private fixture".into(),
+            ..Default::default()
+        },
+        delegation: &delegation,
+        parent: SECOND,
+        private: true,
+        reused: None,
+    }
+    .start(&registry, &pool, None)
+    .await
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("private threads are unavailable"));
+    assert_eq!(PRIVATE.load(Ordering::SeqCst), 1);
+    assert!(POSTS.lock().unwrap().is_empty());
+    assert!(
+        proxy
+            .requests_for(SECOND)
+            .iter()
+            .all(|request| !request.starts_with("POST "))
+    );
+    let turns: i64 = sqlx::query_scalar("SELECT count(*) FROM turns")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM intake_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!((turns, queued), (0, 0));
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+}

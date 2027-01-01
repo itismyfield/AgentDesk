@@ -12,7 +12,7 @@ struct InvocationBudget {
     routed: Option<String>,
 }
 
-pub(in crate::services::chat) async fn query_deadline(ctx: Context<'_>) -> Instant {
+pub async fn query_deadline(ctx: Context<'_>) -> Instant {
     if let Some(budget) = ctx.invocation_data::<InvocationBudget>().await {
         return budget.deadline;
     }
@@ -42,13 +42,13 @@ pub(in crate::services::chat) fn interaction_deadline(
     Instant::now() + Duration::from_millis(2300).saturating_sub(age)
 }
 
-pub(in crate::services::chat) async fn routed_name(ctx: Context<'_>) -> Option<String> {
+pub async fn routed_name(ctx: Context<'_>) -> Option<String> {
     ctx.invocation_data::<InvocationBudget>()
         .await
         .and_then(|budget| budget.routed.clone())
 }
 
-pub(in crate::services::chat) async fn mark_routed(ctx: Context<'_>, name: Option<String>) {
+pub async fn mark_routed(ctx: Context<'_>, name: Option<String>) {
     if let Some(mut budget) = ctx.invocation_data::<InvocationBudget>().await {
         budget.routed = name;
     }
