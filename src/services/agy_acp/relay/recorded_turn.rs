@@ -4135,12 +4135,25 @@ for line in sys.stdin:
         send(id=frame["id"], result=dict(sessionId=session))
     elif method == "session/prompt":
         start = time.monotonic()
-        for piece in range(200):
-            time.sleep(max(0, start + piece / 20 - time.monotonic()))
-            send(method="session/update", params=dict(sessionId=session, update=dict(
-                sessionUpdate="agent_message_chunk", content=dict(type="text", text=f"{piece};"))))
+        def update(at, event, **fields):
+            time.sleep(max(0, start + at - time.monotonic()))
+            send(method="session/update", params=dict(sessionId=session, update=dict(sessionUpdate=event, **fields)))
+        def text(at, piece):
+            update(at, "agent_message_chunk", content=dict(type="text", text=f"{piece};"))
+        if sys.argv[1:]:
+            gap = float(sys.argv[1])
+            text(0, 0)
+            for tool in range(30):
+                at, call = (3 * tool + 1) * gap, f"tool-{tool}"
+                update(at, "tool_call", toolCallId=call, title="work", kind="execute", status="pending")
+                update(at + gap, "tool_call_update", toolCallId=call, status="in_progress")
+                update(at + 2 * gap, "tool_call_update", toolCallId=call, status="completed")
+            text(91 * gap, 1)
+        else:
+            for piece in range(200):
+                text(piece / 20, piece)
         send(id=frame["id"], result=dict(stopReason="end_turn"))
-'
+' "$@"
 "#;
 
     fn pieces(count: usize) -> String {
@@ -4150,36 +4163,44 @@ for line in sys.stdin:
     #[tokio::test]
     async fn streaming_answer_forces_fewer_than_ten_saves_per_second() {
         use crate::services::tui_o::store::fault;
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let relay = TestRelay::scripted(root.path(), STREAM, []);
-        let saves = fault::watch(relay.launch.dir());
-        let gate = OwnershipGate::default();
-        let mut shown: Vec<(Instant, String)> = Vec::new();
-        let mut observer = Seen(|prompt: &output::RecordedPrompt| {
-            let body = &prompt.output.body;
-            if !body.is_empty() && shown.last().is_none_or(|(_, last)| last != body) {
-                shown.push((Instant::now(), body.clone()));
+        for tools in [false, true] {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let gap = tools.then(|| "0.05".to_owned());
+            let relay = TestRelay::scripted(root.path(), STREAM, gap);
+            let saves = fault::watch(relay.launch.dir());
+            let gate = OwnershipGate::default();
+            let mut shown: Vec<(Instant, String)> = Vec::new();
+            let mut observer = Seen(|prompt: &output::RecordedPrompt| {
+                let body = &prompt.output.body;
+                if !body.is_empty() && shown.last().is_none_or(|(_, last)| last != body) {
+                    shown.push((Instant::now(), body.clone()));
+                }
+            });
+            let authority = (&gate, gate.acquired());
+            await_within(
+                prompt_recorded(&relay.launch, relay.request(None), authority, &mut observer),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            let (first, last) = (shown[0].0, shown[shown.len() - 1].0);
+            let seconds = (last - first).as_secs_f64();
+            let forced = saves
+                .syncs()
+                .into_iter()
+                .filter(|at| (first..=last).contains(at))
+                .count();
+            println!("forced={forced} seconds={seconds:.2} shown={}", shown.len());
+            if tools {
+                assert_eq!(shown.len(), 2);
+                assert!(forced <= 4 * 91 + 20, "{forced} for 30 tools");
+                continue;
             }
-        });
-        let authority = (&gate, gate.acquired());
-        await_within(
-            prompt_recorded(&relay.launch, relay.request(None), authority, &mut observer),
-            WAIT_CAP,
-        )
-        .await
-        .unwrap();
-        let (first, last) = (shown[0].0, shown[shown.len() - 1].0);
-        let seconds = (last - first).as_secs_f64();
-        let forced = saves
-            .syncs()
-            .into_iter()
-            .filter(|at| (first..=last).contains(at))
-            .count();
-        println!("forced={forced} seconds={seconds:.2} shown={}", shown.len());
-        assert!(seconds > 9.0);
-        assert_eq!(shown[shown.len() - 1].1, pieces(200));
-        assert!(shown.len() > 150, "only {} updates shown", shown.len());
-        assert!((forced as f64) < 10.0 * seconds, "{forced} in {seconds}s");
+            assert!(seconds > 9.0);
+            assert_eq!(shown[shown.len() - 1].1, pieces(200));
+            assert!(shown.len() > 150, "only {} updates shown", shown.len());
+            assert!((forced as f64) < 10.0 * seconds, "{forced} in {seconds}s");
+        }
     }
 
     #[test]

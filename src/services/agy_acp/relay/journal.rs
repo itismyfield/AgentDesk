@@ -17,7 +17,7 @@ use crate::services::platform::private_file::private;
 use crate::services::platform::private_file::windows as private_windows;
 pub(super) use crate::services::platform::private_file::{check_directory, open_private};
 use crate::services::tui_o::store::{
-    append_file, append_file_synced, replace_private, sync_file, sync_replacement,
+    append_file, append_file_synced, publish_private, replace_private, sync_file, sync_replacement,
 };
 
 pub const LOG: &str = "relay.log";
@@ -486,7 +486,7 @@ impl Journal {
         record: &Record,
         observed_ms: Option<i64>,
     ) -> io::Result<Span> {
-        let mut spans = self.append_all([(record, observed_ms, false)])?;
+        let mut spans = self.append_all([(record, observed_ms, false)], replace_private)?;
         spans
             .pop()
             .ok_or_else(|| invalid("relay log append is empty"))
@@ -495,6 +495,7 @@ impl Journal {
     pub(super) fn append_all<'a>(
         &mut self,
         records: impl IntoIterator<Item = (&'a Record, Option<i64>, bool)>,
+        replace: fn(&Path, &[u8]) -> io::Result<()>,
     ) -> io::Result<Vec<Span>> {
         if self.held {
             return Err(invalid("relay log is held"));
@@ -526,7 +527,7 @@ impl Journal {
         }
         if must_save {
             append_file_synced(&mut self.file, &self.path, &frames)?;
-            replace_private(&self.frontier_path, &serde_json::to_vec(&next)?)?;
+            replace(&self.frontier_path, &serde_json::to_vec(&next)?)?;
         } else {
             append_file(&mut self.file, &self.path, &frames)?;
         }

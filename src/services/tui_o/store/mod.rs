@@ -7,7 +7,7 @@ pub mod clear_end;
 pub mod codex_end;
 mod durable;
 pub(crate) use durable::{
-    append_file, append_file_synced, replace_private, sync_file, sync_replacement,
+    append_file, append_file_synced, publish_private, replace_private, sync_file, sync_replacement,
 };
 pub(crate) mod input_notice_floor;
 pub mod ledger;

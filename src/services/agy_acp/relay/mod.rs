@@ -53,6 +53,7 @@ pub use transport::Controller;
 pub(crate) use transport::{cancel_execution, check_quiet, close, fence_steering, retire_idle};
 pub use transport::{retire_quiet, submit_steering};
 
+use crate::services::tui_o::store::{publish_private, replace_private};
 use journal::{Journal, invalid};
 
 #[derive(Deserialize, Serialize)]
@@ -218,21 +219,25 @@ impl State {
             let numbered = ready.frame.as_ref().is_some_and(|f| f.get("id").is_some());
             batch.push(ready);
             if numbered {
-                self.commit(std::mem::take(&mut batch))?;
+                self.commit(std::mem::take(&mut batch), replace_private)?;
             }
         }
-        self.commit(batch)?;
+        self.commit(batch, publish_private)?;
         Ok(self.log.unsaved())
     }
 
-    fn commit(&mut self, batch: Vec<Ready>) -> io::Result<()> {
+    fn commit(
+        &mut self,
+        batch: Vec<Ready>,
+        replace: fn(&Path, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         if batch.is_empty() {
             return Ok(());
         }
         let records = batch
             .iter()
             .map(|ready| (&ready.record, ready.observed_ms, ready.streamed));
-        let spans = self.log.append_all(records)?;
+        let spans = self.log.append_all(records, replace)?;
         for (ready, pos) in batch.into_iter().zip(spans) {
             self.appended(ready, pos);
         }

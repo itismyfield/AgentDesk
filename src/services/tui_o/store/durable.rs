@@ -105,12 +105,20 @@ pub(super) fn ensure_schema_one_floor(root: &Path, name: &str, label: &str) -> i
 }
 
 pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_with(path, bytes, |tmp| File::create_new(tmp))
+    publish_with(path, bytes, |tmp| File::create_new(tmp))?;
+    sync_replacement(path)
 }
 
 pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish_private(path, bytes)?;
     #[cfg(unix)]
-    return replace_with(path, bytes, |tmp| create_private(tmp, false));
+    sync_replacement(path)?;
+    Ok(())
+}
+
+pub(crate) fn publish_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    return publish_with(path, bytes, |tmp| create_private(tmp, false));
     #[cfg(windows)]
     {
         let tmp = tmp_path(path);
@@ -121,7 +129,7 @@ pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
-fn replace_with(
+fn publish_with(
     path: &Path,
     bytes: &[u8],
     create: impl FnOnce(&Path) -> io::Result<File>,
@@ -130,7 +138,7 @@ fn replace_with(
     let temp = write_synced(&tmp, bytes, create)?;
     fs::rename(&tmp, path)?;
     temp.published();
-    sync_replacement(path)
+    Ok(())
 }
 
 pub(crate) fn sync_replacement(path: &Path) -> io::Result<()> {
