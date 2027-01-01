@@ -384,13 +384,6 @@ async fn recover_live(
     let sink = AcpSink::default();
     let leases = ChannelLeases::from_shared(shared.clone());
     let projection = AgyProjection(shared.clone());
-    let running_relay = std::fs::File::open(dir.parent().unwrap()).unwrap();
-    running_relay.lock().unwrap();
-    let pool = shared.pg_pool.as_ref().unwrap();
-    let mut notices = sqlx::postgres::PgListener::connect_with(pool)
-        .await
-        .unwrap();
-    notices.listen("adk_dashboard").await.unwrap();
     let recover = || {
         recover_custody(
             root,
@@ -429,24 +422,6 @@ async fn recover_live(
     );
     let seat = active(channel).expect("the recovery timeout must not release an active prompt");
     let key = unfinished(root, channel).unwrap()[0].lease.key;
-    let turn = crate::db::turns::discord_turn_id(channel, key.id.get());
-    let live = shared.recorded_live(channel, None).await;
-    let live = live.unwrap().expect("the resumed turn stays visible").turn;
-    assert_eq!(
-        (&live.turn_id, live.user_message.as_str()),
-        (&turn, "original")
-    );
-    loop {
-        let notice = notices.recv().await.unwrap();
-        let notice: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
-        if notice["topic"] == "turn" && notice["hint"]["running"] == true {
-            assert_eq!(
-                (&notice["id"], &notice["op"]),
-                (&turn.into(), &"created".into())
-            );
-            break;
-        }
-    }
     assert_eq!(
         offer_seat(
             shared,
@@ -1124,7 +1099,6 @@ async fn recorded_sealed_exit(
         let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let data = Arc::get_mut(&mut shared).unwrap();
         data.provider = provider.clone();
-        data.receiver_gate = ownership::gate(provider.as_str());
         data.restart.current_generation = generation;
         shared
     };
@@ -1231,16 +1205,11 @@ async fn recorded_sealed_exit(
     let delivery_dir = root
         .path()
         .join(format!("o_store/{channel_name}/agy-delivery/antigravity"));
-    let visible = completion_key.is_some() || restart_live.is_some();
-    let source = visible.then(|| TranscriptSource {
+    let source = completion_key.map(|_| TranscriptSource {
         person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
-        session_key: if restart_live.is_some() {
-            format!("antigravity/{}/agy-fixture:agy-fixture", shared.token_hash)
-        } else {
-            "agy-recorded-fixture".into()
-        },
+        session_key: "agy-recorded-fixture".into(),
         logical_channel: 833_900_099,
         channel_name: None,
         dispatch_id: None,

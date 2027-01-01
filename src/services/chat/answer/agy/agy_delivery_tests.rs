@@ -5019,9 +5019,13 @@ mod pending {
         }
     }
 
-    struct SessionSettled<'a>(&'a sqlx::PgPool, &'a str);
+    struct SessionSettled<'a>(&'a sqlx::PgPool, &'a str, super::projection::AgyProjection);
 
     impl super::Projection for SessionSettled<'_> {
+        fn progressed(&self, channel: u64) {
+            self.2.progressed(channel);
+        }
+
         async fn apply(
             &self,
             lease: super::TurnLease,
@@ -5030,7 +5034,7 @@ mod pending {
             let super::Effect::SettleSession(execution, usage) = effect else {
                 return Ok(());
             };
-            let Self(pool, token) = self;
+            let Self(pool, token, _) = self;
             lease.settle_session(pool, token, execution, usage).await
         }
 
@@ -5046,6 +5050,14 @@ mod pending {
     ) {
         use super::*;
         let dialect = agy_acp::dialect::Dialect::named(&owner.provider).unwrap();
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = dialect.provider();
+        data.set_token_hash_for_test(&owner.discord_token_hash);
+        data.receiver_gate = crate::services::tui_o::ownership::gate(dialect.id());
         boot_recovery::recover_pending(
             boot_recovery::RecoveryScope {
                 root,
@@ -5056,7 +5068,11 @@ mod pending {
             None,
             std::future::ready(Some(recovery_tests::share(wire))),
             &Delivery,
-            &SessionSettled(pool, &owner.discord_token_hash),
+            &SessionSettled(
+                pool,
+                &owner.discord_token_hash,
+                projection::AgyProjection(shared),
+            ),
             (
                 |channel| {
                     let open = unfinished(root, channel).unwrap().into_iter();

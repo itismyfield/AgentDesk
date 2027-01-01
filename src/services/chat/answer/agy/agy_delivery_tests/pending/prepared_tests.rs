@@ -1065,15 +1065,8 @@ fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
             while stage().await != "read" {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            loop {
-                let notice = notices.recv().await.unwrap();
-                let notice: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
-                if notice["topic"] == "turn" && notice["hint"]["running"] == true {
-                    let turn = crate::db::turns::discord_turn_id(rig.channel, rig.channel + 11);
-                    assert_eq!(notice["id"], turn);
-                    break;
-                }
-            }
+            let turn = crate::db::turns::discord_turn_id(rig.channel, rig.channel + 11);
+            assert_eq!(running_notice(&mut notices).await, turn);
         };
         tokio::select! {
             ended = rig.produce_with(&request, placement, rig.channel + 11, &projection) => panic!("{ended:?}"),
@@ -1157,6 +1150,16 @@ async fn kill_direct(record: &HostedExecution) {
     registry::wait_ended(record).await;
 }
 
+async fn running_notice(notices: &mut sqlx::postgres::PgListener) -> String {
+    loop {
+        let notice = await_within(notices.recv(), WAIT_CAP).await.unwrap();
+        let notice: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
+        if notice["topic"] == "turn" && notice["hint"]["running"] == true {
+            return notice["id"].as_str().unwrap().to_owned();
+        }
+    }
+}
+
 async fn restart_while_answering(rig: &mut Rig, hold: PathBuf) {
     let gate = rig.gate.clone();
     let channel = rig.channel;
@@ -1167,6 +1170,10 @@ async fn restart_while_answering(rig: &mut Rig, hold: PathBuf) {
     assert!(!active());
     let mut shared = rig.shared();
     Arc::get_mut(&mut shared).unwrap().receiver_gate = rig.gate.clone();
+    let mut notices = sqlx::postgres::PgListener::connect_with(&rig.pool)
+        .await
+        .unwrap();
+    notices.listen("adk_dashboard").await.unwrap();
     tokio::join!(restarted(rig), async {
         let mut changed = crate::services::agy_acp::relay::launch::TYPING_CHANGED.subscribe();
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -1178,7 +1185,8 @@ async fn restart_while_answering(rig: &mut Rig, hold: PathBuf) {
         .expect("typing on the reattached prompt");
         let live = shared.recorded_live(channel, None).await.unwrap();
         let turn = crate::db::turns::discord_turn_id(channel, channel + 11);
-        assert_eq!(live.map(|live| live.turn.turn_id), Some(turn));
+        assert_eq!(live.map(|live| live.turn.turn_id), Some(turn.clone()));
+        assert_eq!(running_notice(&mut notices).await, turn);
         std::fs::remove_file(&hold).unwrap();
     });
     assert!(!active());
