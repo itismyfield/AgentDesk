@@ -479,6 +479,25 @@ it.each([
   expect(document.querySelector('[data-testid="item-why"]')?.textContent).toBe(planned);
 });
 
+it.each([
+  ["en", "Not measured yet", "Measured 3", "GitHub details may be out of date."],
+  ["ko", "아직 잰 값 없음", "잰 값 3", "GitHub 정보가 최신이 아닐 수 있어요."],
+] as const)("shows goal measurements in %s and the GitHub notice only when linked (#13079)", async (language, missing, measured, notice) => {
+  const goal = { id: "g1", text: "goal", op: ">=", value: 5, measured: null, status: "pending", run: null };
+  const open = (status: string) => act(async () => client.setQueryData(projectKey("p1"), {
+    ...project(), goals: [goal, { ...goal, id: "g2", measured: 3 }], sources: { github: { status, as_of: null, error: null } },
+  }));
+  await show(true, "/projects?id=p1", language);
+  await open("disabled");
+  await settle();
+  expect(container.textContent).toContain(missing);
+  expect(container.textContent).toContain(measured);
+  expect(container.textContent).not.toContain(notice);
+  await open("stale");
+  await settle();
+  expect(container.textContent).toContain(notice);
+});
+
 it("keeps the board usable when one task cannot be read", async () => {
   server.fails = "/items/a";
   await act(async () => container.querySelector<HTMLElement>('[data-board-card="a"]')!.click());
