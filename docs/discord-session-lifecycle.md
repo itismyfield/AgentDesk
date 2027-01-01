@@ -157,8 +157,10 @@ stand-in for the API. In both, one digit closed the menu. A stand-in that return
 produced the five-hour, weekly, Opus and Sonnet menus. Their second row was `Don’t continue automatically` or
 `Wait here, then continue automatically at` followed by the reset time, such as `6am` or `Jan 5, 9am`.
 Their third row, `Upgrade your plan`, appears as text.
-A limit or refusal from the real service has not been observed. Choosing `Edit prompt and retry` puts the prompt back in the terminal input box
-without sending it.
+With a reset days away, the weekly and Sonnet menus opened on their own. With one three hours away,
+the five-hour and Opus limits showed a notice with the reset time and the menu opened with `/rate-limit-options`.
+A limit or refusal from the real service has not been observed. Choosing `Edit prompt and retry`
+puts the prompt back in the terminal input box without sending it.
 In the limit menu, only waiting for the reset, continuing or not continuing automatically, and
 switching models get buttons. Other rows appear as text because they can involve payment or an
 account request.
