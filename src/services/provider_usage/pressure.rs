@@ -56,6 +56,12 @@ impl PressureBucket {
     }
 }
 
+pub fn weekly_lead(used_pct: f64, reset_at: i64, now: i64) -> Option<f64> {
+    const WEEK_SEC: f64 = 604_800.0;
+    let left = reset_at.saturating_sub(now);
+    (left > 0).then(|| 100.0 - left as f64 * 100.0 / WEEK_SEC - used_pct)
+}
+
 impl ProviderPressureSnapshot {
     fn current(&self, stale_sec: i64, now: i64) -> Option<&Self> {
         if let Some(deadline) = self.external_deadline_millis {
@@ -84,6 +90,12 @@ impl ProviderPressureSnapshot {
             .filter(|bucket| current.available && !bucket.elapsed(now))
             .map(|bucket| bucket.utilization_pct)
             .max()
+    }
+
+    pub(super) fn weekly_lead(&self, stale: i64, now: i64) -> Option<f64> {
+        let current = self.current(stale, now).filter(|quota| quota.available)?;
+        let week = current.buckets.iter().find(|bucket| bucket.name == "7d")?;
+        weekly_lead(week.utilization_pct as f64, week.reset_at?, now)
     }
 
     pub(super) fn reset(&self, danger: u64, stale: i64, now: i64) -> Option<i64> {
