@@ -181,6 +181,9 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
                 if blocked:
                     raise subprocess.CalledProcessError(1, args)
+                if self.fault == "starting" and len(self.restarts) > self.before_boot and "starting" not in self.events:
+                    self.events.append("starting")
+                    raise subprocess.CalledProcessError(1, args)
                 busy = self.fault in ("boot-build", "advance", "rollout") and "turn" not in self.events
                 if self.fault == "late-turn" and "sync" in self.events and "turn" not in self.events:
                     busy = True
@@ -490,7 +493,9 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertEqual((live / "assets/old.js").read_text(), "original")
                 self.assertEqual((live / "index.html").read_text(), "<html>test</html>")
                 self.assertFalse((live / "assets/second.js").exists())
-            self.run_wsl()
+            restarts = len(self.restarts)
+            self.run_wsl("starting" if old == "old" else "")
+            self.assertEqual(len(self.restarts), restarts + 1)
             self.assertEqual((live / "index.html").read_text(), new)
             self.assertFalse((live / f"assets/{old}.js").exists())
             self.assertEqual((live / f"assets/{new}.js").read_text(), new)
