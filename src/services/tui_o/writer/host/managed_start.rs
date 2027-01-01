@@ -117,9 +117,8 @@ pub fn start_managed<I: HostIo>(
     owned: OwnedChannels,
     prepare: impl FnOnce() -> HostParts<I>,
 ) -> Vec<ManagedWriterHandle> {
-    let kind = match provider {
-        ShadowProvider::Claude => RuntimeHandoffKind::ClaudeTui,
-        ShadowProvider::Codex => RuntimeHandoffKind::CodexTui,
+    let Some(kind) = provider.provider().terminal_kind() else {
+        return Vec::new();
     };
     let ours = |(channel, channel_kind, candidate): (u64, _, Option<Candidate>)| {
         Some((channel, candidate.filter(|_| channel_kind == Some(kind))?))

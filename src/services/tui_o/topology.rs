@@ -1,5 +1,4 @@
-use super::channel_policy::BootChannels;
-use crate::services::agent_protocol::RuntimeHandoffKind;
+use super::channel_policy::{BootChannels, provider_kind};
 
 pub const TUI_OUTPUT_REQUIRES_GATEWAY: &str = "tui_output_requires_gateway";
 
@@ -23,10 +22,8 @@ pub fn gateway_only_channel_ids(
     role: HostRole,
     boot: Option<&BootChannels>,
 ) -> Option<Vec<u64>> {
-    let kind = match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => RuntimeHandoffKind::ClaudeTui,
-        "codex" => RuntimeHandoffKind::CodexTui,
-        _ => return Some(Vec::new()),
+    let Some(kind) = provider_kind(provider) else {
+        return Some(Vec::new());
     };
     if role == HostRole::Gateway {
         return Some(Vec::new());

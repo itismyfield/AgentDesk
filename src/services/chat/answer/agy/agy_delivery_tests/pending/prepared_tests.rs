@@ -1745,7 +1745,7 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
     let prompts = |updates: &[serde_json::Value]| updates.iter().map(ToString::to_string).collect();
     let holds: fn(&mut serde_json::Value) =
         |kept| kept["_meta"]["jetbrains"]["air"]["capabilities"] = json!(["asyncTasks"]);
-    let untracked: fn(&mut serde_json::Value) = |kept| kept["subagents"] = json!(null);
+    let untracked: fn(&mut serde_json::Value) = |kept| kept["_meta"] = json!(null);
     let unposted = vec!["footer-line".to_owned()];
     let mut wrong = Vec::new();
     for (case, dialect, former, sent, waited, closes) in [
