@@ -2662,6 +2662,54 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
     }
 }
 
+#[tokio::test]
+async fn claude_permission_cards_name_the_action_from_the_announced_call() {
+    use crate::services::agent_protocol::choice::ChoiceRequest;
+    within(async {
+        let mut stream = Stream::start(Dialect::Claude).await;
+        let request = stream.relay.request(None);
+        let lines = "set -e\ncd work\nrm build.out";
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                for (at, tool, kind, input, expected, about) in [
+                    (1, Some("Bash"), "execute", json!({"command":"pwd","description":"Show folder"}), "Bash\npwd", Some("Show folder")),
+                    (2, Some("Bash"), "execute", json!({"command":lines}), "Bash\nset -e\ncd work\nrm build.out", None),
+                    (3, Some("Write"), "edit", json!({"file_path":"/tmp/notes.txt"}), "Write\nnotes.txt", None),
+                    (4, Some("WebFetch"), "fetch", json!({"url":"https://example.invalid"}), "WebFetch", None),
+                    (5, None, "", json!({"command":"pwd"}), "execute\npwd", None),
+                    (6, None, "", json!({}), "무엇을 하려는지 확인하지 못했어요.", None),
+                ] {
+                    let call = format!("call-{at}");
+                    if let Some(name) = tool {
+                        agent.update(json!({"sessionUpdate":"tool_call","toolCallId":call,"name":name,
+                            "kind":kind,"title":name,"status":"pending","rawInput":input})).await;
+                    }
+                    let sid = agent.session();
+                    agent.peer.send(json!({"jsonrpc":"2.0","id":at,"method":"session/request_permission",
+                        "params":{"sessionId":sid,
+                            "options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}],
+                            "toolCall":{"toolCallId":call,"title":"title","rawInput":input}}})).await;
+                    until(|| recorded_state(CHANNEL).is_some_and(|t| t.question.is_some())).await;
+                    let current = recorded_state(CHANNEL).unwrap();
+                    let Some((.., ChoiceRequest::Approval { detail, description, .. })) = &current.question else {
+                        panic!("missing permission")
+                    };
+                    assert_eq!((detail.as_str(), description.as_deref()), (expected, about));
+                    assert!(current.pick("deny".into(), || {}).is_some());
+                    let frame = agent.frame().await;
+                    assert_eq!(frame["id"], at);
+                    assert_eq!(frame["result"]["outcome"]["optionId"], "reject");
+                }
+                agent.say("finished").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+    })
+    .await;
+}
+
 pub(super) async fn sealed(
     dialect: Dialect,
     updates: &[Value],
