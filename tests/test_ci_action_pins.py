@@ -59,6 +59,7 @@ class CiWorkflowTests(unittest.TestCase):
                     subprocess.run(["bash", "-c", script, "macos-library.sh", crate], env=env, check=True,
                                    capture_output=True)
                     args = (root / "args").read_text().splitlines()
+                    self.assertEqual(args[:2], ["nextest", "run"])
                     skipped = [value for flag, value in zip(args, args[1:]) if flag == "--skip"]
                     hit = (lambda name, skip: name == skip) if "--exact" in args else (lambda name, skip: skip in name)
                     self.assertEqual([name for name in [needs_pg, *without_pg]
