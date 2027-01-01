@@ -132,7 +132,7 @@ async fn live_input_reaches_the_refusal_when_no_owner_can_run_it() {
     use crate::services::chat::queue::input_owner::ingress::{IntakeSource, intake};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     for (provider, channel, text) in [
         (ProviderKind::Claude, 2, "hello"),
         (ProviderKind::Codex, 3, "/model"),
@@ -179,7 +179,7 @@ async fn direct_relay_restores_thread_mode_and_keeps_live_and_worker_inputs_pg()
         ProviderKind::Claude,
         ProviderKind::Codex,
     ] {
-        let mut shared = crate::services::chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let first = 100_000_011_360_410;
         let running = Arc::new(crate::services::provider::CancelToken::new());
@@ -212,7 +212,8 @@ async fn direct_relay_restores_thread_mode_and_keeps_live_and_worker_inputs_pg()
             use crate::services::chat::input::start::provider_dispatch::owner_recover;
             use crate::services::chat::queue::waiting_inputs::list_waiting_inputs;
             drop(shared);
-            let mut restarted = crate::services::chat::make_shared_data_for_tests();
+            let mut restarted =
+                crate::services::chat::discord_fixture::make_shared_data_for_tests();
             Arc::get_mut(&mut restarted).unwrap().provider = provider;
             assert!(restore_direct_mode(&broken, channel.get()).await.is_err());
             owner_recover(&restarted, channel).await;
@@ -318,7 +319,9 @@ async fn agy_home_removal_admits_the_return_before_local_execution_pg() {
         .unwrap()
         .install_execution_observation(channel.get(), observed);
     let mut shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            f.pool.clone(),
+        ));
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     let http = Arc::new(serenity::Http::new("test"));
     let mut submission = submission_for_admission(channel, 10009);
@@ -340,7 +343,8 @@ async fn agy_home_removal_admits_the_return_before_local_execution_pg() {
 async fn mailbox_history_storage_failure_defers_instead_of_rejecting_local_input() {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
     pool.close().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool));
+    let shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool));
     let http = Arc::new(serenity::Http::new("test"));
     let submission = submission_for_admission(ChannelId::new(4_350_961), 4_350_962);
     assert!(
@@ -370,7 +374,9 @@ async fn raw_attachment_foreign_owner_blocks_before_outbox_or_local_state_pg() {
     let channel_id = ChannelId::new(4_350_151);
     seed_foreign_owner(&pool, channel_id, "worker-owner-4350-raw-attachment").await;
 
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let http = Arc::new(serenity::Http::new("Bot intake-dispatch-test"));
     let deps = deps(&http, &shared);
     let submission = IntakeSubmission {

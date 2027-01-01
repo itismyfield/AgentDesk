@@ -162,7 +162,7 @@ async fn finished_notice_is_not_recovered_by_the_sweep() {
 
     let finished = prepend_inline_operational_alert_origin("-# ✅ 끝남 · 빌드");
     let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
+    let shared = super::super::discord_fixture::make_shared_data_for_tests();
     shared
         .settings
         .write()
@@ -489,7 +489,7 @@ async fn unavailable_command_id_preserves_handoff_until_resolved_pg() {
 
 #[cfg(test)]
 async fn two_scans_with_command_outage(root: ScopedRuntimeRoot, pool: Option<sqlx::PgPool>) {
-    let shared = super::super::make_shared_data_for_tests_with_storage(pool);
+    let shared = super::super::discord_fixture::make_shared_data_for_tests_with_storage(pool);
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_007);
     #[cfg(unix)]
@@ -575,7 +575,7 @@ async fn two_scans_with_command_outage(root: ScopedRuntimeRoot, pool: Option<sql
 #[tokio::test(flavor = "current_thread")]
 async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
     let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
+    let shared = super::super::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_010);
     #[cfg(unix)]
@@ -700,7 +700,7 @@ fn queued_intervention(message_id: MessageId, index: usize) -> Intervention {
 #[tokio::test(flavor = "current_thread")]
 async fn queue_membership_alone_does_not_advance_the_checkpoint() {
     let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
+    let shared = super::super::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_016);
     #[cfg(unix)]
@@ -775,7 +775,7 @@ async fn phase1_unauthorized_human_is_not_enqueued() {
         (4_604_205, UNAUTHORIZED_HUMAN_ID, 3_600),
     ] {
         let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
         let channel_id = ChannelId::new(channel);
         #[cfg(unix)]
@@ -816,7 +816,7 @@ async fn phase1_unauthorized_human_is_not_enqueued() {
 #[cfg(test)]
 async fn assert_catch_up_human_mentions_are_skipped(history_available: bool) {
     let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
+    let shared = super::super::discord_fixture::make_shared_data_for_tests();
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(HUMAN_ID);
@@ -1013,7 +1013,7 @@ async fn phase1_owner_gate_sweep(
     owner: Option<u64>,
 ) -> OwnerGateSweep {
     let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
+    let shared = super::super::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     #[cfg(unix)]
     let _ready = super::fixtures::ready_for_recovery_tests(channel_id);
@@ -1134,7 +1134,8 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
         crate::db::dispatch_test_db::DispatchPostgresTestDb::create("agy_handback", "agy handback")
             .await;
     let pool = db.connect_and_migrate().await;
-    let mut shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut shared =
+        super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
     let expired = message_id_with_age(1, Duration::from_secs(26 * 3600));
@@ -1301,7 +1302,8 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     )
     .await;
     let pool = db.connect_and_migrate().await;
-    let mut shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let mut shared =
+        super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Antigravity;
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     let archived = ChannelId::new(10_203_003);
@@ -1426,7 +1428,7 @@ async fn catch_up_requires_direct_mention_in_channel_and_thread() {
             let root = scoped_runtime_root();
             #[cfg(unix)]
             let _ready = super::fixtures::ready_for_recovery_tests(channel);
-            let mut shared = super::super::make_shared_data_for_tests();
+            let mut shared = super::super::discord_fixture::make_shared_data_for_tests();
             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
             {
                 let mut settings = shared.settings.write().await;
@@ -1483,7 +1485,8 @@ async fn forwarded_inputs_recovered_once_pg() {
     )
     .await;
     let pool = db.connect_and_migrate().await;
-    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared =
+        super::super::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_113_930);
@@ -1532,7 +1535,7 @@ async fn catch_up_stops_scanning_only_a_confirmed_deleted_thread() {
         (500, 10003, "Unknown Channel", false),
     ] {
         let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
+        let shared = super::super::discord_fixture::make_shared_data_for_tests();
         let provider = ProviderKind::Claude;
         let channel = ChannelId::new(8_714_090);
         advance_last_message_checkpoint(

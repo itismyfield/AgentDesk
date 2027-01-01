@@ -1,4 +1,4 @@
-use crate::services::chat::formatting::tool_markdown::command_reason;
+use crate::services::chat::prompt::text_trim::command_reason;
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
@@ -7,7 +7,7 @@ use futures::FutureExt;
 use super::super::channel_settings::{
     EFFORT_REFUSED, NEXT, SettingOutcome::*, SettingResult, effort_saved, notices,
 };
-use super::super::tui_passthrough::hosted_settings::Command;
+use super::super::tui_hosted_settings::Command;
 use super::intent::{self, cancel_pending};
 use super::recovery::Step;
 use crate::services::chat::queue::resume_intent::{record_hosted, stored};
@@ -29,7 +29,7 @@ use crate::services::chat::session_termination::{OperatorTerminate, RetiredExclu
 use crate::services::chat::{SharedData, watch::supervisor::compact_pending};
 use crate::services::codex::hosted_turn::restart_intent::live_source;
 
-type Target = super::super::restart::hosted::Target;
+type Target = super::super::restart_hosted::Target;
 
 pub(in crate::services::chat) async fn notice(
     shared: &Arc<SharedData>,
@@ -55,7 +55,7 @@ pub(in crate::services::chat) async fn notice(
     let target = match target {
         Some(target) if !compact_pending(channel.get(), &target.record.execution_nonce) => target,
         pending => {
-            let save = super::super::config::effort::update_channel_effort;
+            let save = super::super::effort::update_channel_effort;
             let result = save(shared, token, channel, provider, level).await;
             if pending.is_some() {
                 return effort_saved(result, level, NEXT);
@@ -123,7 +123,7 @@ async fn live(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Option<Box<Target>>, String> {
-    use super::super::restart::hosted::{Selected, select};
+    use super::super::restart_hosted::{Selected, select};
     let target = match select(shared, provider, channel).await {
         Selected::Vacant => return Ok(None),
         Selected::External | Selected::Refused(_) | Selected::Unread => {
@@ -159,7 +159,7 @@ async fn postlude(held: &RetiredExclusion, pool: sqlx::PgPool, save: Save) -> Sa
         level,
     } = save;
     let (shared, channel) = (&order.shared, order.channel);
-    let update = super::super::config::effort::update_channel_effort;
+    let update = super::super::effort::update_channel_effort;
     let saved = update(shared, &token, channel, &provider, level).await;
     super::super::control::consume_reflected(shared, &provider, channel).await;
     Saved(saved.map(drop).map_err(|error| error.to_string()))

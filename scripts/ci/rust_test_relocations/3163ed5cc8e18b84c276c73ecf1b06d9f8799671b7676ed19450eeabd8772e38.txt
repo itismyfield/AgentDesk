@@ -1,0 +1,1 @@
+adk-chat src/services/chat/input/boot_native_tests.rs services::chat::connect::queued_recovery::native_input::tests::real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process adk-chat src/services/discord/connect/boot_native_tests.rs services::chat::connect::boot_native_tests::real_sigterm_in_the_retry_wait_of_a_lone_claude_ends_the_process

@@ -3,7 +3,7 @@ use crate::domain::ids::ChannelId;
 use crate::domain::ids::MessageId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
-use crate::services::chat::make_shared_data_for_tests;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::queue::input_owner::admission::{Admission, AdmissionTicket};
 use crate::services::chat::queue::input_owner::ingress::*;
 use crate::services::chat::runtime_store::durable_probe::{Plan, Step, Watch};

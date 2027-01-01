@@ -7,11 +7,16 @@ use std::time::Duration;
 use crate::domain::ids::ChannelId;
 use serde_json::json;
 
-use super::*;
+use super::effort_capability::DEFAULT_EFFORT;
+use super::tui_effort::effort_save_notice;
+use super::{tui_compact, tui_hosted_settings};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
+use crate::domain::provider::ProviderKind;
+use crate::services::chat::SharedData;
 use crate::services::chat::host_defer_gate::tests::map_channel;
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::claude_tui::hook_bundle::statusline;
 use crate::services::session_host::session_fixture_tests::{KEY, NODE, PANE, SessionFixture};
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -19,14 +24,14 @@ use crate::test_support::wait::{WAIT_CAP, await_within};
 const CHANNEL: u64 = 7_940_001;
 
 async fn short_wait<F: Future>(command: F) -> F::Output {
-    hosted_settings::COMMAND_WAIT
+    tui_hosted_settings::COMMAND_WAIT
         .scope(Duration::from_millis(250), command)
         .await
 }
 
 #[tokio::test]
 async fn hosted_settings_wait_is_scoped_to_the_command() {
-    use hosted_settings::command_wait;
+    use super::tui_hosted_settings::command_wait;
     let default = Duration::from_secs(45);
     assert_eq!(command_wait(), default);
     short_wait(async {
@@ -84,7 +89,9 @@ impl Fixture {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         map_channel(&shared, ChannelId::new(CHANNEL), "hosted-effort").await;
         {
             let mut core = shared.core.lock().await;
@@ -317,7 +324,8 @@ impl SettingsFixture {
 
 #[test]
 fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
-    use super::super::{config::update_channel_fast_mode, fast_mode::fast_save_notice};
+    use super::fast_mode::fast_save_notice;
+    use super::provider_settings::update_channel_fast_mode;
     use crate::services::chat::settings::load_bot_settings;
 
     let settings = SettingsFixture::new(false);
@@ -358,9 +366,9 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
         assert!(!saved.channel_fast_modes[&channel.to_string()]);
         assert!(saved.channel_fast_mode_reset_pending.is_empty());
         let discord = crate::services::chat::admin_host_guard::tests::Recorder::start().await;
-        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::state::test_rest::install(discord.http.clone());
         for target in [&provider, &codex] {
-            let reset = super::super::control::reset_provider_session_if_pending;
+            let reset = super::control::reset_provider_session_if_pending;
             let pending = reset(
                 crate::services::chat::outbound::channel::turn_io(&discord.http),
                 shared,
@@ -378,7 +386,7 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
 
 #[test]
 fn fast_timeout_keeps_the_default_on_retry_pg() {
-    use super::super::config::update_channel_fast_mode;
+    use super::provider_settings::update_channel_fast_mode;
     let _settings = SettingsFixture::new(false);
     let (rig, core) = (
         SessionFixture::start(),
@@ -560,7 +568,8 @@ fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
 
 #[test]
 fn a_session_core_takes_effort_and_compact_at_rest_pg() {
-    use super::super::{channel_settings::NO_CHANGE, fast_mode::fast_save_notice};
+    use super::channel_settings::NO_CHANGE;
+    use super::fast_mode::fast_save_notice;
     use crate::services::chat::settings::load_bot_settings;
 
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
@@ -626,7 +635,7 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
                 session.report("working");
             }
 
-            let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical);
+            let compact = tui_compact::notice(&fx.shared, &provider, channel, &fx.logical);
             let rest = async {
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 let session = &mut core.world().sessions[0];
@@ -672,7 +681,7 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
             session.cwd = json!("/work");
             session.report("idle");
         }
-        let approved = compact::prepare(&fx.shared, &provider, channel, &fx.logical)
+        let approved = tui_compact::prepare(&fx.shared, &provider, channel, &fx.logical)
             .await
             .unwrap();
         let (checked, signal) = tokio::sync::oneshot::channel();
@@ -680,7 +689,7 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
             let _ = checked.send(());
         }));
         {
-            let order = hosted_settings::Command::begin(&fx.shared, channel).await;
+            let order = tui_hosted_settings::Command::begin(&fx.shared, channel).await;
             let send = approved.send(order);
             tokio::pin!(send);
             tokio::select! {
@@ -802,13 +811,12 @@ fn compact_after_restart(
         .await;
         auto_restore_session_force(&fx.shared, channel, &turn_io(&discord.http)).await;
         let (_, name) =
-            super::super::config::channel::channel_target(&fx.shared, channel, &provider, None)
-                .await;
+            super::config_channel::channel_target(&fx.shared, channel, &provider, None).await;
         let logical = provider.build_tmux_session_name(&name.expect("restored channel"));
         match state {
             "cleared" => {
                 let io = turn_io(&discord.http);
-                let clear = super::super::clear_channel_session_state;
+                let clear = super::clear_channel_session_state;
                 Box::pin(clear(io, &fx.shared, &provider, channel, "/clear"))
                     .await
                     .unwrap();
@@ -816,7 +824,7 @@ fn compact_after_restart(
             "other-folder" => core.world().sessions[0].cwd = json!("/other"),
             _ => {}
         }
-        let notice = compact::notice(&fx.shared, &provider, channel, &logical).await;
+        let notice = tui_compact::notice(&fx.shared, &provider, channel, &logical).await;
         fx.finish().await;
         let session = &core.world().sessions[0];
         (notice, session.typed.clone(), session.keys.clone())
@@ -850,13 +858,13 @@ fn verified_compact(provider: ProviderKind) {
             session.cwd = json!("/work");
             session.ask("approval", "Approve?");
         }
-        let foreign = compact::notice(&fx.shared, &provider, channel, "foreign-pane").await;
+        let foreign = tui_compact::notice(&fx.shared, &provider, channel, "foreign-pane").await;
         assert!(
             foreign.starts_with("/compact를 전달하지 않았어요"),
             "{foreign}"
         );
         assert!(
-            compact::prepare(
+            tui_compact::prepare(
                 &fx.shared,
                 &provider,
                 ChannelId::new(CHANNEL + 1),
@@ -865,7 +873,7 @@ fn verified_compact(provider: ProviderKind) {
             .await
             .is_err()
         );
-        let send = compact::notice(&fx.shared, &provider, channel, &fx.logical);
+        let send = tui_compact::notice(&fx.shared, &provider, channel, &fx.logical);
         let release = async {
             tokio::time::sleep(Duration::from_millis(700)).await;
             let session = &mut core.world().sessions[0];
@@ -974,7 +982,7 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
             .tick(strict_reading(&probe), tokio::time::Instant::now())
             .await;
         assert_eq!(
-            compact::notice(&fx.shared, &provider, channel, &fx.logical).await,
+            tui_compact::notice(&fx.shared, &provider, channel, &fx.logical).await,
             "압축을 시작했어요."
         );
         let append = |mut rows: Vec<serde_json::Value>| {

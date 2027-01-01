@@ -1,10 +1,8 @@
-use super::super::*;
 use super::owner_execution::Settled;
-#[cfg(any(test, feature = "test-support"))]
-use super::*;
 use crate::logging::pg_census;
 use crate::services::chat::actions::control::InputReadiness;
 use crate::services::chat::pg_wakeup::{self, Topic};
+use crate::services::chat::*;
 use crate::services::claude_tui::hook_relay::failure_sweep;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup;
 use std::collections::HashSet;
@@ -12,7 +10,7 @@ use std::sync::Mutex;
 use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
-pub(super) async fn idle_inputs(
+pub(in crate::services::chat) async fn idle_inputs(
     registry: &status::HealthRegistry,
     channels: std::collections::BTreeSet<u64>,
 ) -> Option<Vec<tokio::sync::OwnedRwLockWriteGuard<()>>> {
@@ -50,7 +48,7 @@ pub(super) async fn idle_inputs(
     Some(gates)
 }
 
-pub(super) fn spawn(
+pub(in crate::services::chat) fn spawn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     tick: Duration,
@@ -188,7 +186,7 @@ pub(super) fn spawn(
     );
 }
 
-pub(super) const TICK: Duration = Duration::from_secs(2);
+pub(in crate::services::chat) const TICK: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const EXTERNAL_SETTLE: Duration = Duration::from_secs(10);
 const MAX_PRESSURE_SKIPS: u32 = 3;
@@ -291,7 +289,10 @@ pub async fn refresh_writers(
     settled
 }
 
-pub(super) async fn publish_routing_owner(shared: &SharedData, provider: &ProviderKind) {
+pub(in crate::services::chat) async fn publish_routing_owner(
+    shared: &SharedData,
+    provider: &ProviderKind,
+) {
     let rest = (shared.runtime_ports.prepare_owner)(shared).await;
     crate::services::cluster::intake_worker_capabilities::publish_routing_owner(
         provider.as_str(),
@@ -308,7 +309,8 @@ async fn reconcile_one(
     let Some(claimed) = cleanup::claim(pool, row).await? else {
         return Ok(());
     };
-    let response = super::super::actions::control::execution_cleanup::run(shared, &claimed).await;
+    let response =
+        crate::services::chat::actions::control::execution_cleanup::run(shared, &claimed).await;
     cleanup::respond(pool, &claimed, response).await?;
     cleanup::advance(pool, claimed.id).await?;
     Ok(())
@@ -377,7 +379,9 @@ mod tests {
         let _selection =
             cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                fx.pool.clone(),
+            ));
         let provider = ProviderKind::Claude;
         let view = || {
             cutover::boot_snapshot()
@@ -747,7 +751,9 @@ mod tests {
         let _selection =
             cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                fx.pool.clone(),
+            ));
         let row = fx.row().await;
         sqlx::query("UPDATE intake_session_owners SET routing_cleanup_deadline=NOW()-INTERVAL '1 second' WHERE id=$1").bind(row.id).execute(&fx.pool).await.unwrap();
         spawn(&shared, &ProviderKind::Claude, TICK, || true);

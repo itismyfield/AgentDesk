@@ -25,7 +25,7 @@ fn channel(base: u64, n: u64) -> ChannelId {
 }
 
 async fn provider(registry: &HealthRegistry, name: &str) -> Arc<SharedData> {
-    let shared = chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     registry.register(name.to_string(), shared.clone()).await;
     shared
 }
@@ -208,7 +208,7 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
     let main = main_runtime();
     let parked = parked_runtime();
     let registry = crate::services::chat::outbound::registry::new_registry();
-    let mut codex = chat::make_shared_data_for_tests();
+    let mut codex = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut codex).unwrap().provider = ProviderKind::Codex;
     let stored = chat::input::test_fixture::StoredRuntime::at(&root);
     stored.attach(&codex);
@@ -473,7 +473,7 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let root = crate::config::TestRuntimeRootGuard::new();
         let stored = StoredRuntime::at(root.path());
-        let mut shared = chat::make_shared_data_for_tests();
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         stored.attach(&shared);
         let running = channel(6_871_320_000, 1);
@@ -531,7 +531,9 @@ async fn a_global_stop_reaches_a_restarted_native_turn_beside_an_unreadable_chan
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let stored = StoredRuntime::at(root.path());
-    let previous = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let previous = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     stored.attach(&previous);
     let running = channel(6_871_320_000, 2);
     let (_, plan) = planned_attempt(&previous.provider, &previous, running);

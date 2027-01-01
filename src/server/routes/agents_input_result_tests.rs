@@ -871,10 +871,11 @@ async fn delegation_card_cancels_only_the_remote_waiting_input_pg() {
 #[tokio::test]
 async fn routine_starts_on_standby_and_rejects_a_replaced_owner_pg() {
     use crate::domain::ids::ChannelId;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::state::test_rest;
     use crate::services::chat::{
         host_defer_gate::tests::map_channel,
-        make_shared_data_for_tests_with_storage,
-        outbound::{registry::new_registry, test_rest},
+        outbound::registry::new_registry,
         status::{HostedReadyChannel, claim_kinded, queue_texts},
     };
     use crate::services::routines::discord_port::{
@@ -948,10 +949,11 @@ async fn remote_delegation(stop: bool) {
     use crate::services::agents::delegation::{
         DelegationTerms, handoff_origin, record_target, wake_overdue_delegations as publish,
     };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::state::test_rest;
     use crate::services::chat::{
         host_defer_gate::tests::map_channel,
-        make_shared_data_for_tests_with_storage,
-        outbound::{registry::new_registry, test_rest},
+        outbound::registry::new_registry,
         status::{HostedReadyChannel, claim_kinded, queue_texts},
     };
     use crate::services::cluster::{intake_router_hook::owner_record::*, node_registry};

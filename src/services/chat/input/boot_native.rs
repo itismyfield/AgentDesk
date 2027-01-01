@@ -1,4 +1,4 @@
-use super::super::{Arc, Ordering, ProviderKind, SharedData};
+use crate::services::chat::{Arc, Ordering, ProviderKind, SharedData};
 #[cfg(unix)]
 use std::time::Duration;
 
@@ -39,7 +39,7 @@ pub async fn prepare_native_boot(shared: &Arc<SharedData>, provider: &ProviderKi
     {
         use crate::services::chat::shared_state::ChannelOwners;
 
-        let sigterm = super::boot_sigterm::watch();
+        let sigterm = crate::services::chat::recovery::boot::sigterm::watch();
         let attempt = || async move {
             if shared.restart.reconcile_done.load(Ordering::Acquire) {
                 return NativeBoot::Refused("native intake already open".into());
@@ -143,7 +143,7 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = NativeBoot>,
 {
-    use super::boot_sigterm;
+    use crate::services::chat::recovery::boot::sigterm;
     use crate::services::chat::status::boot_hold;
     use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
     let _restore =
@@ -159,7 +159,7 @@ where
     loop {
         let outcome = attempt().await;
         if stop_requested(&sigterm) {
-            boot_sigterm::stop_before_start(shared, *sigterm.borrow());
+            sigterm::stop_before_start(shared, *sigterm.borrow());
             return false;
         }
         let error = match outcome {
@@ -177,7 +177,7 @@ where
             NativeBoot::Refused(error) => {
                 tracing::error!(provider = provider.as_str(), ?error, "native boot refused");
                 boot_hold::hold(provider.as_str(), "native_boot_refused", &error);
-                boot_sigterm::release_boot_slot(shared, || *sigterm.borrow());
+                sigterm::release_boot_slot(shared, || *sigterm.borrow());
                 return false;
             }
             NativeBoot::RestoreHeld(error) => error,
@@ -197,10 +197,10 @@ where
         }
         tokio::select! {
             () = tokio::time::sleep_until((now + interval).min(deadline)) => {}
-            () = boot_sigterm::signalled(&mut sigterm) => {}
+            () = sigterm::signalled(&mut sigterm) => {}
         }
         if stop_requested(&sigterm) {
-            boot_sigterm::stop_before_start(shared, *sigterm.borrow());
+            sigterm::stop_before_start(shared, *sigterm.borrow());
             return false;
         }
         let elapsed = began.elapsed();
@@ -216,7 +216,7 @@ where
         );
         if action == Disposition::Halt {
             boot_hold::hold(provider.as_str(), "native_boot_restore_capped", &error);
-            boot_sigterm::release_boot_slot(shared, || *sigterm.borrow());
+            sigterm::release_boot_slot(shared, || *sigterm.borrow());
             return false;
         }
     }

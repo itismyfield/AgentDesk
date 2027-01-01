@@ -1,4 +1,4 @@
-use super::formatting::tool_markdown::{BUILTIN_SKILLS, extract_skill_description};
+use super::prompt::text_trim::{BUILTIN_SKILLS, extract_skill_description};
 use super::status::state::{EngineRuntime, session::CoreState};
 use crate::domain::provider::ProviderKind;
 use std::fs;

@@ -62,7 +62,7 @@ pub(super) async fn wait_for_turn(
 ) -> Result<bool, Failure> {
     use crate::domain::ids::MessageId;
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
-    use crate::services::chat::input::receive::busy_inject::acp_steer;
+    use crate::services::chat::input::busy_send::acp_steer;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(false);
     };
@@ -97,7 +97,7 @@ pub(super) async fn wait_for_turn(
         }
         let held = hold(mailbox, front.clone(), Some(claim.number()), false).await;
         if offer == SteeringOffer::Held {
-            use crate::services::chat::input::receive::busy_inject::UNCONFIRMED_NOTICE;
+            use crate::services::chat::input::busy_send::UNCONFIRMED_NOTICE;
             use crate::services::chat::queue::input_owner::hold_once::{Episode, effects_repeated};
             let error = Failure::from(UNCONFIRMED_NOTICE);
             if !effects_repeated(channel, Episode::of(mailbox, channel, front, &error)) {

@@ -324,7 +324,10 @@ mod tests {
             (ProviderKind::Codex, ClaudeTui),
         ] {
             let _boot = cutover::test_override::force_channels(&[(83101, pane), (83102, pane)]);
-            let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            let mut shared =
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    Some(pool.clone()),
+                );
             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
             let gate = ownership::gate(provider.as_str());
             gate.acquired();
@@ -396,7 +399,7 @@ mod tests {
         let _root = root();
         for restart in [false, true] {
             let channel = ChannelId::new(if restart { 8_339_304 } else { 8_339_303 });
-            let mut shared = chat::make_shared_data_for_tests();
+            let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
             let context = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
             let live = ChannelMailboxRegistry::default().handle(channel);
@@ -545,7 +548,10 @@ mod tests {
         let base = root.path().canonicalize().unwrap();
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
         let namespace = format!("antigravity/{}", shared.token_hash);
         let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
@@ -575,7 +581,7 @@ mod tests {
                 false,
             )
             .await;
-        let _http = chat::outbound::test_rest::install(discord.http.clone());
+        let _http = crate::services::chat::state::test_rest::install(discord.http.clone());
         let stopped = 940_000_000_007_651;
         let steered = stopped + 1;
         let steered_members = [steered];
@@ -842,7 +848,10 @@ mod tests {
         let host = crate::config::pin_runtime_host_for_test();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         let own = Arc::get_mut(&mut shared).unwrap();
         own.provider = ProviderKind::Codex;
         own.owner_wake = |_, _| {};
@@ -1242,7 +1251,10 @@ mod tests {
             (ProviderKind::Codex, 8_834_612, true),
             (ProviderKind::Claude, 8_834_613, false),
         ] {
-            let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            let mut shared =
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    Some(pool.clone()),
+                );
             Arc::get_mut(&mut shared).unwrap().provider = provider;
             let projection = AgyProjection(shared);
             let owner = test_support::owner(&channel.to_string());
@@ -1279,7 +1291,10 @@ mod tests {
         let base = root.path().canonicalize().unwrap();
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Claude;
         let namespace = format!("claude/{}", shared.token_hash);
         let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
@@ -1340,7 +1355,10 @@ mod tests {
         let base = root.path().canonicalize().unwrap();
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
-        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
         let namespace = format!("antigravity/{}", shared.token_hash);
         let active = ActivationRoot::activate(&authority, &base, &namespace).unwrap();
@@ -1663,7 +1681,7 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         with_isolated_runtime_root(|| async {
-            let shared = chat::make_shared_data_for_tests();
+            let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
             let channel = ChannelId::new(827_403_001);
             let token_a = Arc::new(CancelToken::new());
             let token_b = Arc::new(CancelToken::new());

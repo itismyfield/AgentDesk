@@ -2,12 +2,10 @@ use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 #[path = "session/autocomplete.rs"]
 mod autocomplete;
-#[path = "../../chat/actions/resume_key.rs"]
-pub mod resume_key;
+use crate::services::chat::actions::resume_key::resume_key;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use autocomplete::session_choices;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
-use resume_key::resume_key;
 #[cfg(all(test, unix))]
 #[path = "session/resume_key_tests.rs"]
 mod resume_key_tests;

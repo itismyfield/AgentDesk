@@ -4,7 +4,7 @@ use crate::db::relay_dead_letter::{self as dlq, RelayDeadLetterRecord};
 #[tokio::test(flavor = "current_thread")]
 async fn i7441_failed_dlq_preserves_frontier_and_retry() {
     let root = scoped_runtime_root();
-    let shared = super::super::super::make_shared_data_for_tests();
+    let shared = super::super::super::discord_fixture::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(7_441_004);
     #[cfg(unix)]

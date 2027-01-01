@@ -108,7 +108,9 @@ impl Rig {
         let root = crate::config::TestRuntimeRootGuard::with_env_lock();
         let (db, pool) = postgres().await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         shared.settings.write().await.owner_user_id = Some(OWNER);
         shared.settings.write().await.provider = provider.clone();
         let (_, gateway_url, gateway) =
@@ -1922,7 +1924,7 @@ async fn slash_clear_discards_v2_queue_and_retained_with_an_exact_count_pg() {
 #[tokio::test]
 async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
     let rig = Rig::start().await;
-    let shared = crate::services::chat::make_shared_data_for_tests();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     shared.settings.write().await.owner_user_id = Some(OWNER);
     shared.settings.write().await.provider = PROVIDER;
     let data = Data {
@@ -2745,7 +2747,7 @@ async fn direct_home_receives_the_first_clear_without_a_thread_owner_pg() {
 
 #[tokio::test]
 async fn direct_first_commands_without_saved_parent_mode_pg() {
-    use crate::services::chat::actions::node::choice::{NodeChoice, node_selection_rejection};
+    use crate::services::chat::actions::node_choice::{NodeChoice, node_selection_rejection};
     use crate::services::chat::host_defer_gate::host_decision_of;
     use crate::services::chat::queue::input_owner::{ingress, origin::Execution};
     use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};

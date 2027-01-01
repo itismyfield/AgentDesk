@@ -30,6 +30,8 @@ use std::sync::mpsc;
 pub mod attachments;
 #[cfg(any(test, feature = "test-support"))]
 pub use attachments::TEST_DOWNLOADS;
+#[path = "start/attachments/busy_inject.rs"]
+pub mod busy_inject;
 mod busy_retry;
 mod headless_turn;
 pub mod input_payload;

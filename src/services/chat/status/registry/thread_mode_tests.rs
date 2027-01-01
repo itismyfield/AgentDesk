@@ -27,7 +27,7 @@ async fn thread_mode_route_changes_only_an_idle_thread_pg() {
         parent.get(),
         RuntimeHandoffKind::ClaudeTui,
     )]);
-    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     shared
         .http
         .gateway

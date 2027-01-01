@@ -12,15 +12,9 @@ use super::super::{Data, Error, check_auth, formatting::Context};
 
 #[path = "restart/channel.rs"]
 mod channel;
-#[cfg(unix)]
-#[path = "../../chat/actions/restart_hosted.rs"]
-pub mod hosted;
 use channel::*;
 #[cfg(unix)]
 pub(super) use channel::{keeps_old, known_conversation, run_switch};
-
-#[cfg(unix)]
-pub(in crate::services::chat) use hosted::seed_permit as hosted_seed_permit;
 
 #[doc = "현재 대화 세션을 다시 시작합니다"]
 #[poise::command(slash_command, rename = "restart")]
@@ -187,8 +181,6 @@ mod host_hold_tests;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use channel::TERMINAL_SWITCH_REFUSED;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use hosted::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests};
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub async fn restart_channel_for_tests(

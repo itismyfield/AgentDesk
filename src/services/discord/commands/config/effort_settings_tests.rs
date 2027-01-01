@@ -1,13 +1,18 @@
-use super::channel::current_working_dir;
 use super::session_override_cluster_characterization_tests::test_rt as runtime;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::domain::ids::ChannelId;
+use crate::services::chat::actions::config_channel::current_working_dir;
+use crate::services::chat::actions::effort::{
+    channel_model_and_effort, effort_entry_choices, update_channel_effort, validate_effort_entry,
+};
+use crate::services::chat::actions::provider_settings::{
+    update_channel_fast_mode, update_channel_model_override,
+};
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::models::launch::{channel_effort_level, turn_launch_settings};
 use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};
-use crate::services::chat::{
-    SharedData, make_shared_data_for_tests, settings::direct_role_binding,
-};
+use crate::services::chat::{SharedData, settings::direct_role_binding};
 use std::path::Path;
 
 const TOKEN: &str = "effort-fixture-token";
@@ -18,9 +23,9 @@ const LUNA: &str = "gpt-6-luna";
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
     use crate::services::chat::host_defer_gate::tests::map_channel;
     use crate::services::chat::local_api::with_scoped_for_tests;
-    use crate::services::chat::make_shared_data_for_tests_with_storage;
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let public = db.connect_and_migrate().await;
@@ -476,7 +481,7 @@ fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
                 effort_entry_choices(shared, &provider, channel, "u").await,
                 ["ultra"]
             );
-            let notice = super::super::tui_passthrough::effort_save_notice;
+            let notice = super::super::tui_effort::effort_save_notice;
             let saved = notice(shared, TOKEN, channel, &provider, "ultra").await;
             assert!(
                 saved.contains("다음에 Claude TUI를 시작할 때 적용돼요."),
@@ -715,7 +720,9 @@ fn a_bound_codex_thread_under_a_hosted_parent_accepts_effort_pg() {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let shared =
-                crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    Some(pool.clone()),
+                );
             let (parent, thread, tmux) = (8_118_490, 8_118_491, "AgentDesk-codex-s2a1-effort");
             let node =
                 crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
@@ -873,9 +880,8 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
 #[cfg(unix)]
 #[test]
 fn setting_notices_across_providers_pg() {
-    use crate::services::chat::actions::{
-        fast_mode::fast_save_notice, tui_passthrough::effort_save_notice,
-    };
+    use crate::services::chat::actions::fast_mode::fast_save_notice;
+    use crate::services::chat::actions::tui_effort::effort_save_notice;
     use crate::services::chat::models::settings::save_model;
 
     fixture(ProviderKind::Claude, |_, first, home| {
@@ -884,7 +890,9 @@ fn setting_notices_across_providers_pg() {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let shared =
-                &crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+                &crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    Some(pool.clone()),
+                );
             let mut mismatches = Vec::new();
             let next = "다음 글부터 적용돼요.";
             for (offset, provider, model, timing) in [
@@ -944,7 +952,9 @@ fn setting_notices_across_providers_pg() {
 
 #[test]
 fn default_settings_round_trip_without_a_session() {
-    use crate::services::chat::connect::{restore_model_overrides, restored_model_overrides};
+    use crate::services::chat::recovery::boot::restored_state::{
+        restore_model_overrides, restored_model_overrides,
+    };
     use crate::services::chat::settings::load_bot_settings;
 
     for (provider, chosen) in [
@@ -999,7 +1009,7 @@ fn default_settings_round_trip_without_a_session() {
                 assert_eq!(launch().await, (None, Some("high".into())));
                 model(Some(chosen.into())).await.unwrap().unwrap();
                 if provider == ProviderKind::Claude {
-                    let notice = super::super::tui_passthrough::effort_save_notice(
+                    let notice = super::super::tui_effort::effort_save_notice(
                         shared,
                         TOKEN,
                         channel,

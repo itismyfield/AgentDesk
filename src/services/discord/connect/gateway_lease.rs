@@ -225,7 +225,7 @@ async fn acquire_as_preferred_gateway_with(
     ) -> Result<Option<crate::db::postgres::AdvisoryLockLease>, String>,
 ) -> Result<GatewayLeaseAttempt, String> {
     #[cfg(unix)]
-    let mut sigterm = boot_sigterm::watch();
+    let mut sigterm = sigterm::watch();
     #[cfg(unix)]
     if *sigterm.borrow() {
         return Ok(GatewayLeaseAttempt::Stopped);
@@ -319,7 +319,7 @@ async fn acquire_as_preferred_gateway_with(
         attempts += 1;
         #[cfg(unix)]
         tokio::select! {
-            () = boot_sigterm::signalled(&mut sigterm) => {
+            () = sigterm::signalled(&mut sigterm) => {
                 return Ok(GatewayLeaseAttempt::Stopped);
             }
             () = tokio::time::sleep(GATEWAY_PREFERENCE_POLL_INTERVAL) => {}
@@ -385,8 +385,8 @@ impl GatewayLeaseOutcome {
     pub(super) fn release_boot_slot(&self, shared: &SharedData) {
         match self {
             #[cfg(unix)]
-            Self::Stopped => boot_sigterm::stop_before_start(shared, true),
-            Self::Failed => boot_sigterm::release_failed_lease_slot(shared),
+            Self::Stopped => sigterm::stop_before_start(shared, true),
+            Self::Failed => sigterm::release_failed_lease_slot(shared),
             _ => unreachable!("a starting provider keeps its shutdown slot"),
         }
     }
@@ -525,7 +525,7 @@ pub(super) async fn self_fence_gateway(
     shared
         .bot_connected
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    super::owner_execution::gateway_transport_lost(shared);
+    crate::services::chat::recovery::boot::owner_execution::gateway_transport_lost(shared);
 
     super::shutdown::drain_and_save(shared, provider, "gateway lease self-fence").await;
 

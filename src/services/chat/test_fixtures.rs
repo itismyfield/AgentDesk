@@ -2,7 +2,7 @@
 pub use super::catch_up::{catch_up_missed_messages, classification_order_tests};
 use super::{Arc, ChannelId, SharedData};
 #[cfg(unix)]
-use super::{ProviderKind, outbound, queue_dispatch, serenity};
+use super::{ProviderKind, queue_dispatch, serenity};
 use crate::services::chat::outbound::bot_http;
 
 #[cfg(unix)]
@@ -147,7 +147,7 @@ pub fn ready_gateway_for_test(shared: &SharedData, context: serenity::Context) {
 }
 
 #[cfg(unix)]
-pub struct RestGuardForTest(pub(super) Option<outbound::test_rest::Guard>);
+pub struct RestGuardForTest(pub(super) Option<crate::services::chat::state::test_rest::Guard>);
 
 #[cfg(unix)]
 impl Drop for RestGuardForTest {
@@ -158,7 +158,7 @@ impl Drop for RestGuardForTest {
 
 #[cfg(unix)]
 pub fn rest_for_test(http: Arc<serenity::Http>) -> RestGuardForTest {
-    RestGuardForTest(Some(outbound::test_rest::install(http)))
+    RestGuardForTest(Some(crate::services::chat::state::test_rest::install(http)))
 }
 
 #[cfg(unix)]

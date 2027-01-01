@@ -1,7 +1,8 @@
 """Check: direct Discord HTTP send/edit calls outside the outbound module.
 
 Outbound Discord traffic must funnel through ``src/services/discord/outbound``
-or ``src/services/message_outbox.rs``. Direct ``serenity::http::Http::send_message``
+or ``src/services/message_outbox.rs``. Raw REST client construction belongs to
+``src/services/discord`` and its definition file. Direct ``serenity::http::Http::send_message``
 / ``edit_message`` / ``ChannelId::send_message`` calls in other modules are
 the regression we keep re-introducing (see #1282 background).
 """
@@ -29,6 +30,9 @@ ALLOWED_PARENTS = (
     "src/services/discord/http",
 )
 
+RAW_HTTP_PARENTS = ("src/services/discord/", "src/services/discord_http.rs")
+_RAW_HTTP_NAMES = {"build_discord_reqwest_client", "discord_api_base_url", "discord_api_url"}
+
 _METHOD_NAMES = ("send_message", "send_files", "edit_message", "create_message")
 _METHOD_PATTERN = "|".join(map(re.escape, _METHOD_NAMES))
 
@@ -53,10 +57,46 @@ def _snippet_context(text: str, offset: int, match_text: str) -> str:
     return f"{_enclosing_fn(text, offset)}::{match_text}::{' '.join(text[start:end].split())}"
 
 
+def _raw_http(allowlist: set[str]) -> Iterable[Finding]:
+    from ci.rust_test_sources import production_tokens
+    from ..common import REPO_ROOT, is_test_rs, production_rust_files
+
+    crates = (path for path in sorted((REPO_ROOT / "crates").rglob("*.rs")) if not is_test_rs(path))
+    for path in (*production_rust_files(), *crates):
+        rel = rel_posix(path)
+        if rel.startswith(RAW_HTTP_PARENTS):
+            continue
+        text = read_text(path)
+        if "HttpOutbound" not in text and not any(name in text for name in _RAW_HTTP_NAMES):
+            continue
+        key = stable_finding_key("raw_discord_http", rel, "file")
+        tokens = production_tokens(path) or []
+        values = [token.value for token in tokens]
+        for index, token in enumerate(tokens):
+            literal = (
+                values[index : index + 2] == ["HttpOutbound", "{"]
+                and values[max(index - 1, 0)] not in {"struct", "impl", "for", ">"}
+            )
+            constructor = literal or values[index : index + 4] == ["HttpOutbound", ":", ":", "new"]
+            if not constructor and token.value not in _RAW_HTTP_NAMES:
+                continue
+            if token.kind == "string" or is_allowlisted(allowlist, rel, token.line, key):
+                continue
+            name = "HttpOutbound" if constructor else token.value
+            yield Finding(
+                rule="direct_discord_sends",
+                severity="error",
+                file=rel,
+                line=token.line,
+                message=f"raw Discord HTTP outside src/services/discord: `{name}`",
+                extra={"allowlist_key": key},
+            )
+
+
 def _run(allowlist: set[str]) -> Iterable[Finding]:
     from ..common import production_rust_files
 
-    findings: list[Finding] = []
+    findings: list[Finding] = list(_raw_http(allowlist))
     for path in production_rust_files():
         rel = rel_posix(path)
         if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
@@ -94,7 +134,8 @@ CHECK = CheckSpec(
     title="Direct Discord send/edit",
     description=(
         "Direct serenity send_message/edit_message/reply calls outside the "
-        "outbound queue (src/services/discord/outbound/, message_outbox.rs)."
+        "outbound queue (src/services/discord/outbound/, message_outbox.rs), "
+        "and raw Discord HTTP outside src/services/discord."
     ),
     hard_gate=True,
     runner=_run,

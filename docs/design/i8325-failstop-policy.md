@@ -90,7 +90,7 @@
 | 번호 | 판정 | 현행 위치 | 계기 → 멈추는 범위 | 알림 | 해제 · 최대 대기 | 시험 | 관측(12-17) |
 |---|---|---|---|---|---|---|---|
 | B1 (a) | 허용 보류 | `src/services/chat/recovery/host_reconcile.rs:31` `reconcile_hosted` · `src/services/chat/recovery/session_reader.rs:659` `first_input_hold` | 이전 실행·호스트 증거 불명 → 그 채널의 첫 입력 | health 보류 수, 입력 보류 안내(I5) | 재연결 증거로 자동. 입력은 I5의 상한을 따른다 | `src/services/chat/recovery/session_reader_missing_tests.rs:81` `an_unreadable_bound_pane_is_kept_by_the_restart_reader_pg` · `src/services/chat/recovery/session_reader_missing_tests.rs:76` `a_missing_bound_pane_is_retired_by_the_restart_reader_pg` | 0건 |
-| B2 (c) | 수리 | `src/services/chat/input/boot_native.rs:135` `await_native_boot` | RestoreHeld 반복 → 그 공급자의 부팅 | L·H | 5초 간격, 최대 300초. 상한에서 슬롯 반납, 다음 부팅에서 재시도 | `src/services/chat/input/boot_native_tests.rs:152` `persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot` | 33건 · 12-17 08:32 (상한 0건) |
+| B2 (c) | 수리 | `src/services/chat/input/boot_native.rs:135` `await_native_boot` | RestoreHeld 반복 → 그 공급자의 부팅 | L·H | 5초 간격, 최대 300초. 상한에서 슬롯 반납, 다음 부팅에서 재시도 | `src/services/discord/connect/boot_native_tests.rs:152` `persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot` | 33건 · 12-17 08:32 (상한 0건) |
 | B3 (c) | 삭제 | 옛 Herdr 시작 잠금과 자동 실행 경로 및 시험 삭제(`7a722fd939`, #11899) | — | — | — | — | 0건 |
 | B4 (a) | 삭제 | `src/services/chat/recovery/herdr_row_end.rs`와 하위 파일(`16efa725c5`, #8705) | — | — | — | — | 209건 · 12-17 08:54 |
 | B5 (b) | 삭제 | 위와 같은 파일, `src/services/chat/recovery/restore_persist_outcome.rs`(`16efa725c5`) | — | — | — | — | 0건 |

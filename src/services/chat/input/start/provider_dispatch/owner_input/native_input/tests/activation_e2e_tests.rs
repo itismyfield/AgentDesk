@@ -529,7 +529,9 @@ async fn isolated(kind: &str) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared =
-        crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+            pool.clone(),
+        ));
     Arc::get_mut(&mut shared)
         .unwrap()
         .restart
@@ -626,7 +628,7 @@ async fn isolated(kind: &str) {
         .unwrap();
     assert_eq!(result, Completion::Submitted);
     let (rest, _rest_guard) =
-        crate::services::chat::outbound::test_rest::recording_mock(900, channel.get()).await;
+        crate::services::chat::state::test_rest::recording_mock(900, channel.get()).await;
     shared
         .http
         .cached_bot_token

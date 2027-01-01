@@ -8,8 +8,9 @@ use poise::serenity_prelude as serenity;
 
 use super::{ClearReport, clear_channel_session_state};
 use crate::domain::provider::ProviderKind;
+use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::runtime_store::durable_probe::{Plan, Step, Watch};
-use crate::services::chat::{DiscordSession, SharedData, make_shared_data_for_tests};
+use crate::services::chat::{DiscordSession, SharedData};
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
@@ -279,7 +280,9 @@ fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
         .await;
         let pool = db.connect_and_migrate_with_max_connections(4).await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         seed_session(&shared, channel_id).await;
         seed_backlog(&shared, &provider, channel_id).await;
         let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id);
@@ -374,7 +377,9 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
         .await;
         let pool = db.connect_and_migrate_with_max_connections(4).await;
         let shared =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
         seed_session(&shared, channel_id).await;
         seed_backlog(&shared, &provider, channel_id).await;
         trap_boundary_writes(&pool, Trap::Every).await;
@@ -426,7 +431,9 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
         let closed = db.connect_and_migrate_with_max_connections(1).await;
         closed.close().await;
         let unreachable =
-            crate::services::chat::make_shared_data_for_tests_with_storage(Some(closed));
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                closed,
+            ));
         seed_session(&unreachable, channel_id).await;
         #[cfg(unix)]
         let _rest = {

@@ -179,7 +179,7 @@ pub async fn steer_bot(
     mock.allow_guild_channel(channel.get(), "agy-fixture");
     let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let _rest = crate::services::chat::outbound::test_rest::install(ctx.http.clone());
+    let _rest = crate::services::chat::state::test_rest::install(ctx.http.clone());
     let mut bot = Box::new(message(channel.get(), "bot update", 0));
     bot.id = serenity::MessageId::new(id);
     bot.author.bot = true;

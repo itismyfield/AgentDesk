@@ -60,7 +60,9 @@ fn codex_takeover_passes_open_intake_the_strict_entry_refuses_pg() {
 async fn takeover() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
     let local = crate::services::cluster::node_registry::SELF_INSTANCE_ID.get();
     let local = local.map_or("custody-local", String::as_str);
     let host = test_host::over(shared, Duration::ZERO, Some(local));

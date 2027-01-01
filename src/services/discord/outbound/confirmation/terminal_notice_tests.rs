@@ -118,7 +118,7 @@ mod send_gate_host_tests {
     use crate::services::chat::outbound::send_gate;
     #[tokio::test]
     async fn provider_notice_uses_channel_owner_tool_card_credentials() {
-        use crate::services::chat::make_shared_data_for_tests;
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests;
         use std::sync::Arc;
         let registry = crate::services::chat::outbound::registry::new_registry();
         let first = make_shared_data_for_tests();
