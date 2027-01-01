@@ -1,4 +1,4 @@
-use super::subagent_events::{Event, read_events, terminal_status};
+use super::subagent_events::{CARD_LIFETIME, Event, Runs, read_events, terminal_status};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::claude_tui::activity::ChildCompletion;
 use adk_runtime::services::discord_http::admitted;
@@ -86,6 +86,7 @@ struct Cursor {
     native: Option<String>,
     waiting: bool,
     child: ChildCompletion,
+    runs: Runs,
 }
 
 impl Cursor {
@@ -120,10 +121,12 @@ impl Cursor {
                 Err(_) => return None,
             };
             self.offset = Some(source.offset);
+            self.runs.clear();
             self.waiting = false;
         }
         while let Some(start) = self.offset.filter(|offset| *offset < meta.len()) {
-            let batch = match read_events(&source.parent, Some(start), source.launched) {
+            let batch = match read_events(&source.parent, Some(start), source.launched, &self.runs)
+            {
                 Ok(batch) if batch.start == start => batch,
                 Ok(_) => return fallback(self.waiting),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -167,15 +170,17 @@ impl Cursor {
                         }
                         self.waiting = true;
                     }
+                    Event::Lost { tool } if tool == source.tool => return fallback(true),
                     _ => {}
                 }
             }
             self.offset = Some(batch.next);
+            self.runs = batch.runs;
             if batch.modified.is_some() || batch.next == batch.start {
                 break;
             }
         }
-        if chrono::Utc::now() - source.launched >= chrono::Duration::hours(24) {
+        if chrono::Utc::now() - source.launched >= CARD_LIFETIME {
             return fallback(self.waiting);
         }
         let status = if self.waiting {
@@ -473,6 +478,22 @@ impl RecordedCard {
     }
 }
 
+pub fn recorded_runs(parent: &Path) -> Vec<SubagentSource> {
+    let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
+        return Vec::new();
+    };
+    let provider = ProviderKind::Claude;
+    let bots = fs::read_dir(root.join(provider.as_str()));
+    bots.into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|bot| bot.file_name().into_string().ok())
+        .flat_map(|token| load_pending_entries_in_root(&root, &provider, &token))
+        .filter_map(|(_, entry)| entry.subagent)
+        .filter(|source| source.parent == parent)
+        .collect()
+}
+
 pub fn for_observation(
     token: &str,
     channel: u64,
@@ -602,17 +623,16 @@ pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
 pub async fn drain(
     http: &Arc<serenity::Http>,
     shared: &Arc<crate::services::chat::SharedData>,
-    provider: &ProviderKind,
     token_hash: &str,
 ) -> usize {
-    if provider != &ProviderKind::Claude || shared.token_hash != token_hash {
+    if shared.token_hash != token_hash {
         return 0;
     }
     let pending = {
         let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
             return 0;
         };
-        load_pending_entries_in_root(&root, provider, token_hash)
+        load_pending_entries_in_root(&root, &ProviderKind::Claude, token_hash)
     };
     let bot = crate::services::chat::outbound::bot_http::context(&shared.http)
         .map(|ctx| ctx.cache.current_user().id);

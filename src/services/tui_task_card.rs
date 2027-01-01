@@ -124,6 +124,24 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
 mod completion_card;
 pub use completion_card::{format_task_notification_card, note_title, notice_title};
 
+pub fn clean_line(value: &str) -> String {
+    strip_terminal_controls(value)
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn footer_marker((icon, detail): (&str, String)) -> String {
+    use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
+    const FOOTER_ONLY_MARKER_DETAIL_LIMIT: usize = 600;
+    let detail = clean_line(&detail);
+    prepend_inline_operational_alert_origin(&truncate_chars_ascii(
+        &format!("-# {icon} {}", sanitize_oneline(&detail)),
+        FOOTER_ONLY_MARKER_DETAIL_LIMIT,
+    ))
+}
+
 pub fn has_completion_body(note: &TaskNotification) -> bool {
     !note
         .summary

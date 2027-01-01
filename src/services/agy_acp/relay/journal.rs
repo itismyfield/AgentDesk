@@ -553,6 +553,25 @@ impl Prefix {
         Ok(header)
     }
 
+    pub fn at(dir: &Path, offset: u64) -> io::Result<Self> {
+        check_directory(dir)?;
+        let frontier: Frontier = serde_json::from_reader(open_private(&dir.join(FRONTIER))?)
+            .map_err(|_| invalid("invalid relay frontier"))?;
+        let (mut reader, header) = Self::first(dir, frontier.log_id)?;
+        header.validate()?;
+        if offset > reader.position() {
+            let mut digest = [0; HASH];
+            reader.file.seek(SeekFrom::Start(offset - HASH as u64))?;
+            reader.file.read_exact(&mut digest)?;
+            reader.cursor = Scan(Frontier {
+                log_id: frontier.log_id,
+                end: offset,
+                digest,
+            });
+        }
+        Ok(reader)
+    }
+
     fn first(dir: &Path, log_id: Uuid) -> io::Result<(Self, Header)> {
         check_directory(dir)?;
         let cursor = Frontier::empty(log_id);

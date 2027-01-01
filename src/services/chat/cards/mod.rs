@@ -455,13 +455,7 @@ pub fn content_hash(content: &str) -> String {
     full_fingerprint(&[content])
 }
 
-fn clean_line(value: &str) -> String {
-    super::tui_task_card::strip_terminal_controls(value)
-        .replace(['\r', '\n'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+use super::tui_task_card::clean_line;
 
 fn clean_optional(value: Option<&str>) -> Option<String> {
     value.map(clean_line).filter(|value| !value.is_empty())

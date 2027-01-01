@@ -1549,7 +1549,9 @@ pub(super) fn visible_cards(
         let thought = !speech && matches!(&output.activity[ordinal].1, Activity::Thought(_));
         visible.push(VisibleCard {
             image: None,
-            show: speech || if thought { thoughts } else { tools },
+            show: speech
+                || matches!(&output.activity[ordinal].1, Activity::Background(_))
+                || if thought { thoughts } else { tools },
             thought,
             activity,
         });

@@ -4412,6 +4412,32 @@ const CODEX_SAFEGUARD: &str = r#"  You can choose a rewrite to start a new chat 
   enter select · esc back"#;
 
 #[cfg(unix)]
+const CODEX_SAFEGUARD_SWITCH: &str = r#"  Start a new chat with a rewrite or switch models in this chat.
+
+
+› 1. Overview
+  2. Recovery
+  3. Prevention
+  4. Switch to Sol and enable Daybreak
+  5. Give feedback
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const CODEX_DAYBREAK_SWITCH: &str = r#"ⓘ This content can’t be shown
+  This model doesn’t support Daybreak Blue. You can switch models for
+  authorized security work. Some limits still apply.
+  Learn more: https://help.openai.com/en/articles/20001326
+
+  Turn on Daybreak for this chat?
+
+
+› 1. Switch to Sol and enable Daybreak
+  2. Not now
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
 const CODEX_DAYBREAK: &str = r#"  Turn on Daybreak for your next request?
 
 
@@ -4926,12 +4952,42 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
             &["1. Yes (y)", "2. No (default) (n)"][..],
             "increase?",
         ),
+        (
+            ProviderKind::Codex,
+            CODEX_SAFEGUARD_SWITCH,
+            &[
+                "1. Overview",
+                "2. Recovery",
+                "3. Prevention",
+                "4. Switch to Sol and enable Daybreak",
+                "5. Give feedback",
+            ][..],
+            "Start a new chat with a rewrite or switch models in this chat.",
+        ),
+        (
+            ProviderKind::Codex,
+            CODEX_DAYBREAK_SWITCH,
+            &["1. Switch to Sol and enable Daybreak", "2. Not now"][..],
+            "Turn on Daybreak for this chat?",
+        ),
+        (
+            ProviderKind::Claude,
+            CLAUDE_DEFAULT,
+            &[
+                "1. Default (recommended) ✔",
+                "2. Opus 5.6",
+                "3. Fable 5.2",
+                "4. Sonnet 5.6",
+                "5. Haiku 5.5",
+            ][..],
+            "Your pick is the default for new sessions. For other models, use --model.",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         for thread in [false, true] {
-            let id = 86_032_710 + offset as u64 * 4 + u64::from(thread);
+            let id = 86_033_000 + offset as u64 * 4 + u64::from(thread);
             let parent = thread.then_some(id + 1);
             provider_desk(
                 Some(provider.clone()),
@@ -5043,6 +5099,7 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
         "2. Edit prompt and retry with Fable 5.2",
     ][..];
     let limit = &["1. Stop and wait for limit to reset"][..];
+    let flagged_session = CLAUDE_PAUSED.replace("flagged this message", "flagged this session");
     for (id, screen, labels, described, key) in [
         (
             86_032_828,
@@ -5075,6 +5132,13 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
         ),
         (86_032_820, CLAUDE_PAUSED, paused, "Details: `[cyber]`", "2"),
         (
+            86_032_830,
+            flagged_session.as_str(),
+            paused,
+            "Fable 5.2's safeguards flagged this session.",
+            "2",
+        ),
+        (
             86_032_822,
             CLAUDE_LIMIT,
             limit,
@@ -5082,36 +5146,38 @@ fn claude_limit_and_safeguard_dialogs_send_the_chosen_number_once_pg() {
             "1",
         ),
     ] {
-        on_desk(host, (id, Some(id + 1)), async |desk| {
-            {
-                let mut world = desk.core.world();
-                world.sessions[0].screen = format!("❯ 고쳐 줘\n\n────\n{screen}");
-                world.on_key = Some(Box::new(|session, _| {
-                    session.screen.clear();
-                    session.report("idle");
-                }));
-            }
-            desk.ask("", "dialog open").await;
-            let card = desk.shown(1).await;
-            let held = super::super::session_choice::waiting(&desk.rig.shared, id).await;
-            assert_eq!(held, Ok(None));
-            assert_eq!(
-                buttons(&card)
-                    .iter()
-                    .map(|b| b.0.as_str())
-                    .collect::<Vec<_>>(),
-                labels
-            );
-            assert!(card.to_string().contains(described), "{card}");
-            let last = labels.len() - 1;
-            let (a, b) = tokio::join!(desk.press(1, &card, last), desk.press(1, &card, last));
-            assert_ne!(a, b);
-            desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
-            desk.tick().await;
-            assert!(!desk.press(1, &card, 0).await);
-            assert_eq!(desk.keys(), [key]);
-            assert_eq!(desk.posts(), 1);
-        });
+        for (id, parent) in [(id, Some(id + 1)), (id + 100, None)] {
+            on_desk(host, (id, parent), async |desk| {
+                {
+                    let mut world = desk.core.world();
+                    world.sessions[0].screen = format!("❯ 고쳐 줘\n\n────\n{screen}");
+                    world.on_key = Some(Box::new(|session, _| {
+                        session.screen.clear();
+                        session.report("idle");
+                    }));
+                }
+                desk.ask("", "dialog open").await;
+                let card = desk.shown(1).await;
+                let held = super::super::session_choice::waiting(&desk.rig.shared, id).await;
+                assert_eq!(held, Ok(None));
+                assert_eq!(
+                    buttons(&card)
+                        .iter()
+                        .map(|b| b.0.as_str())
+                        .collect::<Vec<_>>(),
+                    labels
+                );
+                assert!(card.to_string().contains(described), "{card}");
+                let last = labels.len() - 1;
+                let (a, b) = tokio::join!(desk.press(1, &card, last), desk.press(1, &card, last));
+                assert_ne!(a, b);
+                desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
+                desk.tick().await;
+                assert!(!desk.press(1, &card, 0).await);
+                assert_eq!(desk.keys(), [key]);
+                assert_eq!(desk.posts(), 1);
+            });
+        }
     }
 }
 
@@ -5641,12 +5707,39 @@ async fn classify_answer(
     text: &str,
     decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
 ) -> Option<Vec<String>> {
+    let (answers, _) = attached_answer(agent, provider, text, decide).await?;
+    Some(answers.into_iter().map(|(_, text)| text).collect())
+}
+
+async fn attached_answer(
+    agent: &str,
+    provider: &ProviderKind,
+    text: &str,
+    decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
+) -> Option<(Vec<auto::Choice>, Option<String>)> {
     let decision = match auto::excluded(text) {
         Some(skip) => skip,
         None => auto::classify(agent, text, decide).await,
     };
     auto::record(agent, provider.as_str(), &decision);
     decision.2
+}
+
+async fn answer_labels(
+    agent: &str,
+    text: &str,
+    decide: impl AsyncFnOnce(&Value) -> Result<Value, String>,
+) -> Vec<String> {
+    let (answers, _) = attached_answer(agent, &ProviderKind::Claude, text, decide)
+        .await
+        .unwrap_or_else(|| panic!("{text}"));
+    let shown = auto::snapshot(&answers, chrono::Utc::now());
+    shown["createSurface"]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str().map(str::to_owned))
+        .collect()
 }
 
 #[tokio::test]
@@ -5676,7 +5769,7 @@ async fn answer_buttons_60() {
     let mut hits = 0;
     let mut skipped = 0;
     for (expected, text, label, probability) in rows {
-        let buttons = classify_answer(
+        let buttons = attached_answer(
             "ch-pd",
             &ProviderKind::Claude,
             &text,
@@ -5690,13 +5783,14 @@ async fn answer_buttons_60() {
         if expected == "생략" {
             assert_eq!(buttons, None, "{text}");
             skipped += 1;
-        } else if let Some(answers) = buttons {
+        } else if let Some((answers, _)) = buttons {
+            let snapshot = auto::snapshot(&answers, chrono::Utc::now());
+            let answers: Vec<_> = answers.into_iter().map(|(_, text)| text).collect();
             if expected == "예아니오" {
                 assert_eq!(answers, ["네", "아니요"]);
             } else {
                 assert!(answers.len() >= 2 && answers.iter().all(|s| text.contains(s)));
             }
-            let snapshot = auto::snapshot(&answers, chrono::Utc::now());
             Surface::publication(&snapshot)
                 .unwrap()
                 .card(&auto::token(8), 1, Phase::Live)
@@ -5805,11 +5899,6 @@ async fn answer_buttons_60() {
             "rule_skip",
             "not_candidate",
         ),
-        (
-            "SECRET 맞나요?\n기록 1\n기록 2",
-            "not_question",
-            "not_closing",
-        ),
     ] {
         assert!(
             classify_answer(
@@ -5822,6 +5911,208 @@ async fn answer_buttons_60() {
             .is_none()
         );
         check("claude", "work", "classifier", result, reason);
+    }
+    for (prompt, label, expected) in [
+        (
+            "**정해 주실 것: 열쇠를 바꿀까요?**\n\n**다른 진행**\n- 기록 1\n- 기록 2\n\n이어서 하겠습니다.",
+            "예아니오",
+            vec!["네", "아니요"],
+        ),
+        (
+            "세 곳을 묶어 고치는 것을 추천합니다. 진행하라고 하시면 시작하겠습니다.",
+            "예아니오",
+            vec!["네", "아니요"],
+        ),
+        (
+            "1. **경고:** 원인 고치기\n2. **검색:** 시험하기\n\n하고 싶은 번호를 말씀해 주시면 시작할게요.\n\n알림도 확인했어요.\n모두 닫았어요.",
+            "목록",
+            vec!["경고: 원인 고치기", "검색: 시험하기"],
+        ),
+        (
+            "1. **/target\n2. /target\n어느 쪽으로 할까요?",
+            "목록",
+            vec!["**/target", "/target"],
+        ),
+        (
+            "- **가져올 것 ①:** 열쇠 나누기\n- **안 맞는 것:** 자체 서버\n- **가져올 것 ②:** 지적 세기\n\n추천 순서는 ②, ①이에요. 진행할 번호를 알려 주시면 시작할게요.",
+            "목록",
+            vec!["①", "②"],
+        ),
+    ] {
+        let labels = answer_labels(agent, prompt, async |_| {
+            Ok(json!({"answer":label,"probabilities":{(label):0.9}}))
+        })
+        .await;
+        assert_eq!(labels, expected, "{prompt}");
+    }
+}
+
+#[tokio::test]
+async fn finished_item_is_not_a_choice() {
+    let prompt =
+        "① 조사 완료\n② 문서 정리\n③ 시험 추가\n다음에 할 일은 ②와 ③ 중에서 번호를 골라 주세요.";
+    let items = classify_answer(
+        "family-trip",
+        &ProviderKind::Claude,
+        prompt,
+        async |_| unreachable!(),
+    )
+    .await;
+    assert_eq!(items.unwrap(), ["②", "③"]);
+}
+
+#[tokio::test]
+async fn choose_a_time_instead_of_a_check_result() {
+    let prompt = "점검 결과\n1. 빌드 성공\n2. 시험 통과\n\n시작 시각은 ① 오전, ② 오후입니다. 원하는 번호를 말씀해 주시면 예약하겠습니다.";
+    let items = classify_answer("ch-pd", &ProviderKind::Claude, prompt, async |_| {
+        Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+    })
+    .await;
+    assert_eq!(items.unwrap(), ["①", "②"]);
+}
+
+#[tokio::test]
+async fn marks_belong_to_the_offered_list() {
+    for (text, expected) in [
+        (
+            "③ 빌드와 ④ 검증은 마쳤습니다. 배포 시간을 골라 주세요.\n1. 오전\n2. 오후",
+            ["오전", "오후"],
+        ),
+        ("① 오전\n② 오후\n번호를 골라 주세요.", ["①", "②"]),
+        (
+            "① 조사\n② 문서 정리\n③ 시험 추가\n① 대신 ②와 ③ 중에서 하나를 골라 주세요.",
+            ["②", "③"],
+        ),
+        (
+            "1. 오전\n2. 오후\n1, 2번 중에서 골라 주세요.",
+            ["오전", "오후"],
+        ),
+        (
+            "1. 소리\n2. 진동\n완료 알림 방식을 골라 주세요.",
+            ["소리", "진동"],
+        ),
+    ] {
+        let got = classify_answer(
+            "family-trip",
+            &ProviderKind::Claude,
+            text,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(got.unwrap_or_default(), expected, "{text}");
+    }
+    let excluded =
+        "1. 조사\n2. 정리\n3. 시험\n어느 것을 할까요?\n1번과 2번은 제외하고 골라 주세요.";
+    let got = classify_answer(
+        "family-trip",
+        &ProviderKind::Claude,
+        excluded,
+        async |_| unreachable!(),
+    )
+    .await;
+    assert_eq!(got, None);
+}
+
+#[tokio::test]
+async fn long_subset_keeps_original_numbers() {
+    let detail = "사전 점검과 담당자 확인을 거쳐 진행합니다. ".repeat(5);
+    let text =
+        format!("1. 보류\n2. 목요일 {detail}\n3. 금요일 {detail}\n2번과 3번 중에서 골라 주세요.");
+    let labels = answer_labels("family-trip", &text, async |_| unreachable!()).await;
+    assert_eq!(labels, ["2", "3"]);
+}
+
+#[tokio::test]
+async fn a_self_answer_does_not_hide_the_pending_choice() {
+    let text =
+        "시험은 통과했나요?\n네, 전부 통과했습니다.\n배포 시각을 골라 주세요.\n1. 오전\n2. 오후";
+    let got = classify_answer("ch-pd", &ProviderKind::Claude, text, async |_| {
+        Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+    })
+    .await;
+    assert_eq!(got.unwrap_or_default(), ["오전", "오후"]);
+    let text = "시험은 통과했나요?\n네, 전부 통과했습니다.\n진행하라고 하시면 시작하겠습니다.";
+    let got = attached_answer("ch-pd", &ProviderKind::Claude, text, async |_| {
+        Ok(json!({"answer":"예아니오","probabilities":{"예아니오":0.9}}))
+    })
+    .await;
+    let (_, question) = got.unwrap();
+    assert_eq!(
+        question.as_deref(),
+        Some("진행하라고 하시면 시작하겠습니다.")
+    );
+}
+
+#[tokio::test]
+async fn report_marks_are_not_times() {
+    let report =
+        "① 빌드, ② 시험, ③ 검증을 완료했습니다. 배포 시간을 골라 주세요.\n\n1. 오전\n2. 오후";
+    let times = "점검 결과\n1. 빌드 성공\n2. 시험 통과\n시작 시각은 ① 오전, ② 오후입니다. 번호를 골라 주세요.";
+    for (text, expected) in [(report, ["오전", "오후"]), (times, ["①", "②"])] {
+        let got = classify_answer(
+            "family-trip",
+            &ProviderKind::Claude,
+            text,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(got.unwrap_or_default(), expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn exclusions_bound_the_offered_set() {
+    let marked = "① 조사\n② 문서 정리\n③ 시험 추가\n① 제외하고 ②와 ③ 중에서 하나를 골라 주세요.";
+    let done = "1. 조사 완료\n2. 문서 정리\n3. 시험 추가\n완료한 항목은 빼고 골라 주세요.";
+    for (text, expected) in [(marked, ["②", "③"]), (done, ["문서 정리", "시험 추가"])] {
+        let got = classify_answer(
+            "family-trip",
+            &ProviderKind::Claude,
+            text,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(got.unwrap_or_default(), expected, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_recommendation_does_not_cancel_the_options() {
+    for end in [
+        "추천은 2번인데 2번과 3번 중에서 골라 주세요.",
+        "이번엔 2번 또는 3번으로 골라 주세요.",
+    ] {
+        let text = format!("1. 보류\n2. 목요일\n3. 금요일\n{end}");
+        let got = classify_answer(
+            "family-trip",
+            &ProviderKind::Claude,
+            &text,
+            async |_| unreachable!(),
+        )
+        .await;
+        assert_eq!(got.unwrap_or_default(), ["목요일", "금요일"], "{end}");
+    }
+}
+
+#[tokio::test]
+async fn instructions_after_a_question_are_not_the_request() {
+    for note in [
+        "참고로 1번 탭을 여시면 변경 이력을 볼 수 있습니다.",
+        "다른 의견 있으시면 말씀해 주세요.",
+    ] {
+        let text = format!("배포 시각은 어느 쪽이 좋을까요?\n1. 오전\n2. 오후\n{note}");
+        let list = classify_answer("ch-pd", &ProviderKind::Claude, &text, async |_| {
+            Ok(json!({"answer":"목록","probabilities":{"목록":0.9}}))
+        })
+        .await;
+        assert_eq!(list.unwrap_or_default(), ["오전", "오후"], "{note}");
+        let text = format!("지금 배포할까요?\n{note}");
+        let got = attached_answer("ch-pd", &ProviderKind::Claude, &text, async |_| {
+            Ok(json!({"answer":"예아니오","probabilities":{"예아니오":0.9}}))
+        })
+        .await;
+        let (_, question) = got.unwrap();
+        assert_eq!(question.as_deref(), Some("지금 배포할까요?"), "{note}");
     }
 }
 
@@ -5970,7 +6261,7 @@ async fn answer_fixture() -> Fixture {
     let (http, port, server, mock) = mock_http().await;
     let token = auto::token(8);
     let card = auto::snapshot(
-        &["네".into(), "아니요".into()],
+        &["네", "아니요"].map(|s| (s.to_owned(), s.to_owned())),
         chrono::Utc::now() - chrono::Duration::minutes(1),
     );
     cards::publish(&pool, &token, (42, Some(41), 8), ("relay", "claude"), card)
@@ -6182,7 +6473,7 @@ fn answer_delivery_smoke() {
                     original["id"]=json!(id.to_string());
                     original["content"]=json!("이 순서가 맞나요?");
                     f.mock.lock().unwrap().originals.push(original);
-                    let text=format!("{}\n이 순서가 맞나요?", "가".repeat(2100));
+                    let text=format!("{}\n이 순서가 맞나요?\n> 지난 문의는 해결됐나요?", "가".repeat(2100));
                     let port=GatewayPort::new(f.http.clone(),99).with_owner_scope(answer_scope(&f.pool,provider));
                     if index == 0 {
                         let mut pending=auto::snapshot(&[], start);
@@ -6207,13 +6498,22 @@ fn answer_delivery_smoke() {
                     },WAIT_CAP).await;
                     let card = crate::db::chat_cards::app::read(&f.pool, &[&f.token]).await.unwrap().pop().unwrap();
                     assert_eq!(card.after_turn_id, turn);
+                    if index == 1 {
+                        sqlx::query("UPDATE discord_chat_cards SET created_at=created_at-interval '2 days' WHERE card_token=$1")
+                            .bind(&f.token).execute(&f.pool).await.unwrap();
+                    }
                     let mut click=f.click(1,0);
                     click.message.id=poise::serenity_prelude::MessageId::new(id);
                     assert!(accept(&f.pool,&click,provider,None,|parent,agent|parent==41 && agent=="relay").await.unwrap().is_some());
                     f.recover().await.unwrap();
                     let m=f.mock.lock().unwrap();
                     assert_eq!(m.inputs.len(),index as usize+1);
-                    assert_eq!(m.inputs.last().unwrap()["text"],"네");
+                    let sent = m.inputs.last().unwrap()["text"].as_str().unwrap();
+                    if index == 0 {
+                        assert_eq!(sent, "네");
+                    } else {
+                        assert!(sent.ends_with("대한 답이에요.\n> 이 순서가 맞나요?\n\n네"), "{sent}");
+                    }
                     assert!(m.edits.iter().all(|e|e.get("content").is_none()));
                     assert_eq!(m.edits.last().unwrap()["components"],json!([]));
                 }
