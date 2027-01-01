@@ -268,7 +268,9 @@ impl Engine {
             return Ok(());
         };
         let claim = (&open.project, Some(pending));
-        let retry = if hold["needs"].is_object() {
+        let retry = if hold["split"].is_string() {
+            r#"이 일감에서 나눈 일감이 실패했거나 취소됐습니다. 남은 완료 기준을 새 일감으로 다시 나눠야 하면 {"hold_choice":"go","reason":"근거"}를 내고, 그 일감을 다시 열지 사용자가 정해야 하면 decision을 내세요."#
+        } else if hold["needs"].is_object() {
             r#"앞 작업이 실패했거나 취소됐습니다. 그 결과 없이 할 수 있으면 {"hold_choice":"go","reason":"근거"}로 이 순서만 풀고, 아니면 decision을 내세요."#
         } else if hold.is_object() {
             r#"이벤트로 대신할 수 없는 한도 초기화·그 시각에만 가능한 일·사용자 지정 시각이면 {"hold_choice":"wait","reason":"근거"}로 허락하세요. 그 외에는 {"hold_choice":"go","reason":"근거"}로 풀고, 사용자만 정할 일이면 decision을 내세요."#

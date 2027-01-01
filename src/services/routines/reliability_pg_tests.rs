@@ -518,8 +518,9 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         let messages: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE session_key LIKE $1 AND reason_code = $2 ORDER BY id")
             .bind(format!("routine:{}:%", routine.id)).bind(threshold).fetch_all(&pool).await.unwrap();
         let retry = "예약은 켜져 있고 다음 시각에 다시 해요";
-        assert!(messages[0].contains("웹 페이지를 열 수 없어요.") && messages[0].contains(retry));
-        assert!(!messages[0].contains("실행 기록") && !messages[0].contains("503"));
+        let reason = "웹 페이지를 열 수 없어요. (HTTP 503)";
+        assert!(messages[0].contains(reason) && messages[0].contains(retry));
+        assert!(!messages[0].contains("실행 기록"));
         assert!(messages[1].contains("예약 작업이 멈췄어요."));
         assert!(!messages[1].contains(retry) && !messages[1].contains("fixture failure"));
         assert!(
