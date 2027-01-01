@@ -9,16 +9,20 @@ async fn claude_lanes_keep_their_permissions_and_end_an_unanswered_turn() {
         case "$frame" in
             *'"method":"initialize"'*) reply='"id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{}}' ;;
             *'"method":"session/new"'*) reply='"id":2,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","configOptions":[{"id":"mode","currentValue":"'"$1"'"}]}' ;;
-            *'"method":"session/prompt"'*) reply='"id":"write","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","options":[{"kind":"allow_once","optionId":"allow-once"},{"kind":"reject_once","optionId":"reject"}],"toolCall":{"toolCallId":"write","kind":"edit"}}' ;;
+            *'"method":"session/prompt"'*) reply="$2" ;;
             *'"method":"session/cancel"'*) reply='"id":3,"result":{"stopReason":"cancelled"}' ;;
             *) continue ;;
         esac
         printf '{"jsonrpc":"2.0",%s}\n' "$reply"
     done"#;
-    for (review, sources, tools) in [
-        (true, json!(["user"]), json!(["Bash", "Read"])),
+    const PERMISSION: &str = r#""id":"write","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","options":[{"kind":"allow_once","optionId":"allow-once"},{"kind":"reject_once","optionId":"reject"}],"toolCall":{"toolCallId":"write","kind":"edit"}}"#;
+    const LINK: &str = r#""id":"write","method":"elicitation/create","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","mode":"url","url":"https://example.com/connect","message":"Connect"}"#;
+    for (review, ask, sources, tools) in [
+        (true, PERMISSION, json!(["user"]), json!(["Bash", "Read"])),
+        (true, LINK, json!(["user"]), json!(["Bash", "Read"])),
         (
             false,
+            PERMISSION,
             json!(["user", "project"]),
             json!(["Bash", "Read", "Write", "AskUserQuestion", "Edit"]),
         ),
@@ -31,7 +35,9 @@ async fn claude_lanes_keep_their_permissions_and_end_an_unanswered_turn() {
         let agent = crate::services::agy_acp::Launch {
             program: "/bin/sh".into(),
             resolution: None,
-            args: ["-c", AGENT, "fixture", "auto"].map(String::from).to_vec(),
+            args: ["-c", AGENT, "fixture", "auto", ask]
+                .map(String::from)
+                .to_vec(),
             cwd: root.path().to_owned(),
             env: Vec::new(),
             unset_env: Vec::new(),

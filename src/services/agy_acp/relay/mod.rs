@@ -235,6 +235,9 @@ impl State {
         let observed_ms = (matches!(record, Record::Accepted { .. } | Record::Seal)
             || update.is_some_and(|u| dialect.turn_over(u) || dialect.turn_task(u) == Some(false))
             || tool
+            || frame
+                .as_ref()
+                .is_some_and(|f| f["method"] == "elicitation/create")
             || kind == Some("subagent_update")
                 && self.idle.dialect() == super::dialect::Dialect::Codex
             || matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk"))
