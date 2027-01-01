@@ -209,7 +209,7 @@ if scripted:
     args = sys.argv[1:]
     launch = {"pid": os.getpid(), "script": str(executable),
         "at": stamp(), "nonce": nonce, "ppid": os.getppid()}
-    if PROVIDER == "codex" and (ROOT / "bin/chat-pick").is_file():
+    if PROVIDER == "codex" and (ROOT / "home/.codex/models_cache.json").is_file():
         launch["model"] = args[args.index("-m") + 1] if "-m" in args else None
         launch["effort"] = next((arg.split("=", 1)[1].strip('"') for arg in args
             if arg.startswith("model_reasoning_effort=")), None)
