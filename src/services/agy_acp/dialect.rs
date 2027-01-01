@@ -491,10 +491,6 @@ impl Dialect {
         "_session/steering"
     }
 
-    pub const fn idle_limit(self) -> Duration {
-        HALF_HOUR
-    }
-
     pub(super) fn wake(self, update: &Value, now: DateTime<Local>) -> Option<Wake> {
         let input = &update["rawInput"];
         let tool = update["name"]

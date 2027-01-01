@@ -1833,7 +1833,7 @@
   },
   {
     "category": "agents",
-    "description": "Get active turn status",
+    "description": "Get active turn status For a running session, reports live tool activity and start times from the same transcript as the conversation view.",
     "method": "GET",
     "path": "/api/agents/{id}/turn"
   },
@@ -4621,7 +4621,7 @@
   },
   {
     "category": "ops",
-    "description": "Token dashboard analytics with daily trend, heatmap, and usage breakdowns. Cached 10 min per period; after that the last result returns at once (X-Token-Analytics-Cache: stale) while one background scan refreshes it, and only a period never scanned waits. `generated_at` (RFC 3339) is when the data was computed; fresh=1 rescans before answering.",
+    "description": "Token dashboard analytics with daily trend, heatmap, and usage breakdowns. Cached 10 min per period; after that the last result returns at once (X-Token-Analytics-Cache: stale) while one background scan refreshes it, and only a period never scanned waits. `generated_at` (RFC 3339) is when the data was computed; fresh=1 rescans before answering. Aggregates replies from registered computers. computers gives included and total counts, missing names, and local UTC offsets; an answer built from a scan older than 10 minutes, or one a slow computer could not redo in time, is marked stale and not cached. Forwarded requests return only that computer.",
     "example": {
       "request": {
         "query": {
@@ -7411,9 +7411,16 @@
   },
   {
     "category": "ops",
-    "description": "Whether this browser is a connected device of the owner or a registered member: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
+    "description": "Whether this browser is a connected device of the owner or a registered member: {authenticated, user: {id, name, role, color, home_start_views} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
     "method": "GET",
     "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Claim one of the first two home visits for this connected dashboard user. Returns the session response with show_start and the updated count; a browser without a connected device gets authenticated false and is not counted. It stops at two and is shared across devices. Requires the same origin.",
+    "method": "POST",
+    "path": "/api/user-session/home-start",
     "subcategory": "auth"
   },
   {
@@ -7770,6 +7777,26 @@
       }
     },
     "path": "/api/decision-inbox/{request_id}"
+  },
+  {
+    "category": "agents",
+    "description": "Read one static PNG or JPEG (up to 2 MiB) on the same seat and with the same viewer checks as the decision. Returns 404 when absent or unavailable.",
+    "method": "GET",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "index": {
+        "description": "Zero-based image number",
+        "location": "path",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}/images/{index}"
   },
   {
     "category": "agents",

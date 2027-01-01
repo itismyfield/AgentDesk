@@ -275,6 +275,18 @@ fn onboarding_without_an_engine_names_the_node_only_where_relays_run_directly() 
 }
 
 #[test]
+fn onboarding_with_an_engine_names_a_standalone_computer_as_the_server_does() {
+    let mut config = Config::default();
+    configure_onboarding_core(&mut config, Some("hc"), |_, _| {
+        Some("/tmp/core.sock".into())
+    })
+    .unwrap();
+    assert_eq!(config.cluster.instance_id.as_deref(), Some("single-node"));
+    let boot = BootSessionHosts::from_config(&config).unwrap();
+    assert_eq!(boot.local_cores().len(), 1);
+}
+
+#[test]
 fn a_standalone_name_becomes_the_computer_name_in_a_cluster() {
     use crate::services::cluster::node_registry::resolve_instance_id;
     use crate::services::tui_o::channel_policy::BootChannels;

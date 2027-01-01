@@ -155,17 +155,70 @@ pub(super) async fn detail(
     headers: HeaderMap,
     Path(request_id): Path<String>,
 ) -> AppResult<Response> {
-    let id = Uuid::try_parse(&request_id).map_err(|_| not_found())?;
-    let pool = state.pool()?;
-    let session = signed_in(&state, &headers).await?;
-    let decision = inbox::detail(pool, id, viewer(&session))
-        .await
-        .map_err(database_unavailable)?
-        .ok_or_else(not_found)?;
+    let (_, session, decision) = visible(&state, &headers, &request_id).await?;
     personal(
         session,
         revalidated(&headers, DecisionDetailResponse { decision })?,
     )
+}
+
+async fn visible(
+    state: &DashboardState,
+    headers: &HeaderMap,
+    request_id: &str,
+) -> AppResult<(Uuid, Option<SignedIn>, Entry)> {
+    let id = Uuid::try_parse(request_id).map_err(|_| not_found())?;
+    let session = signed_in(state, headers).await?;
+    let entry = inbox::detail(state.pool()?, id, viewer(&session))
+        .await
+        .map_err(database_unavailable)?
+        .ok_or_else(not_found)?;
+    Ok((id, session, entry))
+}
+
+pub(super) async fn image(
+    State(state): State<DashboardState>,
+    Extension(registry): Extension<
+        Option<std::sync::Arc<crate::services::chat::status::HealthRegistry>>,
+    >,
+    headers: HeaderMap,
+    Path((request_id, index)): Path<(String, usize)>,
+) -> AppResult<Response> {
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    let (id, session, _) = visible(&state, &headers, &request_id).await?;
+    if index >= crate::services::chat::decisions::images::COUNT {
+        return Err(not_found());
+    }
+    let pool = state.pool()?;
+    let request = requests::load(pool, id)
+        .await
+        .map_err(database_unavailable)?
+        .ok_or_else(not_found)?;
+    let (mime, bytes) = crate::services::chat::decisions::images::displayed(
+        pool,
+        registry.as_deref(),
+        &request,
+        index,
+    )
+    .await
+    .ok_or_else(not_found)?;
+    let mut response = personal(
+        session,
+        (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+    )?;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
 }
 
 async fn asked(pool: &PgPool, request_id: &str, actor: &SignedIn) -> AppResult<RequestRow> {
