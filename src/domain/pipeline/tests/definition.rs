@@ -12,7 +12,8 @@ fn refusals(source: &Value, workspace: &str) -> Vec<Problem> {
         ("personal-obiseo", "claude"),
         ("wtfw", "codex"),
     ];
-    let threads = threads.map(|(agent, provider)| (agent.to_owned(), provider.to_owned()));
+    let threads =
+        threads.map(|(agent, provider)| ((agent.to_owned(), provider.to_owned()), Ok(())));
     let (tools, threads) = (tools(workspace), threads.into());
     let catalog = Catalog {
         tools: &tools,
@@ -165,7 +166,7 @@ fn a_judge_needs_a_subject_left_after_every_maker_took_one() {
     let (at, code) = ("stages.review.run.agent", "judge_without_other_subject");
     assert_eq!(found.len(), 1);
     assert_eq!((&*found[0].at, found[0].code), (at, code));
-    for said in ["검사 담당이 만든 담당", "과 같으니", "다른 담당을 골라"] {
+    for said in ["검사 담당(", "구현과 다른 회사의 AI", "후보를 하나 더"] {
         assert!(found[0].detail.contains(said), "{}", found[0].detail);
     }
     source["roles"]["reviewer"] = json!([{"agent": "ch-ad", "provider": "codex", "level": "top"}]);
@@ -174,5 +175,59 @@ fn a_judge_needs_a_subject_left_after_every_maker_took_one() {
     for by in found {
         assert_eq!(by.code, code);
         assert!(by.detail.contains("검사 담당이 없으니"), "{}", by.detail);
+    }
+}
+
+#[test]
+fn a_stage_takes_its_own_candidates_over_the_role() {
+    let original = yaml(FLOWS[0].2);
+    let stage = |id: &str| {
+        let mut stages = original["stages"].as_array().unwrap().iter();
+        stages.position(|by| by["id"] == id).unwrap()
+    };
+    let by = |agent: &str, provider: &str| json!([{"agent": agent, "provider": provider}]);
+    let own = |picked: &[(&str, Value)]| {
+        let mut source = original.clone();
+        for (id, candidates) in picked {
+            source["stages"][stage(id)]["run"]["candidates"] = candidates.clone();
+        }
+        source
+    };
+    let mut alone = own(&[("design", by("ch-ad", "claude"))]);
+    alone["roles"].as_object_mut().unwrap().remove("designer");
+    let apart = own(&[
+        ("implement", by("ch-ad", "claude")),
+        ("review", by("project-agentdesk", "codex")),
+    ]);
+    let file = own(&[
+        ("design", by("project-agentdesk", "claude")),
+        ("design_review", by("ch-ad", "claude")),
+    ]);
+    for source in [&alone, &apart, &file] {
+        assert_eq!(problems(source, "agentdesk"), []);
+    }
+    let found = problems(&own(&[("implement", Value::Null)]), "agentdesk");
+    let place = "stages.implement.run.candidates".to_owned();
+    assert_eq!(found, [(place, "malformed".to_owned())]);
+    let digest_of = |source: &Value| {
+        let definition = Definition::parse(source).unwrap();
+        definition.stage("implement").unwrap().digest.clone()
+    };
+    assert_eq!(digest_of(&apart), digest_of(&original));
+    let same = own(&[
+        ("implement", by("project-agentdesk", "claude")),
+        ("review", by("ch-ad", "claude")),
+    ]);
+    let found = refusals(&same, "agentdesk");
+    assert!(!found.is_empty());
+    let (at, code) = (
+        "stages.review.run.candidates",
+        "judge_without_other_subject",
+    );
+    for by in found {
+        assert_eq!((&*by.at, by.code), (at, code));
+        for said in ["ch-ad/claude", "구현과 다른 회사의 AI", "후보를 하나 더"] {
+            assert!(by.detail.contains(said), "{}", by.detail);
+        }
     }
 }

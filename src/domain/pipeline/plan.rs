@@ -689,7 +689,7 @@ impl Case {
         let mut reason = W::NoCandidate;
         let mut ranked = Vec::new();
         let mut unavailable: BTreeMap<&str, W> = BTreeMap::new();
-        let pool = self.definition.pool(role, self.level.as_deref());
+        let pool = self.definition.pool(stage, role, self.level.as_deref());
         for by in &pool {
             let by = *by;
             let mine = || past().filter(|run| run.agent() == Some(by));
