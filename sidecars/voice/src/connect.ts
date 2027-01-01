@@ -7,7 +7,7 @@ import { entrusting, goodbye, phraseClips, unanswered, written, type FillerGroup
 import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff, nod, question } from './record.ts'
-import { cutMark, voicePlayer, type Purpose, type SpeechDecision } from './player.ts'
+import { cutMark, voicePlayer, type PlayedClip, type Purpose, type SpeechDecision } from './player.ts'
 import { accepted, agentWork, currentStatus, called, mentioned, dropped, label, later, ledger, namesOf, namedRequest, recipientReply, self, snowflake, statusText, type Agent, type Answering, type Api, type Decision, type Job, type Receipts, type Speech, type Task, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
@@ -19,6 +19,7 @@ interface Ports {
   config?: ModelConfig; split?: boolean; lateMs?: number; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']; speech: VoiceTransport['speech']
   jobs?: Job[]
   authorized(binding: Readonly<Binding>): boolean
+  clip?(entry: PlayedClip): void
   changed?(): void
   prepared: Parameters<typeof listen>[2]
   failed(): void
@@ -46,7 +47,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   const clips = phraseClips(ports.budget)
   const savedClip = (text: string): SpokenClip | undefined => {
     const pcm16 = clips.read(text)
-    if (pcm16) return { text, pcm16, stream: 'end' }
+    if (pcm16) return { text, pcm16, stream: 'end', part: 'phrase' }
   }
   const cached = (text: string) => valid() ? savedClip(text)?.pcm16 : undefined
   const used = db.prepare("SELECT transcript FROM voice_log WHERE kind='filler' ORDER BY rowid").all().map(row => String(row.transcript).replace(cutMark, ''))
@@ -59,7 +60,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     log.first(kind, answerRefs, purpose)
     forget(rest => rest.refs === refs)
     work.sounded(kind, refs)
-  }, { paused: log.paused, cancelled: refs => log.missed(refs, limiting ? 'rate-limit' : 'cancelled'), settled: log.pause, used })
+  }, { paused: log.paused, cancelled: refs => log.missed(refs, limiting ? 'rate-limit' : 'cancelled'), settled: log.pause, clip: ports.clip, used })
   let yielding = false, answers = 0
   const unfinished: { text: string; refs: string[]; title?: string; play?: ReturnType<typeof player.stream> }[] = []
   const forget = (covered: (rest: typeof unfinished[number]) => boolean) => unfinished.splice(0, Infinity, ...unfinished.filter(rest => !covered(rest)))
@@ -144,7 +145,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     speech = speech.then(async () => {
       if (!valid() || play.signal.aborted) return
       try {
-        const result = await synthesize(scope, speaker, text, io, { signal: play.signal, play(clip) { if (valid()) play(clip) } })
+        const result = await synthesize(scope, speaker, text, io, { signal: play.signal, play(clip) { if (valid()) play({ ...clip, part: 'whole' }) } })
         if ('error' in result && valid() && !play.signal.aborted) {
           forget(rest => rest.play === play)
           if (play.purpose === 'answer') log.missed(play.refs, result.error)
