@@ -312,7 +312,8 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
         serde_json::from_value::<Vec<_>>(json!([
             {"id": "desk", "name": "Desk", "provider": "codex",
              "channels": {"codex": {"id": "7340001", "name": "desk-room"}}},
-            {"id": "hidden", "name": "Hidden", "provider": "claude", "peer_directory": false},
+            {"id": "hidden", "name": "Hidden", "provider": "claude", "peer_directory": false, "peer_keywords": ["호칭:숨은섬"]},
+            {"id": "desk-alias", "name": "Desk Alias", "kind": "secretary", "provider": "claude", "peer_keywords": ["notes", "호칭:달연못"]},
             {"id": "plain", "name": "Plain", "provider": "claude", "peer_keywords": ["minutes"]}
         ]))
         .unwrap(),
@@ -334,6 +335,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     let list = json!(list);
     for (id, keywords) in [
         ("desk", Value::Null),
+        ("desk-alias", json!(["호칭:달연못"])),
         ("hidden", Value::Null),
         ("plain", json!(["minutes"])),
     ] {

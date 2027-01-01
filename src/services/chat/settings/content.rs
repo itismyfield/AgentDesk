@@ -470,7 +470,14 @@ fn peer_label(peer: &PeerAgentInfo) -> &str {
 }
 
 fn peer_keywords(peer: &PeerAgentInfo) -> Option<String> {
-    (!peer.keywords.is_empty()).then(|| peer.keywords[..peer.keywords.len().min(4)].join(", "))
+    let domains = peer
+        .keywords
+        .iter()
+        .filter(|k| !k.starts_with("호칭:"))
+        .take(4)
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    (!domains.is_empty()).then(|| domains.join(", "))
 }
 
 pub fn channel_upload_dir(channel_id: ChannelId) -> Option<std::path::PathBuf> {
