@@ -8,7 +8,7 @@ use futures::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::tool::{Runner, TOOL_MISSING, pause_restricted};
+use super::tool::{Runner, pause_restricted};
 use super::triage::Held;
 use super::{ACTOR, Engine, agent, cancel, decision, end};
 use crate::config::{Config, WorkspaceConfig};
@@ -205,8 +205,12 @@ pub async fn runner_loop(
 ) {
     let (runner, engine) = (&runner, &engine);
     let round = |(), config| async move { ((), runner.round(&config).await.map(|(next, _)| next)) };
-    let deliver =
-        |(), config: Arc<Config>| async move { ((), engine.deliver(&config).await.map(|_| None)) };
+    let deliver = |(), config: Arc<Config>| async move {
+        if let Err(error) = engine.record_progress().await {
+            tracing::warn!(%error, "session progress not recorded");
+        }
+        ((), engine.deliver(&config).await.map(|_| None))
+    };
     let called = async |()| Some((runner.called.notified().await, ()));
     let called = stream::unfold((), called);
     tokio::join!(
@@ -321,25 +325,12 @@ impl Room {
         self.online.iter().filter(listed)
     }
 
-    fn held_by_load(&self, config: &Config, open: &Open, run: &Run, homes: &[String]) -> bool {
-        if run.state != State::Reserved || run.node_id.is_some() {
-            return false;
-        }
-        let strained = |node: &String| self.strained.contains(node);
-        if run.agent().is_some() {
-            return self.slots.roomiest(homes).is_none() && homes.iter().any(strained);
-        }
-        let Some(workspace) = open.workspace() else {
-            return false;
-        };
-        let restricted = pause_restricted(run, Some(workspace));
-        let paused = &config.projects.paused_build_nodes;
-        let mut able = self
-            .eligible(workspace)
-            .filter(|node| !(restricted && paused.contains(*node)))
-            .filter(|node| !run.evidence[TOOL_MISSING][node.as_str()].is_string())
-            .peekable();
-        able.peek().is_some() && able.all(strained)
+    fn held_by_load(&self, run: &Run, homes: &[String]) -> bool {
+        run.state == State::Reserved
+            && run.node_id.is_none()
+            && run.agent().is_some()
+            && self.slots.roomiest(homes).is_none()
+            && homes.iter().any(|node| self.strained.contains(node))
     }
 
     fn add(&mut self, config: &Config, open: &Open, reserved: impl IntoIterator<Item = Run>) {
@@ -685,6 +676,9 @@ impl Engine {
             }
         }
         evals::conclude(&self.pool, &opened).await?;
+        if let Err(error) = self.record_progress().await {
+            tracing::warn!(%error, "session progress not recorded");
+        }
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {
             if project.live()
@@ -693,6 +687,14 @@ impl Engine {
                     .await
             {
                 tracing::warn!(project=%project.id,%error,"goal review deferred");
+            }
+            if project.live() {
+                let admit = |name: &str| room.admit_review(name, 0);
+                let told = self.tell_items(config, project, admit);
+                let told = tokio::time::timeout(TEND_LIMIT, told).await;
+                if let Err(error) = told.map_err(Error::from).flatten() {
+                    tracing::warn!(project = %project.id, %error, "project items not told");
+                }
             }
             if let Err(error) = self.tell_finished(config, &project.id).await {
                 tracing::warn!(project = %project.id, %error, "finished project not told");
@@ -734,13 +736,7 @@ impl Engine {
         record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;
         let name = &project.name;
         let session = format!("project:{id}:done:{seq}");
-        let masked = crate::utils::redact::redact_known_secrets(&title);
-        let title = crate::domain::tool_summary::safe_section(&masked)
-            .map(|title| {
-                super::work::short_title(&title.split_whitespace().collect::<Vec<_>>().join(" "))
-            })
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "제목 표시 생략".into());
+        let title = super::tell::shown_title(&title);
         let message = OutboxMessage {
             target: &format!("channel:{channel}"),
             content: &format!(
@@ -943,16 +939,8 @@ impl Engine {
         let (_, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
         let name = &project.name;
         let guide = W::ProviderLogin.label();
-        let message = OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &format!("{name} 프로젝트에서 {provider}에 {guide}"),
-            bot: UtilityBotRole::Notify.alias(),
-            source: "system",
-            reason_code: Some("project_login"),
-            session_key: Some(key),
-        };
-        crate::db::message_outbox::send_once(&self.pool, message, key).await?;
-        Ok(())
+        let content = format!("{name} 프로젝트에서 {provider}에 {guide}");
+        self.tell(channel, &content, "project_login", key).await
     }
 
     async fn tend(
@@ -1071,7 +1059,7 @@ impl Engine {
         let held = Held {
             full,
             resting: room.resting.contains(&run.id),
-            strained: !cancelling && room.held_by_load(config, open, run, &homes),
+            strained: !cancelling && room.held_by_load(run, &homes),
         };
         if self.watch(config, open, run, offline, &held).await? || held.strained {
             return Ok(());
