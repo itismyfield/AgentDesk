@@ -2640,6 +2640,10 @@ fn stopped_turn_returns_only_unread_joined_posts_in_order_pg() {
                         (ProviderKind::Claude, Generated),
                         (ProviderKind::Claude, Unknown),
                         (ProviderKind::Claude, DuringTool),
+                        (ProviderKind::Claude, Completed),
+                        (ProviderKind::Claude, Parallel),
+                        (ProviderKind::Claude, BeforeCall),
+                        (ProviderKind::Claude, Background),
                         (ProviderKind::Codex, Generated),
                     ] {
                         let db = TestPostgresDb::create().await;
@@ -2667,6 +2671,10 @@ enum JoinedGeneration {
     Generated,
     Unknown,
     DuringTool,
+    Completed,
+    Parallel,
+    BeforeCall,
+    Background,
 }
 
 async fn stopped_joined(
@@ -2715,18 +2723,44 @@ async fn stopped_joined(
         primary_rows(&f, false)
     };
     use JoinedGeneration::*;
+    let before_call = file.metadata().unwrap().len();
+    let result = |id: &str| {
+        json!({"type":"user","sessionId":"native","uuid":format!("result-{id}"),
+        "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]}})
+    };
     if !codex && !matches!(generation, Unknown) {
         let mut call = answer("call", "");
         call["message"]["stop_reason"] = json!("tool_use");
-        call["message"]["content"] = json!([{"type":"tool_use","id":"work","name":"Bash","input":{"command":"python3 work.py"}}]);
+        let tool = |id: &str| json!({"type":"tool_use","id":id,"name":"Bash","input":{"command":"python3 work.py"}});
+        call["message"]["content"] = if matches!(generation, Parallel) {
+            json!([tool("quick"), tool("work")])
+        } else {
+            json!([tool("work")])
+        };
         writeln!(file, "{call}").unwrap();
+        if matches!(generation, DuringTool) {
+            for kind in ["ai-title", "atis-latch", "data-flow-records"] {
+                writeln!(file, "{}", json!({"type":kind,"sessionId":"native"})).unwrap();
+            }
+        }
+        if matches!(generation, Parallel) {
+            writeln!(file, "{}", result("quick")).unwrap();
+        }
     }
-    source.offset = file.metadata().unwrap().len();
-    let quiet = matches!(generation, DuringTool);
+    source.offset = if matches!(generation, BeforeCall) {
+        before_call
+    } else {
+        file.metadata().unwrap().len()
+    };
+    let quiet = matches!(generation, DuringTool | Parallel | BeforeCall | Background);
     let first = match generation {
         Unknown => "generation unknown",
         Generated => "already read",
         DuringTool => "unread during tool",
+        Completed => "unknown after result",
+        Parallel => "second tool still running",
+        BeforeCall => "received before call and joined after",
+        Background => "work running in background",
     };
     for (n, body) in [(2, first), (3, "first unread"), (4, "last unread")] {
         if !codex && n > 2 {
@@ -2744,6 +2778,13 @@ async fn stopped_joined(
                 writeln!(file, "{row}").unwrap();
             }
         } else if !matches!(generation, Generated) {
+            if matches!(generation, Completed | Background) {
+                let mut row = result("work");
+                if matches!(generation, Background) {
+                    row["toolUseResult"] = json!({"backgroundTaskId":"task"});
+                }
+                writeln!(file, "{row}").unwrap();
+            }
             absorbed_command(&mut file, body);
         } else {
             busy_rows(&mut file, false, n, body);

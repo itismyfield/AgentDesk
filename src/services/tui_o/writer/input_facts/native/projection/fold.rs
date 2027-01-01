@@ -5,39 +5,82 @@ use super::window::accepts_row;
 use super::*;
 use std::collections::HashMap;
 
-impl Projection {
-    pub(super) fn observe_tool(
+#[derive(Default)]
+pub(super) struct Tools {
+    pending: std::collections::HashSet<String>,
+    last_call: Option<u64>,
+}
+
+impl Tools {
+    fn running(&self) -> Option<u64> {
+        self.last_call.filter(|_| !self.pending.is_empty())
+    }
+
+    pub(super) fn observe(
         &mut self,
-        claude: ClaudeRecord<'_>,
-        range: (u64, u64),
+        row: ClaudeRecord<'_>,
+        end: u64,
         boundaries: &[Edge],
-    ) -> Option<(u64, u64)> {
+    ) -> Option<u64> {
+        use crate::services::claude_tui::activity::events::{TaskResult, task_result};
         let previous = if boundaries.is_empty() {
             None
         } else {
-            self.last_tool.take()
+            std::mem::take(self).running()
         };
-        match claude.kind {
+        match row.kind {
             ClaudeKind::Assistant => {
-                self.last_tool = (claude.assistant_reply()
-                    && claude
-                        .blocks_of("tool_use")
-                        .any(|b| b["id"].as_str().is_some_and(|id| !id.is_empty())))
-                .then_some((range.1, u64::MAX));
+                self.last_call = None;
+                if row.assistant_reply() {
+                    for block in row.blocks_of("tool_use") {
+                        if let Some(id) = block["id"].as_str().filter(|id| !id.is_empty()) {
+                            self.pending.insert(id.to_owned());
+                            self.last_call = Some(end);
+                        }
+                    }
+                }
+                if self.last_call.is_none() {
+                    self.pending.clear();
+                }
             }
-            ClaudeKind::User if claude.blocks_of("tool_result").next().is_some() => {
-                if let Some((_, end)) = &mut self.last_tool {
-                    *end = (*end).min(range.0);
+            _ if row.native_notification()
+                || row.raw["attachment"]["commandMode"] == "task-notification" =>
+            {
+                *self = Self::default()
+            }
+            ClaudeKind::User => {
+                for block in row.blocks_of("tool_result") {
+                    let Some(id) = block["tool_use_id"].as_str() else {
+                        *self = Self::default();
+                        break;
+                    };
+                    let result = if block["toolUseResult"].is_object() {
+                        block
+                    } else {
+                        row.raw
+                    };
+                    if task_result(block, result) != TaskResult::Running {
+                        self.pending.remove(id);
+                    }
                 }
             }
             ClaudeKind::Missing
-            | ClaudeKind::Other
             | ClaudeKind::CompactBoundary
             | ClaudeKind::Refusal
-            | ClaudeKind::Result => self.last_tool = None,
+            | ClaudeKind::Result => *self = Self::default(),
             _ => {}
         }
-        previous.filter(|_| claude.kind == ClaudeKind::User)
+        previous.filter(|_| row.kind == ClaudeKind::User)
+    }
+}
+
+impl Projection {
+    pub(super) fn raw_closing(&self, raw: &terminal::RawWitness) -> Fact {
+        let mut fact = Fact::closing(raw.range(), self.closed_as(raw.aborted));
+        if raw.aborted {
+            fact.interrupted_tool = self.tools.running();
+        }
+        fact
     }
 }
 
@@ -276,17 +319,16 @@ pub(super) fn reduce(
                             {
                                 let mut proof =
                                     owned.close(registered[i], *range, disposition.clone());
-                                let offset = receipt::source_offset(registered[i]);
+                                let joined = owned
+                                    .absorbed_range
+                                    .map_or(owned.range.0, |(at, _)| at.min(owned.range.0));
                                 proof.stopped_before_generation = *disposition
                                     == Disposition::Cancelled
                                     && partial_refusal.is_none()
                                     && registered[i].ticket.owning_episode.is_none()
-                                    && record.interrupted_tool.is_some_and(|(start, end)| {
-                                        closing.start < start
-                                            && start <= offset
-                                            && offset <= end
-                                            && offset <= owned.range.0
-                                    });
+                                    && record
+                                        .interrupted_tool
+                                        .is_some_and(|end| closing.start < end && end <= joined);
                                 results[i] = Some(proof);
                             }
                         }

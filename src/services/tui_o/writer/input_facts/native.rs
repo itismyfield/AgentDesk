@@ -419,7 +419,7 @@ mod projection {
         receipt: Option<Box<receipt::Fact>>,
         absorbed_hashes: Option<Hashes>,
         interrupt: Option<Hashes>,
-        interrupted_tool: Option<(u64, u64)>,
+        interrupted_tool: Option<u64>,
     }
     impl Fact {
         fn closing(range: (u64, u64), disposition: Disposition) -> Self {
@@ -450,7 +450,7 @@ mod projection {
         tracker: TurnTracker,
         prompts: OpenPrompts,
         awaiting_first_reply: Option<usize>,
-        last_tool: Option<(u64, u64)>,
+        tools: fold::Tools,
         state: super::super::TurnState,
         through: u64,
         closed_through: u64,
@@ -501,7 +501,7 @@ mod projection {
                     tracker: TurnTracker::starting_at(0),
                     prompts: OpenPrompts::default(),
                     awaiting_first_reply: None,
-                    last_tool: None,
+                    tools: Default::default(),
                     state: super::super::TurnState::Unknown,
                     through: 0,
                     closed_through: 0,
@@ -601,7 +601,7 @@ mod projection {
                     .analyze(&self.binding, registrations, self.through, false));
             }
             let raw = self.raw_closer(raw);
-            let closer = raw.map(|raw| Fact::closing(raw.range(), self.closed_as(raw.aborted)));
+            let closer = raw.map(|raw| self.raw_closing(raw));
             let facts = (self.facts.as_slice(), closer.as_ref());
             let mut analysis = reduce(&self.binding, facts, registrations, self.through, None)?;
             if let Some(raw) = raw {
@@ -771,7 +771,7 @@ mod projection {
             self.tracker = TurnTracker::starting_at(0);
             self.prompts = OpenPrompts::default();
             self.awaiting_first_reply = None;
-            self.last_tool = None;
+            self.tools = Default::default();
             self.closed_through = range.1;
             true
         }
@@ -937,7 +937,7 @@ mod projection {
                     }
                 }
             }
-            let interrupted_tool = self.observe_tool(claude, range, &boundaries);
+            let interrupted_tool = self.tools.observe(claude, range.1, &boundaries);
             if !boundaries.is_empty()
                 || value["type"] == "Stop"
                 || value["data"]["hookEvent"] == "Stop"
