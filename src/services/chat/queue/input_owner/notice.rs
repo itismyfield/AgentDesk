@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::time::{Duration, Instant};
 
+const WAITING: &str = "waits_in_queue";
+
 pub async fn drain(
     pool: &sqlx::PgPool,
     handle: &ChannelMailboxHandle,
@@ -61,12 +63,18 @@ async fn owed(
     };
     handle
         .v2_request(move |slot| {
-            let state = slot.as_ref().ok_or("no input owner")?.json()?;
+            let owner = slot.as_ref().ok_or("no input owner")?;
+            let state = owner.json()?;
+            let waiting = owner.owed_setup_notice()?.map(|mut entry| {
+                entry[WAITING] = true.into();
+                entry
+            });
             let namespace = state["namespace"].as_str().ok_or("missing namespace")?;
             let entries = ["retained_inputs", "refused_inputs", "refused_fronts"]
                 .into_iter()
                 .flat_map(|kept| state[kept].as_array().into_iter().flatten());
             let owed = entries
+                .chain(&waiting)
                 .filter(|entry| {
                     entry["notice"]["kind"] != ""
                         && entry["notice"]["enqueued"] != true
@@ -93,6 +101,17 @@ async fn finish(
         for entry in owed {
             let source = runtime.map(|runtime| (runtime, until));
             notice(pool, provider, channel, namespace, entry, source).await?;
+            if entry[WAITING] == true {
+                let message = entry["input"]["identity"]["primary"].as_u64();
+                handle
+                    .v2_request(move |slot| {
+                        slot.as_mut()
+                            .ok_or("no input owner")?
+                            .setup_notice_sent(message.ok_or("missing waiting input")?)
+                    })
+                    .await?;
+                continue;
+            }
             if entry["input"]["attempt"].is_null() {
                 let identity = serde_json::from_value(entry["input"]["identity"].clone())
                     .map_err(|e| e.to_string())?;
