@@ -1718,6 +1718,7 @@ fn prepare_recorded_still_refuses_an_open_foreground_journal_pg() {
 #[test]
 fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg() {
     use crate::services::agy_acp::dialect::FORMER_PROMISE;
+    use crate::services::agy_acp::relay::LOG;
     use crate::services::chat::previous_provider_session::IdleScan;
     use serde_json::json;
     let tool = |id: &str, name: &str, meta: serde_json::Value, input: serde_json::Value| {
@@ -1739,33 +1740,82 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
         json!({}),
         json!({"delaySeconds": 3000}),
     )];
-    for (former, updates, aged, closes) in [
-        (true, &working[..], false, true),
-        (true, &[][..], true, true),
-        (true, &wake[..], false, false),
-        (false, &[][..], true, false),
+    let prompts = |updates: &[serde_json::Value]| updates.iter().map(ToString::to_string).collect();
+    let holds: fn(&mut serde_json::Value) =
+        |kept| kept["_meta"]["jetbrains"]["air"]["capabilities"] = json!(["asyncTasks"]);
+    let untracked: fn(&mut serde_json::Value) = |kept| kept["subagents"] = json!(null);
+    let unposted = vec!["footer-line".to_owned()];
+    let mut wrong = Vec::new();
+    for (case, dialect, former, sent, aged, closes) in [
+        (
+            "worked",
+            Dialect::Claude,
+            Some(holds),
+            prompts(&working),
+            false,
+            true,
+        ),
+        (
+            "rested",
+            Dialect::Claude,
+            Some(holds),
+            Vec::new(),
+            true,
+            true,
+        ),
+        (
+            "wakes",
+            Dialect::Claude,
+            Some(holds),
+            prompts(&wake),
+            false,
+            false,
+        ),
+        (
+            "unposted",
+            Dialect::Claude,
+            Some(holds),
+            unposted,
+            false,
+            false,
+        ),
+        (
+            "untracked",
+            Dialect::Codex,
+            Some(untracked),
+            Vec::new(),
+            false,
+            false,
+        ),
+        ("same", Dialect::Claude, None, Vec::new(), true, false),
     ] {
         FORMER_PROMISE.set(former);
         let check = async |rig: &mut Rig, log: Log| {
             let shared = rig.shared();
             let reconciled = &shared.restart.reconcile_done;
             reconciled.store(true, std::sync::atomic::Ordering::Release);
-            let scan = async || {
+            let scan = async |quiet: u64| {
+                let journal = std::fs::File::options().append(true).open(log.0.join(LOG));
                 let boot = std::time::SystemTime::now();
+                let written = boot - Duration::from_secs(quiet);
+                journal.unwrap().set_modified(written).unwrap();
                 IdleScan {
                     shared: &shared,
                     boot,
                 }
                 .run()
                 .await;
-                stored(&rig.pool, &rig.owner).await.state
+                stored(&rig.pool, &rig.owner).await.state == HostedState::Retired
             };
             let conversation = rig.selector().await;
-            for (at, update) in updates.iter().enumerate() {
+            for (at, prompt) in sent.iter().enumerate() {
                 let message = rig.channel + 11 + at as u64;
-                rig.send(&update.to_string(), message).await.1.unwrap();
-                if at == 0 {
-                    assert_eq!(scan().await, HostedState::Bound, "{update}");
+                rig.send(prompt, message).await.1.unwrap();
+                if prompt == "footer-line" {
+                    log.holds("USD").await;
+                }
+                if at + 1 < sent.len() && at == 0 && scan(240).await {
+                    return wrong.push((case, "busy"));
                 }
             }
             if aged {
@@ -1774,8 +1824,12 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
                     .await
                     .unwrap();
             }
-            let state = scan().await;
-            assert_eq!(state == HostedState::Retired, closes);
+            if scan(0).await {
+                return wrong.push((case, "just now"));
+            }
+            if scan(240).await != closes {
+                return wrong.push((case, "quiet"));
+            }
             assert_eq!(log.sealed(), closes);
             let (reopened, answer) = rig.send("recall", rig.channel + 20).await;
             answer.unwrap();
@@ -1788,8 +1842,9 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
             let record = stored(&rig.pool, &rig.owner).await;
             agy_acp::close_relay(&record).await.unwrap();
         };
-        settled_on(Dialect::Claude, true, None, None, "one", check);
+        settled_on(dialect, true, None, None, "one", check);
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[test]
