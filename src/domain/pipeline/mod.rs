@@ -22,7 +22,7 @@ pub use plan::{
 };
 pub use run::{
     Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, Outcome, Ref, Run, Spec,
-    State, TOOL_INTENT, Verdict,
+    State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
 };
 pub use verdict::{Refusal, goal_met};
 
