@@ -224,6 +224,7 @@ async fn dependency(conn: &mut PgConnection, item: &Item, blocked: bool) -> Resu
                 'YYYY-MM-DD HH24:MI \"KST\"'), i.hold_text, i.hold_condition->>'why'))
          ELSE (
            SELECT jsonb_build_object('needs',jsonb_object_agg(d.id,d.status),
+             'results',coalesce(e.payload->'changes',e.payload)->'required_results',
              'summary',string_agg(concat_ws(' · ', d.title, CASE WHEN $2
                THEN concat_ws(' · ', i.hold_text, i.hold_condition->>'required_result')
                ELSE coalesce(e.payload->'changes',e.payload)->'required_results'->>d.id END,
@@ -283,27 +284,39 @@ fn same_review(old: &Value, current: &Value) -> bool {
     old["since"] == current["since"] && old["needs"] == current["needs"]
 }
 
+pub(super) async fn current_review(
+    conn: &mut PgConnection,
+    item: &Item,
+    case: &mut Case,
+    blocked: bool,
+) -> Result<Value> {
+    let review = dependency(conn, item, blocked).await?;
+    let stale = |run: &&Run| {
+        let old = &run.evidence["hold_review"];
+        run.open() && old.is_object() && !same_review(old, &review)
+    };
+    if let Some(run) = case.runs.iter().find(stale) {
+        case.end(run.id, Outcome::Superseded, "앞 작업 상태가 바뀌었습니다.")?;
+    }
+    Ok(review)
+}
+
 pub(super) async fn reconsider(
     conn: &mut PgConnection,
     item: &Item,
     case: &mut Case,
     blocked: bool,
 ) -> Result<()> {
-    let review = dependency(conn, item, blocked).await?;
-    let previous = case
-        .runs
-        .iter()
-        .rev()
-        .find(|r| !r.evidence["hold_review"]["since"].is_null());
-    if let Some(run) = previous {
-        if !same_review(&run.evidence["hold_review"], &review) {
-            case.end(run.id, Outcome::Superseded, "앞 작업 상태가 바뀌었습니다.")?;
-        } else if run.open() || !case.review_due(run) {
-            return Ok(());
-        }
-    }
+    let review = current_review(conn, item, case, blocked).await?;
+    let asked = |run: &&Run| same_review(&run.evidence["hold_review"], &review);
     if review.is_null()
         || case.runs.iter().any(Run::open)
+        || case
+            .runs
+            .iter()
+            .rev()
+            .find(asked)
+            .is_some_and(|run| !case.review_due(run))
         || !matches!(
             item.status,
             ItemStatus::Ready | ItemStatus::Running | ItemStatus::Waiting
@@ -326,10 +339,6 @@ pub(super) async fn apply(
     let review = &run.evidence["hold_review"];
     let keep = run.chose("wait");
     let (id, uid) = (&item.project_id, item.uid);
-    let current = dependency(conn, item, *blocked).await?;
-    if !same_review(review, &current) {
-        return Ok(());
-    }
     if keep
         && let Some(Condition::After {
             pending, earlier, ..
@@ -344,9 +353,9 @@ pub(super) async fn apply(
         {
             *earlier = None;
         }
-        let mut hold = current["hold"].clone();
+        let mut hold = review["hold"].clone();
         hold["condition"] = json!(item.hold_condition);
-        let change = json!({"from":current["hold"],"to":hold,"review":run.id});
+        let change = json!({"from":review["hold"],"to":hold,"review":run.id});
         write_hold(conn, item, change, actor).await?;
         item.revision += 1;
     } else if !keep {
@@ -355,8 +364,8 @@ pub(super) async fn apply(
         } else {
             needs.retain(|id| review["needs"].get(id).is_none());
             items::depend(conn, item, true, needs).await?;
-            let change =
-                json!({"changes":{"depends_on":needs},"removed":review["needs"],"review":run.id});
+            let changes = json!({"depends_on":needs,"required_results":review["results"]});
+            let change = json!({"changes":changes,"removed":review["needs"],"review":run.id});
             record(conn, item.at(), "item_changed", actor, change).await?;
             let left = "SELECT EXISTS (SELECT 1 FROM project_item_deps JOIN project_items d
                 ON d.uid = depends_on_uid WHERE item_uid = $1 AND d.released_at IS NULL)";

@@ -793,6 +793,7 @@ pub async fn change_open<T>(
     actor: &str,
     act: impl FnOnce(&mut Open) -> Result<T>,
 ) -> Result<(T, Plan)> {
+    waiting::current_review(conn, &open.item, &mut open.case, open.blocked).await?;
     let done = act(open)?;
     let stopping = open.project.control == Control::Stopping;
     let reviewing = |r: &&Run| r.open() && r.evidence["hold_review"].is_object();

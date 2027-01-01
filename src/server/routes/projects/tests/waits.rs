@@ -4100,6 +4100,12 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
         runs.iter().any(|run| run["kind"] == "work")
     };
     assert!(!worked().await);
+    item_action(&world, "other", "cancel").await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
+    let next = world.turn().await;
+    assert!(next.prompt.contains("다른 확인 보고서"));
+    item_action(&world, "other", "reopen").await;
     item_action(&world, "other", "finish").await;
     idle_tick(&world).await;
     assert!(worked().await);
@@ -4248,7 +4254,10 @@ async fn stale_dependency_answer_keeps_the_current_order_pg() {
     idle_tick(&world).await;
     assert!(world.quiet());
     item_action(&world, "remote", "reopen").await;
-    review_reply(&world, &again, "go").await;
+    let late = review_reply(&world, &again, "go").await;
+    assert_eq!(late["accepted"], false);
+    let run = world.site.get(&again.run()).await;
+    assert_eq!(run["run"]["outcome"], "superseded");
     idle_tick(&world).await;
     idle_tick(&world).await;
     assert!(world.quiet());
