@@ -279,7 +279,8 @@ pub(super) async fn recover(
                 };
                 let (recovered, delivered) = tokio::join!(
                     read,
-                    deliver_resumed(&mut activity, observed, port, delivery)
+                    deliver_resumed(&mut activity, observed, port, delivery, || projection
+                        .progressed(channel))
                 );
                 delivered.map_err(failed("resumed activity held"))?;
                 prompt = match (recovered, attached) {
@@ -523,6 +524,7 @@ impl ScreenRecovery<'_> {
 }
 
 enum ResumedStep {
+    Seen,
     Cards(Vec<VisibleCard>),
     Translated(ThoughtPiece),
 }
@@ -618,6 +620,9 @@ impl RecordedObserver for ResumedTurn<'_> {
         if let Some(pool) = self.pool {
             super::live::delegation_progress(pool, self.inputs, prompt).await;
         }
+        if prompt.terminal.is_none() {
+            self.hand_over(ResumedStep::Seen)?;
+        }
         if let Some((_, cards)) = &mut self.screen {
             self.changes
                 .verify_screen(self.root, self.channel, prompt, cards)?;
@@ -660,11 +665,17 @@ async fn deliver_resumed(
     mut steps: tokio::sync::mpsc::UnboundedReceiver<ResumedStep>,
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
+    progressed: impl Fn(),
 ) -> Result<(), Error> {
     while let Some(first) = steps.recv().await {
+        if matches!(first, ResumedStep::Seen) {
+            progressed();
+            continue;
+        }
         let mut next = Some(first);
         while let Some(step) = next {
             match step {
+                ResumedStep::Seen => progressed(),
                 ResumedStep::Cards(cards) => {
                     live.record(cards)?;
                 }

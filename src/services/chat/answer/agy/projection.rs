@@ -178,6 +178,11 @@ async fn completed_turn(
 }
 
 impl Projection for AgyProjection {
+    #[cfg(unix)]
+    fn progressed(&self, channel: u64) {
+        crate::services::chat::finish::live_turn::changed(&self.0, channel);
+    }
+
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         self.0.pg_pool.as_ref()
     }
@@ -597,6 +602,7 @@ impl Projection for AgyProjection {
                 measure_completion(&self.0, &ended, tokens, measured);
             }
         }
+        self.progressed(channel);
         settled
     }
 

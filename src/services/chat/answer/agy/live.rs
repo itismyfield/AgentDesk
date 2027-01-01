@@ -58,7 +58,7 @@ pub(in crate::services::chat) fn running_transcript(
     String,
 > {
     use crate::services::agy_acp::relay::launch::recorded_state_for;
-    use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView};
+    use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView, TurnOrigin};
 
     let Some(display) = recorded_state_for(channel, provider) else {
         return Ok(None);
@@ -76,32 +76,39 @@ pub(in crate::services::chat) fn running_transcript(
         Some(None) => return Ok(None),
         None => gate,
     };
-    display.read_transcript(&root, token_hash, gate, |source, prompt, revision| {
-        let Some(started) = replay::transcript_start(&source)
-            .or_else(|| prompt.accepted_ms.and_then(DateTime::from_timestamp_millis))
-        else {
-            return Ok(None);
-        };
-        let key = prompt.ownership().0;
-        let spans = prompt.output.live_tool_spans(started.timestamp_millis());
-        let events = super::TranscriptMetadata::tool_events(&spans, &[]);
-        let turn = TranscriptView {
-            turn_id: crate::db::turns::discord_turn_id(channel, key.id.get()),
-            session_key: Some(source.session_key),
-            channel_id: Some(channel.to_string()),
-            provider: Some(provider.into()),
-            user_message: source.user_text,
-            assistant_message: render_body(&prompt.output, Default::default()).body,
-            created_at: started.to_rfc3339(),
-            events: serde_json::to_value(&events).map_err(|err| err.to_string())?,
-            ..Default::default()
-        };
-        let known = (after == Some(revision)).then_some(events.len());
-        Ok(Some((
-            LiveTranscriptView::new(turn, revision, known),
-            source.channel_name,
-        )))
-    })
+    display.read_transcript(
+        &root,
+        token_hash,
+        gate,
+        |(source, inputs), prompt, revision| {
+            let Some(started) = replay::transcript_start(&source)
+                .or_else(|| prompt.accepted_ms.and_then(DateTime::from_timestamp_millis))
+            else {
+                return Ok(None);
+            };
+            let key = prompt.ownership().0;
+            let spans = prompt.output.live_tool_spans(started.timestamp_millis());
+            let events = super::TranscriptMetadata::tool_events(&spans, &[]);
+            let turn = TranscriptView {
+                turn_id: crate::db::turns::discord_turn_id(channel, key.id.get()),
+                session_key: Some(source.session_key),
+                channel_id: Some(channel.to_string()),
+                provider: Some(provider.into()),
+                user_message: source.user_text,
+                input_origin_ids: inputs,
+                origin: source.person_wrote.then_some(TurnOrigin::Human),
+                assistant_message: render_body(&prompt.output, Default::default()).body,
+                created_at: started.to_rfc3339(),
+                events: serde_json::to_value(&events).map_err(|err| err.to_string())?,
+                ..Default::default()
+            };
+            let known = (after == Some(revision)).then_some(events.len());
+            Ok(Some((
+                LiveTranscriptView::new(turn, revision, known),
+                source.channel_name,
+            )))
+        },
+    )
 }
 
 pub(super) async fn delegation_progress(

@@ -487,7 +487,10 @@ impl TurnDisplay {
         token_hash: &str,
         gate: &OwnershipGate,
         view: impl FnOnce(
-            crate::services::tui_o::store::agy_delivery::TranscriptSource,
+            (
+                crate::services::tui_o::store::agy_delivery::TranscriptSource,
+                Vec<String>,
+            ),
             &output::RecordedPrompt,
             u64,
         ) -> Result<Option<T>, String>,
@@ -509,7 +512,7 @@ impl TurnDisplay {
             return Ok(None);
         }
         let provider = self.dialect.id();
-        let Some(source) = open_transcript(root, provider, self.key, self.execution)
+        let Some((source, inputs)) = open_transcript(root, provider, self.key, self.execution)
             .map_err(|e| format!("recorded turn source unreadable: {e:?}"))?
         else {
             return Ok(None);
@@ -569,7 +572,7 @@ impl TurnDisplay {
         }) {
             return Ok(None);
         }
-        view(source, prompt, cursor.revision)
+        view((source, inputs), prompt, cursor.revision)
     }
 
     pub fn progressing(&self) -> bool {

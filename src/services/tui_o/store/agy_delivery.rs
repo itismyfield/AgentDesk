@@ -1062,7 +1062,7 @@ pub fn open_transcript(
     provider: &str,
     key: TurnKey,
     execution: Uuid,
-) -> Result<Option<TranscriptSource>, StoreError> {
+) -> Result<Option<(TranscriptSource, Vec<String>)>, StoreError> {
     let Some(dir) = scoped(root, key.destination.get(), provider, false)? else {
         return Ok(None);
     };
@@ -1076,7 +1076,7 @@ pub fn open_transcript(
         })
         .and_then(|state| state.live)
         .filter(|live| live.execution_nonce == execution)
-        .and_then(|live| live.transcript))
+        .and_then(|live| Some((live.transcript?, live.inputs))))
 }
 
 pub fn active_for(root: &Path, channel: u64, provider: &str) -> Result<Vec<State>, StoreError> {

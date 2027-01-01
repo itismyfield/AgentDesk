@@ -1054,13 +1054,29 @@ fn a_running_delegation_reads_as_started_before_its_turn_ends_pg() {
         std::fs::write(&hold, "silence").unwrap();
         let request = rig.request("runs-silently");
         let placement = rig.prepare(&request).await.unwrap();
+        let mut shared = rig.shared();
+        Arc::get_mut(&mut shared).unwrap().receiver_gate = rig.gate.clone();
+        let projection = AgyProjection(shared);
+        let mut notices = sqlx::postgres::PgListener::connect_with(&pool)
+            .await
+            .unwrap();
+        notices.listen("adk_dashboard").await.unwrap();
         let started = async {
             while stage().await != "read" {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            loop {
+                let notice = notices.recv().await.unwrap();
+                let notice: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
+                if notice["topic"] == "turn" && notice["hint"]["running"] == true {
+                    let turn = crate::db::turns::discord_turn_id(rig.channel, rig.channel + 11);
+                    assert_eq!(notice["id"], turn);
+                    break;
+                }
+            }
         };
         tokio::select! {
-            ended = rig.produce(&request, placement, rig.channel + 11) => panic!("{ended:?}"),
+            ended = rig.produce_with(&request, placement, rig.channel + 11, &projection) => panic!("{ended:?}"),
             seen = tokio::time::timeout(Duration::from_secs(20), started) =>
                 seen.expect("the running delegation did not advance"),
         }
@@ -1149,6 +1165,8 @@ async fn restart_while_answering(rig: &mut Rig, hold: PathBuf) {
             .is_some()
     };
     assert!(!active());
+    let mut shared = rig.shared();
+    Arc::get_mut(&mut shared).unwrap().receiver_gate = rig.gate.clone();
     tokio::join!(restarted(rig), async {
         let mut changed = crate::services::agy_acp::relay::launch::TYPING_CHANGED.subscribe();
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -1158,9 +1176,14 @@ async fn restart_while_answering(rig: &mut Rig, hold: PathBuf) {
         })
         .await
         .expect("typing on the reattached prompt");
+        let live = shared.recorded_live(channel, None).await.unwrap();
+        let turn = crate::db::turns::discord_turn_id(channel, channel + 11);
+        assert_eq!(live.map(|live| live.turn.turn_id), Some(turn));
         std::fs::remove_file(&hold).unwrap();
     });
     assert!(!active());
+    let ended = shared.recorded_live(channel, None).await.unwrap();
+    assert!(ended.is_none());
 }
 
 #[test]
