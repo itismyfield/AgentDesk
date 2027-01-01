@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{WHY_LIMIT, end, mark, submit, work};
+use super::{WHY_LIMIT, cloud, end, mark, submit, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
@@ -99,7 +99,29 @@ impl Runner {
         let callable = runs::callable(&self.pool, &self.node).await?;
         let unclaimed = callable.iter().any(|(run, _)| run.node_id.is_none());
         let strained = unclaimed && self.strained(config).await?;
+        let adapters = cloud::adapters(config, &self.node);
         for (run, workspace) in callable {
+            if let Some(name) = run.cloud() {
+                if let Some(driver) = adapters.get(&(workspace.clone(), name.to_owned()))
+                    && (!stopped || run.state != State::Reserved)
+                    && let Some(task) = cloud::claim(
+                        &self.pool,
+                        &self.node,
+                        config,
+                        &workspace,
+                        &run,
+                        driver.clone(),
+                    )
+                    .await?
+                {
+                    let runner = self.clone();
+                    calls.push(tokio::spawn(async move {
+                        task.await;
+                        runner.called.notify_one();
+                    }));
+                }
+                continue;
+            }
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
             }
@@ -141,10 +163,21 @@ impl Runner {
             }));
         }
         self.cancelled.send_replace(cancelled);
+        let mut ids: Vec<_> = adapters
+            .keys()
+            .map(|(_, name)| format!("cloud:{name}"))
+            .collect();
+        ids.push(self.node.clone());
         let next = sqlx::query_scalar(
-            "SELECT MIN(check_after) FROM stage_runs WHERE node_id = $1 AND state <> 'settled'",
+            "SELECT MIN(check_after) FROM stage_runs WHERE node_id = ANY($1) AND state <> 'settled' AND (node_id = $2 OR check_after > clock_timestamp())",
         );
-        Ok((next.bind(&self.node).fetch_one(&self.pool).await?, calls))
+        Ok((
+            next.bind(&ids)
+                .bind(&self.node)
+                .fetch_one(&self.pool)
+                .await?,
+            calls,
+        ))
     }
 
     async fn strained(&self, config: &Config) -> Result<bool> {

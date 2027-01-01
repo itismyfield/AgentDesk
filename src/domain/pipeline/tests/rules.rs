@@ -658,3 +658,52 @@ fn a_failed_verification_after_an_ordinary_merge_still_rebuilds() {
     flow.miss("verify", "default", &[]);
     flow.only("implement");
 }
+
+#[test]
+fn a_cloud_run_keeps_its_deadline_seat_and_stop_boundary() {
+    let mut flow = implementing(None, |_, _, _| Ok(0));
+    let id = flow.only("implement");
+    let deadline = flow.case.now + Duration::minutes(20);
+    let run = flow.case.runs.iter_mut().find(|run| run.id == id).unwrap();
+    run.node_id = Some("cloud:fixture".to_owned());
+    run.state = State::Consumed;
+    run.started_at = None;
+    run.deadline_at = Some(deadline);
+    run.check_after = Some(flow.case.now + Duration::minutes(15));
+    run.evidence[TOOL_INTENT] = json!(true);
+    let mut boundary = flow.case.clone();
+    for _ in 0..2 {
+        flow.case.now += Duration::minutes(1);
+        let run = flow.case.runs.iter_mut().find(|r| r.id == id).unwrap();
+        run.check_after = None;
+        flow.settle(id, json!({"status":"pending", "check_after_s":60}))
+            .unwrap();
+        assert_eq!(flow.run(id).deadline_at, Some(deadline));
+        assert!(flow.run(id).occupies_item_seat());
+    }
+    assert!(
+        boundary
+            .runs
+            .iter()
+            .find(|r| r.id == id)
+            .unwrap()
+            .occupies_item_seat()
+    );
+    boundary.release(|_| false);
+    assert_eq!(
+        boundary.runs.iter().find(|r| r.id == id).unwrap().state,
+        State::Consumed
+    );
+    assert!(boundary.halt(false).is_empty());
+    assert_eq!(
+        boundary.runs.iter().find(|r| r.id == id).unwrap().state,
+        State::Consumed
+    );
+    let next = flow.run(id).check_after;
+    assert!(flow.case.halt(false).is_empty());
+    assert_eq!(flow.run(id).check_after, next);
+    assert_eq!(flow.case.halt(true), [id]);
+    assert_eq!(flow.run(id).check_after, next);
+    assert_eq!(flow.run(id).evidence["cancel"], true);
+    assert!(flow.run(id).open());
+}

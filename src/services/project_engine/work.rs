@@ -3,8 +3,8 @@ use serde_json::{Map, Value, json};
 use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
-    Artifact, BUDGET_STAGE, Case, Criteria, Criterion, Executor, Kind, Outcome, OutputKind, Part,
-    Run, Stage, Work,
+    Artifact, BUDGET_STAGE, Candidate, Case, CloudConfig, Criteria, Criterion, Executor, Kind,
+    Outcome, OutputKind, Part, Run, Stage, Work,
 };
 
 const TITLE_CHARS: usize = 100;
@@ -354,6 +354,213 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
         brief["why"] = json!(reasons(case, run));
     }
     brief
+}
+
+pub fn safe_cloud_text(text: &str) -> bool {
+    use crate::utils::redact::{contains_registered_secret, redact_known_secrets};
+    !crate::domain::tool_summary::contains_credentials(text)
+        && !contains_registered_secret(text)
+        && redact_known_secrets(text) == text
+}
+
+pub(super) fn public_cloud_text(text: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\blocalhost\b|\b[\w-]+\.(?:local|lan|internal|corp|intranet|home\.arpa)\b|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\]|\b[0-9a-f]{1,4}::[0-9a-f:]*|\b[a-z][a-z0-9_-]*:\d{2,5}\b|(?:^|[\s\x22\x27\x60])(?:~/|/home/|/Users/|/tmp/|/var/|/etc/|[A-Za-z]:\\)").expect("cloud address pattern")
+    });
+    static URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s<>"'`]+"#).expect("cloud URL pattern")
+    });
+    safe_cloud_text(text)
+        && !ADDRESS.is_match(text)
+        && URL.find_iter(text).all(|found| {
+            url::Url::parse(found.as_str()).ok().is_some_and(|parsed| {
+                parsed.scheme() == "https"
+                    && parsed.host_str() == Some("github.com")
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && parsed.port().is_none()
+            })
+        })
+}
+
+fn cloud_value(value: &Value) -> bool {
+    match value {
+        Value::String(s) => public_cloud_text(s),
+        Value::Array(v) => v.iter().all(cloud_value),
+        Value::Object(m) => m
+            .iter()
+            .all(|(k, v)| public_cloud_text(k) && cloud_value(v)),
+        _ => true,
+    }
+}
+
+fn no_extra_input(value: &Value) -> bool {
+    value.is_null() || value.as_object().is_some_and(Map::is_empty)
+}
+
+fn reviewed_cloud_failure(case: &Case, stage: &Stage, written: &Value) -> Option<Vec<String>> {
+    use crate::domain::pipeline::{Failure, State};
+    let failure: Failure = serde_json::from_value(written.clone()).ok()?;
+    let source = case.runs.iter().find(|old| Some(old.id) == failure.from)?;
+    let review = case.definition.stage(&source.stage_id)?;
+    let report = &source.verdict.as_ref()?.report;
+    let targets = source.input.refs.iter().any(|reference| {
+        reference.stage == stage.id
+            && case.runs.iter().any(|held| {
+                held.id == reference.run_id
+                    && held.stage_id == stage.id
+                    && held.failures.iter().flatten().any(|f| f == &failure)
+            })
+    });
+    if source.kind != Kind::Work
+        || source.agent().is_none()
+        || !matches!(review.run, Work::Agent { .. })
+        || review.judges() != Some(stage.id.as_str())
+        || review.on_fail.get(&failure.class) != Some(&stage.id)
+        || source.pipeline_revision_id != case.revision_id
+        || source.state != State::Settled
+        || !source.ended(Outcome::Failed)
+        || source.started_at.is_none()
+        || !matches!(report["status"].as_str(), Some("ok" | "failed"))
+        || source.input.ask.is_some()
+        || !source.evidence["say"].is_null()
+        || !source.evidence["brief_trial"].is_null()
+        || !source.evidence["lane_role"].is_null()
+        || !source.evidence["asked"].is_null() && source.evidence["asked"] != false
+        || !source.failures.iter().flatten().any(|f| f == &failure)
+        || !targets
+    {
+        return None;
+    }
+    Some(failure.reasons)
+}
+
+pub fn cloud_request(
+    open: &Open,
+    stage: &Stage,
+    by: &Candidate,
+    cloud: &CloudConfig,
+    run: Option<&Run>,
+) -> Option<Value> {
+    let (case, item) = (&open.case, &open.item);
+    let repo = item.repo.as_ref()?;
+    let issue = item.issue_number.filter(|n| *n > 0)?;
+    let Work::Agent { brief, .. } = &stage.run else {
+        return None;
+    };
+    let Part::Maker(maker) = &stage.part else {
+        return None;
+    };
+    let (output, kind) = maker.outputs.first_key_value()?;
+    if open.project.private
+        || item.eval.is_some()
+        || by.provider != cloud.provider
+        || !cloud.allows_repo(repo)
+        || !cloud.stages.contains(&stage.id)
+        || !stage.implements()
+        || !stage.timeout_min.is_some_and(|n| n > 0)
+        || stage.resource.is_some()
+        || maker.outputs.len() != 1
+        || *kind != OutputKind::Commit
+        || maker.each.is_some()
+        || maker.candidates.unwrap_or(1) != 1
+        || !no_extra_input(&item.spec.input)
+        || !no_extra_input(&case.spec.input)
+    {
+        return None;
+    }
+    if case.runs.iter().any(|old| {
+        old.executor == Executor::Decision && (old.started_at.is_some() || old.verdict.is_some())
+            || old.verdict.as_ref().is_some_and(|v| v.comment.is_some())
+            || old.revoked_at.is_some()
+            || !old.evidence["say"].is_null()
+            || old.ended(Outcome::Rejected)
+                && old.failures.iter().flatten().any(|f| f.from.is_none())
+    }) {
+        return None;
+    }
+    let valid_commit = |ref_: &crate::domain::pipeline::Ref| {
+        ref_.hash.len() == 40
+            && ref_.hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && case
+                .runs
+                .iter()
+                .find(|old| old.id == ref_.run_id)
+                .is_some_and(|old| {
+                    old.outputs.iter().flatten().any(|draft| {
+                        draft
+                            .outputs
+                            .get(&ref_.output)
+                            .is_some_and(|a| a.kind == OutputKind::Commit && a.hash == ref_.hash)
+                    })
+                })
+    };
+    if let Some(run) = run {
+        if run.kind != Kind::Work || run.stage_id != stage.id || run.agent() != Some(by)
+            || !run.instance_key.is_empty() || run.input.element.is_some() || run.input.ask.is_some()
+            || !run.input.candidates.is_empty() || run.input.refs.len() > 1
+            || !run.input.refs.iter().all(valid_commit) || !run.evidence["say"].is_null()
+            || !run.evidence["brief_trial"].is_null()
+        {
+            return None;
+        }
+    } else if stage.needs.len() > 1 || !stage.needs.iter().all(|id| {
+        case.definition.stage(id).is_some_and(|stage| {
+            matches!(&stage.part, Part::Maker(maker)
+                if maker.outputs.len() == 1 && maker.outputs.values().all(|k| *k == OutputKind::Commit))
+        })
+    }) {
+        return None;
+    }
+    for old in case.runs.iter().filter(|old| {
+        old.stage_id == stage.id && old.kind == Kind::Work && !old.ended(Outcome::Errored)
+    }) {
+        for failure in old.failures.iter().flatten() {
+            reviewed_cloud_failure(case, stage, &json!(failure))?;
+        }
+    }
+    let previous = match run {
+        Some(run) => feedback(case, run),
+        None => case
+            .runs
+            .iter()
+            .filter(|old| old.stage_id == stage.id && old.worked() && !old.ended(Outcome::Errored))
+            .flat_map(|old| old.failures.iter().flatten())
+            .map(|f| json!(f))
+            .collect(),
+    };
+    let mut reasons = Vec::new();
+    for failure in &previous {
+        reasons.extend(reviewed_cloud_failure(case, stage, failure)?);
+    }
+    let request = json!({
+        "repo": repo,
+        "issue": issue,
+        "title": item.title,
+        "body": case.spec.body,
+        "acceptance": case.spec.acceptance,
+        "stage": stage.id,
+        "brief": brief,
+        "feedback": reasons,
+        "provider": by.provider,
+        "model": by.model,
+        "effort": by.effort,
+        "output": output,
+        "report": {"status":"ok", "outputs": {(output):"0".repeat(40)}},
+    });
+    let serialized = request.to_string();
+    let has_token = run
+        .into_iter()
+        .chain(case.runs.iter())
+        .filter_map(|r| r.evidence["token"].as_str())
+        .any(|token| !token.is_empty() && serialized.contains(token));
+    (!has_token
+        && serialized.len() <= 128 * 1024
+        && safe_cloud_text(&serialized)
+        && cloud_value(&request))
+    .then_some(request)
 }
 
 pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {

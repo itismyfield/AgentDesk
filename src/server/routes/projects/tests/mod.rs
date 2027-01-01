@@ -67,6 +67,242 @@ fn lane_commands_are_bound_to_one_run_turn_and_sequence() {
     ));
 }
 
+fn cloud_configuration() -> Value {
+    let mut source: Value = serde_yaml::from_str(FIXTURE).unwrap();
+    let lab = &mut source["workspaces"]["lab"];
+    lab["nodes"] = json!(["runner"]);
+    lab["tools"]["cloud-adapter"] = json!({"argv":["cloud.sh"]});
+    lab["tools"]["cloud-alias"] = json!({"argv":["cloud.sh","normal"]});
+    lab["clouds"] = json!({
+        "sim": {"provider":"claude","tool":"cloud-adapter","seats":1,
+            "repos":["Owner/Repo"],"stages":["implement"]}
+    });
+    source
+}
+
+#[test]
+fn cloud_configuration_is_opt_in_and_the_adapter_is_dedicated() {
+    let source = cloud_configuration();
+    let mut config = Config::default();
+    config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
+    config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
+    crate::config::validate_config(&config).unwrap();
+    let space = &config.workspaces["lab"];
+    let mut local_only = space.clone();
+    local_only.clouds.clear();
+    assert!(
+        serde_json::to_value(&local_only)
+            .unwrap()
+            .get("clouds")
+            .is_none()
+    );
+    assert_eq!(local_only.tool_hash("write"), space.tool_hash("write"));
+    assert_eq!(space.tool_hash("cloud-adapter"), None);
+    assert!(space.cloud_tool_hash("sim").is_some());
+    assert!(!space.regular_tools().contains_key("cloud-adapter"));
+    assert!(!space.regular_tools().contains_key("cloud-alias"));
+    let joined: crate::config::WorkspaceConfig =
+        serde_json::from_value(serde_json::to_value(space).unwrap()).unwrap();
+    assert_eq!(&joined, space);
+
+    for (field, value) in [
+        ("repos", json!([])),
+        ("repos", json!(["*"])),
+        ("repos", json!(["Owner/*"])),
+        ("provider", json!("unknown")),
+        ("tool", json!("absent")),
+        ("seats", json!(0)),
+        ("stages", json!([])),
+    ] {
+        let mut bad = source.clone();
+        bad["workspaces"]["lab"]["clouds"]["sim"][field] = value;
+        let mut test = config.clone();
+        test.workspaces = serde_json::from_value(bad["workspaces"].clone()).unwrap();
+        assert!(crate::config::validate_config(&test).is_err(), "{field}");
+    }
+    let mut test = config.clone();
+    test.workspaces.get_mut("lab").unwrap().nodes = vec!["cloud:sim".into()];
+    assert!(crate::config::validate_config(&test).is_err());
+    let mut test = config.clone();
+    test.cluster.instance_id = Some("cloud:sim".into());
+    assert!(crate::config::validate_config(&test).is_err());
+    let mut test = config.clone();
+    test.workspaces.insert("other".into(), space.clone());
+    assert!(crate::config::validate_config(&test).is_err());
+}
+
+#[tokio::test]
+async fn cloud_prompt_only_collects_permitted_issue_fields_pg() {
+    use crate::db::projects::runs;
+    use crate::domain::pipeline::{Definition, Executor, Kind, Run, Verdict};
+    use crate::services::project_engine::work::cloud_request;
+
+    let site = Site::of(&cloud_configuration()).await;
+    let project = json!({"id":"doc","workspace_id":"lab","name":"doc","status":"active"});
+    let mut broken = pipeline("checked");
+    broken["stages"][0]["run"]["tool"] = json!("cloud-adapter");
+    site.send(
+        "POST",
+        "/projects",
+        json!({"project":project,"pipeline":broken}),
+    )
+    .await
+    .refused(422, "pipeline_invalid");
+    site.done(
+        "POST",
+        "/projects",
+        json!({"project":project,"pipeline":pipeline("checked")}),
+    )
+    .await;
+    let item = json!({"id":"fix","title":"small fix","body":"Implement the fix","priority":"1",
+        "acceptance":[{"id":"done","text":"works"}]});
+    site.done("POST", "/projects/doc/items", item).await;
+    let uid: uuid::Uuid = site.get("/projects/doc/items/fix").await["item"]["uid"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut conn = site.pool.acquire().await.unwrap();
+    let mut open = runs::open(&mut conn, uid, false, &site.config.workspaces)
+        .await
+        .unwrap();
+    drop(conn);
+    open.item.repo = Some("Owner/Repo".into());
+    open.item.issue_number = Some(21);
+    open.case.definition = serde_json::from_value::<Definition>(json!({
+        "pipeline":"cloud",
+        "roles":{"maker":[{"agent":"lab-agent","provider":"claude"}]},
+        "stages":[{"id":"implement","name":"Implement","timeout_min":15,
+            "run":{"agent":"maker","brief":"Make the fix"},"outputs":{"commit":"commit"}}]
+    }))
+    .unwrap();
+    let stage = open.case.definition.stage("implement").unwrap().clone();
+    let candidate = open.case.definition.roles["maker"][0].clone();
+    let cloud = open.workspace().unwrap().clouds["sim"].clone();
+    let run = Run {
+        stage_id: stage.id.clone(),
+        kind: Kind::Work,
+        executor: Executor::Agent(candidate.clone()),
+        evidence: json!({"token":"sensitive-submit"}),
+        ..Default::default()
+    };
+    let ask = |open: &runs::Open| cloud_request(open, &stage, &candidate, &cloud, Some(&run));
+    let plain = ask(&open).unwrap();
+    assert_eq!(plain["repo"], "Owner/Repo");
+    assert_eq!(plain["body"], "Implement the fix");
+    assert!(plain.get("input").is_none());
+    assert!(!plain.to_string().contains("sensitive-submit"));
+    assert!(cloud_request(&open, &stage, &candidate, &cloud, None).is_some());
+
+    open.case.spec.body = "sensitive-submit".into();
+    assert!(ask(&open).is_none());
+    open.case.spec.body = "Implement the fix".into();
+    open.item.repo = Some("Other/Repo".into());
+    assert!(ask(&open).is_none());
+    open.item.repo = Some("Owner/Repo".into());
+    open.project.private = true;
+    assert!(ask(&open).is_none());
+    open.project.private = false;
+    open.case.spec.input = json!({"note":"human note"});
+    assert!(ask(&open).is_none());
+    open.case.spec.input = Value::Null;
+    for unsafe_text in [
+        "http://127.0.0.1:4300",
+        "https://runner.local",
+        "/home/worker/log",
+        "Authorization: Bearer test-secret-value",
+    ] {
+        open.case.spec.body = unsafe_text.into();
+        assert!(ask(&open).is_none(), "{unsafe_text}");
+    }
+    open.case.spec.body = "Implement the fix".into();
+    open.case.runs.push(Run {
+        verdict: Some(Verdict {
+            comment: Some("private decision".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert!(ask(&open).is_none());
+    open.case.runs.pop();
+    assert!(ask(&open).is_some());
+
+    use crate::domain::pipeline::{Failure, Outcome, Ref, State};
+    let source = uuid::Uuid::new_v4();
+    let held = uuid::Uuid::new_v4();
+    let failure = Failure {
+        class: "default".into(),
+        from: Some(source),
+        reasons: vec!["Review found a failed check".into()],
+        ..Default::default()
+    };
+    open.case.definition = serde_json::from_value(json!({
+        "pipeline":"cloud","roles":{"maker":[{"agent":"lab-agent","provider":"claude"}]},
+        "stages":[{"id":"implement","name":"Implement","timeout_min":15,
+            "run":{"agent":"maker","brief":"Make the fix"},"outputs":{"commit":"commit"}},
+            {"id":"review","name":"Review","judges":"implement",
+            "run":{"agent":"maker","brief":"Verify"},"on_fail":"implement","criteria":"acceptance"}]
+    }))
+    .unwrap();
+    let mut review = Run {
+        id: source,
+        stage_id: "review".into(),
+        pipeline_revision_id: open.case.revision_id,
+        executor: Executor::Agent(candidate.clone()),
+        state: State::Settled,
+        outcome: Some(Outcome::Failed),
+        started_at: Some(open.case.now),
+        failures: Some(vec![failure.clone()]),
+        verdict: Some(Verdict {
+            report: json!({"status":"failed"}),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    review.input.refs.push(Ref {
+        stage: "implement".into(),
+        key: "".into(),
+        output: "commit".into(),
+        hash: "0".repeat(40),
+        run_id: held,
+    });
+    open.case.runs.push(Run {
+        id: held,
+        stage_id: "implement".into(),
+        executor: Executor::Agent(candidate.clone()),
+        state: State::Settled,
+        outcome: Some(Outcome::Rejected),
+        failures: Some(vec![failure.clone()]),
+        ..Default::default()
+    });
+    open.case.runs.push(review.clone());
+    let request = cloud_request(&open, &stage, &candidate, &cloud, None).unwrap();
+    assert_eq!(request["feedback"], json!(["Review found a failed check"]));
+    for replacement in [
+        Run {
+            kind: Kind::Triage,
+            ..review.clone()
+        },
+        Run {
+            executor: Executor::Decision,
+            ..review.clone()
+        },
+        Run {
+            failures: None,
+            ..review.clone()
+        },
+        Run {
+            id: uuid::Uuid::new_v4(),
+            ..review.clone()
+        },
+    ] {
+        open.case.runs[1] = replacement;
+        assert!(cloud_request(&open, &stage, &candidate, &cloud, None).is_none());
+        assert!(ask(&open).is_none());
+    }
+    site.close().await;
+}
+
 const TOKEN: &str = "projects-test-token";
 const FIXTURE: &str = include_str!("../../../../../tests/fixtures/pipeline/store.yaml");
 

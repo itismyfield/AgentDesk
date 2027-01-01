@@ -73,6 +73,7 @@ impl Case {
         }
         if let Some(fields) = run.evidence.as_object_mut() {
             fields.remove("recheck_block");
+            fields.remove("cloud_lease");
             if let Some(at) = run.check_after
                 && fields.contains_key("recheck_at")
             {
@@ -123,11 +124,17 @@ impl Case {
 
     fn defer(&self, run: &mut Run, report: &Report) -> Option<Outcome> {
         let stopping = run.evidence["cancel"] == true;
+        let cloud = run.cloud().is_some();
         let wait = report.check_after_s.filter(|by| !stopping || *by < CHECK_S);
+        let wait = if cloud && !stopping {
+            wait.map(|by| by.max(CHECK_S))
+        } else {
+            wait
+        };
         let wait = Duration::seconds(wait.unwrap_or(CHECK_S).into());
         let before = run.check_after.replace(self.now + wait);
         let more = wait - (before.unwrap_or(self.now) - self.now).max(Duration::zero());
-        if !stopping && (run.agent().is_some() || run.started_at.is_none()) {
+        if !cloud && !stopping && (run.agent().is_some() || run.started_at.is_none()) {
             run.deadline_at = run.deadline_at.map(|at| at + more.max(Duration::zero()));
         }
         if report.started == Some(false) {
@@ -369,7 +376,11 @@ impl Case {
         for index in 0..self.runs.len() {
             let run = &mut self.runs[index];
             let waits = run.state == State::Consumed && run.check_after.is_some();
-            if !run.open() || run.executor == Executor::Decision || keep(run) {
+            if !run.open()
+                || run.executor == Executor::Decision
+                || run.cloud().is_some() && run.external_action()
+                || keep(run)
+            {
                 continue;
             } else if run.state == State::Reserved || waits && run.started_at.is_none() {
                 self.close(index, Outcome::NotStarted);
@@ -392,8 +403,14 @@ impl Case {
             } else if run.state == State::Reserved {
                 self.close(index, Outcome::NotStarted);
             } else if immediate {
+                if run.cloud().is_some() {
+                    run.evidence["cancel"] = json!(true);
+                }
                 cancel.push(run.id);
-            } else if run.agent().is_some() && run.check_after.take().is_some() {
+            } else if run.cloud().is_none()
+                && run.agent().is_some()
+                && run.check_after.take().is_some()
+            {
                 run.evidence["cancel"] = json!(true);
                 cancel.push(run.id);
             }

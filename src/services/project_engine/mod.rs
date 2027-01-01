@@ -1,4 +1,5 @@
 pub mod agent;
+mod cloud;
 pub mod decision;
 pub mod planner;
 pub mod retention;
@@ -105,7 +106,9 @@ async fn cancel(pool: &PgPool, config: &Config, run: &Run) -> Result<()> {
     mark(pool, config, run, |run, _| {
         run.evidence["cancel"] = json!(true);
         run.evidence["say"] = json!("중단합니다. 하던 일을 멈추세요.");
-        run.check_after = None;
+        if run.cloud().is_none() {
+            run.check_after = None;
+        }
     })
     .await
 }

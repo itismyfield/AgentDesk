@@ -7,7 +7,7 @@ use serde_json::json;
 use super::{Engine, end, mark};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open, TOOL_HASH};
-use crate::domain::pipeline::{Kind, NODE_STRAINED, Outcome, Run, State};
+use crate::domain::pipeline::{Kind, NODE_STRAINED, Outcome, Run, State, TOOL_INTENT};
 
 pub(super) struct Held {
     pub full: bool,
@@ -16,6 +16,83 @@ pub(super) struct Held {
 }
 
 impl Engine {
+    pub(super) async fn watch_cloud(&self, config: &Config, open: &Open, run: &Run) -> Result<()> {
+        let overdue = |run: &Run, now| {
+            run.deadline_at
+                .is_some_and(|at| now >= at + Duration::minutes(30))
+                && !run.cloud_leased(now)
+        };
+        let reserved_cancelled =
+            |run: &Run| run.state == State::Reserved && run.evidence["cancel"] == true;
+        let abandoned = |run: &Run, now| {
+            let since = run.evidence["cloud_assigned_at"]
+                .as_str()
+                .and_then(|at| at.parse::<chrono::DateTime<chrono::Utc>>().ok())
+                .unwrap_or(run.reserved_at);
+            run.state == State::Consumed
+                && run.handle.is_none()
+                && run.started_at.is_none()
+                && run.evidence[TOOL_INTENT] != true
+                && !run.cloud_leased(now)
+                && now >= since + Duration::minutes(super::IDLE_MINUTES)
+        };
+        if !reserved_cancelled(run)
+            && !overdue(run, open.case.now)
+            && !abandoned(run, open.case.now)
+        {
+            return Ok(());
+        }
+        runs::change(
+            &self.pool,
+            &config.workspaces,
+            run.item_uid,
+            false,
+            super::ACTOR,
+            |latest| {
+                let now = latest.case.now;
+                let Some(current) = latest.case.runs.iter_mut().find(|current| {
+                    current.id == run.id
+                        && current.open()
+                        && current.node_id == run.node_id
+                        && current.cloud().is_some()
+                }) else {
+                    return Ok(());
+                };
+                let cancelled = current.evidence["cancel"] == true;
+                if abandoned(current, now)
+                    && !cancelled
+                    && latest.project.control == crate::db::projects::Control::Running
+                    && !latest.item.over()
+                {
+                    current.release_cloud_before_start(
+                        "클라우드 실행을 시작할 컴퓨터가 없어 다시 배정합니다.",
+                    );
+                    return Ok(());
+                }
+                let (outcome, why) =
+                    if reserved_cancelled(current) || abandoned(current, now) && cancelled {
+                        (Outcome::Cancelled, "시작하기 전에 중단했습니다.")
+                    } else if overdue(current, now) {
+                        let outcome = if cancelled {
+                            Outcome::Cancelled
+                        } else {
+                            Outcome::Errored
+                        };
+                        (
+                            outcome,
+                            "클라우드 실행을 확인할 수 없어요. 세션은 아직 돌 수 있어요.",
+                        )
+                    } else {
+                        return Ok(());
+                    };
+                latest.case.end(run.id, outcome, why)?;
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn watch(
         &self,
         config: &Config,
