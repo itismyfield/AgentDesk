@@ -629,3 +629,84 @@ async fn concurrent_edits_of_two_agents_are_both_kept_pg() {
     assert_eq!(names, expected);
     agents.close().await;
 }
+
+#[tokio::test]
+async fn new_agents_without_an_ai_follow_the_default_or_a_registered_ai_pg() {
+    let mut agents = Definitions::open("default registered").await;
+    agents._switch = Some(crate::config_live_reload::test_live_guard_after_shared_test_env_lock());
+    let source = json!({"id": "source", "name": "Source"});
+    agents.create(source).await.unwrap();
+    sqlx::query("UPDATE agents SET provider = NULL WHERE id = 'source'")
+        .execute(&agents.pool)
+        .await
+        .unwrap();
+    let prompt = agents.root.path().join("config/agents/source/IDENTITY.md");
+    std::fs::create_dir_all(prompt.parent().unwrap()).unwrap();
+    std::fs::write(prompt, "prompt").unwrap();
+    let mut wrong = Vec::new();
+    for (row, (default, registered, expected)) in [
+        (Some("codex"), &["claude", "antigravity"][..], "codex"),
+        (None, &["claude", "codex"][..], "claude"),
+        (None, &["codex"][..], "codex"),
+        (None, &["antigravity"][..], "antigravity"),
+        (None, &["antigravity", "codex"][..], "codex"),
+        (None, &[][..], "claude"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slots: serde_json::Map<_, _> = registered
+            .iter()
+            .map(|ai| (ai.to_string(), json!({"provider": ai})))
+            .collect();
+        let channels: serde_json::Map<_, _> = registered
+            .iter()
+            .enumerate()
+            .map(|(index, ai)| (ai.to_string(), json!({"id": format!("90{index}")})))
+            .collect();
+        let live = json!({
+            "server": {},
+            "discord": {"bots": slots},
+            "onboarding": {"default_provider": default},
+            "agents": [{"id": "live", "name": "Live", "channels": channels}],
+        });
+        crate::config_live_reload::install(serde_json::from_value(live).unwrap());
+        let case = format!("{default:?} {registered:?}");
+        let chosen = crate::config_live_reload::default_channel_provider();
+        assert_eq!(chosen, ProviderKind::from_str(expected), "{case}");
+        for (route, channel) in [("create", 1000 + row), ("duplicate", 2000 + row)] {
+            let id = format!("{route}-{row}");
+            let channel = channel.to_string();
+            let status = if route == "create" {
+                let new = json!({"id": id, "name": "New", "discord_channel_id": channel});
+                agents.create(new).await.unwrap()
+            } else {
+                add_agent(route, agents.state.clone(), id.clone(), channel.clone()).await
+            };
+            assert_eq!(status, StatusCode::CREATED, "{case} {route}");
+            let bindings = agents::load_agent_channel_bindings_pg(&agents.pool, &id)
+                .await
+                .unwrap()
+                .unwrap();
+            let owner = bindings.provider_for_channel(|bound| bound == channel);
+            let saved = agents.config();
+            let saved = saved.agents.iter().find(|agent| agent.id == id).unwrap();
+            if owner != chosen || saved.provider != expected {
+                wrong.push(format!("{case} {route}: {owner:?} {}", saved.provider));
+            }
+        }
+    }
+    let named = json!({"id": "named", "name": "Named", "discord_channel_cc": "3000"});
+    crate::config_live_reload::install(
+        serde_json::from_value(json!({
+            "server": {}, "onboarding": {"default_provider": "codex"}
+        }))
+        .unwrap(),
+    );
+    agents.create(named).await.unwrap();
+    let saved = agents.config();
+    let named = saved.agents.iter().find(|agent| agent.id == "named");
+    assert_eq!(named.unwrap().provider, "claude");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    agents.close().await;
+}
