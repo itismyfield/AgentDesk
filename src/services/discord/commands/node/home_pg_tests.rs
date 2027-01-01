@@ -2066,6 +2066,11 @@ mod movement_tests {
         assert!(!cleared);
         status("idle").await.unwrap();
         assert_eq!(detached_rows(pool, [foreign, ended]).await, before);
+        let owned = parent + 34;
+        register_thread(parent, owned);
+        acquire(pool, owned, "mac-a").await;
+        let owned_key = format!("claude/{TOKEN}/{NODE}:owned");
+        test_support::seed_session_row_keyed(pool, &owned_key, owned, None).await;
         let result = move_node::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
             .await
             .unwrap();
@@ -2076,17 +2081,20 @@ mod movement_tests {
         assert_eq!(after.len(), before.len() + 1);
         after.retain(|r| r["raw_channel_id"] != raw || r["owner_instance_id"] != NODE);
         assert_eq!(after, before);
-        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &raw);
-        ctx.leader_instance_id = "mac-a";
-        ctx.policy_channel_id = &fixture.channel;
-        let routed = o_input::route(pool, &ctx).await;
-        let Forwarded { outbox_id, .. } = routed else {
-            panic!("{routed:?}")
-        };
-        assert_eq!(spawn(pool, NODE, "claude").await.id, outbox_id);
-        assert!(outbox::mark_done(pool, outbox_id, "worker").await.unwrap());
-        let extra = outbox::claim_pending_for_target(pool, NODE, "claude", "duplicate").await;
-        assert!(extra.unwrap().is_none());
+        for (raw, message) in [(raw, "9999"), (owned.to_string(), "9998")] {
+            let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &raw);
+            ctx.user_msg_id = message;
+            ctx.leader_instance_id = "mac-a";
+            ctx.policy_channel_id = &fixture.channel;
+            let routed = o_input::route(pool, &ctx).await;
+            let Forwarded { outbox_id, .. } = routed else {
+                panic!("{routed:?}")
+            };
+            assert_eq!(spawn(pool, NODE, "claude").await.id, outbox_id);
+            assert!(outbox::mark_done(pool, outbox_id, "worker").await.unwrap());
+            let extra = outbox::claim_pending_for_target(pool, NODE, "claude", "duplicate").await;
+            assert!(extra.unwrap().is_none());
+        }
         placement(pool, &pick, stale, "mac-b").await;
         placement(pool, &pick, parent, "mac-b").await;
         placement(pool, &pick, child, "mac-b").await;
