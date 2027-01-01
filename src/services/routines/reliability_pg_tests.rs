@@ -522,7 +522,12 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         assert!(!messages[0].contains("실행 기록") && !messages[0].contains("503"));
         assert!(messages[1].contains("예약 작업이 멈췄어요."));
         assert!(!messages[1].contains(retry) && !messages[1].contains("fixture failure"));
-        assert!(store.resume_routine(&routine.id, None).await.unwrap());
+        assert!(
+            store
+                .resume_routine(&routine.id, None, Default::default())
+                .await
+                .unwrap()
+        );
 
         let running = claim().await.run_id;
         assert!(
@@ -563,7 +568,12 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
             check(&expected).await;
         }
 
-        assert!(store.resume_routine(&routine.id, None).await.unwrap());
+        assert!(
+            store
+                .resume_routine(&routine.id, None, Default::default())
+                .await
+                .unwrap()
+        );
         let paused = claim().await.run_id;
         let closed = store.pause_after_run(&paused, None, None, None);
         assert!(closed.await.unwrap());
@@ -574,7 +584,12 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         expected.push("routine_run_attention");
         check(&expected).await;
 
-        assert!(store.resume_routine(&routine.id, None).await.unwrap());
+        assert!(
+            store
+                .resume_routine(&routine.id, None, Default::default())
+                .await
+                .unwrap()
+        );
         let loader = RoutineScriptLoader::new().unwrap();
         let failed = crate::services::routines::execute_claimed_script_run(
             &store,

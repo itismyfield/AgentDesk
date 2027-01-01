@@ -29,13 +29,13 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    #[cfg(test)]
     pub async fn resume_routine(
         &self,
         routine_id: &str,
         next_due_at: Option<Option<DateTime<Utc>>>,
+        caller: super::RoutineRequester,
     ) -> Result<bool> {
-        self.resume_paused(routine_id, None, next_due_at, Default::default())
+        self.resume_paused(routine_id, None, next_due_at, caller)
             .await
     }
 
@@ -48,7 +48,7 @@ impl RoutineStore {
             .await
     }
 
-    pub(crate) async fn resume_paused(
+    async fn resume_paused(
         &self,
         routine_id: &str,
         failed_before: Option<DateTime<Utc>>,

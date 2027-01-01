@@ -824,7 +824,7 @@ impl<'a> Routines<'a> {
     ) -> RequestResult<()> {
         if !self
             .store
-            .resume_paused(routine_id, None, body.next_due_at, caller)
+            .resume_routine(routine_id, body.next_due_at, caller)
             .await
             .map_err(definition_failure)?
         {

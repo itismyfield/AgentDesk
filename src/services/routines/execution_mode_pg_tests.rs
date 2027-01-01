@@ -2066,7 +2066,11 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
     assert_eq!(final_row.next_due_at, None);
     assert!(
         !store
-            .resume_routine(&attached_id, Some(make_due().next_due_at.unwrap()))
+            .resume_routine(
+                &attached_id,
+                Some(make_due().next_due_at.unwrap()),
+                Default::default()
+            )
             .await
             .unwrap()
     );
@@ -2288,7 +2292,11 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     assert_eq!(paused.pause_reason.as_deref(), Some("manual"));
     assert!(
         store
-            .resume_routine(&id, Some(Some(Utc::now() - Duration::minutes(1))))
+            .resume_routine(
+                &id,
+                Some(Some(Utc::now() - Duration::minutes(1))),
+                Default::default()
+            )
             .await
             .unwrap()
     );
