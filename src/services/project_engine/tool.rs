@@ -87,6 +87,14 @@ pub(super) fn pause_restricted(run: &Run, workspace: Option<&WorkspaceConfig>) -
     run.executor.tool().is_some_and(|tool| !safe(tool))
 }
 
+pub async fn node_strained(pool: &PgPool, config: &Config, node: &str) -> Result<bool> {
+    let nodes = list_worker_nodes(pool, config.cluster.lease_ttl_secs)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let matching = |worker: &&Value| worker["instance_id"] == node && worker["status"] == "online";
+    Ok(nodes.iter().find(matching).is_some_and(strained))
+}
+
 impl Runner {
     pub async fn round(
         self: &Arc<Self>,
@@ -98,7 +106,7 @@ impl Runner {
         let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
         let callable = runs::callable(&self.pool, &self.node).await?;
         let unclaimed = callable.iter().any(|(run, _)| run.node_id.is_none());
-        let strained = unclaimed && self.strained(config).await?;
+        let strained = unclaimed && node_strained(&self.pool, config, &self.node).await?;
         for (run, workspace) in callable {
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
@@ -145,13 +153,6 @@ impl Runner {
             "SELECT MIN(check_after) FROM stage_runs WHERE node_id = $1 AND state <> 'settled'",
         );
         Ok((next.bind(&self.node).fetch_one(&self.pool).await?, calls))
-    }
-
-    async fn strained(&self, config: &Config) -> Result<bool> {
-        let nodes = list_worker_nodes(&self.pool, config.cluster.lease_ttl_secs).await;
-        let nodes = nodes.map_err(anyhow::Error::msg)?;
-        let mine = |node: &&Value| node["instance_id"] == self.node && node["status"] == "online";
-        Ok(nodes.iter().find(mine).is_some_and(strained))
     }
 
     async fn note_missing(&self, config: &Config, run: &Run, file: Option<PathBuf>) -> Result<()> {

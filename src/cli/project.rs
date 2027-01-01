@@ -6,6 +6,8 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::domain::pipeline::{NODE_STRAINED, WaitReason};
+
 use super::client::transport::{
     LOCAL_POST_READ, LocalPostError, Sent, get_local_with, local_request, post_local_with,
 };
@@ -97,6 +99,7 @@ impl Seat {
 
     fn acquire(&self, base: &str) -> Result<(u16, Value), LocalPostError> {
         let mut heard = None;
+        let mut reason = None;
         loop {
             let answer = self.send(base, "acquire", SEAT_READ);
             let down = !matches!(answer, Ok((0..500, _)));
@@ -104,13 +107,21 @@ impl Seat {
                 if heard.is_none_or(|at: Instant| at.elapsed() >= SERVER_RETURN) {
                     return answer;
                 }
-            } else if !matches!(&answer, Ok((200, reply)) if reply["held"] == false) {
-                return answer;
-            } else {
-                if heard.is_none() {
-                    eprintln!("{} 자원이 비기를 기다립니다.", self.resource);
+            } else if let Ok((200, reply)) = &answer
+                && reply["held"] == false
+            {
+                let strained = reply["reason"] == NODE_STRAINED;
+                if reason != Some(strained) {
+                    if strained {
+                        eprintln!("{}", WaitReason::NodeStrained.label());
+                    } else {
+                        eprintln!("{} 자원이 비기를 기다립니다.", self.resource);
+                    }
+                    reason = Some(strained);
                 }
                 heard = Some(Instant::now());
+            } else {
+                return answer;
             }
             std::thread::sleep(SEAT_POLL);
         }

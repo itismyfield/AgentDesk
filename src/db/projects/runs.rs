@@ -1339,7 +1339,7 @@ pub async fn consume_expected(
     Ok(runs)
 }
 
-async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
+pub(super) async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
     let run: Option<Json<Run>> = runs!("WHERE id = $1").bind(id).fetch_optional(conn).await?;
     run.map(|run| run.0).ok_or_else(|| missing("run", id))
 }
