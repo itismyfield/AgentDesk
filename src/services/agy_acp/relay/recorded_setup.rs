@@ -86,15 +86,15 @@ impl Driver<'_> {
 
 #[derive(Default)]
 pub(super) struct ResidentSetup {
-    pub(super) pending: BTreeMap<u64, (String, Value, Option<blake3::Hash>)>,
+    pub(super) pending: BTreeMap<u64, (String, Value, Option<wire::SystemHash>)>,
     pub(super) last_id: u64,
     pub(super) initialized: Option<Value>,
     pub(super) session: Option<String>,
     pub(super) resumed: bool,
     pub(super) models: ModelOptions,
-    pub(super) system_hash: Option<blake3::Hash>,
+    pub(super) system_hash: Option<wire::SystemHash>,
     pub(super) dialect: Dialect,
-    foreground: Option<((u64, u64), String, blake3::Hash)>,
+    foreground: Option<((u64, u64), String, wire::SystemHash)>,
 }
 
 impl ResidentSetup {
@@ -125,7 +125,7 @@ impl ResidentSetup {
             (*link == (action.cause, epoch)
                 && *key == action.key
                 && action.rpc_id.as_ref().and_then(Value::as_u64) == Some(id))
-            .then_some(*hash)
+            .then(|| hash.clone())
         });
         self.pending.insert(id, (method, params, applied));
         self.last_id = id;
@@ -142,7 +142,7 @@ impl ResidentSetup {
                     .session
                     .as_deref()
                     .is_some_and(|session| params["sessionId"] == session);
-                if let Some(hash) = applied
+                if let Some(mut hash) = applied
                     && same_session
                     && method == "session/prompt"
                 {
@@ -150,7 +150,27 @@ impl ResidentSetup {
                         .is_ok_and(|reply| wire::parse_stop_reason(&reply).completed())
                         && serde_json::from_slice(raw)
                             .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame));
-                    self.system_hash = confirmed.then_some(hash);
+                    if confirmed {
+                        if hash.sections.is_empty()
+                            && let Some(system) = params["prompt"][0]["text"]
+                                .as_str()
+                                .and_then(crate::services::agy_acp::request::envelope_system)
+                            && Some(blake3::hash(system.as_bytes())) == hash.full
+                        {
+                            hash = wire::system_hash(system);
+                        }
+                        self.system_hash = Some(hash);
+                    } else if let Some(previous) = &mut self.system_hash {
+                        previous.full = None;
+                        for (name, old) in &mut previous.sections {
+                            if hash.sections.get(name) != Some(&*old) {
+                                old.clear();
+                            }
+                        }
+                        for name in hash.sections.into_keys() {
+                            previous.sections.entry(name).or_default();
+                        }
+                    }
                     return Ok(());
                 }
                 let Ok(reply) = outcome else { return Ok(()) };
@@ -173,8 +193,10 @@ impl ResidentSetup {
                         if self.session.as_ref() != Some(&session) {
                             self.models = ModelOptions::default();
                         }
-                        self.system_hash =
-                            self.dialect.opened_system(&params).map(wire::system_hash);
+                        let opened = self.dialect.opened_system(&params);
+                        if method == "session/new" || !same_session || opened.is_some() {
+                            self.system_hash = opened.map(wire::system_hash);
+                        }
                         self.session = Some(session);
                         self.resumed = method == "session/resume";
                         self.models.update(&reply);

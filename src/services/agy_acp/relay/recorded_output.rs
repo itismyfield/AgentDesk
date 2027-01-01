@@ -107,15 +107,34 @@ pub(in crate::services::agy_acp::relay) fn session_start_intent(
     body
 }
 
+impl wire::SystemHash {
+    pub(in crate::services::agy_acp::relay) fn record(&self, intent: &mut Value) {
+        if let Some(full) = self.full {
+            intent["system_hash"] = full.to_string().into();
+            if !self.sections.is_empty() {
+                intent["system_sections"] = json!(self.sections);
+            }
+        }
+    }
+}
+
 pub(in crate::services::agy_acp::relay) fn system_intent(
     body: &Value,
-) -> Option<(TurnKey, blake3::Hash)> {
+) -> Option<(TurnKey, wire::SystemHash)> {
     let mut body = body.clone();
     take_baseline(&mut body);
-    let hash = blake3::Hash::from_hex(body.get("system_hash")?.as_str()?).ok()?;
+    let hash = wire::SystemHash {
+        full: Some(blake3::Hash::from_hex(body.get("system_hash")?.as_str()?).ok()?),
+        sections: body
+            .get("system_sections")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .ok()?
+            .unwrap_or_default(),
+    };
     let key = serde_json::from_value(body.clone()).ok()?;
     let mut expected = prompt_intent(key);
-    expected["system_hash"] = hash.to_string().into();
+    hash.record(&mut expected);
     (body == expected).then_some((key, hash))
 }
 

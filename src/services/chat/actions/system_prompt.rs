@@ -33,7 +33,7 @@ pub async fn build(
     data: &Data,
     channel: ChannelId,
     (is_dm, parent): (bool, Option<(ChannelId, Option<String>)>),
-    author: (UserId, &str),
+    author: UserId,
     provider: &ProviderKind,
     session_id: &str,
 ) -> Result<(String, usize), Error> {
@@ -67,7 +67,7 @@ pub async fn build(
     let context = ChannelContext::new(name.as_deref(), category.as_deref(), provider, is_dm);
     let built = build_system_prompt_with_manifest(
         context,
-        &shared.channel_roster(channel, author.0, author.1),
+        is_dm.then_some(author),
         &path,
         channel,
         memory_channel,
