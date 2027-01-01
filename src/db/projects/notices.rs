@@ -15,6 +15,7 @@ pub struct Notice {
     pub stage: Option<String>,
     pub place: Option<String>,
     pub wait_reason: Option<Json<WaitReason>>,
+    pub removed: Option<Json<Vec<(String, String)>>>,
     pub post: bool,
     pub wake: bool,
 }
@@ -32,7 +33,8 @@ pub async fn pending(
              FROM project_events WHERE project_id = $1 AND kind = 'notices_started'),
          fresh AS (
              SELECT e.* FROM project_events e, since
-             WHERE e.project_id = $1 AND e.kind IN ('item_merged', 'run_changed') AND e.seq > since.seq
+             WHERE e.project_id = $1 AND (e.kind IN ('item_merged', 'run_changed')
+                   OR e.kind IN ('item_changed', 'item_waiting') AND e.payload ? 'blocked') AND e.seq > since.seq
                AND e.created_at > NOW() - INTERVAL '7 days'),
          mine AS (
              SELECT * FROM listed WHERE project_id = $1 AND eval IS NULL
@@ -62,6 +64,13 @@ pub async fn pending(
                     OR e.payload->>'outcome' = 'stopped' AND r.verdict->>'choice' IS NULL)
                AND r.kind = 'work' AND r.executor->>'type' <> 'decision' AND r.revoked_at IS NULL
                AND (next.what <> 'failed' OR r.settled_at < NOW() - INTERVAL '1 minute')
+             UNION ALL
+             SELECT CASE WHEN e.payload->'blocked' = 'true' THEN 'unordered' ELSE 'released' END, 'released:' || r.id,
+                 i.title, r.id, r.stage_id, '<#' || (r.evidence->'limit_review'->>'thread') || '>', NULL
+             FROM fresh e JOIN stage_runs r ON r.id = (e.payload->>'review')::uuid JOIN mine i ON i.uid = e.item_uid
+             WHERE e.kind IN ('item_changed', 'item_waiting') AND jsonb_typeof(e.payload->'removed') = 'object'
+               AND r.evidence->'limit_review'->>'origin' IS NOT NULL
+               AND r.evidence->'limit_review'->>'escalation' IS NULL
              UNION ALL
              SELECT 'person', 'ask:' || d.request_id, i.title, r.id, r.stage_id, post.url, NULL
              FROM mine i JOIN decision_requests d ON d.request_id::text = i.waiting->>'decision_request_id'
@@ -134,6 +143,10 @@ pub async fn pending(
                            AND rev.project_id = p.id AND rev.revision = p.pipeline_revision))
                        AND s->>'id' = f.stage_id), f.stage_id) AS stage,
                  COALESCE(f.place, '<#' || (r.evidence->>'thread_id') || '>') AS place, f.wait_reason,
+                 (SELECT jsonb_agg(jsonb_build_array(COALESCE(d.title, n.key), n.value) ORDER BY n.key)
+                  FROM jsonb_each_text(CASE WHEN f.what IN ('released', 'unordered')
+                      THEN r.evidence->'hold_review'->'needs' END) n
+                  LEFT JOIN project_items d ON d.project_id = p.id AND d.id = n.key) AS removed,
                  f.what <> 'stuck' AND NOT EXISTS (SELECT FROM message_outbox o
                      WHERE o.status NOT IN ('failed', 'cancelled')
                        AND (o.dedupe_key = k.key OR o.reason_code = 'project_item'
