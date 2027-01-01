@@ -1071,6 +1071,12 @@ impl Fold {
                             Ok(reply) if wire::parse_stop_reason(reply).completed() => {
                                 Steered::Started
                             }
+                            Ok(reply)
+                                if prompt.explicit_stop == Some(true)
+                                    && wire::parse_stop_reason(reply) == StopReason::Cancelled =>
+                            {
+                                Steered::Joined
+                            }
                             _ => Steered::Refused,
                         };
                         if member.result.replace(answer).is_some() {
