@@ -2174,34 +2174,45 @@ fn restarted_turns(restart: Restart) {
                 gate.lost();
                 return;
             }
-            let join_all =
-                async |agent: &mut Agent, shared: &Arc<crate::services::chat::SharedData>| {
-                    let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                    for id in &people {
-                        let steer = tokio::select! {
-                            biased;
-                            frame = agent.frame() => frame,
-                            early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
-                        };
-                        assert_eq!(steer["method"], "_session/steering");
-                        assert!(
-                            steer.to_string().contains(&format!("person {id}")),
-                            "{steer}"
-                        );
+            let steering = if dialect == Dialect::Agy {
+                "session/prompt"
+            } else {
+                "_session/steering"
+            };
+            let join_all = async |agent: &mut Agent,
+                                  shared: &Arc<crate::services::chat::SharedData>,
+                                  prompt: u64| {
+                let mut open = vec![prompt];
+                let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
+                for id in &people {
+                    let steer = tokio::select! {
+                        biased;
+                        frame = agent.frame() => frame,
+                        early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
+                    };
+                    assert_eq!(steer["method"], steering);
+                    assert!(
+                        steer.to_string().contains(&format!("person {id}")),
+                        "{steer}"
+                    );
+                    if dialect == Dialect::Agy {
+                        open.push(steer["id"].as_u64().unwrap());
+                    } else {
                         agent
                             .reply(steer["id"].clone(), json!({"outcome":"injected"}))
                             .await;
                     }
-                    assert!(offer.await);
-                    assert_eq!(queue(&shared.mailbox(target)).await, routines);
-                };
-            let finish = async |agent: &mut Agent, prompt: u64| {
+                }
+                assert!(offer.await);
+                assert_eq!(queue(&shared.mailbox(target)).await, routines);
                 agent
                     .update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t",
                         "status":"completed"}))
                     .await;
                 agent.say("joined answer").await;
-                agent.end(prompt).await;
+                for id in open {
+                    agent.end(id).await;
+                }
             };
             let request = stream.relay.request(None);
             let authority = (gate.as_ref(), stream.epoch);
@@ -2232,8 +2243,7 @@ fn restarted_turns(restart: Restart) {
                 if busy == Busy::Restarted {
                     gate.lost();
                 } else {
-                    join_all(agent, &shared).await;
-                    finish(agent, prompt).await;
+                    join_all(agent, &shared, prompt).await;
                 }
                 prompt
             });
@@ -2268,15 +2278,22 @@ fn restarted_turns(restart: Restart) {
                 };
                 tokio::join!(Box::pin(recovery), async {
                     until(|| active_for(channel, dialect.id()).is_some()).await;
-                    join_all(&mut stream.agent, &shared).await;
-                    finish(&mut stream.agent, prompt).await;
+                    join_all(&mut stream.agent, &shared, prompt).await;
                 });
             } else {
                 done.unwrap();
             }
-            let sent = people.len();
-            assert_eq!(stream.relay.accepted("_session/steering"), sent);
-            assert_eq!(stream.relay.accepted("session/prompt"), 1);
+            let steered = people.len();
+            let prompts = if dialect == Dialect::Agy {
+                1 + steered
+            } else {
+                1
+            };
+            assert_eq!(stream.relay.accepted("session/prompt"), prompts);
+            assert_eq!(
+                stream.relay.accepted("_session/steering"),
+                1 + steered - prompts
+            );
             gate.lost();
             return;
         }
