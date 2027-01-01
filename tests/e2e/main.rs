@@ -1673,6 +1673,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .collect();
             let mut t = Self::start_for("antigravity", "default-node", json!(steps)).await;
             t.use_default_node().await;
+            t.channel = CHANNEL_ID;
             let [chat, phone, imessage, card, handoff, last] = channel_markers;
             t.origins_reach_owner_once(
                 [chat, phone, imessage, card, last],
