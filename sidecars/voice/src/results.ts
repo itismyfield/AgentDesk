@@ -175,6 +175,22 @@ export function namesOf(agent: Agent) {
 const relative = /^\s*(?:보[낸낼]|받[은을]|드[린릴]|[온올준줄]|보내는|받는|주는|오는)\s+/u
 const clause = /한테|에게|께|더러|보고\s|이라고|라고|[,.!?？"'“”‘’\n]/u
 
+function nestedRecipients(text: string) {
+  let previous = ''
+  for (const hit of text.matchAll(new RegExp(clause, 'gu'))) {
+    const rest = text.slice(hit.index + hit[0].length)
+    const marker = hit[0].trim()
+    if (marker === '보고') {
+      if (previous && clause.exec(rest)?.[0] === '라고') return true
+      previous = marker
+    } else if (['한테', '에게', '께', '더러'].includes(marker) && !relative.test(rest)) {
+      if (previous === marker) return true
+      previous = marker
+    } else previous = ''
+  }
+  return false
+}
+
 function addressed(text: string, spoken: string) {
   const pattern = new RegExp(`${spoken}\\s*(?:님|씨)?(?:(한테|에게|께|더러|보고)|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'gu')
   for (const match of text.matchAll(pattern)) {
@@ -188,6 +204,7 @@ function addressed(text: string, spoken: string) {
 export function called(text: string, agents: Agent[], answering = false) {
   if (answering && declined.test(text)) return []
   const heard = text.normalize('NFKC').toLowerCase()
+  if (!answering && nestedRecipients(heard)) return []
   const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
     const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
     if (key.length < 2 && !(key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name))) return []

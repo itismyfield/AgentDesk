@@ -114,6 +114,24 @@ pub async fn offer_body(
         return Some(Held);
     };
     if let Some(seat) = recorded_steering::active_for(channel, shared.provider.as_str()) {
+        if shared.provider != ProviderKind::Antigravity
+            && message != seat.primary_message()
+            && !shared
+                .observed_mailbox(channel.into())
+                .await
+                .is_ok_and(|mailbox| mailbox.is_none_or(|state| state.queue_depth() == 0))
+        {
+            return Some(
+                recorded_steering::prior_offer(
+                    pool,
+                    channel,
+                    message,
+                    shared.provider.clone(),
+                    record_joined,
+                )
+                .await,
+            );
+        }
         let (frame, input) = content.await?;
         let target = (channel, &*seat);
         if shared.provider == ProviderKind::Antigravity {

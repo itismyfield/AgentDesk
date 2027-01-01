@@ -14,7 +14,14 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
         let text = body["input"][0]["text"].as_str().unwrap();
         assert_eq!(body["input"], json!([{"type":"text","text":text}]));
         let criteria = &body["questions"]["q"]["criteria"];
-        assert_eq!(criteria["0"], "회의록");
+        if text == "달연못한테 푸른섬 보고 조사하라고 해"
+            || text == "팀장한테 푸른섬 보고 조사하라고 해"
+        {
+            let fields = criteria["0"].as_str().unwrap();
+            assert!(fields.contains("호칭:달연못") && fields.contains("호칭:푸른섬"));
+        } else {
+            assert_eq!(criteria["0"], "회의록");
+        }
         assert_eq!(criteria.as_object().unwrap().len(), 3);
         for private in [
             "앞 대화",
@@ -29,6 +36,8 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
             assert!(!body.to_string().contains(private), "{body}");
         }
         let (answer, p) = match text {
+            "달연못한테 푸른섬 보고 조사하라고 해" => ("0", 1.0),
+            "팀장한테 푸른섬 보고 조사하라고 해" => ("none", 0.0),
             "지난주 회의록을 찾아 줘" => ("0", 0.61),
             "누가 맡을지 애매해" => ("0", 0.6),
             "다른 사람한테 맡겨" => ("unlisted", 0.0),
@@ -183,6 +192,8 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     let server = decision_server().await;
     for (text, expected) in [
         (task, "expert"),
+        ("달연못한테 푸른섬 보고 조사하라고 해", "expert"),
+        ("팀장한테 푸른섬 보고 조사하라고 해", "secretary"),
         ("드라마 달연못한테 보낼 편지 초안을 써 줘", "secretary"),
         ("드라마 달연못한테 보낼 편지 찾아 줘", "secretary"),
         ("달연못한테 온 편지 찾아 줘", "secretary"),
