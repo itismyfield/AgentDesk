@@ -111,6 +111,40 @@ pub(in crate::services::chat) fn running_transcript(
     )
 }
 
+#[derive(Default)]
+pub(super) struct ToolNotice(Option<(String, Option<i64>)>);
+
+impl ToolNotice {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+    pub(super) async fn announce(&mut self, pool: &sqlx::PgPool, prompt: &RecordedPrompt) {
+        let running = prompt.output.running_tool();
+        if prompt.terminal.is_some() || self.0 == running {
+            return;
+        }
+        let key = prompt.ownership().0;
+        let (channel, nonce) = (key.destination.get(), key.nonce.to_string());
+        let turn_id = crate::db::turns::discord_turn_id(channel, key.id.get());
+        let started_at = (running.as_ref())
+            .and_then(|(_, at)| DateTime::from_timestamp_millis((*at)?))
+            .map(|at| at.to_rfc3339());
+        let channel_id = channel.to_string();
+        let sent = crate::db::dispatched_sessions::recorded_turn::announce_tool_pg(
+            pool,
+            (&channel_id, &nonce),
+            &turn_id,
+            (running.as_ref().map(|(name, _)| name.as_str()), started_at),
+        );
+        match tokio::time::timeout(Self::LIMIT, sent).await {
+            Ok(Ok(())) => self.0 = running,
+            Ok(Err(error)) => {
+                tracing::warn!(channel_id = channel, %error, "running tool not announced");
+            }
+            Err(_) => tracing::warn!(channel_id = channel, "running tool notice timed out"),
+        }
+    }
+}
+
 pub(super) async fn delegation_progress(
     pool: &sqlx::PgPool,
     inputs: &[String],
@@ -696,6 +730,7 @@ impl<'a> LiveReplay<'a> {
             payload: activity.payload,
             attempt: Attempt::Prepared,
         };
+        let posted = card.is_some_and(|index| live.cards[index].receipt.is_some());
         if let Some(index) = card {
             let old = &live.cards[index];
             if old.body_offset != activity.body_offset {
@@ -709,7 +744,7 @@ impl<'a> LiveReplay<'a> {
                 if old.desired == desired && old.activity_end == activity_end {
                     return Ok(Progress::Complete);
                 }
-                return self.commit(|state| {
+                return self.keep(posted, |state| {
                     let card = state.card_mut(index);
                     card.desired = desired;
                     card.activity_end = activity_end;
@@ -717,12 +752,14 @@ impl<'a> LiveReplay<'a> {
             }
             if old.payload == write.payload {
                 if old.activity_end != activity_end {
-                    return self.commit(|state| state.card_mut(index).activity_end = activity_end);
+                    return self.keep(posted, |state| {
+                        state.card_mut(index).activity_end = activity_end
+                    });
                 }
                 return Ok(Progress::Complete);
             }
         }
-        self.commit(|state| {
+        self.keep(posted, |state| {
             let live = state.live.as_mut().expect("open live journal");
             match card {
                 Some(index) => {
@@ -1297,7 +1334,7 @@ impl<'a> LiveReplay<'a> {
                 Err(progress) => return Ok(progress),
             }
         };
-        let result = self.commit(|state| {
+        let result = self.keep(receipt.is_some(), |state| {
             state.reposted.retain(|post| *post != serial);
             let card = state.card_mut(index);
             if let Some(image) = &mut card.image {
@@ -1402,6 +1439,13 @@ impl<'a> LiveReplay<'a> {
 
     fn commit(&mut self, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
         replay::commit((self.gate, self.epoch), &mut self.journal, update)
+    }
+
+    fn keep(&mut self, posted: bool, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
+        if !posted {
+            return self.commit(update);
+        }
+        replay::admitted((self.gate, self.epoch), || self.journal.stage(update))
     }
 }
 

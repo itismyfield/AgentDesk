@@ -1033,6 +1033,24 @@ mod movement_tests {
                         .unwrap()
                 };
                 assert_eq!(login(&shared).await, Some(false));
+                if in_thread {
+                    use chat::queue::input_owner::drive::grant_stalled_for_tests as wake;
+                    assert!(wake(mailbox.clone(), child).await.is_none());
+                    let again = [login(&shared).await, login(gateway).await];
+                    assert_eq!(again, [None, None], "a second login notice");
+                    let original = output::Scope {
+                        pool: pool.clone(),
+                        provider: provider.as_str().into(),
+                        execution: Some((NODE.into(), row.owner_generation.unwrap())),
+                    };
+                    let stamp = original.stamp();
+                    let answer =
+                        original.acquire_for_test(&row.channel_id, "answer", stamp.as_ref());
+                    assert!(
+                        answer.await.is_err(),
+                        "the original node answered input 820"
+                    );
+                }
                 if matches!(mode, Handback::Mixed) {
                     let extra = queue_item(parent, 821, 100, 2, "unconfirmed");
                     mailbox

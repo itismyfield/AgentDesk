@@ -479,6 +479,14 @@ export function mergeAgentStatus(agents: Agent[], update: Agent): Agent[] {
   return agents.map((agent) => (agent.id === update.id ? { ...agent, ...update, visual_status_code: undefined } : agent));
 }
 
+export function showSessionActivity(sessions: DispatchedSession[], { key, active }: { key: string; active: boolean }): DispatchedSession[] {
+  return sessions.map((session) => {
+    if (session.session_key !== key) return session;
+    if (active) return session.status === "idle" ? { ...session, status: "turn_active" } : session;
+    return session.status === "turn_active" || session.status === "working" ? { ...session, status: "idle" } : session;
+  });
+}
+
 export function applySessionOverlay(baseAgents: Agent[], sessions: DispatchedSession[]): Agent[] {
   const normalizedSessions = withInferredLinkedAgents(sessions);
   const overlay = new Map<string, {

@@ -1456,6 +1456,7 @@ async fn launch_and_prompt(
         cancel: turn.cancel.clone(),
         plan: None,
         channel,
+        tool: Default::default(),
     };
     let recorded = RecordedRequest {
         cancel: turn.cancel.as_deref(),
@@ -1577,6 +1578,7 @@ struct Writer<'a, 'b, P, L, J> {
     cancel: Option<Arc<crate::services::provider::CancelToken>>,
     plan: Option<Plan>,
     channel: u64,
+    tool: super::live::ToolNotice,
 }
 
 impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
@@ -1690,6 +1692,7 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
     }
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         super::live::delegation_progress(self.selected.pool, self.inputs, prompt).await;
+        self.tool.announce(self.selected.pool, prompt).await;
         if prompt.terminal.is_none() {
             self.selected.projection.progressed(self.channel);
         }

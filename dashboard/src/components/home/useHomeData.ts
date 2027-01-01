@@ -9,7 +9,7 @@ import { getAgentAnchors } from "../../api/promptAudit";
 import type { RoutineRecord } from "../../api/routines";
 import { publicHealth, type RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { FAILED_READ_RETRY_MS, onLiveSignal, paced, type Paced } from "../../lib/liveChanges";
-import type { Agent } from "../../types";
+import type { Agent, RunningTool } from "../../types";
 import { auditAgents, defaultAuditProvider } from "../audit/auditModel";
 import { routineOverdueAt } from "../dashboard/routineModel";
 import type { HomeHealth, HomeMementoStatus, HomeTurn, RawUsageProvider } from "./homeModel";
@@ -69,7 +69,7 @@ export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[]
     const recheck = paced(run, 0);
     const stop = onLiveSignal((signal) => {
       if (signal.kind === "recheck") recheck.request();
-      else if (signal.kind === "resync" || topics.includes(signal.change.topic)) reread.request();
+      else if (signal.kind === "resync" || topics.includes(signal.change.topic) && !(signal.change.hint && "tool" in signal.change.hint)) reread.request();
     });
     const onVisible = () => {
       if (!document.hidden && (missed || Date.now() - readAt >= READ_GAP_MS)) run();
@@ -207,6 +207,14 @@ export function AgentTurnsProvider({ turns, watched, children }: {
   return createElement(AgentTurnsContext.Provider, { value }, children);
 }
 
+interface HeardTool {
+  agentId: string;
+  turnId: string;
+  tool: RunningTool;
+  at: number;
+  reread?: boolean;
+}
+
 export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
   const source = useContext(AgentTurnsContext);
   const idsKey = ids.join("|");
@@ -215,8 +223,20 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
   const wanted = useRef<string[]>([]);
   const generation = useRef(new Map<string, number>());
   const alive = useRef(true);
+  const tools = useRef(new Map<string, HeardTool>());
+  const heard = useRef(0);
+  const withTool = useRef((id: string, turn: HomeTurn): HomeTurn => {
+    if (turn.session_key && turn.status !== "idle") {
+      const own = tools.current.get(turn.session_key);
+      return { ...turn, live_tool: own?.reread ? turn.live_tool : own?.tool };
+    }
+    const [latest] = [...tools.current].filter(([, { agentId }]) => agentId === id).sort(([, a], [, b]) => b.at - a.at);
+    if (!latest) return { ...turn, live_tool: undefined };
+    return { status: "working", started_at: null, updated_at: null, provider: null, current_tool_line: null, session_key: latest[0], live_tool: latest[1].tool };
+  });
   const read = useRef((targets: string[]) => {
     if (targets.length === 0) return;
+    const heardBefore = heard.current;
     const sent = targets.map((id) => {
       const next = (generation.current.get(id) ?? 0) + 1;
       generation.current.set(id, next);
@@ -225,9 +245,15 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
     void loadAgentTurns(targets).then((answer) => {
       const fresh = targets.filter((id, index) => generation.current.get(id) === sent[index]);
       if (!alive.current || fresh.length === 0) return;
+      for (const [session, known] of tools.current) {
+        const turn = fresh.includes(known.agentId) ? answer.get(known.agentId) : undefined;
+        if (!turn || known.at > heardBefore) continue;
+        if (turn.status === "idle") tools.current.delete(session);
+        else if (turn.session_key === session) known.reread = true;
+      }
       setTurns((previous) => {
         const merged = new Map([...previous].filter(([id]) => !fresh.includes(id)));
-        for (const id of fresh) if (answer.has(id)) merged.set(id, answer.get(id)!);
+        for (const id of fresh) if (answer.has(id)) merged.set(id, withTool.current(id, answer.get(id)!));
         return new Map([...merged].filter(([id]) => wanted.current.includes(id)));
       });
     });
@@ -240,6 +266,7 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
     const next = key ? key.split("|") : [];
     const started = next.filter((id) => !wanted.current.includes(id));
     wanted.current = next;
+    for (const [session, { agentId }] of tools.current) if (!next.includes(agentId)) tools.current.delete(session);
     setTurns((previous) => new Map([...previous].filter(([id]) => next.includes(id))));
     read.current(started);
   }, [key]);
@@ -256,8 +283,31 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
         return;
       }
       const { topic, id, hint } = signal.change;
-      if (topic === "agent") reread(id);
-      if (topic === "turn" && hint && "agent_id" in hint && hint.agent_id) reread(hint.agent_id);
+      if (topic === "agent") {
+        reread(id);
+        const ended = hint && "working" in hint && hint.session?.active === false ? hint.session.key : null;
+        if (!ended) return;
+        tools.current.delete(ended);
+        setTurns((previous) => {
+          const turn = previous.get(id);
+          return turn?.session_key === ended ? new Map(previous).set(id, withTool.current(id, { ...turn, status: "idle" })) : previous;
+        });
+        return;
+      }
+      if (topic !== "turn" || !hint || !("agent_id" in hint) || !hint.agent_id) return;
+      const { agent_id: agentId, session_key: session, tool, running } = hint;
+      if (tool && session) {
+        if (!wanted.current.includes(agentId)) return;
+        tools.current.set(session, { agentId, turnId: id, tool, at: ++heard.current });
+      } else {
+        reread(agentId);
+        if (running) return;
+        for (const [key, { turnId }] of tools.current) if (turnId === id) tools.current.delete(key);
+      }
+      setTurns((previous) => {
+        const turn = previous.get(agentId);
+        return turn ? new Map(previous).set(agentId, withTool.current(agentId, turn)) : previous;
+      });
     });
     return () => {
       stop();

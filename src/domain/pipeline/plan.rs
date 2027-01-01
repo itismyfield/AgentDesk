@@ -12,12 +12,13 @@ use super::definition::{
 use crate::domain::provider::ProviderKind;
 
 use super::run::{
-    Ask, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Run, State,
+    Ask, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Returned, Run, State,
 };
 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
 const RECENT_ROUNDS: usize = 3;
+const TOLD_ROUND: usize = 3;
 
 enum Release {
     Clock,
@@ -650,6 +651,7 @@ impl Case {
             step.ask.get_or_insert_with(|| triage_ask(stage));
         }
         let input = slot.input.clone().unwrap_or_default();
+        let implements = step.kind == Kind::Work && !asks && stage.implements();
         let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
         let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
         if let Some((note, answered)) = assignment {
@@ -657,6 +659,10 @@ impl Case {
             if let Some(reason) = answered {
                 run.evidence["pick_reason"] = json!(reason);
             }
+        }
+        let returned = implements.then(|| self.returned_to(&run)).flatten();
+        if let Some(returned) = returned.filter(|by| by.round == TOLD_ROUND) {
+            run.evidence["returned"] = json!(returned);
         }
         Ok(run)
     }
@@ -997,22 +1003,36 @@ impl Case {
         self.runs.iter().filter(earlier).count()
     }
 
+    fn undone<'a>(&'a self, previous: &'a Run, next: &Run) -> impl Iterator<Item = &'a Run> {
+        let kept = self.ancestors(&next.input);
+        let left = self.ancestors(&previous.input).into_iter();
+        let left = left.filter(move |index| !kept.contains(index));
+        let made = std::iter::once(previous).chain(left.map(|index| &self.runs[index]));
+        made.filter(|run| run.ended(Outcome::Rejected) && !run.accepted())
+    }
+
+    fn returned_to(&self, next: &Run) -> Option<Returned> {
+        let made = |run: &&Run| {
+            let ended = run.ended(Outcome::Passed) || run.ended(Outcome::Rejected);
+            run.beside(next) && run.kind == Kind::Work && ended
+        };
+        let rounds: Vec<_> = self.runs.iter().filter(made).chain([next]).collect();
+        let back = |pair: &&[&Run]| self.undone(pair[0], pair[1]).next().is_some();
+        let last = rounds.windows(2).next_back().filter(back)?;
+        Some(Returned {
+            round: rounds.windows(2).filter(back).count() + 1,
+            after: last[0].attempt,
+            reason: self.retry_reason(last[0], last[1]),
+        })
+    }
+
     fn retry_reason(&self, previous: &Run, next: &Run) -> String {
-        let changed = previous
-            .input
-            .refs
-            .iter()
-            .filter(|input| !next.input.refs.iter().any(|new| new.run_id == input.run_id));
-        let rejected = changed.filter_map(|input| {
-            self.runs
-                .iter()
-                .find(|run| run.id == input.run_id && run.ended(Outcome::Rejected))
-        });
-        let mut causes = std::iter::once(previous).chain(rejected);
+        let mut causes = std::iter::once(previous).chain(self.undone(previous, next));
         let reason = causes.find_map(|run| {
             run.failures
                 .iter()
                 .flatten()
+                .rev()
                 .flat_map(|failure| &failure.reasons)
                 .map(String::as_str)
                 .find(|text| !text.trim().is_empty())
