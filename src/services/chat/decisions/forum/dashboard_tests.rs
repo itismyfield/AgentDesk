@@ -8,7 +8,7 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::{Data, input, user_pairing};
+use crate::services::chat::{Data, input, pg_wakeup, user_pairing};
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
 mod mobile_devices;
@@ -112,7 +112,7 @@ impl Rig {
     }
 
     fn start_bot(&self) {
-        user_pairing::spawn(&self.shared);
+        self.run_pairings(&self.shared);
     }
 
     async fn bot(&self, id: u64) -> Arc<SharedData> {
@@ -138,12 +138,26 @@ impl Rig {
 
     async fn second_bot(&self) -> Arc<SharedData> {
         let shared = self.bot(discord_mock::BOT_ID).await;
-        user_pairing::spawn(&shared);
+        self.run_pairings(&shared);
         shared
     }
 
+    fn run_pairings(&self, bot: &Arc<SharedData>) {
+        let (pool, bot) = (self.pool.clone(), Arc::downgrade(bot));
+        tokio::spawn(async move {
+            let mut wake = pg_wakeup::subscribe(&pool, pg_wakeup::Topic::UserPairing);
+            while let Some(bot) = bot.upgrade() {
+                let _ = user_pairing::sweep(&pool, &bot, discord_mock::BOT_ID).await;
+                drop(bot);
+                wake.changed().await;
+            }
+        });
+    }
+
     async fn pairing_turn(&self, bot: &SharedData) {
-        user_pairing::send_waiting(&self.pool, bot).await.unwrap();
+        let ctx = bot_http::context(&bot.http).unwrap();
+        let id = ctx.cache.current_user().id.get();
+        user_pairing::sweep(&self.pool, bot, id).await.unwrap();
     }
 
     async fn open(&self, app: &Router) -> Opened {

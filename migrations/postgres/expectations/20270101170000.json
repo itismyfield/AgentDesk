@@ -1,0 +1,8 @@
+[
+  "column:user_session_pairings.dm_bot_id",
+  "column:user_session_pairings.dm_channel_id",
+  "column:user_session_pairings.dm_message_id",
+  "column:mobile_pairings.dm_bot_id",
+  "column:mobile_pairings.dm_channel_id",
+  "column:mobile_pairings.dm_message_id"
+]

@@ -193,7 +193,13 @@ async fn mobile_pairing_dm_is_claimed_after_a_concurrent_reader_releases_it_pg()
         .unwrap();
     let button = Secret::generate();
     let pool = rig.pool.clone();
-    let claim = claim_dm(&pool, PairingFor::Mobile, OWNER, &button.hash);
+    let claim = claim_dm(
+        &pool,
+        PairingFor::Mobile,
+        OWNER,
+        discord_mock::BOT_ID,
+        &button.hash,
+    );
     tokio::pin!(claim);
     let waiting = poll_within(
         async || {

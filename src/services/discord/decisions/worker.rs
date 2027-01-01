@@ -14,8 +14,9 @@ use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, PublicationState, RequestRow};
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::services::chat::outbound::bot_http::BotHandles;
+use crate::services::chat::pg_wakeup::{self, Topic};
 use crate::services::chat::queue::waiting_inputs::load_waiting_queue;
-use crate::services::chat::{Error, SharedData, decision_drain};
+use crate::services::chat::{Error, SharedData, decision_drain, user_pairing};
 
 const SWEEP: Duration = Duration::from_secs(15);
 const FIRST_POST: Duration = Duration::from_secs(10);
@@ -34,11 +35,13 @@ pub fn spawn(shared: &Arc<SharedData>, registry: Arc<HealthRegistry>, bots: Arc<
         let mut tick = tokio::time::interval(SWEEP);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut wake = Box::pin(WAKE.notified());
+        let mut pairings = pg_wakeup::subscribe(&pool, Topic::UserPairing);
         loop {
             tokio::select! {
                 _ = tick.tick() => {},
                 _ = &mut wake => {},
                 _ = grants.changed() => {},
+                () = pairings.changed() => {},
             }
             wake.set(WAKE.notified());
             let (Some(shared), Some(registry), Some(bots)) =
@@ -62,6 +65,9 @@ pub async fn sweep(
     let Some((bot, app)) = identity(shared) else {
         return Ok(());
     };
+    if let Err(error) = user_pairing::sweep(pool, shared, bot).await {
+        tracing::warn!(%error, "device pairing requests left for the next check");
+    }
     if shared.restart.reconcile_done.load(Ordering::Acquire)
         && crate::config::remote_agents::has_work()
         && let Err(error) = super::work_result::settle(pool).await

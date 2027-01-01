@@ -80,7 +80,6 @@ mod framework_setup {
             health_registry_for_setup.clone(),
             bot_http::clients(health_registry_for_setup).clone(),
         );
-        super::super::user_pairing::spawn(&shared);
         bot_http::clients(health_registry_for_setup)
             .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
             .await;

@@ -405,7 +405,7 @@ async fn select_as_owner(pool: &sqlx::PgPool, id: Uuid, ordinal: usize) {
         .await
         .unwrap();
     let pairing =
-        user_sessions::claim_dm(pool, user_sessions::PairingFor::Browser, 1, &button.hash)
+        user_sessions::claim_dm(pool, user_sessions::PairingFor::Browser, 1, 1, &button.hash)
             .await
             .unwrap()
             .unwrap();

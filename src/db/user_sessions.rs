@@ -91,7 +91,8 @@ pub(super) async fn expire_pairings(
     sqlx::query(in_pairings!(
         kind,
         "DELETE FROM ",
-        " WHERE expires_at <= NOW() AND created_at <= NOW() - INTERVAL '10 minutes'"
+        " WHERE expires_at <= NOW() AND created_at <= NOW() - INTERVAL '10 minutes'
+           AND (dm_message_id IS NULL OR decided_at IS NOT NULL)"
     ))
     .execute(&mut *conn)
     .await?;
@@ -266,6 +267,7 @@ pub async fn claim_dm(
     pool: &PgPool,
     kind: PairingFor,
     owner: u64,
+    bot: u64,
     button_hash: &str,
 ) -> Result<Option<ClaimedPairing>, sqlx::Error> {
     macro_rules! sql {
@@ -273,12 +275,19 @@ pub async fn claim_dm(
             concat!(
                 "UPDATE ",
                 $table,
-                " SET button_hash = $2, dm_claimed_at = NOW()
+                " SET button_hash = $2, dm_claimed_at = NOW(), dm_bot_id = $4
                  WHERE pairing_id = (
                      SELECT pairing_id FROM ",
                 $table,
-                "    WHERE (user_id <> $3 OR discord_user_id = $1) AND state = 'pending'
+                " waiting
+                     WHERE (user_id <> $3 OR discord_user_id = $1) AND state = 'pending'
                        AND dm_claimed_at IS NULL AND expires_at > NOW()
+                       AND COALESCE((
+                           SELECT p.provider_bot_id FROM decision_publications p
+                           JOIN decision_requests r USING (request_id)
+                           WHERE p.place = 'dm' AND p.dm_message_id IS NOT NULL
+                             AND r.recipient_user_id = waiting.discord_user_id
+                           ORDER BY p.started_at DESC LIMIT 1), $4) = $4
                      ORDER BY created_at LIMIT 1 FOR UPDATE)
                  RETURNING pairing_id, display_code::TEXT AS display_code, ",
                 $device,
@@ -294,6 +303,7 @@ pub async fn claim_dm(
         .bind(owner.to_string())
         .bind(button_hash)
         .bind(OWNER)
+        .bind(bot.to_string())
         .fetch_optional(pool)
         .await
 }
@@ -302,15 +312,49 @@ pub async fn settle_dm(
     pool: &PgPool,
     kind: PairingFor,
     pairing_id: Uuid,
-    sent: bool,
+    sent: Option<(u64, u64)>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(in_pairings!(
         kind,
         "UPDATE ",
-        " SET dm_state = $2 WHERE pairing_id = $1"
+        " SET dm_state = $2, dm_channel_id = $3, dm_message_id = $4 WHERE pairing_id = $1"
     ))
     .bind(pairing_id)
-    .bind(if sent { DmState::Sent } else { DmState::Failed })
+    .bind(sent.map_or(DmState::Failed, |_| DmState::Sent))
+    .bind(sent.map(|(channel, _)| channel.to_string()))
+    .bind(sent.map(|(_, message)| message.to_string()))
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+pub async fn lapsed_dms(
+    pool: &PgPool,
+    kind: PairingFor,
+    bot: u64,
+) -> Result<Vec<(Uuid, String, String)>, sqlx::Error> {
+    sqlx::query_as(in_pairings!(
+        kind,
+        "SELECT pairing_id, dm_channel_id, dm_message_id FROM ",
+        " WHERE dm_bot_id = $1 AND dm_message_id IS NOT NULL AND decided_at IS NULL
+           AND (state = 'expired' OR expires_at <= NOW())"
+    ))
+    .bind(bot.to_string())
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn forget_dm(
+    pool: &PgPool,
+    kind: PairingFor,
+    pairing_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(in_pairings!(
+        kind,
+        "UPDATE ",
+        " SET dm_message_id = NULL WHERE pairing_id = $1"
+    ))
+    .bind(pairing_id)
     .execute(pool)
     .await
     .map(drop)
