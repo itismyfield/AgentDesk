@@ -35,7 +35,10 @@ pub(super) fn retries(event: &str, error: &RelayFailure) -> bool {
     );
     let evidence = matches!(
         HookEventKind::from_path(event),
-        HookEventKind::SessionStart | HookEventKind::SessionState | HookEventKind::StopFailure
+        HookEventKind::SessionStart
+            | HookEventKind::SessionState
+            | HookEventKind::StopFailure
+            | HookEventKind::PermissionDenied
     );
     if !(evidence && transport) {
         return false;
