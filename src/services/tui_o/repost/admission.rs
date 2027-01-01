@@ -1,6 +1,3 @@
-#[cfg(any(test, feature = "test-support"))]
-mod test_support;
-
 use std::collections::BTreeSet;
 use std::io;
 
@@ -8,7 +5,7 @@ use sqlx::PgPool;
 
 use super::identity::{IDENTITY_VERSION, PieceKey, SPLIT_VERSION, payload_sha256, piece_of};
 use super::o_piece_attempts::AttemptResult;
-use super::o_piece_delivery::{self, AdmitOutcome, AdmittedBy, Failure, LedgerError, NewDelivery};
+use super::o_piece_delivery::{self, AdmitOutcome, AdmittedBy, LedgerError, NewDelivery};
 use super::provenance::{ProvenanceEntry, ProvenanceLog};
 use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::store::ledger::{PieceOutcome, PieceRecord};
@@ -155,20 +152,6 @@ impl From<LedgerError> for AdoptError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PriorBudget {
-    Known { counted_posts: u32 },
-    Unknown,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ApprovedRejected {
-    pub(crate) rejected_serial: u64,
-    pub(crate) key: PieceKey,
-    pub(crate) payload: String,
-    pub(crate) anchor: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdmittedKeys {
     Known(BTreeSet<PieceKey>),
@@ -297,28 +280,6 @@ impl<'a> Admitter<'a> {
             results.push((serial, result));
         }
         results
-    }
-
-    pub(crate) async fn adopt_operator(
-        &self,
-        approved: &ApprovedRejected,
-        prior: PriorBudget,
-    ) -> Result<AdmitOutcome, LedgerError> {
-        let mut new = self.delivery(
-            &approved.key,
-            &approved.payload,
-            approved.anchor,
-            approved.rejected_serial,
-        );
-        new.admitted_by = AdmittedBy::Operator;
-        new.original = AttemptResult::Rejected;
-        match prior {
-            PriorBudget::Known { counted_posts } => {
-                new.prior_retries = counted_posts.saturating_sub(1);
-            }
-            PriorBudget::Unknown => new.failure = Some(Failure::CapUnknown),
-        }
-        o_piece_delivery::admit(self.pool, &new).await
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -8,12 +8,9 @@ use crate::services::chat::models::{
 const DISCORD_SELECT_MENU_TEXT_LIMIT: usize = 100;
 
 pub(super) fn provider_card_color(provider: &ProviderKind) -> u32 {
-    match provider {
-        ProviderKind::Claude => 0xD97706,
-        ProviderKind::Codex => 0x10B981,
-        ProviderKind::Antigravity => 0x7C3AED,
-        ProviderKind::Unsupported(_) => 0x5865F2,
-    }
+    provider
+        .descriptor()
+        .map_or(0x5865F2, |entry| entry.card_color)
 }
 
 fn truncate_picker_text(raw: &str) -> String {

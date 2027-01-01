@@ -80,3 +80,77 @@ fn terminal_kinds_round_trip_only_for_terminal_capable_providers() {
     }
     assert_eq!(RuntimeHandoffKind::LegacyTmuxWrapper.provider(), None);
 }
+
+#[test]
+fn catalog_preserves_provider_labels_model_choices_and_credential_names() {
+    let expected = [
+        (
+            ProviderKind::Claude,
+            (
+                "기본값, 추천 Claude 모델, 직접 입력한 모델 이름",
+                &[][..],
+                None,
+                0xD97706,
+                "claude",
+                &["ANTHROPIC_API_KEY"][..],
+                "Claude",
+                true,
+            ),
+        ),
+        (
+            ProviderKind::Codex,
+            (
+                "기본값, 이 컴퓨터의 Codex 목록, 직접 입력한 모델 이름",
+                &[
+                    ("gpt-5-codex", "gpt-5-codex"),
+                    ("o3", "o3"),
+                    ("o4-mini", "o4-mini"),
+                ][..],
+                Some("Codex 채널에 없는 것: 자리를 비운 사이 요약, 예약 글 안내"),
+                0x10B981,
+                "codex",
+                &["OPENAI_API_KEY"][..],
+                "Codex",
+                true,
+            ),
+        ),
+        (
+            ProviderKind::Antigravity,
+            (
+                "기본값, 최근 agy 모델 목록, 직접 입력한 모델 이름",
+                &[][..],
+                Some(
+                    "Antigravity 채널 미지원: 빠른 모드, 하위 에이전트 카드, 백그라운드 작업 완료 카드(종료까지 턴 유지), 부재중 요약, 예약 글 안내, 터미널 직접 입력, 읽기 도구 전용 채널",
+                ),
+                0x7C3AED,
+                "agy",
+                &["NVIDIA_API_KEY"][..],
+                "agy",
+                false,
+            ),
+        ),
+    ];
+    for (provider, values) in expected {
+        let entry = provider.descriptor().unwrap();
+        assert_eq!(
+            (
+                entry.model_hint,
+                entry.model_aliases,
+                entry.help_limits,
+                entry.card_color,
+                entry.capabilities.binary_name,
+                entry.credential_env_keys,
+                entry.short_name,
+                entry.session_features.fast.is_ok()
+            ),
+            values
+        );
+        assert_eq!(
+            ProviderKind::canonical_short_name(provider.as_str()),
+            Some(entry.short_name)
+        );
+    }
+    for name in ["unknown", "CLAUDE", " codex ", "agy"] {
+        assert_eq!(ProviderKind::canonical_short_name(name), None);
+    }
+}
