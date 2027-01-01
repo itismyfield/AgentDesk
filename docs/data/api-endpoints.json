@@ -3816,7 +3816,7 @@
   },
   {
     "category": "routines",
-    "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec. To switch provider, detach the old routine when idle and POST /api/routines with agent_id and provider. PATCH has no provider field.",
+    "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec. Patch `provider` and `model` to change the AI from the next run.",
     "example": {
       "request": {
         "body": {
@@ -3903,7 +3903,7 @@
         "type": "boolean"
       },
       "provider": {
-        "description": "claude, codex or antigravity to fix the AI, auto to choose at each run, or null to follow the channel setting. Changing it drops the stored model",
+        "description": "claude, codex or antigravity to fix the AI, auto to choose at each run, or null to follow the channel setting. Sending it without `model` clears the stored model, even for the same AI. Omit both to keep them",
         "location": "body",
         "required": false,
         "type": "string|null"
