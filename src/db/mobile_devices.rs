@@ -318,7 +318,7 @@ pub async fn device(
 
 pub async fn user(pool: &PgPool, device_id: Uuid) -> Result<Option<UserSession>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT d.user_id, u.name, u.role, u.color, d.discord_user_id, TRUE AS secure,
+        "SELECT d.user_id, u.name, u.role, u.color, u.home_start_views, d.discord_user_id, TRUE AS secure,
                 d.expires_at, FALSE AS renewal_due
          FROM mobile_devices d JOIN dashboard_users u ON u.id = d.user_id
          WHERE d.device_id = $1 AND d.revoked_at IS NULL AND d.expires_at > NOW()",
