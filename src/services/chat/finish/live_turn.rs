@@ -83,6 +83,22 @@ impl RunningTurn {
         let id = self.turn.user_msg_id;
         (id != 0).then(|| crate::domain::ids::MessageId::new(id))
     }
+
+    pub fn requester(&self) -> Option<crate::domain::ids::UserId> {
+        let id = self.turn.request_owner_user_id;
+        (id != 0).then(|| crate::domain::ids::UserId::new(id))
+    }
+}
+
+pub async fn restarted(
+    shared: &Arc<SharedData>,
+    channel: u64,
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxSnapshot,
+) -> Option<RunningTurn> {
+    if mailbox.cancel_token.is_some() || mailbox.active_user_message_id.is_some() {
+        return None;
+    }
+    running(shared, channel).await.pop()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

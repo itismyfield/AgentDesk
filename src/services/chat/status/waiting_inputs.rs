@@ -129,11 +129,11 @@ impl LiveInputs for HealthRegistry {
             let observed = match only {
                 Some(channel) => {
                     let channel = ChannelId::new(channel);
-                    let Some(mailbox) = shared.mailbox_peek(channel) else {
-                        continue;
+                    let snapshot = match shared.mailbox_peek(channel) {
+                        Some(mailbox) => mailbox.try_snapshot().await.map_err(|_| ()),
+                        None => Ok(Default::default()),
                     };
-                    std::iter::once((channel, mailbox.try_snapshot().await.map_err(|_| ())))
-                        .collect()
+                    std::iter::once((channel, snapshot)).collect()
                 }
                 None => {
                     let (queues, owners) =
@@ -154,10 +154,17 @@ impl LiveInputs for HealthRegistry {
                 let snapshot = snapshot.map_err(|()| unreachable())?;
                 let mut inputs = Vec::new();
                 let active = snapshot.active_user_message_id;
-                if let Some(message) = active {
-                    let user = snapshot
-                        .active_request_owner
-                        .and_then(|id| person(id.get()));
+                let mut turn = active.map(|message| (message, snapshot.active_request_owner));
+                #[cfg(unix)]
+                if turn.is_none() {
+                    use crate::services::chat::finish::live_turn::restarted;
+                    let restarted = restarted(&shared, channel.get(), &snapshot);
+                    let restarted = tokio::time::timeout_at(deadline, restarted).await;
+                    turn = (restarted.map_err(|_| unreachable())?)
+                        .and_then(|turn| Some((turn.message()?, turn.requester())));
+                }
+                if let Some((message, requester)) = turn {
+                    let user = requester.and_then(|id| person(id.get()));
                     inputs.push((LiveInputKind::Turn, message.get(), user));
                 }
                 if snapshot.v2_queue.is_some()

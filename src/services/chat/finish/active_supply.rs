@@ -670,6 +670,20 @@ impl NativeEffectPorts<'_> {
         self.settle_current(channel, token, Run::Stop).await
     }
 
+    pub async fn settle_unanswered_stop(&self, channel: ChannelId, id: &AttemptId) {
+        let settled = async {
+            let owners = self.shared.restart.native_channel_owners.get();
+            let owners = owners.ok_or("native channel owner not active")?;
+            let owner = owners.existing(channel.get()).await?;
+            let owner = owner.ok_or("native channel owner missing")?;
+            cancel_captured(&owner, id).await?;
+            self.drive(&owner, id).await
+        };
+        if let Err(detail) = settled.await {
+            tracing::warn!(channel_id = channel.get(), %detail, "unanswered stop settlement held");
+        }
+    }
+
     async fn settle_current(
         &self,
         channel: ChannelId,
