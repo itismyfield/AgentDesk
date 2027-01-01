@@ -164,16 +164,6 @@ impl Drop for ReapChild {
     }
 }
 
-pub fn assert_restores_after_panic(
-    test_name: &'static str,
-    keys: &[&'static str],
-    prior_present: bool,
-    exercise: impl FnOnce(),
-) {
-    let test_name = test_name.split_once("::").expect("crate-qualified test").1;
-    assert_restores(test_name, keys, prior_present, exercise, &[Mode::Panic]);
-}
-
 pub fn assert_root_restored(prior_present: bool, exercise: impl FnOnce()) {
     assert_restores_on_return_and_panic(&["AGENTDESK_ROOT_DIR"], prior_present, exercise);
 }

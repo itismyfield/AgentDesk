@@ -114,7 +114,6 @@ pub mod fixture {
             default_behavior: ProviderDefaultBehavior {
                 resume_without_reset: false,
                 runtime_model: None,
-                source_label: "test",
             },
             default_context_window: 0,
             context_window_known: false,

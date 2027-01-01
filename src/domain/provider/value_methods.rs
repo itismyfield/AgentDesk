@@ -95,7 +95,6 @@ impl ProviderKind {
             .unwrap_or(ProviderDefaultBehavior {
                 resume_without_reset: true,
                 runtime_model: None,
-                source_label: "provider default",
             })
     }
 
