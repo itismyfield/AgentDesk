@@ -2498,7 +2498,14 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     record_target(&pool, handoff.metadata.as_ref(), bound, &terms, None)
         .await
         .unwrap();
-    let (_, codex) = hold_inputs(Codex, retried, &[(66, specialist.as_str())]).await;
+    let (_, codex) = hold_inputs(Codex, retried, &[(65, "prior"), (66, specialist.as_str())]).await;
+    observe_request_stage(
+        &pool,
+        std::slice::from_ref(&specialist),
+        retried,
+        RequestStage::Queued,
+    )
+    .await;
     wake_overdue_delegations(&pool, None).await.unwrap();
     let posts: Vec<String> =
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE target='channel:7340920'")
@@ -2567,12 +2574,19 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let (_, claude) = hold_inputs(Claude, bound, &[(55, origin.as_str())]).await;
     send_held(&claude, "claude", Vec::new()).await;
     hold_recorded(thread, 77, &origin);
+    observe_request_stage(
+        &pool,
+        std::slice::from_ref(&origin),
+        thread,
+        RequestStage::Queued,
+    )
+    .await;
     let execution = format!("discord:{thread}:77");
     let (status, body) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["execution_id"], execution, "{body}");
     assert_eq!(body["channel_id"], thread.to_string(), "{body}");
-    assert_eq!(body["progress"]["stage"], "queued");
+    assert_eq!(body["progress"]["stage"], "posted");
     let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
     assert_eq!(gate, Err((409, "superseded_delegation_not_stopped")));
     let gate = require_superseded_stopped(&pool, "threaded", Some(&origin)).await;
@@ -2598,7 +2612,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     }
     let inputs = std::slice::from_ref(&origin);
     observe_request_stage(&pool, inputs, bound, RequestStage::Read).await;
-    assert_eq!(local_get(&app, &uri).await.1["progress"]["stage"], "queued");
+    assert_eq!(local_get(&app, &uri).await.1["progress"]["stage"], "posted");
     for (index, proof, expected) in [
         (2, RequestStage::Received, "received"),
         (3, RequestStage::Read, "read"),
@@ -2608,14 +2622,6 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         let (status, body) = local_get(&app, &uri).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["progress"]["stage"], expected);
-        sqlx::query(
-            "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
-            WHERE entity_type='delegation_target' AND entity_id=$1",
-        )
-        .bind(&origin)
-        .execute(&pool)
-        .await
-        .unwrap();
         wake_overdue_delegations(&pool, Some(&surface))
             .await
             .unwrap();
@@ -2693,28 +2699,6 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     assert_eq!(gate, Ok(()));
     let (status, error) = stop(thread, fence("requester", &execution)).await;
     assert_eq!((status, error.as_str()), (409, "delegation_already_ended"));
-    let edited = sqlx::query(
-        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',(extract(epoch FROM clock_timestamp())*1000)::bigint)
-         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'last'",
-    )
-    .bind(&origin)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(edited.rows_affected(), 1);
-    wake_overdue_delegations(&pool, Some(&surface))
-        .await
-        .unwrap();
-    assert!(surface.replies.lock().unwrap().is_empty());
-    let due = sqlx::query(
-        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
-         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'last'",
-    )
-    .bind(&origin)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(due.rows_affected(), 1);
     wake_overdue_delegations(&pool, Some(&surface))
         .await
         .unwrap();

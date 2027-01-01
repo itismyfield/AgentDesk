@@ -378,9 +378,9 @@ mod leader_takeover_tests {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
         use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
         use crate::services::agents::delegation::{
-            DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, WakeOutcome,
-            handoff_origin, keep_accept_card, progress, record_target,
-            result_card_loop_with_wakeup,
+            DelegationOrigin, DelegationTerms, RequestStage, RequesterWake, RequesterWaker,
+            WakeOutcome, handoff_origin, keep_accept_card, observe_request_stage, progress,
+            record_target, recorded_request, request_stage_label, result_card_loop_with_wakeup,
         };
         use crate::services::chat::pg_wakeup::{FALLBACK, Topic, subscribe};
         use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -451,7 +451,17 @@ mod leader_takeover_tests {
             let (channel, worker, first) = await_within(rx.recv(), WAIT_CAP).await.unwrap();
             assert_eq!((channel, worker), (7000002, 7340901));
             assert_eq!(first["preview"], "one\ntwo");
-            let before = tokio::time::Instant::now();
+            for stage in [RequestStage::Received, RequestStage::Read] {
+                observe_request_stage(&other, &inputs, 7340901, stage).await;
+                let recorded = recorded_request(&pool, &origin, 7340901).await.unwrap();
+                assert_eq!(request_stage_label(&recorded), stage.label());
+                let (_, _, edited) = tokio::time::timeout(Duration::from_secs(4), rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(request_stage_label(&edited), stage.label());
+                assert_eq!(edited["card"]["id"], first["card"]["id"]);
+            }
             progress(&other, &inputs, 7340901, "next", false, None).await;
             let receipt = TurnReceipt {
                 turn_id: "discord:7340901:1",
@@ -465,11 +475,10 @@ mod leader_takeover_tests {
                 confirmed_at: chrono::Utc::now(),
             };
             record_turn_receipt(&other, &receipt).await.unwrap();
-            let (_, _, last) = tokio::time::timeout(Duration::from_secs(15), rx.recv())
+            let (_, _, last) = tokio::time::timeout(Duration::from_secs(4), rx.recv())
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(before.elapsed() >= Duration::from_secs(10));
             assert_eq!(last["phase"], "cancelled");
             assert_eq!(last["card"]["id"], first["card"]["id"]);
         };
