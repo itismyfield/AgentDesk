@@ -12,7 +12,7 @@ export type ChipTone = DotTone | "accent";
 
 export const cn = (...classes: Array<string | undefined | null | false>) => twMerge(classes.filter(Boolean).join(" "));
 
-export const TONE_COLOR: Record<DotTone, string> = {
+const TONE_COLOR: Record<DotTone, string> = {
   neutral: "var(--fg-faint)",
   ok: "var(--ok)",
   info: "var(--info)",
