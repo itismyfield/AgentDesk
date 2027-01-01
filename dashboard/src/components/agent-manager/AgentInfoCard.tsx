@@ -89,7 +89,7 @@ export default function AgentInfoCard({ onClose, backLabel, ...props }: AgentInf
         ) : (
           <div className="flex min-h-8 items-center justify-between gap-3">
             {views}
-            <IconButton icon={<X size={15} />} label={tr("상세 닫기", "Close details")} onClick={onClose} />
+            <IconButton className="-mr-1.5! pointer-coarse:-mr-3.5!" icon={<X size={15} />} label={tr("상세 닫기", "Close details")} onClick={onClose} />
           </div>
         )
       }
