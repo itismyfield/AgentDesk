@@ -9,6 +9,8 @@ use crate::services::channel_roles::config_projection::{
 };
 use crate::services::chat::bot_runtime::UPLOAD_MAX_AGE;
 use crate::services::chat::button_cards;
+#[cfg(unix)]
+use crate::services::chat::finish::live_turn::running;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::handoff::handoff_channel;
 use crate::services::chat::ids;
@@ -449,7 +451,14 @@ async fn is_waiting(data: &Data, channel: ChannelId, message: MessageId) -> Resu
         .await?;
     let turn = shared.observed_mailbox(channel).await;
     let turn = turn.map_err(|_| "mailbox unreachable")?.unwrap_or_default();
+    #[cfg(unix)]
+    let running = running(shared, channel.get()).await;
+    #[cfg(unix)]
+    let answering = running.iter().any(|turn| turn.answers(message));
+    #[cfg(not(unix))]
+    let answering = false;
     Ok(queued
+        || answering
         || turn.active_user_message_id == Some(message)
         || turn.active_absorbed_source_ids.contains(&message))
 }

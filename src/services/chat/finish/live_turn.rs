@@ -88,6 +88,11 @@ impl RunningTurn {
         let id = self.turn.request_owner_user_id;
         (id != 0).then(|| crate::domain::ids::UserId::new(id))
     }
+
+    pub fn answers(&self, message: crate::domain::ids::MessageId) -> bool {
+        let id = message.get();
+        self.turn.user_msg_id == id || self.turn.source_message_ids.contains(&id)
+    }
 }
 
 impl SharedData {
