@@ -627,6 +627,7 @@ impl Program {
                 let id = self.context(session).expected_native_session_id.unwrap();
                 let path = claude_transcript_path(&self.home, &id, Some(&self.home)).unwrap();
                 let user = json!({"type": "user", "sessionId": id, "timestamp": Utc::now(),
+                    "cwd": self.home,
                     "message": {"role": "user", "content": prompt}});
                 let answer = json!({"type": "result", "sessionId": id, "result": "답"});
                 append(&path, &[user, answer]);
@@ -1262,6 +1263,91 @@ async fn a_resumed_thread_whose_start_came_late_takes_its_first_prompt_once() {
         assert_eq!(rig.conversation(), conversation, "{kind:?}");
         let world = rig.core(kind).world();
         assert_eq!(taken(&world), [(false, 1), (true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_goes_on_with_the_conversation_its_operator_chose_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::resume_plan::{
+        self, OperatorSource, OperatorTarget,
+    };
+    use crate::services::claude::hosted_turn::handoff::operator_claude_root;
+    let hc = HostKind::HerdrCore;
+    for (provider, channel) in [ProviderKind::Claude, ProviderKind::Codex]
+        .into_iter()
+        .zip(7_583_181..)
+    {
+        let rig = Rig::open(hc, provider.clone(), channel, Some(7_583_180)).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        rig.end(hc);
+        let (overlay, root) = if provider == ProviderKind::Claude {
+            let overlay = HostedTurnPorts::auth_overlay(&rig, &rig.owner.logical_key).unwrap();
+            let root = operator_claude_root(&overlay);
+            (overlay, root)
+        } else {
+            let overlay = crate::services::org_schema::overlay_from_tmux_session(
+                provider.clone(),
+                &rig.owner.logical_key,
+            )
+            .unwrap();
+            let root = restart_intent::operator_codex_root(&overlay);
+            (overlay, root)
+        };
+        let logged = events::binding_events_since(channel, 0).unwrap();
+        let (event, source) = logged
+            .iter()
+            .rev()
+            .find_map(|event| match &event.new {
+                BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+                    Some((event, source.clone()))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let (row, retired) = (rig.row().session_id(), rig.record());
+        let (clear_generation, clear_token) =
+            resume_plan::operator_clear_pg(&rig.pool, &rig.owner, row)
+                .await
+                .unwrap();
+        let target = OperatorTarget {
+            owner: rig.owner.clone(),
+            predecessor: retired.execution_nonce.clone(),
+            source: OperatorSource {
+                session_id: source.session_id.clone(),
+                path: source.path,
+                dev: source.dev,
+                ino: source.ino,
+                binding_seq: event.seq,
+                binding_nonce: event.execution_nonce.clone().unwrap(),
+            },
+            cwd: rig.home.canonicalize().unwrap().display().to_string(),
+            provider_root: root.unwrap(),
+            profile: overlay.profile_id,
+            clear_generation,
+            clear_token,
+            launch_nonce: None,
+            completed: false,
+        };
+        let saved = resume_plan::save_operator_target_pg(&rig.pool, row, &retired, &target);
+        assert!(saved.await.unwrap(), "{provider:?}");
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), source.session_id, "{provider:?}");
+        assert_eq!(
+            taken(&rig.core(hc).world()),
+            [(false, 1), (true, 1)],
+            "{provider:?}"
+        );
+        let used: Vec<bool> = sqlx::query_scalar(
+            "SELECT (evidence#>>'{operator_resume,completed}')::boolean
+             FROM hosted_resume_targets
+             WHERE session_id = $1 AND evidence ? 'operator_resume'",
+        )
+        .bind(row)
+        .fetch_all(&rig.pool)
+        .await
+        .unwrap();
+        assert_eq!(used, [true], "{provider:?}");
     }
 }
 
