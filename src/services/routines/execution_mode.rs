@@ -7,7 +7,7 @@ const RUN_SPEC_VERSION: i64 = 1;
 
 mod provider_choice;
 mod runner;
-pub use provider_choice::ProviderChoice;
+pub use provider_choice::{ProviderChoice, RunAi, RunAiMode};
 pub use runner::RunnerSpec;
 use runner::validate_runner;
 

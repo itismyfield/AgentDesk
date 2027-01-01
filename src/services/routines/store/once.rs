@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::platform::resolve_self_instance_id_without_config as node;
-use crate::services::routines::provider_choice::RunAi;
+use crate::services::routines::execution_mode::RunAi;
 
 pub const INPUT_LOCK: &str = "routine_input";
 

@@ -1,3 +1,22 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunAiMode {
+    Channel,
+    Fixed,
+    Auto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAi {
+    pub mode: RunAiMode,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
 pub struct ProviderChoice {
     pub provider: Option<String>,

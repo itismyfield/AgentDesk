@@ -1,11 +1,10 @@
-use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, PgPool};
 
 pub use crate::config::channel_snowflake;
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_on};
 use crate::domain::provider::ProviderKind;
 
-pub use super::execution_mode::ProviderChoice;
+pub use super::execution_mode::{ProviderChoice, RunAi, RunAiMode};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -31,23 +30,6 @@ pub enum RunPick {
     Channel,
     Fixed,
     Auto { same_provider_only: bool },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RunAiMode {
-    Channel,
-    Fixed,
-    Auto,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunAi {
-    pub mode: RunAiMode,
-    pub provider: String,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub reason: Option<String>,
 }
 
 #[derive(Clone, Copy)]
