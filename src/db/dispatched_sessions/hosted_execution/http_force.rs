@@ -205,7 +205,6 @@ impl HostedObservation {
                 &owner.channel_id,
                 self.session_id(),
                 previous,
-                !scheduled,
             )
             .await
             .map_err(|e| e.to_string())?;
