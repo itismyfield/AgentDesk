@@ -1783,6 +1783,8 @@ async fn a_split_file_must_be_in_main_or_made_by_an_earlier_item_pg() {
     let repo = tempfile::tempdir().unwrap();
     let git = |args: &str| world::git(repo.path(), args);
     git("init");
+    git("config user.name tester");
+    git("config user.email test@example.org");
     git("remote add origin https://github.com/owner/repo.git");
     std::fs::create_dir(repo.path().join("src")).unwrap();
     for name in ["a", "c"] {
