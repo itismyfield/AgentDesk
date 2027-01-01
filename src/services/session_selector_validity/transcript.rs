@@ -133,13 +133,7 @@ pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key
     .unwrap_or(false)
 }
 
-pub fn agy_profile() -> Option<PathBuf> {
-    let login = crate::config::test_instance::environment::provider_home("antigravity").ok()?;
-    session_files::profile_dir(|key| match &login {
-        Some(home) => (key == session_files::HOME_KEY).then(|| home.into()),
-        None => std::env::var_os(key),
-    })
-}
+pub use session_files::agy_profile;
 
 pub fn agy_transcript(id: &str) -> std::io::Result<Option<(PathBuf, bool)>> {
     let Some(path) = agy_profile().and_then(|root| session_files::transcript_path(&root, id))

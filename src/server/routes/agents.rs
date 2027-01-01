@@ -180,9 +180,10 @@ pub(crate) struct AgentTurnResponse {
 pub async fn agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    let (status, turn_presence) = load_agent_turn_status_pg(
+    let (mut status, turn_presence) = load_agent_turn_status_pg(
         pool,
         &id,
         turn_busy,
@@ -190,6 +191,7 @@ pub async fn agent_turn(
     )
     .await
     .map_err(lookup_error)?;
+    transcripts::show_current(&state, pool, &id, &headers, &mut status).await;
     Ok(ok(json!(AgentTurnResponse {
         status,
         turn_presence,
@@ -564,6 +566,14 @@ async fn submit_handoff(
             (body, Some(requester))
         }
     };
+    let (name, secret) = crate::services::chat::local_api::human_press();
+    let pressed = headers.get(name).is_some_and(|sent| sent == secret);
+    if let Some(files) = &body.resend {
+        if !pressed && restart.is_none() && approved.is_none() {
+            return Err(bad_request("attachments_not_allowed"));
+        }
+        body.prompt = files.prompt().to_owned();
+    }
     let voice_room = body.take_voice_room()?;
     let routing_prompt = body.routing_prompt.take();
     if body.select_only {
@@ -592,7 +602,10 @@ async fn submit_handoff(
         require_superseded_stopped,
         thread_worker::{key_hash, runs_in_own_thread},
     };
-    use crate::services::chat::handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
+    use crate::services::chat::cards::receipt::MISSING_FILES;
+    use crate::services::chat::handoff::{
+        AgentHandoffError, ThreadWorkerHandoff, start_agent_handoff_turn,
+    };
     let delegates =
         body.delegation == Some(true) || body.source.as_deref().map(str::trim) != Some("imessage");
     let refuse = |(status, error): (u16, &str)| {
@@ -691,7 +704,7 @@ async fn submit_handoff(
         .await
         .map_err(refuse)?;
         let mut reused = None;
-        if !auto {
+        if !auto && !pressed {
             let own = runs_in_own_thread(delegates, from, &to_agent_id);
             (reused, known_key) = delegation_worker(pool, from, &mut prepared, own, key.as_deref())
                 .await
@@ -723,7 +736,7 @@ async fn submit_handoff(
             terms.requester_provider = d.requester_provider.as_str().to_owned();
             let task = respond::trimmed_nonempty(routing_prompt.as_deref());
             terms.set_request(&body.prompt, task);
-            let mut human = None;
+            let mut human = pressed.then(chrono::Utc::now);
             if let Ok(automations) = Automations::new(state) {
                 let turn = automations
                     .channel_turn(terms.requester_channel)
@@ -731,7 +744,7 @@ async fn submit_handoff(
                     .ok()
                     .flatten();
                 terms.requester_user = automations.turn_user(turn.as_ref()).await.ok().flatten();
-                human = turn
+                let asked = turn
                     .as_ref()
                     .filter(|turn| {
                         requested_parent.is_none_or(|parent| {
@@ -743,6 +756,7 @@ async fn submit_handoff(
                         })
                     })
                     .and_then(|turn| turn.human_message_at());
+                human = human.or(asked);
             }
             release = Some(
                 user_stop::Admission::check(
@@ -788,6 +802,7 @@ async fn submit_handoff(
     let thread_parent = requester.parent;
     let reused = requester.reused.as_ref();
     let mut remote = None;
+    let mut workplace = None;
     let mut target_bindings = None;
     if let Some(d) = &delegation {
         use crate::services::chat::handoff::handoff_channel;
@@ -809,6 +824,7 @@ async fn submit_handoff(
             target_bindings = Some(bindings);
             (provider, channel)
         };
+        workplace = Some(channel);
         let mut context = forward::ForwardCallerContext::from(state);
         if context.cluster_instance_id.is_none() {
             context.cluster_instance_id = crate::config::session_hosts::local_node();
@@ -836,7 +852,8 @@ async fn submit_handoff(
     let restart_body = (!forwarded && delegation.is_some() && card_id.is_none() && voice_room.is_none()).then(|| json!({
         "from_agent_id": body.from_agent_id, "prompt": body.prompt, "channel_kind": body.channel_kind,
         "prefix": body.prefix, "expect_reply": body.expect_reply, "message_kind": body.message_kind,
-        "requester_channel_id":requester.terms.requester_channel.to_string(),"delegation":true
+        "requester_channel_id":requester.terms.requester_channel.to_string(),"delegation":true,
+        "resend": body.resend
     }));
     let result = async {
         if let Some((context, owner)) = remote {
@@ -844,6 +861,9 @@ async fn submit_handoff(
             body.delegation = Some(true);
             body.metadata = metadata;
             body.interrupt_policy = None;
+            if body.resend.is_some() {
+                body.prompt.clear();
+            }
             return requester
                 .forward(pool, &context, to_agent_id.trim(), &owner, body)
                 .await;
@@ -862,7 +882,17 @@ async fn submit_handoff(
             .unwrap_or(true)
             .then_some(body.message_kind.unwrap_or_default());
         let minted = route.is_none();
+        let mut stored = true;
+        if let Some(files) = body.resend.take() {
+            let prompt = match workplace {
+                Some(channel) => files.prepare(pool, channel.into()).await,
+                None => None,
+            };
+            stored = prompt.is_some();
+            body.prompt = prompt.unwrap_or_default();
+        }
         let started = match &delegation {
+            _ if !stored => Err(AgentHandoffError::bad_request(MISSING_FILES)),
             Some(delegation) if own_thread => {
                 let handoff = ThreadWorkerHandoff {
                     agent_id: &to_agent_id,

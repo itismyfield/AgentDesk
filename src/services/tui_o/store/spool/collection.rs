@@ -133,9 +133,8 @@ impl super::super::OStore {
             return Some(false);
         }
         if recorded_only {
-            return Some(
-                !records.is_empty() && era.is_none_or(|e| !e.initial_channels.contains(&channel)),
-            );
+            let delivered = !records.is_empty() || agy_delivery::has_archive(root, channel).ok()?;
+            return Some(delivered && era.is_none_or(|e| !e.initial_channels.contains(&channel)));
         }
         era?;
         let init = store.read_init(channel).ok()??;

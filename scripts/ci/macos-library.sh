@@ -29,8 +29,10 @@ if [[ "$1" == adk-runtime ]]; then
 fi
 SECONDS=0
 rc=0
-/usr/bin/time -l gtimeout --kill-after=15s 100m cargo test -p "$1" --lib -- "${args[@]}" 2>&1 | tee "$log" || rc=$?
+/usr/bin/time -l gtimeout --kill-after=15s 100m cargo nextest run -p "$1" --lib --profile ci \
+  --no-tests warn --color never -- "${args[@]}" 2>&1 | tee "$log" || rc=$?
 peak="$(awk '/[0-9] +maximum resident set size$/ {print $1}' "$log" | tail -1)"
-printf '%s: %ss, 최대 RSS(bytes): %s, 종료: %s\n' "$1" "$SECONDS" "${peak:-미확인}" "$rc" >> "$GITHUB_STEP_SUMMARY"
+tests="$(sed -n 's/^ *Summary \[[^]]*\] //p' "$log" | tail -1)"
+printf '%s: %ss, 최대 RSS(bytes): %s, 종료: %s, 시험: %s\n' "$1" "$SECONDS" "${peak:-미확인}" "$rc" "${tests:-미확인}" >> "$GITHUB_STEP_SUMMARY"
 (( rc == 0 )) || exit "$rc"
 [[ "$peak" =~ ^[1-9][0-9]*$ ]]

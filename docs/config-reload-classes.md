@@ -164,7 +164,7 @@ seconds with content comparison, independently of native filesystem notification
 | `mobile` | restart | `src/server/routes/mobile.rs` caller, relay_key and card answers (AppState.config Arc built in server::run) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/chat/answer/agy/translate.rs` configured_endpoint (current()) |
-| `session_idle.close_minutes` | live | `src/config.rs` session_idle (each sweep and termination check) |
+| `session_idle.close_minutes` | live | `src/config.rs` session_idle (each terminal sweep and structured relay retirement request) |
 | `session_idle.new_session_hours` | live | `src/services/tui_input/human_frame/history/v2/transcript_evidence.rs` auto_clear_expired_at (each resume decision) |
 | `session_hosts` | restart | `src/config/session_hosts.rs` install (endpoints at boot, channel assignments via refresh_bindings) |
 | `integrations.google_calendar` | restart | `src/server/routes/personal_site.rs` Site (owner, calendar and OAuth credential file captured at boot) |

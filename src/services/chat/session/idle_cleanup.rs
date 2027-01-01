@@ -202,7 +202,7 @@ pub(super) async fn cleanup_idle_agy(
     .bind(&shared.token_hash)
     .bind(node)
     .bind(dialect.id())
-    .bind(dialect.idle_limit().as_secs_f64())
+    .bind(crate::config::session_idle().close_after().as_secs_f64())
     .fetch_all(pool)
     .await
     {
@@ -341,7 +341,7 @@ async fn retire_idle_agy(
     let rest = if outdated.is_some() {
         Duration::ZERO
     } else {
-        dialect.idle_limit()
+        crate::config::session_idle().close_after()
     };
     let db = |error: sqlx::Error| error.to_string();
     let mut tx = pool.begin().await.map_err(db)?;
@@ -516,7 +516,7 @@ async fn idle_agy_selector(
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) -> bool {
     use super::agy_delivery::{Plan, custody_for};
     use crate::services::agy_acp::{dialect::Dialect, recorded_steering::active_for};
-    use crate::services::tui_o::store::agy_delivery::survey;
+    use crate::services::tui_o::store::agy_delivery::active;
     let id = channel.get();
     let provider = shared.provider.as_str();
     if Dialect::ALL
@@ -530,7 +530,7 @@ pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) 
         return !custody_for(id, provider);
     }
     crate::config::runtime_root().is_some_and(|root| {
-        survey(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))
+        active(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))
     })
 }
 
