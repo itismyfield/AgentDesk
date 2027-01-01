@@ -207,8 +207,22 @@ cd -- {} || exit 1
 printf '\033]0;{}\007'
 while [[ -f "$0" && ! -f "$0.go" ]]; do sleep 0.1; done
 [[ -f "$0.go" ]] || exit 1
+window=$(<"$0.go")
+/usr/bin/mkfifo -m 600 "$0.done" || exit 1
 /bin/mv "$0.go" "$0.started" || exit 1
+trap : INT
+(
 {}
+)
+answer=
+[[ -p "$0.done" ]] && exec 3<>"$0.done" && read -r -u 3 answer
+/bin/rm -f -- "$0" "$0.started" "$0.done"
+/bin/rmdir -- "${{0:h}}"
+[[ "$answer" == close && "$window" == <-> ]] || exit 0
+/usr/bin/nohup /bin/zsh -fc 'sleep 2; exec /usr/bin/osascript -e "tell application \"Terminal\"
+set mine to window id $1
+if (count of tabs of mine) is 1 and not (busy of tab 1 of mine) then close mine saving no
+end tell"' close "$window" </dev/null >/dev/null 2>&1 &!
 "#,
             shell_escape(dir),
             tag,
@@ -289,8 +303,8 @@ fn select(
     args: &Args,
     driver: Option<&Path>,
     start: impl FnOnce() -> Result<(), DriverError>,
-) -> Result<(i32, u64), String> {
-    let launched = args
+) -> Result<(i32, u64, Option<PathBuf>), String> {
+    let mut launched = args
         .dir
         .as_deref()
         .zip(args.command.as_deref())
@@ -330,9 +344,12 @@ fn select(
             .ok_or(error)
         });
         let rows = reply.map_err(|e| e.to_string())?;
-        if let Some(window) = choose(&rows, args, title)? {
-            if let Some((temp, _)) = &launched {
-                std::fs::write(temp.path().join("handoff.command.go"), [])
+        if let Some((pid, window)) = choose(&rows, args, title)? {
+            let mut terminal = None;
+            if let Some((temp, _)) = launched.take() {
+                let ready = temp.path().join("handoff.command.ready");
+                std::fs::write(&ready, window.to_string()).map_err(|e| e.to_string())?;
+                std::fs::rename(ready, temp.path().join("handoff.command.go"))
                     .map_err(|e| e.to_string())?;
                 while !temp.path().join("handoff.command.started").exists() {
                     if Instant::now() >= until {
@@ -340,8 +357,9 @@ fn select(
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
+                terminal = Some(temp.keep().join("handoff.command.done"));
             }
-            return Ok(window);
+            return Ok((pid, window, terminal));
         }
         if launched.is_none() || Instant::now() >= until {
             return Err("창을 찾지 못했으니 열린 창의 제목(--title)이나 번호(--window-id)를 다시 입력해 주세요.".into());
@@ -381,10 +399,10 @@ pub(super) fn run(args: Args) -> Result<(), String> {
     )
     .map_err(|why| format!("--tried, --blocked / --human-only: {why}"))?;
     let driver = crate::services::platform::binary_resolver::desktop_driver_path();
-    let (pid, window) = select(&args, driver.as_deref(), start_driver)?;
+    let (pid, window, terminal) = select(&args, driver.as_deref(), start_driver)?;
     let mut body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
-        "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
+        "pid":pid,"window_id":window,"terminal":terminal,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
     if let Some(text) = args.expect_text {
         body["expect_text"] = Value::String(text);
     }
@@ -417,6 +435,7 @@ mod tests {
                 .then_some(())
                 .ok_or(DriverError::Stopped)
         })
+        .map(|(pid, window, _)| (pid, window))
     }
 
     fn fake_driver(dir: &Path, script: &str) -> PathBuf {

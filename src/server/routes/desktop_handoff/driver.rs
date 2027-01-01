@@ -34,6 +34,7 @@ pub(super) struct Opened {
 
 pub const CARDS: &str = "runtime/handoff-cards";
 const DISPLAY: &str = "handoff-display";
+const VIRTUAL_DISPLAY: &str = "TailRemote Display";
 const REPAINT_WINDOW: Duration = Duration::from_millis(150);
 const PLATE_LIFE: Duration = Duration::from_secs(12);
 const SECOND: Duration = Duration::from_secs(1);
@@ -55,6 +56,33 @@ pub(super) struct Target {
     pub pid: i32,
     pub window_id: u64,
     pub space: Option<Space>,
+    pub terminal: Option<PathBuf>,
+}
+
+pub(super) fn close_finished_terminal(waiting: &Path) {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        if !fs::symlink_metadata(waiting).is_ok_and(|file| file.file_type().is_fifo()) {
+            return;
+        }
+        let mut options = fs::OpenOptions::new();
+        options
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        if let Ok(mut finished) = options.open(waiting) {
+            let _ = finished.write_all(b"close\n");
+        }
+        let _ = fs::remove_file(waiting);
+    }
+    #[cfg(not(unix))]
+    let _ = waiting;
+}
+
+enum Front {
+    Raised,
+    SecurityPrompt,
 }
 
 pub(super) fn new_session() -> String {
@@ -247,12 +275,20 @@ impl Desktop {
         Some((view, plate))
     }
 
-    async fn front(&self, args: &Value) -> Result<(), Reply> {
-        let front = call(&self.driver_bin, "bring_to_front", args.clone())
-            .await
-            .map_err(screen_error)?;
+    async fn front(&self, args: &Value) -> Result<Front, Reply> {
+        let front = match call(&self.driver_bin, "bring_to_front", args.clone()).await {
+            Err(HandoffError::SecurityPrompt) => {
+                let window = self.window(args, false).await.map_err(screen_error)?;
+                return if window["is_on_screen"] == true {
+                    Ok(Front::SecurityPrompt)
+                } else {
+                    Err(screen_error(WindowClosed))
+                };
+            }
+            result => result.map_err(screen_error)?,
+        };
         if front["activated"] == true && front["landed_on_target"] != false {
-            return Ok(());
+            return Ok(Front::Raised);
         }
         let mut ko = "선택한 창을 맨 앞으로 가져오지 못했어요.".to_owned();
         let mut en = "Could not bring the window to the front.".to_owned();
@@ -309,7 +345,9 @@ impl Desktop {
         let (url, displays) = self.remote().await.map_err(no_remote)?;
         self.release_previous(hash, args).await?;
         self.check(args, None).await?;
-        self.front(args).await?;
+        if let Front::SecurityPrompt = self.front(args).await? {
+            return self.shared_link(args, &url, &displays).await;
+        }
         let mut ready = Instant::now() + 8 * SECOND;
         if let Some(space) = space {
             let gone = *plate.insert(self.show_space(args, space).await?);
@@ -346,26 +384,20 @@ impl Desktop {
             None
         };
         self.front(args).await?;
-        let shared = own.is_none();
-        let id = match own {
-            Some(id) => Some(id),
-            None => self
-                .shared_display(args, displays)
-                .await
-                .map_err(screen_error)?,
-        };
-        let id = id
-            .filter(|id| !matches!(id.as_str(), "" | "." | ".."))
-            .ok_or_else(|| {
-                failed(
-                    "창이 있는 모니터를 찾지 못했어요.",
-                    "Could not find the display showing the window.",
-                )
-            })?;
-        let id = url::form_urlencoded::byte_serialize(id.as_bytes())
-            .collect::<String>()
-            .replace('+', "%20");
-        Ok(json!({"url":format!("{url}/display/{id}"), "shared":shared}))
+        match own {
+            Some(id) => display_link(url, Some(id), false),
+            None => self.shared_link(args, url, displays).await,
+        }
+    }
+
+    async fn shared_link(
+        &self,
+        args: &Value,
+        url: &str,
+        displays: &[Value],
+    ) -> Result<Value, Reply> {
+        let id = self.shared_display(args, displays).await;
+        display_link(url, id.map_err(screen_error)?, true)
     }
 
     async fn expand_on_main(&self, hash: &str, args: &Value) {
@@ -398,7 +430,10 @@ impl Desktop {
         displays: &[Value],
     ) -> Result<Option<String>, HandoffError> {
         let primary = displays.iter().find(|d| d["primary"] == true);
-        let target = if !self.backend.macos()
+        let target = if self.backend.macos() && displays.len() > 1 {
+            let bounds = self.window(args, false).await?["bounds"].take();
+            self.mac_display(args, &bounds, displays).await
+        } else if !self.backend.macos()
             && displays.len() == 2
             && let Some(main) = primary
             && outside(&self.window(args, false).await?["bounds"], main) == Some(true)
@@ -413,6 +448,32 @@ impl Desktop {
                 self.backend.macos() || id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
             .map(str::to_owned))
+    }
+
+    async fn mac_display<'a>(
+        &self,
+        args: &Value,
+        bounds: &Value,
+        displays: &'a [Value],
+    ) -> Option<&'a Value> {
+        let window = args["window_id"].as_u64()?;
+        bounds["x"].as_f64()?;
+        let layout = self.backend.layout(None, window).ok()?;
+        if overlaps(bounds, &layout["main"]) {
+            return displays.iter().find(|d| d["primary"] == true);
+        }
+        if let Some(display) = virtual_id(displays) {
+            let screen = self.backend.virtual_screen().await?;
+            let layout = self.backend.layout(Some(screen), window).ok()?;
+            if overlaps(bounds, &layout["display"]) {
+                return Some(display);
+            }
+        }
+        let mut others = displays
+            .iter()
+            .filter(|d| d["primary"] != true && d["name"] != VIRTUAL_DISPLAY);
+        let only = others.next();
+        only.filter(|_| others.next().is_none())
     }
 
     async fn release_previous(&self, hash: &str, args: &Value) -> Result<(), Reply> {
@@ -543,7 +604,7 @@ impl Desktop {
 }
 
 fn virtual_id(displays: &[Value]) -> Option<&Value> {
-    displays.iter().find(|d| d["name"] == "TailRemote Display")
+    displays.iter().find(|d| d["name"] == VIRTUAL_DISPLAY)
 }
 
 impl Desktop {
@@ -903,6 +964,21 @@ fn find_plate(picture: &[u8]) -> Option<Plate> {
     })
 }
 
+fn display_link(url: &str, id: Option<String>, shared: bool) -> Result<Value, Reply> {
+    let id = id
+        .filter(|id| !matches!(id.as_str(), "" | "." | ".."))
+        .ok_or_else(|| {
+            failed(
+                "창이 있는 모니터를 찾지 못했어요.",
+                "Could not find the display showing the window.",
+            )
+        })?;
+    let id = url::form_urlencoded::byte_serialize(id.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    Ok(json!({"url":format!("{url}/display/{id}"), "shared":shared}))
+}
+
 fn screen_error(error: HandoffError) -> Reply {
     match error {
         WindowClosed => failed(
@@ -1004,6 +1080,7 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, H
                 | "target_focus_unconfirmed"
                 | "window_not_key",
             ) => Err(HandoffError::InputRefused),
+            Some("security_prompt_protected") => Err(HandoffError::SecurityPrompt),
             Some("no_focused_text_input") => Err(HandoffError::NoFocusedTextInput),
             _ if result["effect"] == "no_effect" => Err(HandoffError::NoEffect),
             _ if matches!(tool, "list_windows" | "bring_to_front")

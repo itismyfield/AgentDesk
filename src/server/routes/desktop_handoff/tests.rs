@@ -363,6 +363,9 @@ pub(in crate::server::routes) mod fixture {
                     screens.push(json!({"id":id,"name":"TailRemote Display",
                         "pixelWidth":720,"pixelHeight":960,"virtual":true,"primary":false}));
                 }
+                if path.with_file_name("second").exists() {
+                    screens.push(json!({"id":"side","name":"Side","primary":false}));
+                }
                 if path.with_file_name("empty").exists() {
                     json!({})
                 } else {

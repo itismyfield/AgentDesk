@@ -17,6 +17,7 @@ pub(super) struct Session {
     pub driver: String,
     pub pid: i32,
     pub window_id: u64,
+    pub terminal: Option<PathBuf>,
     pub device: Option<std::net::IpAddr>,
     pub expires: Option<chrono::DateTime<chrono::Utc>>,
     pub capture: Option<Capture>,
@@ -31,6 +32,9 @@ impl Session {
             tokio::spawn(card.close(reason));
         }
         super::driver::close(bin, &self.driver).await;
+        if let Some(waiting) = self.terminal.take() {
+            super::driver::close_finished_terminal(&waiting);
+        }
     }
 }
 
