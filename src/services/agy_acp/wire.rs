@@ -275,6 +275,12 @@ pub(super) fn starts_compaction(update: &Value) -> bool {
         || update["kind"] == "think" && update["title"] == "Compact conversation"
 }
 
+pub(super) fn announces(capabilities: &Value, name: &str) -> bool {
+    capabilities["_meta"]["jetbrains"]["air"]["capabilities"]
+        .as_array()
+        .is_some_and(|known| known.iter().any(|known| known == name))
+}
+
 pub(super) fn launches_subagent(update: &Value) -> bool {
     update["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched"
 }

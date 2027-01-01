@@ -407,7 +407,7 @@ pub async fn hold(
                 "준비된 일감에서 시각을 제안하세요.",
             ));
         }
-        reconsider(&mut tx, row, &mut opened.case, false, true).await?;
+        reconsider(&mut tx, row, &mut opened.case, false).await?;
     }
     opened.save(&mut tx, actor).await?;
     Ok(tx.commit().await?)
