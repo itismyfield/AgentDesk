@@ -1,9 +1,7 @@
 use super::*;
 
-#[cfg(unix)]
 mod transcript_cleanup;
 
-#[cfg(unix)]
 async fn protected_transcript_ids(
     pool: std::sync::Arc<PgPool>,
     wait: Duration,
@@ -53,7 +51,6 @@ impl SupervisedWorkerRegistry {
             health_registry,
             pg_pool,
             cluster_runtime,
-            #[cfg(unix)]
             transcript_context: || None,
             shutdown: Arc::new(AtomicBool::new(false)),
             running: Vec::new(),
@@ -198,7 +195,6 @@ impl SupervisedWorkerRegistry {
                     let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
                     let health = self.health_registry.clone();
                     let cluster = self.cluster_runtime.clone();
-                    #[cfg(unix)]
                     let (shutdown, transcript_context) =
                         (self.shutdown.clone(), self.transcript_context);
                     self.register_tokio(spec, move || {
@@ -210,14 +206,12 @@ impl SupervisedWorkerRegistry {
                             health.clone(),
                             cluster.clone(),
                         );
-                        #[cfg(unix)]
                         let shutdown = shutdown.clone();
                         async move {
-                            #[cfg(unix)]
                             if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
                                 tokio::select! {
                                     () = scheduler => {},
-                                    () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids, crate::services::process::recorded_group_gone) => {},
+                                    () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids, transcript_cleanup::group_gone) => {},
                                 }
                                 return;
                             }
