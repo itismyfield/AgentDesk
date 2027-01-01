@@ -62,6 +62,12 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
+    pub fn split_prefix(self, text: &str) -> Option<(&str, &str)> {
+        let (open, close) = self.boundary();
+        let (_, rest) = text.strip_prefix(open)?.split_once(close)?;
+        Some(text.split_at(text.len() - rest.len()))
+    }
+
     pub const ALL: [Self; 15] = [
         Self::Base,
         Self::Compression,

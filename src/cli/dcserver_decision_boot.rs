@@ -231,27 +231,7 @@ mod fake_fixture {
         let enabled = *MODE.get()?;
         Some(
             async move {
-                let origin = discord_http::discord_proxy_origin()?.ok_or(REJECTED)?;
-                let reply = discord_http::build_discord_reqwest_client()
-                    .get(format!("{origin}/api/v10/gateway"))
-                    .timeout(std::time::Duration::from_secs(2))
-                    .send()
-                    .await
-                    .map_err(|_| REJECTED)?;
-                if !reply.status().is_success() {
-                    return Err(REJECTED);
-                }
-                let data: Value = reply.json().await.map_err(|_| REJECTED)?;
-                let gateway =
-                    discord_http::validated_gateway_url(data["url"].as_str().ok_or(REJECTED)?)?;
-                if gateway
-                    != format!(
-                        "ws://{}/gateway",
-                        origin.strip_prefix("http://").ok_or(REJECTED)?
-                    )
-                {
-                    return Err(REJECTED);
-                }
+                discord_http::verify_proxy_gateway(REJECTED).await?;
                 super::decision_gate::install_fake_discord_gate(enabled)
             }
             .await,
