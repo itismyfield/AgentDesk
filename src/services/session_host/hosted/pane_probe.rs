@@ -81,6 +81,7 @@ impl ProcessOs for HostOs {
             }
             match std::io::Error::last_os_error().raw_os_error() {
                 Some(libc::ESRCH) => Ok(false),
+                Some(libc::EPERM) => Ok(true),
                 _ => Err(RestoreUnverified::ProcessUnreadable),
             }
         }

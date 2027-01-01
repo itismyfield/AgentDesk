@@ -150,6 +150,21 @@ fn read(id: &str, path: &std::path::Path) -> [Value; 2] {
     ]
 }
 
+fn inline_read(id: &str, path: &std::path::Path, photo: &[u8]) -> [Value; 2] {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    [
+        update(
+            json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"read",
+            "status":"pending","locations":[{"path":path}]}),
+        ),
+        update(
+            json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed",
+            "content":[{"type":"content","content":{"type":"image","mimeType":"image/png",
+                "data":STANDARD.encode(photo)}}]}),
+        ),
+    ]
+}
+
 pub fn repeated_image_reads(png: &[u8]) -> TurnOutput {
     let mut log = Recording::new();
     let path = log._tmp.path().join("read.png");
@@ -239,13 +254,15 @@ fn agy_reading_a_user_upload_keeps_no_image_to_repost() {
         ("made", uploads.join("../../made.png")),
         ("project", project.join("generated.png")),
     ] {
-        std::fs::write(&path, b"\x89PNG\r\n\x1a\nphoto").unwrap();
+        let photo = b"\x89PNG\r\n\x1a\nphoto";
+        std::fs::write(&path, photo).unwrap();
         log.append(&read(id, &path));
+        log.append(&inline_read(&format!("inline-{id}"), &path, photo));
     }
     let tools = log.output.turn.tools.iter();
     let kept = tools.filter(|(_, tool)| !tool.images.is_empty());
     let kept: Vec<_> = kept.map(|(id, _)| id.as_str()).collect();
-    assert_eq!(kept, ["made", "project"]);
+    assert_eq!(kept, ["inline-made", "inline-project", "made", "project"]);
 }
 
 #[test]
@@ -1498,16 +1515,63 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
             "{shown}"
         );
     }
-    log.append(&[status(json!(null)), chunk("agent_message_chunk", "later")]);
+    log.append(&[
+        status(json!(null)),
+        update(json!({"sessionUpdate":"config_option_update","configOptions":[
+            {"id":"model","type":"select","currentValue":"one","options":[{"value":"one","name":"First"}]}
+        ]})),
+        chunk("agent_message_chunk", "later"),
+    ]);
     let mut replay = super::output::Segments::open(&log.relay.dir, &log.relay.header).unwrap();
     replay.advance(false).unwrap();
-    let segment = replay.current.unwrap();
-    assert!(segment.accepted_ms.is_some());
+    let segment = replay.current.as_ref().unwrap();
+    let start = segment.accepted_ms.unwrap();
     let resumed = footer(&segment.output, None, five);
     assert!(
         resumed.contains("\n-# 7d 24% (") && !resumed.contains("Fable"),
         "{resumed}"
     );
+    let end = update(json!({"sessionUpdate":"usage_update","used":24,"size":100,
+        "cost":{"amount":0.25,"currency":"USD"}}));
+    {
+        let mut state = log.relay.state.0.lock().unwrap();
+        state
+            .log
+            .append(&Record::Inbound {
+                tool_images: Value::Null,
+                raw: serde_json::to_vec(&end).unwrap(),
+                terminal_at: None,
+            })
+            .unwrap();
+    }
+    replay.advance_observed(false, Some(start + 2000)).unwrap();
+    let mut history = super::output::Segments::open(&log.relay.dir, &log.relay.header).unwrap();
+    history.advance(false).unwrap();
+    for (mut segments, watched) in [(replay, true), (history, false)] {
+        let segment = segments.closed.pop_front().unwrap();
+        let ended = segment.terminal_at;
+        assert_eq!(
+            ended.map(|at| at.timestamp_millis()),
+            watched.then_some(start + 2000)
+        );
+        let quota = segment.output.stream_quota(("claude", None), 41, five);
+        let line = segment.output.summary_footer(
+            Outcome::Completed,
+            ended.map(|at| (at.timestamp_millis() - start) as u64),
+            chrono::DateTime::from_timestamp_millis(start),
+            ended,
+            quota,
+        );
+        assert!(
+            line.contains("First") && line.contains("7d 24% ("),
+            "{line}"
+        );
+        if watched {
+            assert!(line.starts_with("-# ⏱️ 2초 ("), "{line}");
+        } else {
+            assert!(line.starts_with("-# ✅ · First"), "{line}");
+        }
+    }
     let partial = log.append(&[status(json!([
         {"poolId":"plan","meters":[
             {"meterId":"five_hour","resetsAt":five},
