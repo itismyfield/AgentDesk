@@ -1746,13 +1746,22 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
     let untracked: fn(&mut serde_json::Value) = |kept| kept["subagents"] = json!(null);
     let unposted = vec!["footer-line".to_owned()];
     let mut wrong = Vec::new();
-    for (case, dialect, former, sent, aged, closes) in [
+    for (case, dialect, former, sent, waited, closes) in [
+        ("plain", Dialect::Claude, Some(holds), Vec::new(), 60, true),
+        (
+            "reporting",
+            Dialect::Claude,
+            Some(holds),
+            prompts(&working[..2]),
+            240,
+            false,
+        ),
         (
             "worked",
             Dialect::Claude,
             Some(holds),
             prompts(&working),
-            false,
+            240,
             true,
         ),
         (
@@ -1760,7 +1769,7 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
             Dialect::Claude,
             Some(holds),
             Vec::new(),
-            true,
+            1860,
             true,
         ),
         (
@@ -1768,7 +1777,7 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
             Dialect::Claude,
             Some(holds),
             prompts(&wake),
-            false,
+            240,
             false,
         ),
         (
@@ -1776,7 +1785,7 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
             Dialect::Claude,
             Some(holds),
             unposted,
-            false,
+            240,
             false,
         ),
         (
@@ -1784,21 +1793,26 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
             Dialect::Codex,
             Some(untracked),
             Vec::new(),
-            false,
+            240,
             false,
         ),
-        ("same", Dialect::Claude, None, Vec::new(), true, false),
+        ("same", Dialect::Claude, None, Vec::new(), 1860, false),
     ] {
         FORMER_PROMISE.set(former);
         let check = async |rig: &mut Rig, log: Log| {
             let shared = rig.shared();
             let reconciled = &shared.restart.reconcile_done;
             reconciled.store(true, std::sync::atomic::Ordering::Release);
-            let scan = async |quiet: u64| {
+            let scan = async || {
                 let journal = std::fs::File::options().append(true).open(log.0.join(LOG));
                 let boot = std::time::SystemTime::now();
-                let written = boot - Duration::from_secs(quiet);
+                let written = boot - Duration::from_secs(waited);
                 journal.unwrap().set_modified(written).unwrap();
+                sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-make_interval(secs => $1)")
+                    .bind(waited as f64)
+                    .execute(&rig.pool)
+                    .await
+                    .unwrap();
                 IdleScan {
                     shared: &shared,
                     boot,
@@ -1814,21 +1828,12 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
                 if prompt == "footer-line" {
                     log.holds("USD").await;
                 }
-                if at + 1 < sent.len() && at == 0 && scan(240).await {
+                if at + 1 < sent.len() && at == 0 && scan().await {
                     return wrong.push((case, "busy"));
                 }
             }
-            if aged {
-                sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '31 minutes'")
-                    .execute(&rig.pool)
-                    .await
-                    .unwrap();
-            }
-            if scan(0).await {
-                return wrong.push((case, "just now"));
-            }
-            if scan(240).await != closes {
-                return wrong.push((case, "quiet"));
+            if scan().await != closes {
+                return wrong.push((case, "rest"));
             }
             assert_eq!(log.sealed(), closes);
             let (reopened, answer) = rig.send("recall", rig.channel + 20).await;

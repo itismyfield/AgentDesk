@@ -698,10 +698,14 @@ mod tests {
             update(serde_json::json!({"sessionUpdate": "usage_update",
                 "cost": {"amount": 0.1, "currency": "USD"}}))
         };
-        let spawned = || {
-            update(serde_json::json!({"sessionUpdate": "async_task_spawned",
-                "asyncTaskId": "a", "state": "running"}))
+        let task = |kind: &str, id: &str, state: &str| {
+            update(serde_json::json!({"sessionUpdate": kind, "asyncTaskId": id, "state": state}))
         };
+        let spawned = || task("async_task_spawned", "a", "running");
+        let finished = || task("async_task_state_update", "a", "completed");
+        let answer = "autonomous-turn-1";
+        let answers = || task("async_task_spawned", answer, "running");
+        let answered = || task("async_task_state_update", answer, "completed");
         let prompt = || sent("foreground-prompt:a", 2, "session/prompt", false);
         let ended = || {
             inbound(serde_json::json!({"jsonrpc": "2.0", "id": 2,
@@ -711,6 +715,27 @@ mod tests {
         for (case, age, holds, records, rests) in [
             ("nothing ran", 0, false, vec![], true),
             ("shell runs", 0, false, vec![spawned()], false),
+            (
+                "shell unreported",
+                hour,
+                false,
+                vec![spawned(), finished()],
+                false,
+            ),
+            (
+                "answers",
+                0,
+                false,
+                vec![spawned(), finished(), answers()],
+                false,
+            ),
+            (
+                "answered",
+                0,
+                false,
+                vec![spawned(), finished(), answers(), answered(), over()],
+                true,
+            ),
             ("worker runs", hour, false, vec![launch(), over()], false),
             (
                 "worker is long gone",
