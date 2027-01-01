@@ -1,13 +1,16 @@
 use super::ids;
-use super::models::canonical_known_model;
-use crate::db::chat_cards::{self as cards, View};
+use crate::db::chat_cards::{self as cards, Card, View};
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
+use crate::services::chat::a2ui::{Phase, Surface, SurfaceError};
+use crate::services::chat::cards::receipt::{
+    self, At, By, CONTINUE, MISSING_FILES, NOTICE, Opened, Receipt, ResendAttachments, binding,
+    bound, bound_agent, continuation_token, menu_token, publish_button, resend_message,
+    resend_model, resend_token,
+};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
+use crate::services::chat::questions::Input;
 use crate::services::chat::queue::retained_notice::ResendInput;
-use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
-use crate::services::turn_summary_line::quota::claude_account_changed;
 use axum::http::StatusCode as Code;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
@@ -16,26 +19,18 @@ use poise::serenity_prelude::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 use super::{
     Data, Error, SharedData,
     formatting::text_reply,
     http::{RESEND_ID, dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
     pg_wakeup, session_runtime,
-    shared_state::{ClaudeTurn, RuntimeHttpCache},
+    shared_state::{PortFuture, RuntimeHttpCache},
     status::HealthRegistry,
 };
-use crate::domain::provider::ProviderKind;
-use crate::services::{
-    channel_roles::config_projection::{
-        binding_provider, channel_has_agent_binding, find_channel_binding,
-    },
-    session_forwarding::encode_path_segment,
-};
+use crate::services::channel_roles::config_projection::find_channel_binding;
 
-#[path = "button_cards/app.rs"]
-pub mod app;
 #[path = "button_cards/auto.rs"]
 pub(super) mod auto;
 #[cfg(any(test, all(unix, feature = "test-support")))]
@@ -46,18 +41,6 @@ mod owned_messages;
 #[cfg(test)]
 #[path = "button_cards/tests.rs"]
 mod tests;
-
-fn bound_agent(id: ChannelId) -> Option<String> {
-    let cfg = crate::config::runtime_config_optional()?;
-    let (agent, ..) = find_channel_binding(&cfg, id, None)?;
-    Some(agent.id.clone())
-}
-
-fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
-    let cfg = crate::config::runtime_config_optional()?;
-    let (agent, key, ch) = find_channel_binding(&cfg, id, None)?;
-    Some((agent.id.clone(), binding_provider(agent, key, ch)?))
-}
 
 pub async fn delete_owned_message(
     registry: &HealthRegistry,
@@ -173,169 +156,6 @@ async fn publish(
 ) -> Result<Value, PostError> {
     let token = uuid::Uuid::new_v4().simple().to_string();
     publish_card(pool, http, channels, target, card, &token, bot).await
-}
-
-const RESEND: u64 = 1;
-const NOTICE: &str = "resend-notice";
-const MISSING_FILES: &str = "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
-
-fn resend_token(message: u64) -> String {
-    uuid::Uuid::from_u64_pair(RESEND, message)
-        .simple()
-        .to_string()
-}
-
-fn resend_message(token: &str) -> Option<u64> {
-    let (kind, message) = uuid::Uuid::parse_str(token).ok()?.as_u64_pair();
-    (kind == RESEND).then_some(message)
-}
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct ResendAttachments {
-    uploads: PendingUploads,
-    prompt: String,
-}
-
-const MENU_RESEND: u64 = 2;
-
-fn menu_token(press: u64) -> String {
-    uuid::Uuid::from_u64_pair(MENU_RESEND, press)
-        .simple()
-        .to_string()
-}
-
-fn resends(token: &str) -> bool {
-    uuid::Uuid::parse_str(token)
-        .is_ok_and(|token| matches!(token.as_u64_pair().0, RESEND | MENU_RESEND))
-}
-
-fn resend_model(prompt: String, uploads: PendingUploads) -> Value {
-    use crate::services::chat::input::input_payload::render_input_chunks;
-    if uploads.is_empty() {
-        return json!({"input":prompt});
-    }
-    let records: Vec<_> = uploads.iter().map(|file| file.history_record()).collect();
-    json!({"input":render_input_chunks(&records, [], prompt.clone()),
-        "resend":ResendAttachments { uploads, prompt }})
-}
-
-impl ResendAttachments {
-    pub async fn prepare(self, pool: &PgPool, channel: ChannelId) -> Option<String> {
-        use crate::services::chat::input::input_payload::{
-            prepare_busy_uploads, render_input_chunks,
-        };
-        use crate::services::cluster::attachment_transfer::uploads::Upload;
-        for upload in &self.uploads {
-            if let Upload::Local(record) = upload {
-                let (record, bytes) = record.strip_suffix(" bytes)")?.rsplit_once(" (")?;
-                let root = super::settings::channel_upload_dir(channel)?;
-                let (_, name) = record.split_once(&format!(" → {}/", root.display()))?;
-                let path = root.join(name);
-                if path.parent() != Some(root.as_path()) {
-                    return None;
-                }
-                let file = tokio::fs::symlink_metadata(path).await.ok()?;
-                if !file.is_file() || file.len() != bytes.parse::<u64>().ok()? {
-                    return None;
-                }
-            }
-        }
-        let files = prepare_busy_uploads(channel, &self.uploads, Some(pool))
-            .await
-            .ok()?;
-        Some(render_input_chunks(&files, [], self.prompt))
-    }
-}
-
-pub async fn stored_prompt(
-    data: &Data,
-    channel: ChannelId,
-    message: &poise::serenity_prelude::Message,
-    prompt: String,
-) -> Result<String, &'static str> {
-    use super::input::dispatch::attachment::prepare_catch_up_uploads;
-    if message.attachments.is_empty() {
-        return Ok(prompt);
-    }
-    let pool = data.shared.pg_pool.as_ref().ok_or(MISSING_FILES)?;
-    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, message)
-        .await
-        .map_err(|_| MISSING_FILES)?;
-    ResendAttachments { uploads, prompt }
-        .prepare(pool, channel)
-        .await
-        .ok_or(MISSING_FILES)
-}
-
-pub async fn resend_pressed(
-    data: &Data,
-    press: u64,
-    message: &poise::serenity_prelude::Message,
-    user: u64,
-    parent: Option<ChannelId>,
-) -> &'static str {
-    match resend_press(data, press, message, user, parent).await {
-        Ok(true) => "다시 보냈어요.",
-        Ok(false) => "다시 보내지 못했어요. 이 채널은 지금 글을 받지 않아요.",
-        Err(error) => match error.downcast_ref::<Refusal>() {
-            Some(reason) => reason.0,
-            None => {
-                tracing::warn!(%error, "menu resend unconfirmed");
-                crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE
-            }
-        },
-    }
-}
-
-async fn resend_press(
-    data: &Data,
-    press: u64,
-    message: &poise::serenity_prelude::Message,
-    user: u64,
-    parent: Option<ChannelId>,
-) -> Result<bool, Error> {
-    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let http = bot_http::bot(&data.shared.http).ok_or("missing Discord client")?;
-    let channel = ids::channel_id(message.channel_id);
-    let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
-        return Ok(false);
-    };
-    let (_, model) = original_input(&http, channel, message, Some(data)).await?;
-    let token = menu_token(press);
-    let card = json!({"version":"1.0","createSurface":{
-    "surfaceId":NOTICE,"catalogId":super::a2ui::CATALOG,"oneShot":true,"dataModel":model,
-    "components":[
-        {"id":"root","component":"Button","child":"label","action":{"event":{"name":NOTICE}}},
-        {"id":"label","component":"Text","text":"다시 보내기"}
-    ]}});
-    let mut surface = Surface::publication(&card)?;
-    let provider = data.provider.as_str();
-    let at = (channel.get(), parent.map(ChannelId::get), press);
-    cards::publish(pool, &token, at, (&agent, provider), card).await?;
-    cards::displayed(pool, &token, 0, View::Hidden).await?;
-    let action = surface.activate(0, None)?;
-    let trigger = Trigger {
-        id: "",
-        channel,
-        message: press.into(),
-        user,
-        interaction: None,
-        automatic: None,
-    };
-    let active = Active {
-        token: &token,
-        revision: 0,
-        index: 0,
-        parent: parent.unwrap_or(channel).get(),
-        surface,
-        request: None,
-        late: None,
-    };
-    commit(pool, trigger, provider, active, "a2ui", action).await?;
-    resume(pool, Some(&http), &token, &data.shared.http, |channel| {
-        data.shared.delivery_ready(channel)
-    })
-    .await
 }
 
 impl SharedData {
@@ -603,167 +423,6 @@ async fn publish_card(
         "hint":"카드에 있는 내용은 답에 다시 쓰지 말고 카드에 없는 것만 쓴다"}))
 }
 
-async fn eligible(cache: &RuntimeHttpCache, channel: ChannelId, input: u64) -> Option<ClaudeTurn> {
-    let turn = cache.claude_turns.get(&channel)?.value().clone();
-    let shared = turn.shared.upgrade()?;
-    let mailbox = shared.observed_mailbox(channel).await.ok()?;
-    let queue = mailbox.unwrap_or_default();
-    let active = queue.active_user_message_id.map(MessageId::get);
-    let last = shared.last_message_ids.get(&channel).map(|id| *id);
-    let model = turn.model.as_deref();
-    let done = turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
-    if turn.input != input
-        || turn.cancel.cancelled.load(Ordering::Acquire) && !done
-        || queue.queued_message
-        || queue.queue_depth() > 0
-        || active.is_some_and(|id| id != input)
-        || last.is_some_and(|id| id > input)
-        || model.is_some_and(|m| canonical_known_model(&ProviderKind::Claude, m).is_none())
-    {
-        return None;
-    }
-    Some(turn)
-}
-
-pub async fn auto_continue(
-    cache: &RuntimeHttpCache,
-    (channel, input, message, notice): (ChannelId, u64, u64, String),
-) -> Option<()> {
-    eligible(cache, channel, input).await?;
-    if claude_account_changed(channel.get()).await != Some(true) {
-        return None;
-    }
-    let _handoff = crate::services::chat::session_transition::continuation_handoff(channel).await;
-    let turn = eligible(cache, channel, input).await?;
-    let shared = turn.shared.upgrade()?;
-    let t = Trigger {
-        id: "a2c:continue",
-        channel,
-        message: message.into(),
-        user: turn.user,
-        interaction: None,
-        automatic: Some((input, turn.session, notice)),
-    };
-    let pool = shared.pg_pool.clone()?;
-    let token = accept(&pool, t, "claude", None, bound)
-        .await
-        .inspect_err(|error| tracing::warn!(%error, "automatic continuation unavailable"))
-        .ok()??;
-    let http = bot_http::bot(&shared.http);
-    tokio::spawn(async move {
-        resume(&pool, http.as_deref(), &token, &shared.http, |channel| {
-            shared.delivery_ready(channel)
-        })
-        .await
-    });
-    Some(())
-}
-
-struct Trigger<'a> {
-    id: &'a str,
-    channel: ChannelId,
-    message: MessageId,
-    user: u64,
-    interaction: Option<&'a ComponentInteraction>,
-    automatic: Option<(u64, String, String)>,
-}
-
-impl<'a> From<&'a ComponentInteraction> for Trigger<'a> {
-    fn from(i: &'a ComponentInteraction) -> Self {
-        Self {
-            id: &i.data.custom_id,
-            channel: ids::channel_id(i.channel_id),
-            message: ids::message_id(i.message.id),
-            user: i.user.id.get(),
-            interaction: Some(i),
-            automatic: None,
-        }
-    }
-}
-
-struct Active<'a> {
-    token: &'a str,
-    revision: i64,
-    index: usize,
-    parent: u64,
-    surface: Surface,
-    request: Option<&'a str>,
-    late: Option<String>,
-}
-
-fn late(asked_at: DateTime<Utc>, question: Option<&str>) -> Option<String> {
-    let old = Utc::now() - asked_at > chrono::Duration::days(1);
-    old.then(|| {
-        let at = asked_at
-            .with_timezone(&chrono::Local)
-            .format("%-m월 %-d일 %H:%M");
-        match question {
-            Some(question) => format!("{at}에 올린 질문에 대한 답이에요.\n> {question}"),
-            None => format!("{at}에 올린 카드에 대한 답이에요."),
-        }
-    })
-}
-
-async fn load<'a>(
-    pool: &PgPool,
-    t: &Trigger<'a>,
-    prefix: &str,
-    provider: &str,
-    enabled: impl FnOnce(u64, &str) -> bool,
-) -> Result<Option<Active<'a>>, Error> {
-    let fields: Vec<_> = t.id.split(':').collect();
-    let [kind, token, rev, index] = fields.as_slice() else {
-        return Ok(None);
-    };
-    if *kind != prefix || token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Ok(None);
-    }
-    let (Ok(revision), Ok(index)) = (rev.parse::<i64>(), index.parse()) else {
-        return Ok(None);
-    };
-    if resend_message(token).is_some() && prefix == "a2c" {
-        let at = (
-            i64::try_from(t.channel.get())?,
-            i64::try_from(t.message.get())?,
-        );
-        cards::renew_notice(pool, token, revision, at, provider, NOTICE).await?;
-    }
-    let row = sqlx::query_as::<_, (String, i64, Value, DateTime<Utc>, Option<String>)>(
-        "SELECT agent_id,COALESCE(parent_channel_id,channel_id),snapshot,created_at,question
-        FROM discord_chat_cards WHERE card_token=$1 AND revision=$2 AND status='active'
-        AND channel_id=$3 AND card_message_id=$4 AND provider=$5
-        AND (answerable_until IS NULL OR answerable_until>now())
-        AND expires_at>now() AND delivery_state IN ('idle','confirmed')",
-    )
-    .bind(token)
-    .bind(revision)
-    .bind(i64::try_from(t.channel.get())?)
-    .bind(i64::try_from(t.message.get())?)
-    .bind(provider)
-    .fetch_optional(pool)
-    .await?;
-    let Some((_, parent, snapshot, asked_at, question)) =
-        row.filter(|(agent, parent, ..)| enabled(*parent as u64, agent))
-    else {
-        return Ok(None);
-    };
-    let surface = Surface::publication(&snapshot)?;
-    let question = auto::quoted(token, &surface, question.as_deref());
-    Ok(Some(Active {
-        token,
-        revision,
-        index,
-        parent: parent as u64,
-        late: late(asked_at, question),
-        surface,
-        request: None,
-    }))
-}
-
-fn continuation_token(message: u64) -> String {
-    format!("{message:032x}")
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct Refusal(&'static str);
@@ -800,6 +459,90 @@ async fn original_input(
     Ok((excerpt, resend_model(prompt, uploads)))
 }
 
+pub async fn stored_prompt(
+    data: &Data,
+    channel: ChannelId,
+    message: &poise::serenity_prelude::Message,
+    prompt: String,
+) -> Result<String, &'static str> {
+    use super::input::dispatch::attachment::prepare_catch_up_uploads;
+    if message.attachments.is_empty() {
+        return Ok(prompt);
+    }
+    let pool = data.shared.pg_pool.as_ref().ok_or(MISSING_FILES)?;
+    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, message)
+        .await
+        .map_err(|_| MISSING_FILES)?;
+    ResendAttachments::new(uploads, prompt)
+        .prepare(pool, channel)
+        .await
+        .ok_or(MISSING_FILES)
+}
+
+pub async fn resend_pressed(
+    data: &Data,
+    press: u64,
+    message: &poise::serenity_prelude::Message,
+    user: u64,
+    parent: Option<ChannelId>,
+) -> &'static str {
+    match resend_press(data, press, message, user, parent).await {
+        Ok(true) => "다시 보냈어요.",
+        Ok(false) => "다시 보내지 못했어요. 이 채널은 지금 글을 받지 않아요.",
+        Err(error) => match error.downcast_ref::<Refusal>() {
+            Some(reason) => reason.0,
+            None => {
+                tracing::warn!(%error, "menu resend unconfirmed");
+                crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE
+            }
+        },
+    }
+}
+
+async fn resend_press(
+    data: &Data,
+    press: u64,
+    message: &poise::serenity_prelude::Message,
+    user: u64,
+    parent: Option<ChannelId>,
+) -> Result<bool, Error> {
+    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+    let http = bot_http::bot(&data.shared.http).ok_or("missing Discord client")?;
+    let channel = ids::channel_id(message.channel_id);
+    let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
+        return Ok(false);
+    };
+    let (_, model) = original_input(&http, channel, message, Some(data)).await?;
+    let token = menu_token(press);
+    let provider = data.provider.as_str();
+    let place = (channel.get(), parent.map(ChannelId::get), press);
+    publish_button(
+        pool,
+        &token,
+        place,
+        (&agent, provider),
+        (NOTICE, "다시 보내기"),
+    )
+    .await?;
+    cards::displayed(pool, &token, 0, View::Hidden).await?;
+    let at = At {
+        token: &token,
+        revision: 0,
+        index: 0,
+        channel,
+        message: press.into(),
+    };
+    let Some(mut card) = receipt::open(pool, at, provider, bound).await? else {
+        return Ok(false);
+    };
+    card.surface
+        .apply(&json!({"version":"1.0","updateDataModel":{"surfaceId":NOTICE,"value":model}}))?;
+    match receipt::accept(pool, By::Discord(user), card, Input::Button).await? {
+        Receipt::Recorded(token) => data.shared.deliver_card_answer(pool, &token).await,
+        Receipt::Lost | Receipt::Invalid => Ok(false),
+    }
+}
+
 fn may_resend(i: &ComponentInteraction, thread: bool) -> bool {
     use poise::serenity_prelude::Permissions;
     let send = if thread {
@@ -814,269 +557,151 @@ fn may_resend(i: &ComponentInteraction, thread: bool) -> bool {
             .is_some_and(|p| p.contains(send))
 }
 
-async fn accept<'a>(
+fn pressed_at<'a>(
+    id: &'a str,
+    prefix: &str,
+    channel: ChannelId,
+    message: MessageId,
+) -> Option<At<'a>> {
+    let fields: Vec<_> = id.split(':').collect();
+    let [kind, token, revision, index] = fields.as_slice() else {
+        return None;
+    };
+    if *kind != prefix || token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(At {
+        token,
+        revision: revision.parse().ok()?,
+        index: index.parse().ok()?,
+        channel,
+        message,
+    })
+}
+
+async fn open_resend(
+    i: &ComponentInteraction,
+    source: Option<(&Arc<Http>, &Data)>,
+    card: &mut Opened<'_>,
+    message: u64,
+) -> Result<bool, Error> {
+    let channel = card.at.channel;
+    if !may_resend(i, card.parent != channel.get()) {
+        if card.surface.id() == NOTICE {
+            return Err(Refusal("여기에 글을 보낼 권한이 없어요.").into());
+        }
+        return Ok(false);
+    }
+    if card.surface.id() == NOTICE || card.surface.model()["input"].is_null() {
+        if !crate::domain::human_input::is_real_discord_message_id_value(message) {
+            return Ok(false);
+        }
+        let (http, data) = source.ok_or("missing Discord client")?;
+        let original = super::http::human_original(http, channel, message)
+            .await
+            .map_err(Refusal)?;
+        if !allowed(data, &original.author).await {
+            return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
+        }
+        let (_, model) = original_input(http, channel, &original, Some(data)).await?;
+        card.surface
+            .apply(&json!({"version":"1.0","updateDataModel":{
+            "surfaceId":card.surface.id(),"value":model}}))?;
+    }
+    Ok(true)
+}
+
+async fn accept(
     pool: &PgPool,
-    trigger: impl Into<Trigger<'a>>,
+    i: &ComponentInteraction,
     provider: &str,
     source: Option<(&Arc<Http>, &Data)>,
     enabled: impl FnOnce(u64, &str) -> bool,
 ) -> Result<Option<String>, Error> {
-    let mut t: Trigger<'_> = trigger.into();
-    let i = t.interaction;
-    let kind = i.map_or(&Kind::Button, |i| &i.data.kind);
-    let values = match kind {
-        Kind::Button | Kind::Unknown(26) => None,
-        Kind::StringSelect { values } => Some(values.as_slice()),
+    let input = match &i.data.kind {
+        Kind::Button | Kind::Unknown(26) => Input::Button,
+        Kind::StringSelect { values } => Input::Choice {
+            values: values.clone(),
+        },
         _ => return Ok(None),
     };
-    let custom;
-    let resend =
-        t.id.strip_prefix(RESEND_ID)
-            .and_then(|id| id.parse::<u64>().ok())
-            .filter(|id| crate::domain::human_input::is_real_discord_message_id_value(*id));
-    if matches!(kind, Kind::Button)
-        && (resend.is_some() || t.id == "a2c:continue" && provider == "claude")
+    let id = i.data.custom_id.as_str();
+    let channel = ids::channel_id(i.channel_id);
+    let message = ids::message_id(i.message.id);
+    let resend = id
+        .strip_prefix(RESEND_ID)
+        .and_then(|id| id.parse::<u64>().ok())
+        .filter(|id| crate::domain::human_input::is_real_discord_message_id_value(*id));
+    let token;
+    let at = if matches!(i.data.kind, Kind::Button)
+        && (resend.is_some() || id == "a2c:continue" && provider == "claude")
     {
         let logical = crate::services::chat::outbound::channel::interaction_binding(
-            t.channel,
-            i.and_then(|i| i.channel.as_ref()),
+            channel,
+            i.channel.as_ref(),
         );
         let parent = match (logical, resend, source) {
             (None, Some(_), Some((http, _))) => {
-                session_runtime::checked_thread_parent(&turn_io(http), t.channel)
+                session_runtime::checked_thread_parent(&turn_io(http), channel)
                     .await
                     .map_err(|_| Refusal("이 채널의 권한을 확인할 수 없어요."))?
             }
-            _ => logical.filter(|id| *id != t.channel),
+            _ => logical.filter(|id| *id != channel),
         };
-        let Some(agent) = bound_agent(parent.unwrap_or(t.channel)) else {
+        let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
             return Ok(None);
         };
-        if resend.is_some() && !i.is_some_and(|i| may_resend(i, parent.is_some())) {
+        if resend.is_some() && !may_resend(i, parent.is_some()) {
             return Err(Refusal("여기에 글을 보낼 권한이 없어요.").into());
         }
-        let message = t.message.get();
-        let (token, surface, label) = match resend {
-            Some(id) => (resend_token(id), NOTICE, "다시 보내기"),
-            None => (continuation_token(message), "continue", "이어서 하기"),
+        let (own, button) = match resend {
+            Some(id) => (resend_token(id), (NOTICE, "다시 보내기")),
+            None => (continuation_token(message.get()), CONTINUE),
         };
-        let card = json!({"version":"1.0","createSurface":{"surfaceId":surface,"catalogId":super::a2ui::CATALOG,"oneShot":true,
-            "components":[{"id":"root","component":"Button","child":"label","action":{"event":{"name":surface}}},
-                {"id":"label","component":"Text","text":label}]}});
-        let at = (t.channel.get(), parent.map(ChannelId::get), message);
-        cards::publish(pool, &token, at, (&agent, provider), card).await?;
-        custom = format!("a2c:{token}:0:0");
-        t.id = &custom;
-    }
-    let Some(mut card) = load(pool, &t, "a2c", provider, enabled).await? else {
-        return Ok(None);
-    };
-    if let Some(message) = resend_message(card.token) {
-        if !i.is_some_and(|i| may_resend(i, card.parent != t.channel.get())) {
-            if card.surface.id() == NOTICE {
-                return Err(Refusal("여기에 글을 보낼 권한이 없어요.").into());
-            }
-            return Ok(None);
+        token = own;
+        let place = (channel.get(), parent.map(ChannelId::get), message.get());
+        publish_button(pool, &token, place, (&agent, provider), button).await?;
+        At {
+            token: &token,
+            revision: 0,
+            index: 0,
+            channel,
+            message,
         }
-        if card.surface.id() == NOTICE || card.surface.model()["input"].is_null() {
-            if !crate::domain::human_input::is_real_discord_message_id_value(message) {
-                return Ok(None);
-            }
-            let (http, data) = source.ok_or("missing Discord client")?;
-            let original = super::http::human_original(http, t.channel, message)
-                .await
-                .map_err(Refusal)?;
-            if !allowed(data, &original.author).await {
-                return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
-            }
-            let (_, model) = original_input(http, t.channel, &original, Some(data)).await?;
-            card.surface
-                .apply(&json!({"version":"1.0","updateDataModel":{
-                "surfaceId":card.surface.id(),"value":model}}))?;
-        }
-    }
-    let Ok(action) = card.surface.activate(card.index, values) else {
-        return Ok(None);
-    };
-    commit(pool, t, provider, card, "a2ui", action).await
-}
-
-async fn commit(
-    pool: &PgPool,
-    t: Trigger<'_>,
-    provider: &str,
-    card: Active<'_>,
-    origin: &str,
-    (action, close): (Option<Value>, bool),
-) -> Result<Option<String>, Error> {
-    let (token, surface) = (card.token, card.surface);
-    let user = i64::try_from(t.user)?;
-    let channel = i64::try_from(t.channel.get())?;
-    let payload = if let Some(action) = action {
-        let late = |text: String| match &card.late {
-            Some(note) => format!("{note}\n\n{text}"),
-            None => text,
-        };
-        let text = if resends(token) {
-            surface.model()["input"]
-                .as_str()
-                .ok_or("missing card input")?
-                .to_owned()
-        } else if token == continuation_token(t.message.get()) {
-            "이어서 진행해 주세요.".to_owned()
-        } else if token == auto::token(t.message.get()) {
-            let answer = surface.model()["answers"][card.index].as_str();
-            late(answer.ok_or("missing answer")?.to_owned())
-        } else {
-            late(action.to_string())
-        };
-        let mut payload = json!({
-            "origin_id":format!("{origin}:{token}:r{}:{}",card.revision+1,card.index),
-            "text":text,"channel_id":channel.to_string(),"provider":provider,
-            "author_discord_user_id":user.to_string(),"source":"a2ui_card","oneShot":close
-        });
-        if let Some((input, key, notice)) = t.automatic {
-            payload["auto_continue"] = json!(key);
-            payload["input_id"] = json!(input);
-            payload["notice"] = json!(notice);
-        }
-        if resends(token) && !surface.model()["resend"].is_null() {
-            payload["resend"] = surface.model()["resend"].clone();
-        }
-        Some(payload)
     } else {
-        None
-    };
-    let at = (channel, t.message.get() as i64, user);
-    let snapshot = surface.snapshot();
-    let from = (card.revision, card.request);
-    let won = cards::press(pool, token, at, provider, from, snapshot, payload).await?;
-    Ok(won.then(|| token.to_owned()))
-}
-
-#[derive(sqlx::FromRow)]
-struct Card {
-    automatic: bool,
-    restored_notice: Option<String>,
-    agent_id: String,
-    channel_id: i64,
-    card_message_id: i64,
-    revision: i64,
-    displayed_revision: i64,
-    snapshot: Value,
-    closed: bool,
-    pending: Option<Value>,
-    delivery_state: String,
-    pressed: i32,
-    refused: Option<String>,
-    app: bool,
-    discord_view: String,
-}
-
-async fn resume(
-    pool: &PgPool,
-    http: Option<&Http>,
-    token: &str,
-    cache: &RuntimeHttpCache,
-    delivery_ready: impl Fn(ChannelId) -> bool,
-) -> Result<bool, Error> {
-    let read = || {
-        sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,displayed_revision,snapshot,
-        status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
-        delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
-        pending_payload->>'refused' AS refused, COALESCE(pending_payload ? 'auto_continue',false) AS automatic,
-        pending_payload->>'restored_notice' AS restored_notice,kind IS NOT NULL AS app,discord_view
-        FROM discord_chat_cards WHERE card_token=$1 AND (delivery_state='pending' OR displayed_revision<revision) AND expires_at>now()")
-        .bind(token).fetch_optional(pool)
-    };
-    let Some(mut card) = read().await? else {
-        return Ok(true);
-    };
-    let edit = async |card: &Card| {
-        if let Some(http) = http
-            && card.displayed_revision < card.revision
-            && let Err(error) = project(pool, http, token, card, cache).await
-        {
-            tracing::warn!(%error,"card edit deferred");
+        match pressed_at(id, "a2c", channel, message) {
+            Some(at) => at,
+            None => return Ok(None),
         }
     };
-    if let Some(body) = card.pending.take() {
-        let channel = ChannelId::new(card.channel_id as u64);
-        if !delivery_ready(channel) {
-            edit(&card).await;
-            return Ok(true);
-        }
-        let stale = if let Some(id) = body["input_id"].as_u64() {
-            eligible(cache, channel, id).await.is_none()
-        } else {
-            false
-        };
-        if !delivery_ready(channel) {
-            edit(&card).await;
-            return Ok(true);
-        }
-        if stale {
-            let origin = body["origin_id"].as_str();
-            cards::settle(pool, origin, "pending", "idle", false, Some(json!({}))).await?;
-        } else {
-            let agent = encode_path_segment(&card.agent_id);
-            let path = format!("/api/agents/{agent}/turn/deliver");
-            let post = super::local_api::post_card_input(&path, &body);
-            let sent = async {
-                let response = post.await?;
-                let status = response.status().as_u16();
-                let result: Value = response.json().await?;
-                if result["remote"] != true {
-                    for previous in ["pending", "unknown"] {
-                        settle(pool, &body, status, &result, previous).await?;
-                    }
-                }
-                Ok::<_, Error>(())
-            };
-            let (sent, ()) = tokio::join!(sent, edit(&card));
-            sent?;
-        }
-        let Some(current) = read().await?.filter(|c| c.revision == card.revision) else {
-            return Ok(true);
-        };
-        if current.pending.is_some() {
-            return Err("card delivery pending".into());
-        }
-        card = current;
+    let Some(mut card) = receipt::open(pool, at, provider, enabled).await? else {
+        return Ok(None);
+    };
+    if let Some(message) = resend_message(at.token)
+        && !open_resend(i, source, &mut card, message).await?
+    {
+        return Ok(None);
     }
-    edit(&card).await;
-    if card.delivery_state == "unknown" {
-        return Err("card delivery unconfirmed".into());
-    }
-    Ok(card.refused.is_none())
+    let taken = receipt::accept(pool, By::Discord(i.user.id.get()), card, input).await?;
+    Ok(match taken {
+        Receipt::Recorded(token) => Some(token),
+        Receipt::Lost | Receipt::Invalid => None,
+    })
 }
 
-pub use crate::db::chat_cards::claim_pending;
-
-pub async fn settle(
-    pool: &PgPool,
-    body: &Value,
-    status: u16,
-    result: &Value,
-    previous: &str,
-) -> Result<(), Error> {
-    let rejected = matches!(status, 400 | 403 | 404 | 422);
-
-    let (state, refused) = match result["delivery"].as_str().or(result["error"].as_str()) {
-        Some("started" | "queued" | "injected") => ("confirmed", None),
-        Some("unconfirmed" | "admission_unknown") => ("unknown", None),
-        Some("attachment_unavailable") => ("idle", Some(MISSING_FILES)),
-        Some("author_not_allowed") => {
-            ("idle", Some("보내지 못함: 여기에 글을 보낼 권한이 없어요."))
-        }
-        _ if rejected => ("idle", Some("보내지 못함: 이 채널은 글을 받지 않아요.")),
-        _ => return Err("card delivery pending".into()),
-    };
-    let closed = state == "confirmed" && body["oneShot"] == true;
-    let refusal = refused.map(|reason| json!({"refused":reason}));
-    let origin = body["origin_id"].as_str();
-    cards::settle(pool, origin, previous, state, closed, refusal).await?;
-    Ok(())
+pub(super) fn draw_card<'a>(
+    cache: &'a RuntimeHttpCache,
+    pool: &'a PgPool,
+    token: &'a str,
+    card: &'a Card,
+) -> PortFuture<'a, Result<(), String>> {
+    Box::pin(async move {
+        let Some(http) = bot_http::bot(cache) else {
+            return Ok(());
+        };
+        let drawn = project(pool, &http, token, card, cache).await;
+        drawn.map_err(|error| error.to_string())
+    })
 }
 
 async fn project(
@@ -1116,7 +741,7 @@ async fn project(
         return Ok(cards::displayed(pool, token, shown, View::Hidden).await?);
     };
     let mut body = json!(rendered.message);
-    if token == auto::token(card.card_message_id as u64) {
+    if token == receipt::answer_token(card.card_message_id as u64) {
         let message = adk_runtime::services::discord_http::admitted(http.get_message(
             poise::serenity_prelude::ChannelId::new(card.channel_id as u64),
             poise::serenity_prelude::MessageId::new(card.card_message_id as u64),
@@ -1185,100 +810,9 @@ async fn project(
     Ok(())
 }
 
-pub fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) {
-    let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(registry));
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
-        loop {
-            tick.tick().await;
-            let (Some(s), Some(r)) = (shared.upgrade(), registry.upgrade()) else {
-                break;
-            };
-            let Some(pool) = &s.pg_pool else { break };
-            let http = bot_http::bot(&s.http);
-            if let Err(error) = cards::expire_answers(pool, s.provider.as_str()).await {
-                tracing::warn!(%error,"answer expiration deferred");
-            }
-            if let Err(error) = cards::app::reconcile(pool, s.provider.as_str()).await {
-                tracing::warn!(%error,"card delivery check deferred");
-            }
-            let rows = sqlx::query_as::<_, (String, i64)>(
-                "SELECT card_token,COALESCE(parent_channel_id,channel_id)
-                FROM discord_chat_cards WHERE provider=$1 AND expires_at>now()
-                AND (delivery_state='pending' OR displayed_revision<revision)",
-            )
-            .bind(s.provider.as_str())
-            .fetch_all(pool)
-            .await;
-            let Ok(rows) = rows else {
-                tracing::warn!("card recovery query failed");
-                continue;
-            };
-            if !s.http.archived_cards.is_empty() {
-                let pending: std::collections::HashSet<_> =
-                    rows.iter().map(|(token, ..)| token).collect();
-                s.http
-                    .archived_cards
-                    .retain(|token, _| pending.contains(token));
-            }
-            for (token, parent) in rows {
-                let id = ChannelId::new(parent as u64);
-                if channel_has_agent_binding(id, None)
-                    && r.shared_for_provider_on_channel(&s.provider, id)
-                        .await
-                        .is_some_and(|bot| Arc::ptr_eq(&s, &bot))
-                    && let Err(error) = resume(pool, http.as_deref(), &token, &s.http, |channel| {
-                        s.delivery_ready(channel)
-                    })
-                    .await
-                {
-                    tracing::warn!(%error,"card recovery deferred");
-                }
-            }
-        }
-    });
-}
-
 async fn allowed(data: &Data, user: &User) -> bool {
     let id = user.id.get();
     !user.bot && data.shared.settings.read().await.allows_human_input(id)
-}
-
-fn bound(id: u64, agent: &str) -> bool {
-    bound_agent(id.into()).as_deref() == Some(agent)
-}
-
-struct Form {
-    data: Value,
-    close: bool,
-    numbers: Vec<String>,
-    selections: serde_json::Map<String, Value>,
-}
-
-fn form(
-    surface: &Surface,
-    token: &str,
-    revision: i64,
-    id: &str,
-) -> Result<Option<Form>, SurfaceError> {
-    let mut rendered = surface.unbounded(token, revision)?;
-    let Some(Control::Modal {
-        mut data,
-        close,
-        numbers,
-        selections,
-        ready: true,
-    }) = rendered.controls.remove(id)
-    else {
-        return Ok(None);
-    };
-    data["custom_id"] = json!(id);
-    Ok(Some(Form {
-        data,
-        close,
-        numbers,
-        selections,
-    }))
 }
 
 async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value>, Error> {
@@ -1286,93 +820,36 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
         return Ok(None);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let t = Trigger::from(i);
-    let provider = &data.provider;
-    let Some(card) = load(pool, &t, "a2m", provider.as_str(), bound).await? else {
+    let (channel, message) = (ids::channel_id(i.channel_id), ids::message_id(i.message.id));
+    let Some(at) = pressed_at(&i.data.custom_id, "a2m", channel, message) else {
+        return Ok(None);
+    };
+    let Some(card) = receipt::open(pool, at, data.provider.as_str(), bound).await? else {
         return Ok(None);
     };
     if card
         .surface
-        .card(card.token, card.revision, Phase::Live)
+        .card(at.token, at.revision, Phase::Live)
         .is_err()
     {
         return Ok(None);
     }
-    Ok(form(&card.surface, card.token, card.revision, t.id)?
-        .map(|form| json!({"type":9,"data":form.data})))
+    Ok(card.form()?.map(|form| json!({"type":9,"data":form.data})))
 }
 
-fn fill(form: Form, mut values: serde_json::Map<String, Value>) -> Option<(Option<Value>, bool)> {
-    let fields = form.data["components"].as_array()?;
-    if fields.len() != values.len() || values.values().any(|value| !value.is_string()) {
-        return None;
-    }
-    for row in fields {
-        let field = &row["components"][0];
-        let id = field["custom_id"].as_str()?;
-        let value = values.get_mut(id)?;
-        if value.as_str()?.encode_utf16().count() > 4000 || field["required"] == true && value == ""
-        {
-            return None;
-        }
-        if form.numbers.iter().any(|n| n == id) {
-            let raw = value.as_str().unwrap_or_default().trim();
-            *value = if raw.is_empty() && field["required"] != true {
-                Value::Null
-            } else {
-                modal_number(raw)?
-            };
-        }
-    }
-    values.extend(form.selections);
-    Some((Some(Value::Object(values)), form.close))
-}
-
-fn modal_number(value: &str) -> Option<Value> {
-    use std::sync::LazyLock;
-    static NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"\A-?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?|\.[0-9]+)\z")
-            .expect("valid decimal format")
-    });
-    if !NUMBER.is_match(value) {
-        return None;
-    }
-    let value = value.replace(',', "");
-    value
-        .parse::<i64>()
-        .map(|n| json!(n))
-        .ok()
-        .or_else(|| value.parse::<u64>().map(|n| json!(n)).ok())
-        .or_else(|| {
-            value
-                .parse::<f64>()
-                .ok()
-                .filter(|n| n.is_finite())
-                .map(|n| json!(n))
-        })
-}
-
-async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
+async fn submit(m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
     if !allowed(data, &m.user).await {
         return Ok(false);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let provider = data.provider.as_str();
     let Some(message) = &m.message else {
         return Ok(false);
     };
-    let t = Trigger {
-        id: &m.data.custom_id,
-        channel: ids::channel_id(m.channel_id),
-        message: ids::message_id(message.id),
-        user: m.user.id.get(),
-        interaction: None,
-        automatic: None,
-    };
-    let Some(card) = load(pool, &t, "a2m", provider, bound).await? else {
+    let (channel, message) = (ids::channel_id(m.channel_id), ids::message_id(message.id));
+    let Some(at) = pressed_at(&m.data.custom_id, "a2m", channel, message) else {
         return Ok(false);
     };
-    let Some(form) = form(&card.surface, card.token, card.revision, t.id)? else {
+    let Some(card) = receipt::open(pool, at, data.provider.as_str(), bound).await? else {
         return Ok(false);
     };
     let mut values = serde_json::Map::new();
@@ -1381,24 +858,18 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
             return Ok(false);
         };
         let value = input.value.as_deref().unwrap_or_default();
-        if value.encode_utf16().count() > 4000
-            || values
-                .insert(input.custom_id.clone(), json!(value))
-                .is_some()
+        if values
+            .insert(input.custom_id.clone(), json!(value))
+            .is_some()
         {
             return Ok(false);
         }
     }
-    let Some(action) = fill(form, values) else {
-        return Ok(false);
-    };
-    let Some(token) = commit(pool, t, provider, card, "a2ui-modal", action).await? else {
-        return Ok(false);
-    };
-    resume(pool, Some(http), &token, &data.shared.http, |channel| {
-        data.shared.delivery_ready(channel)
-    })
-    .await
+    let by = By::Discord(m.user.id.get());
+    match receipt::accept(pool, by, card, Input::Form { values }).await? {
+        Receipt::Recorded(token) => data.shared.deliver_card_answer(pool, &token).await,
+        Receipt::Lost | Receipt::Invalid => Ok(false),
+    }
 }
 
 pub(super) async fn modal_submit(
@@ -1410,7 +881,7 @@ pub(super) async fn modal_submit(
         return Ok(());
     }
     m.defer_ephemeral(ctx).await?;
-    let answer = match submit(&ctx.http, m, data).await {
+    let answer = match submit(m, data).await {
         Ok(true) => "입력을 기록했어요.",
         Ok(false) => "지금은 이 입력을 받을 수 없어요.",
         Err(error) => {
@@ -1443,10 +914,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     else {
         return Ok(false);
     };
-    resume(pool, Some(http), &token, &data.shared.http, |channel| {
-        data.shared.delivery_ready(channel)
-    })
-    .await
+    data.shared.deliver_card_answer(pool, &token).await
 }
 
 pub(super) async fn component(
