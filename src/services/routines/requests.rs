@@ -334,12 +334,12 @@ impl<'a> Routines<'a> {
         &self.store
     }
 
-    pub async fn list(
+    pub async fn list<F: Future<Output = &'static str>>(
         &self,
         agent_id: Option<&str>,
         status: Option<&str>,
         caller: RoutineRequester,
-        explain: impl AsyncFn(Option<&str>, Option<&str>, &ProviderChoice) -> &'static str,
+        explain: impl Fn(Option<String>, Option<String>, ProviderChoice) -> F,
     ) -> RequestResult<Vec<RoutineListItem>> {
         let routines = self.store.list_routines(agent_id, status, caller).await?;
         let ids: Vec<String> = routines.iter().map(|routine| routine.id.clone()).collect();
@@ -377,9 +377,9 @@ impl<'a> Routines<'a> {
                     Some(reason) => *reason,
                     None => {
                         let reason = explain(
-                            routine.agent_id.as_deref(),
-                            routine.execution_mode.as_deref(),
-                            choice,
+                            routine.agent_id.clone(),
+                            routine.execution_mode.clone(),
+                            choice.clone(),
                         )
                         .await;
                         reasons.insert(key, reason);

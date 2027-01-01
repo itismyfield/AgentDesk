@@ -16,6 +16,7 @@ use super::{ListRoutinesQuery, ListRunsQuery, RoutineRunArchiveQuery};
 use crate::error::{AppError, AppResult};
 use crate::services::automation::list::{Automations, forbidden};
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
+use crate::services::routines::provider_choice::ProviderChoice;
 use crate::services::routines::run_diagnostics::RunEntryPath;
 use crate::services::routines::store::{RoutineRequester, RoutineRunRecord, RunPlacement};
 use crate::services::routines::{
@@ -67,7 +68,7 @@ pub async fn list_routines(
             query.agent_id.as_deref(),
             query.status.as_deref(),
             query.caller(&state, true).await?,
-            async |agent, mode, choice| overdue_reason(&state, agent, mode, choice).await,
+            |agent, mode, choice| overdue_reason(&state, agent, mode, choice),
         )
         .await
         .map_err(request_error)?;
@@ -76,9 +77,9 @@ pub async fn list_routines(
 
 async fn overdue_reason(
     state: &AppState,
-    agent: Option<&str>,
-    mode: Option<&str>,
-    choice: &crate::services::routines::provider_choice::ProviderChoice,
+    agent: Option<String>,
+    mode: Option<String>,
+    choice: ProviderChoice,
 ) -> &'static str {
     use crate::services::chat::status::routine_ports::{RoutineTarget, scheduled_routine_target};
     const UNKNOWN: &str = "실행할 컴퓨터를 찾지 못했어요.";
@@ -90,9 +91,9 @@ async fn overdue_reason(
     match scheduled_routine_target(
         pool,
         state.health_registry.as_deref(),
-        agent,
-        mode,
-        choice,
+        agent.as_deref(),
+        mode.as_deref(),
+        &choice,
         (node, state.config.cluster.enabled),
     )
     .await
