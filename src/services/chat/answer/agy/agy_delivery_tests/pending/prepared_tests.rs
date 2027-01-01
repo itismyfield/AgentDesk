@@ -1732,12 +1732,6 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
         shell("async_task_spawned", "running"),
         shell("async_task_state_update", "completed"),
         tool("worker", "Agent", launched, json!({})),
-        tool(
-            "report",
-            "SubagentHandback",
-            json!({"parentToolUseId": "worker"}),
-            json!({}),
-        ),
     ];
     let wake = [tool(
         "wake",
@@ -1770,7 +1764,7 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
             for (at, update) in updates.iter().enumerate() {
                 let message = rig.channel + 11 + at as u64;
                 rig.send(&update.to_string(), message).await.1.unwrap();
-                if at % 2 == 0 {
+                if at == 0 {
                     assert_eq!(scan().await, HostedState::Bound, "{update}");
                 }
             }

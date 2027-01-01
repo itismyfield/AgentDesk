@@ -599,9 +599,15 @@ mod tests {
         )
     }
 
-    fn request(idle: &mut Activity, key: &str, id: u64, method: &str, now: Instant) {
-        let frame = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method,
-            "params": {"sessionId": "s"}});
+    fn sent(key: &str, id: u64, method: &str, holds: bool) -> Record {
+        let mut params = Dialect::Claude.declare(wire::initialize_params());
+        params["sessionId"] = "s".into();
+        if holds {
+            params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"] =
+                serde_json::json!(["asyncTasks"]);
+        }
+        let frame =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let action = Action {
             key: key.into(),
             cause: 0,
@@ -610,13 +616,20 @@ mod tests {
             rpc_id: Some(id.into()),
             raw: serde_json::to_vec(&frame).unwrap(),
         };
-        idle.record(&Record::Accepted { epoch: 1, action }, id, now);
-        let written = Record::WriteResult {
-            accepted_start: id,
+        Record::Accepted { epoch: 1, action }
+    }
+
+    fn written(accepted_start: u64) -> Record {
+        Record::WriteResult {
+            accepted_start,
             complete: true,
             unsent: false,
-        };
-        idle.record(&written, id, now);
+        }
+    }
+
+    fn request(idle: &mut Activity, key: &str, id: u64, method: &str, now: Instant) {
+        idle.record(&sent(key, id, method, false), id, now);
+        idle.record(&written(id), id, now);
     }
 
     fn agent(name: &str, now: Instant) -> Activity {
@@ -718,54 +731,83 @@ mod tests {
         let finished = || shell("async_task_state_update", "completed");
         let said = || agent("agent_message_chunk", "half of the report");
         let thought = || agent("agent_thought_chunk", "reading the result");
+        let prompt = || sent("foreground-prompt:a", 2, "session/prompt", false);
+        let ended = || {
+            inbound(serde_json::json!({"jsonrpc": "2.0", "id": 2,
+                "result": {"stopReason": "end_turn"}}))
+        };
         let hour = 60 * 60 * 1000;
-        for (case, age, records, rests) in [
-            ("nothing ran", 0, vec![], true),
-            ("shell runs", 0, vec![spawned()], false),
-            ("worker runs", hour, vec![launch()], false),
-            ("worker is long gone", 7 * hour, vec![launch()], true),
-            ("wakes soon", 0, vec![wake(), over()], false),
-            ("woke long ago", hour, vec![wake(), over()], true),
-            ("shell unreported", 0, vec![spawned(), finished()], false),
-            ("worker unreported", 0, vec![launch(), report()], false),
-            ("thinks", 0, vec![spawned(), finished(), thought()], false),
-            ("answers", 0, vec![spawned(), said(), finished()], false),
+        for (case, age, holds, records, rests) in [
+            ("nothing ran", 0, false, vec![], true),
+            ("shell runs", 0, false, vec![spawned()], false),
+            ("worker runs", hour, false, vec![launch()], false),
+            ("worker is long gone", 7 * hour, false, vec![launch()], true),
+            ("wakes soon", 0, false, vec![wake(), over()], false),
+            ("woke long ago", hour, false, vec![wake(), over()], true),
+            (
+                "shell unreported",
+                0,
+                false,
+                vec![spawned(), finished()],
+                false,
+            ),
+            (
+                "worker unreported",
+                0,
+                false,
+                vec![launch(), report()],
+                false,
+            ),
+            (
+                "thinks",
+                0,
+                false,
+                vec![spawned(), finished(), thought()],
+                false,
+            ),
+            (
+                "answers",
+                0,
+                false,
+                vec![spawned(), said(), finished()],
+                false,
+            ),
             (
                 "answered",
                 0,
+                false,
                 vec![spawned(), finished(), said(), over()],
                 true,
+            ),
+            ("held turn runs", 0, true, vec![prompt(), launch()], false),
+            (
+                "held turn ended",
+                0,
+                true,
+                vec![prompt(), launch(), ended()],
+                true,
+            ),
+            (
+                "outlives its turn",
+                0,
+                false,
+                vec![prompt(), launch(), ended()],
+                false,
             ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("relay");
             let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
             let mut journal = super::super::Journal::create(&dir, &header).unwrap();
-            let frame = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
-            let action = Action {
-                key: "setup:1".into(),
-                cause: 0,
-                members: Vec::new(),
-                direction: Direction::Request,
-                rpc_id: Some(1.into()),
-                raw: serde_json::to_vec(&frame).unwrap(),
-            };
-            let accepted_start = journal.end();
             let named = serde_json::json!({"jsonrpc": "2.0", "id": 1,
                 "result": {"agentInfo": {"name": "@agentclientprotocol/claude-agent-acp"}}});
-            let written = Record::WriteResult {
-                accepted_start,
-                complete: true,
-                unsent: false,
-            };
-            let opening = [
-                Record::Accepted { epoch: 1, action },
-                written,
-                inbound(named),
-            ];
+            let opening = [sent("setup:1", 1, "initialize", holds), inbound(named)];
             let at = chrono::Utc::now().timestamp_millis() - age;
             for record in opening.iter().chain(&records) {
-                journal.append_at(record, Some(at)).unwrap();
+                let span = journal.append_at(record, Some(at)).unwrap();
+                if matches!(record, Record::Accepted { .. }) {
+                    journal.append_at(&written(span.start), Some(at)).unwrap();
+                }
             }
             let prefix = Prefix::open(&dir, &header).unwrap();
             assert_eq!(at_rest(prefix, journal.end()).unwrap(), rests, "{case}");
