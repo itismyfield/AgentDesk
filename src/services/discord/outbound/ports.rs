@@ -15,7 +15,7 @@ use crate::services::chat::ids::{
     channel_id, message_id, sdk_channel, sdk_message, sdk_user, user_id,
 };
 use crate::services::chat::outbound::bot_http::RuntimeHttpCache;
-use crate::services::chat::shared_state::PortFuture;
+use crate::services::chat::shared_state::{PortFuture, ThreadOpen};
 use crate::services::chat::{SharedData, safety_refusal_card, settings, thread_api};
 
 fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
@@ -177,10 +177,12 @@ pub(crate) async fn create_thread(
     http: &Http,
     parent: ChannelId,
     name: String,
-    private: bool,
-    strict: bool,
-    archive: AutoArchiveDuration,
+    open: ThreadOpen,
 ) -> anyhow::Result<ChannelId> {
+    let (private, strict, archive) = match open {
+        ThreadOpen::Session => (false, false, AutoArchiveDuration::OneWeek),
+        ThreadOpen::Routine { private, strict } => (private, strict, AutoArchiveDuration::OneDay),
+    };
     let parent = sdk_channel(parent);
     let kind = if private {
         ChannelType::PrivateThread
@@ -216,15 +218,10 @@ pub fn open_thread(
     cache: &RuntimeHttpCache,
     parent: ChannelId,
     name: String,
-    private: bool,
+    open: ThreadOpen,
 ) -> PortFuture<'_, Result<ChannelId, String>> {
     Box::pin(async move {
-        let archive = if private {
-            AutoArchiveDuration::OneDay
-        } else {
-            AutoArchiveDuration::OneWeek
-        };
-        create_thread(&bot(cache)?, parent, name, private, private, archive)
+        create_thread(&*bot(cache)?, parent, name, open)
             .await
             .map_err(|error| error.to_string())
     })

@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::cards::{CardEnsureError, TaskCardEvent};
 use super::state::HealthRegistry;
-use crate::services::routines::discord_port::RoutineInputTarget;
+use crate::services::routines::discord_port::{OpenThread, RoutineInputTarget};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UtilityBotUserIdResolution {
     Resolved(u64),
@@ -115,7 +115,7 @@ pub struct RegistryMessenger {
 pub struct RoutineOwner {
     pub io: crate::services::chat::shared_state::TurnIo,
     pub owner: Arc<dyn Send + Sync>,
-    pub target: Box<dyn FnOnce() -> RoutineInputTarget + Send + Sync>,
+    pub target: Box<dyn FnOnce(Box<OpenThread>) -> RoutineInputTarget + Send + Sync>,
 }
 pub type NoticeSender =
     Box<dyn Fn(ChannelId, String) -> PortFuture<'static, Result<MessageId, String>> + Send + Sync>;
@@ -229,6 +229,12 @@ pub struct RuntimePorts {
 }
 
 #[derive(Clone, Copy)]
+pub enum ThreadOpen {
+    Session,
+    Routine { private: bool, strict: bool },
+}
+
+#[derive(Clone, Copy)]
 pub struct Messenger {
     pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
     pub deliver_card: DeliverCardPort,
@@ -247,7 +253,7 @@ pub struct Messenger {
         &'a RuntimeHttpCache,
         ChannelId,
         String,
-        bool,
+        ThreadOpen,
     ) -> PortFuture<'a, Result<ChannelId, String>>,
     pub close_thread: BotPort<ChannelId, Result<(), String>>,
 }

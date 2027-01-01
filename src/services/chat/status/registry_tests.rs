@@ -2126,7 +2126,7 @@ async fn assert_messenger_destinations() {
     use crate::services::chat::{
         handoff::ThreadWorkerHandoff,
         outbound::{bot_http, ports},
-        shared_state::{Messenger, PortFuture},
+        shared_state::{Messenger, PortFuture, ThreadOpen},
         state::{make_shared_data_for_tests_with_ports, test_fixture::MESSENGER},
         terminal::relay_e2e::discord_mock,
         test_fixtures::discord_http::MockDiscord,
@@ -2169,10 +2169,10 @@ async fn assert_messenger_destinations() {
             },
             SECOND => Messenger {
                 outbound: |_, _| Some(Arc::new(Sink(SECOND))),
-                open_thread: |_, parent, _, private| {
+                open_thread: |_, parent, _, open| {
                     Box::pin(async move {
                         assert_eq!(parent.get(), SECOND);
-                        assert!(private);
+                        assert!(matches!(open, ThreadOpen::Routine { private: true, .. }));
                         PRIVATE.fetch_add(1, Ordering::SeqCst);
                         Err("private threads are unavailable".into())
                     })

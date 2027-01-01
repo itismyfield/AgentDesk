@@ -348,7 +348,7 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
             tracing::error!(?causes, "Discord command failed");
             let content = causes
                 .into_iter()
-                .map(text_reply::command_reason)
+                .map(crate::services::chat::prompt::text_trim::command_reason)
                 .collect::<Vec<_>>()
                 .join(": ");
             if matches!(ctx, poise::Context::Application(_))

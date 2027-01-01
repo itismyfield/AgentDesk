@@ -611,7 +611,7 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
         .runtime_ports
         .messenger = |_| crate::services::chat::shared_state::Messenger {
         archive_threads: |_, _| {},
-        ..crate::services::chat::discord_fixture::ADAPTER_MESSENGER
+        ..crate::services::chat::messenger::DISCORD_MESSENGER
     };
     let provider = ProviderKind::Claude;
     let scheduled = !matches!(

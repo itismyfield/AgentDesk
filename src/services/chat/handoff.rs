@@ -10,6 +10,7 @@ use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::channel::ChannelInfo;
+use crate::domain::ids::ChannelId;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::{DelegationTerms, RequestStage};

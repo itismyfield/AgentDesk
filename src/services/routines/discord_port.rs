@@ -10,7 +10,8 @@ use crate::domain::decision_options::Recipient;
 use crate::services::agy_acp::recorded_steering::{Active, SteeringOffer};
 
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
-type OpenThread = dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
+pub type OpenThread =
+    dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
 type ReadParent =
     dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (u16, String)>> + Send + Sync;
 type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync;
@@ -52,21 +53,6 @@ impl RoutineInputTarget {
             category: Box::new(category),
             notice: Box::new(notice),
         }
-    }
-
-    pub fn with_private_open(
-        mut self,
-        private_open: impl Fn(u64, String) -> BoxFuture<'static, Result<u64>> + Send + Sync + 'static,
-    ) -> Self {
-        let open = self.open;
-        self.open = Box::new(move |parent, name, private, strict| {
-            if private {
-                private_open(parent, name)
-            } else {
-                open(parent, name, false, strict)
-            }
-        });
-        self
     }
 
     pub fn owns(&self, owner: Arc<dyn Send + Sync>) -> bool {

@@ -2,6 +2,7 @@ use super::{
     IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, SourceDisposition,
     TransientIntake, intake_route,
 };
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::queue;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
@@ -633,7 +634,7 @@ pub(in crate::services::chat) async fn writer_boot_held(
                 retry::start(
                     shared,
                     provider.clone(),
-                    (crate::domain::ids::ChannelId::new(channel), input),
+                    (ChannelId::new(channel), input),
                     Some(reason),
                     false,
                 );

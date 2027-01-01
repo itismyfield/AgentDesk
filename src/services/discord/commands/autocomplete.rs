@@ -28,9 +28,7 @@ pub async fn query_deadline(ctx: Context<'_>) -> Instant {
     deadline
 }
 
-pub(in crate::services::chat) fn interaction_deadline(
-    id: Option<poise::serenity_prelude::InteractionId>,
-) -> Instant {
+pub fn interaction_deadline(id: Option<poise::serenity_prelude::InteractionId>) -> Instant {
     let age = id.map_or(Duration::ZERO, |id| {
         Duration::from_millis(
             chrono::Utc::now()

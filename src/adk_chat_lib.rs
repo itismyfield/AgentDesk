@@ -398,6 +398,8 @@ pub mod services {
         pub mod mailbox_probe;
         #[path = "stop/mailbox.rs"]
         pub mod mailbox_stop;
+        #[path = "../discord/messenger.rs"]
+        pub mod messenger;
         #[path = "status/metrics.rs"]
         pub mod metrics;
         pub mod models;

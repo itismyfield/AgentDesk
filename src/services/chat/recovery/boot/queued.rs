@@ -64,18 +64,18 @@ pub fn register_candidates(
     shared.register_restart_recovery(candidates);
 }
 
-pub async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
-    let candidates = disk_candidates(shared, provider, |files| owner_channels(shared, files));
-    if candidates
-        .iter()
-        .any(|(channel, _)| shared.turn_io(*channel).is_none())
-    {
+pub async fn restore_worker_queues(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    connected: bool,
+) {
+    if !connected {
         tracing::error!(
             provider = provider.as_str(),
             "runner queue recovery needs Discord REST credentials"
         );
         return;
-    };
+    }
     restore_queued_work(shared, provider).await;
     complete_active_reconcile(shared).await;
 }

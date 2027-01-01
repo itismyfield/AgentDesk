@@ -254,7 +254,7 @@ pub fn parse_model_picker_custom_id(
 }
 
 #[derive(Default)]
-pub(in crate::services::chat) struct ModelPickerAutoMode {
+pub struct ModelPickerAutoMode {
     pub enabled: Option<bool>,
     pub selectable: bool,
     pub assigned_model: Option<String>,

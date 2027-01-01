@@ -344,7 +344,8 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
         run_bot_spawn_sigterm_handler(&shared, provider.clone());
         answer_host::spawn_execution(&shared, &provider, Some(tui_o));
         spawns::run_bot_spawn_recorded_recovery(&shared).await;
-        queued::restore_worker_queues(&shared, &provider).await;
+        let connected = super::outbound::bot_http::bot(&shared.http).is_some();
+        queued::restore_worker_queues(&shared, &provider, connected).await;
         run_bot_maybe_spawn_intake_worker(&shared, &provider);
         reconcile.arrive(Some(&provider)).await;
         return;

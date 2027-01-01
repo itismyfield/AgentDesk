@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::shared_state::{
-    TurnIo,
+    ThreadOpen, TurnIo,
     channel::{ChannelRead, GuildKind, ReadMode},
 };
 use crate::domain::ids::ChannelId;
@@ -176,9 +176,14 @@ async fn place(
     }
     let name = format!("{} {}", provider.as_str(), directory.to_string_lossy());
     let name = name.chars().take(100).collect();
-    let thread = (shared.messenger(parent.id).open_thread)(&shared.http, parent.id, name, false)
-        .await
-        .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
+    let thread = (shared.messenger(parent.id).open_thread)(
+        &shared.http,
+        parent.id,
+        name,
+        ThreadOpen::Session,
+    )
+    .await
+    .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {
         shared,
         io,

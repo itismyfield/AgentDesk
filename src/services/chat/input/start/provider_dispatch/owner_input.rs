@@ -1177,7 +1177,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
         }
     };
     let owner_name = crate::services::chat::queue_dispatch::kickoff::queued_owner_name;
-    let name = owner_name(&shared, intervention.author_id).await;
+    let name = owner_name(&shared, channel, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
     let with_claim = crate::services::imsg_reply::agy_input::with_claim;
     let mut pending = None;

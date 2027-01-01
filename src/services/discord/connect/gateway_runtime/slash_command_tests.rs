@@ -1,4 +1,6 @@
 use super::*;
+use crate::services::chat::formatting::Context;
+use crate::services::chat::session_runtime::DiscordSession;
 use crate::services::chat::terminal::relay_e2e::discord_mock;
 use crate::services::cluster::node_registry::{
     ClusterRuntime, register_boot_for_tests, register_intake_worker_provider,
@@ -1591,8 +1593,7 @@ async fn hold_message_gateway(data: &Data, node: &str) -> crate::db::postgres::A
     config.cluster.instance_id = Some(node.into());
     crate::config_live_reload::install(config);
     let pool = data.shared.pg_pool.as_ref().unwrap();
-    let lease =
-        crate::services::chat::routine_gateway_for_test(pool, &data.shared.token_hash).await;
+    let lease = crate::connect::routine_gateway_for_test(pool, &data.shared.token_hash).await;
     crate::config_live_reload::install((*shared_by_both_nodes).clone());
     lease
 }

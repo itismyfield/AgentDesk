@@ -3,6 +3,7 @@ use std::sync::Arc;
 use sqlx::PgPool;
 
 pub use super::super::shared_state::RoutineOwner;
+use super::super::shared_state::ThreadOpen;
 use super::{HealthRegistry, SharedData};
 use super::{HttpStart, ThreadTurnRuntime};
 use crate::db::postgres::PooledAdvisoryLock;
@@ -273,21 +274,18 @@ impl RoutineBotHttpPort for HealthRegistry {
             }
             validate_bot_channel_routing(&settings, &kind, parent, name.as_deref(), false)
                 .map_err(|error| anyhow!("routine bot cannot route this channel: {error:?}"))?;
-            let mut target = (owner_bot.target)().with_private_open({
-                let shared = owner.clone();
-                move |requested_parent, name| {
-                    let shared = shared.clone();
-                    Box::pin(async move {
-                        if requested_parent != parent.get() {
-                            bail!("private thread target differs from admitted parent");
-                        }
-                        (shared.messenger(parent).open_thread)(&shared.http, parent, name, true)
-                            .await
-                            .map(ChannelId::get)
-                            .map_err(anyhow::Error::msg)
-                    })
-                }
-            });
+            let shared = owner.clone();
+            let mut target = (owner_bot.target)(Box::new(move |parent, name, private, strict| {
+                let shared = shared.clone();
+                Box::pin(async move {
+                    let parent = ChannelId::new(parent);
+                    let open = ThreadOpen::Routine { private, strict };
+                    (shared.messenger(parent).open_thread)(&shared.http, parent, name, open)
+                        .await
+                        .map(ChannelId::get)
+                        .map_err(anyhow::Error::msg)
+                })
+            }));
             let (owner, pool) = (owner.clone(), pool.clone());
             target.steer = Some(Box::new(move |channel, seat, message, text| {
                 let (shared, pool) = (owner.clone(), pool.clone());
