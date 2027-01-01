@@ -4,7 +4,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "../../api/httpClient";
-import { type HomeTurn } from "./homeModel";
+import { monitorView, type HomeTurn } from "./homeModel";
+import type { Agent } from "../../types";
 import { AgentTurnsProvider, TURN_TOPICS, cleanupStaleIdleSession, loadHomeMemento, useAgentTurns, useLiveRead, type Loaded } from "./useHomeData";
 
 vi.mock("../../api/httpClient", () => ({ ApiRequestError: class extends Error {}, request: vi.fn(async () => ({ status: "working" })) }));
@@ -50,6 +51,18 @@ describe("home data", () => {
       });
     }
     expect(reads()).toEqual(["a", "a"]);
+    vi.mocked(request).mockClear();
+    const tool = { name: "Bash", started_at: "2027-01-02T00:00:05Z" };
+    await act(async () => {
+      emit("turn", "turn-1", { agent_id: "a", channel_id: "1", running: true, tool });
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(latest.get("a")).toEqual({ status: "working", live_tool: tool });
+    const a = { id: "a", name: "a", status: "working" } as Agent;
+    const view = monitorView({ ...latest.get("a")!, started_at: null, updated_at: null, provider: "claude", current_tool_line: null },
+      { agent: a, state: "working", seenAt: null }, (ko) => ko, Date.parse("2027-01-02T00:00:09Z"));
+    expect(view).toMatchObject({ label: "명령 실행 중", started: Date.parse(tool.started_at) });
+    expect(reads()).toEqual([]);
     await act(async () => root.unmount());
   });
 

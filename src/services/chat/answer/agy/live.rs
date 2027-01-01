@@ -104,6 +104,40 @@ pub(in crate::services::chat) fn running_transcript(
     })
 }
 
+#[derive(Default)]
+pub(super) struct ToolNotice(Option<(String, Option<i64>)>);
+
+impl ToolNotice {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+    pub(super) async fn announce(&mut self, pool: &sqlx::PgPool, prompt: &RecordedPrompt) {
+        let running = prompt.output.running_tool();
+        if prompt.terminal.is_some() || self.0 == running {
+            return;
+        }
+        let key = prompt.ownership().0;
+        let (channel, nonce) = (key.destination.get(), key.nonce.to_string());
+        let turn_id = crate::db::turns::discord_turn_id(channel, key.id.get());
+        let started_at = (running.as_ref())
+            .and_then(|(_, at)| DateTime::from_timestamp_millis((*at)?))
+            .map(|at| at.to_rfc3339());
+        let channel_id = channel.to_string();
+        let sent = crate::db::dispatched_sessions::recorded_turn::announce_tool_pg(
+            pool,
+            (&channel_id, &nonce),
+            &turn_id,
+            (running.as_ref().map(|(name, _)| name.as_str()), started_at),
+        );
+        match tokio::time::timeout(Self::LIMIT, sent).await {
+            Ok(Ok(())) => self.0 = running,
+            Ok(Err(error)) => {
+                tracing::warn!(channel_id = channel, %error, "running tool not announced");
+            }
+            Err(_) => tracing::warn!(channel_id = channel, "running tool notice timed out"),
+        }
+    }
+}
+
 pub(super) async fn delegation_progress(
     pool: &sqlx::PgPool,
     inputs: &[String],

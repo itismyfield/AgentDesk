@@ -76,10 +76,13 @@ describe("workspace session bootstrap", () => {
   it("keeps one line of news per agent and none for test agents", async () => {
     const agent = (id: string, status: string) => ({ id, name: id, status }) as Agent;
     let shown: string[] = [];
+    let workspace!: ReturnType<typeof useWorkspace>;
+    const Probe = () => { workspace = useWorkspace(); return null; };
+    const emit = (type: string, payload: unknown) => act(async () => { window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type, payload } })); });
     const Shell = () => {
       const { notifications, pushNotification } = useNotifications();
       shown = notifications.map(({ message }) => message);
-      return <WorkspaceProvider initialAgents={["ada", "bo", "relay-e2e"].map((id) => agent(id, "idle"))} initialSessions={[]} pushNotification={pushNotification} language="ko">{null}</WorkspaceProvider>;
+      return <WorkspaceProvider initialAgents={["ada", "bo", "relay-e2e"].map((id) => agent(id, "idle"))} initialSessions={[]} pushNotification={pushNotification} language="ko"><Probe /></WorkspaceProvider>;
     };
     container = document.createElement("div");
     root = createRoot(container);
@@ -88,6 +91,11 @@ describe("workspace session bootstrap", () => {
       await act(async () => { window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "agent_status", payload: agent(id, status) } })); });
     }
     expect(shown).toEqual(["ada 일을 시작했어요", "bo 일을 시작했어요"]);
+    await emit("dispatched_session_new", { ...session, linked_agent_id: "bo", status: "turn_active" });
+    await emit("dashboard_changed", { topic: "agent", id: "bo", project_id: null, op: "updated", revision: null, hint: { working: false } });
+    expect(workspace.sessions.map(({ status }) => status)).toEqual(["idle"]);
+    expect(workspace.agents.find(({ id }) => id === "bo")?.status).toBe("idle");
+    expect(shown).toContain("bo 일을 끝냈어요");
   });
 
   it("reads agents and sessions again when the server asks for a resync", async () => {

@@ -69,7 +69,7 @@ export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[]
     const recheck = paced(run, 0);
     const stop = onLiveSignal((signal) => {
       if (signal.kind === "recheck") recheck.request();
-      else if (signal.kind === "resync" || topics.includes(signal.change.topic)) reread.request();
+      else if (signal.kind === "resync" || topics.includes(signal.change.topic) && !(signal.change.hint && "tool" in signal.change.hint)) reread.request();
     });
     const onVisible = () => {
       if (!document.hidden && (missed || Date.now() - readAt >= READ_GAP_MS)) run();
@@ -257,7 +257,16 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
       }
       const { topic, id, hint } = signal.change;
       if (topic === "agent") reread(id);
-      if (topic === "turn" && hint && "agent_id" in hint && hint.agent_id) reread(hint.agent_id);
+      if (topic !== "turn" || !hint || !("agent_id" in hint) || !hint.agent_id) return;
+      const { agent_id: agentId, tool } = hint;
+      if (!tool) {
+        reread(agentId);
+        return;
+      }
+      setTurns((previous) => {
+        const turn = previous.get(agentId);
+        return turn ? new Map(previous).set(agentId, { ...turn, live_tool: tool }) : previous;
+      });
     });
     return () => {
       stop();
