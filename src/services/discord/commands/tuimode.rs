@@ -165,23 +165,26 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
 }
 
 #[cfg(unix)]
-pub(in crate::services::chat) async fn resume_interrupted(data: &Data) {
+pub async fn resume_interrupted(data: &Data) {
     use crate::services::chat::runtime_store::channel_prefs::end_asked_move;
     use crate::services::session_host::terminal_switch::{interrupted, tell};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (shared, token) = (&data.shared, &data.token);
-    let (Some(pool), Some(io)) = (shared.pg_pool.clone(), shared.gateway_io()) else {
+    let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
     let asked = interrupted(&pool, &shared.provider).await;
     let asked = asked.inspect_err(|error| tracing::warn!(error, "interrupted modes unread"));
     for (channel, mode, asked) in asked.unwrap_or_default() {
+        let Some(io) = shared.gateway_io(ChannelId::new(channel)) else {
+            continue;
+        };
         let data = Data {
             shared: shared.clone(),
             token: token.to_owned(),
             provider: shared.provider.clone(),
         };
-        let (pool, io) = (pool.clone(), io.clone());
+        let pool = pool.clone();
         let mut resumed = Box::pin(async move {
             let key = asked.at.to_rfc3339();
             let told = AtomicUsize::new(0);
