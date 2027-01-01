@@ -39,6 +39,12 @@ pub fn slash_commands() -> Vec<poise::Command<Data, Error>> {
     slash_commands
 }
 
+pub fn command_bot_commands() -> Vec<poise::Command<Data, Error>> {
+    let mut commands = slash_commands();
+    commands.extend(super::message_menu::commands());
+    commands
+}
+
 async fn sync_slash_commands<'a, F: Future<Output = ()>>(
     test_instance: bool,
     commands: &'a [poise::Command<Data, Error>],

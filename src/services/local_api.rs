@@ -142,6 +142,34 @@ pub fn delegation_pool() -> Result<sqlx::PgPool, String> {
         .ok_or_else(|| "delegation store unavailable".into())
 }
 
+pub enum IntakeFailure {
+    Refused(String),
+    Unconfirmed(String),
+}
+
+async fn submit_intake(path: &str, body: &Value) -> Result<Value, IntakeFailure> {
+    let response = send(Method::POST, path, |request| request.json(body))
+        .await
+        .map_err(IntakeFailure::Unconfirmed)?;
+    let refused = response.status().is_client_error();
+    read_response(response).await.map_err(|error| {
+        if refused {
+            IntakeFailure::Refused(error)
+        } else {
+            IntakeFailure::Unconfirmed(error)
+        }
+    })
+}
+
+pub async fn schedule_prompt(body: &Value) -> Result<Value, IntakeFailure> {
+    submit_intake("/api/routines", body).await
+}
+
+pub async fn hand_off(agent: &str, body: &Value) -> Result<Value, IntakeFailure> {
+    let agent = crate::services::session_forwarding::encode_path_segment(agent);
+    submit_intake(&format!("/api/agents/{agent}/handoff"), body).await
+}
+
 pub async fn stop_automation(id: &str) -> Result<Value, String> {
     let body = serde_json::json!({"action": "stop", "scope": "item", "id": id});
     request_body(Method::POST, "/api/automations/control", &body).await

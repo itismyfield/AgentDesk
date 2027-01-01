@@ -196,6 +196,19 @@ pub struct ResendAttachments {
     prompt: String,
 }
 
+const MENU_RESEND: u64 = 2;
+
+fn menu_token(press: u64) -> String {
+    uuid::Uuid::from_u64_pair(MENU_RESEND, press)
+        .simple()
+        .to_string()
+}
+
+fn resends(token: &str) -> bool {
+    uuid::Uuid::parse_str(token)
+        .is_ok_and(|token| matches!(token.as_u64_pair().0, RESEND | MENU_RESEND))
+}
+
 fn resend_model(prompt: String, uploads: PendingUploads) -> Value {
     use crate::services::chat::input::input_payload::render_input_chunks;
     if uploads.is_empty() {
@@ -232,6 +245,97 @@ impl ResendAttachments {
             .ok()?;
         Some(render_input_chunks(&files, [], self.prompt))
     }
+}
+
+pub async fn stored_prompt(
+    data: &Data,
+    channel: ChannelId,
+    message: &poise::serenity_prelude::Message,
+    prompt: String,
+) -> Result<String, &'static str> {
+    use super::input::dispatch::attachment::prepare_catch_up_uploads;
+    if message.attachments.is_empty() {
+        return Ok(prompt);
+    }
+    let pool = data.shared.pg_pool.as_ref().ok_or(MISSING_FILES)?;
+    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, message)
+        .await
+        .map_err(|_| MISSING_FILES)?;
+    ResendAttachments { uploads, prompt }
+        .prepare(pool, channel)
+        .await
+        .ok_or(MISSING_FILES)
+}
+
+pub async fn resend_pressed(
+    data: &Data,
+    press: u64,
+    message: &poise::serenity_prelude::Message,
+    user: u64,
+    parent: Option<ChannelId>,
+) -> &'static str {
+    match resend_press(data, press, message, user, parent).await {
+        Ok(true) => "다시 보냈어요.",
+        Ok(false) => "다시 보내지 못했어요. 이 채널은 지금 글을 받지 않아요.",
+        Err(error) => match error.downcast_ref::<Refusal>() {
+            Some(reason) => reason.0,
+            None => {
+                tracing::warn!(%error, "menu resend unconfirmed");
+                crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE
+            }
+        },
+    }
+}
+
+async fn resend_press(
+    data: &Data,
+    press: u64,
+    message: &poise::serenity_prelude::Message,
+    user: u64,
+    parent: Option<ChannelId>,
+) -> Result<bool, Error> {
+    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+    let http = bot_http::bot(&data.shared.http).ok_or("missing Discord client")?;
+    let channel = ids::channel_id(message.channel_id);
+    let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
+        return Ok(false);
+    };
+    let (_, model) = original_input(&http, channel, message, Some(data)).await?;
+    let token = menu_token(press);
+    let card = json!({"version":"1.0","createSurface":{
+    "surfaceId":NOTICE,"catalogId":super::a2ui::CATALOG,"oneShot":true,"dataModel":model,
+    "components":[
+        {"id":"root","component":"Button","child":"label","action":{"event":{"name":NOTICE}}},
+        {"id":"label","component":"Text","text":"다시 보내기"}
+    ]}});
+    let mut surface = Surface::publication(&card)?;
+    let provider = data.provider.as_str();
+    let at = (channel.get(), parent.map(ChannelId::get), press);
+    cards::publish(pool, &token, at, (&agent, provider), card).await?;
+    cards::displayed(pool, &token, 0, View::Hidden).await?;
+    let action = surface.activate(0, None)?;
+    let trigger = Trigger {
+        id: "",
+        channel,
+        message: press.into(),
+        user,
+        interaction: None,
+        automatic: None,
+    };
+    let active = Active {
+        token: &token,
+        revision: 0,
+        index: 0,
+        parent: parent.unwrap_or(channel).get(),
+        surface,
+        request: None,
+        late: None,
+    };
+    commit(pool, trigger, provider, active, "a2ui", action).await?;
+    resume(pool, Some(&http), &token, &data.shared.http, |channel| {
+        data.shared.delivery_ready(channel)
+    })
+    .await
 }
 
 impl SharedData {
@@ -813,7 +917,7 @@ async fn commit(
             Some(note) => format!("{note}\n\n{text}"),
             None => text,
         };
-        let text = if resend_message(token).is_some() {
+        let text = if resends(token) {
             surface.model()["input"]
                 .as_str()
                 .ok_or("missing card input")?
@@ -836,7 +940,7 @@ async fn commit(
             payload["input_id"] = json!(input);
             payload["notice"] = json!(notice);
         }
-        if resend_message(token).is_some() && !surface.model()["resend"].is_null() {
+        if resends(token) && !surface.model()["resend"].is_null() {
             payload["resend"] = surface.model()["resend"].clone();
         }
         Some(payload)

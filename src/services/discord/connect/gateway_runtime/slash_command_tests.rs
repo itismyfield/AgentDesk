@@ -1683,6 +1683,111 @@ fn node_picker_returns_only_to_the_opener_after_gateway_handoff_pg() {
 }
 
 #[test]
+fn message_menus_register_once_and_only_an_allowed_press_is_accepted_once_pg() {
+    isolated(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        register_desks(&pool).await;
+        let data = command_data(pool.clone());
+        let lease = hold_message_gateway(&data, "desk-A").await;
+        let rig = command_rig("desk-A", false).await;
+        let bot = rig.ready(&data).await;
+        let labels = [
+            "할 일로 만들기",
+            "예약하기",
+            "다른 에이전트에게 보내기",
+            "다시 보내기",
+        ];
+        let registered = rig.messages.lock().unwrap().pop().unwrap_or_default();
+        let menus: Vec<_> = registered
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|command| command["type"] == 3)
+            .filter_map(|command| command["name"].as_str())
+            .collect();
+        assert_eq!(menus, labels);
+
+        let accepted = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let intake = accepted.clone();
+        let app = axum::Router::new().fallback(move |axum::Json(body): axum::Json<Value>| {
+            intake.lock().unwrap().push(body);
+            std::future::ready(axum::Json(json!({"ok": true})))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let event = |kind: u8, data: Value| {
+            let mut user = serenity::User::default();
+            user.id = serenity::UserId::new(42);
+            let mut channel = rig.payload.clone();
+            channel["id"] = json!(COMMAND_CHANNEL.to_string());
+            let id = (chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22;
+            serde_json::from_value::<Interaction>(json!({
+                "type": kind, "id": id.to_string(), "token": "fixture-token", "version": 1,
+                "application_id": discord_mock::BOT_ID.to_string(), "locale": "ko",
+                "guild_id": COMMAND_GUILD.to_string(), "channel_id": COMMAND_CHANNEL.to_string(),
+                "channel": channel, "user": user, "entitlements": [],
+                "attachment_size_limit": 8388608, "data": data,
+                "message": discord_mock::history_message_json(7678003, "", true),
+            }))
+            .unwrap()
+        };
+        let press = |label: &str| {
+            let mut original =
+                discord_mock::history_message_json(7678004, "빌드를 다시 봐 줘", false);
+            original["channel_id"] = json!(COMMAND_CHANNEL.to_string());
+            event(
+                2,
+                json!({
+                    "id": "7678002", "name": label, "type": 3, "target_id": "7678004",
+                    "resolved": {"messages": {"7678004": original}}
+                }),
+            )
+        };
+        let pool_for_api = Some(pool.clone());
+        adk_engine::services::local_api::with_scoped_for_tests(port, pool_for_api, async {
+            data.shared.settings.write().await.owner_user_id = Some(99);
+            for label in labels {
+                bot.receive(&rig.ctx, &press(label)).await;
+                let reply = rig.replies.lock().unwrap().pop().unwrap();
+                assert_eq!(reply["type"], 4, "{label}: {reply}");
+                assert_eq!(reply["data"]["flags"].as_u64().unwrap_or_default() & 64, 64);
+                assert!(reply["data"]["content"].as_str().unwrap().contains("권한"));
+                assert!(rig.replies.lock().unwrap().is_empty(), "{label}");
+            }
+            assert!(accepted.lock().unwrap().is_empty());
+
+            data.shared.settings.write().await.owner_user_id = Some(42);
+            bot.receive(&rig.ctx, &press("예약하기")).await;
+            let opened = rig.replies.lock().unwrap().pop().unwrap();
+            let picker = &opened["data"]["components"][0]["components"][0]["custom_id"];
+            let chosen = json!({"custom_id": picker, "component_type": 3, "values": ["30m"]});
+            for _ in 0..2 {
+                bot.receive(&rig.ctx, &event(3, chosen.clone())).await;
+            }
+            let accepted = accepted.lock().unwrap();
+            assert_eq!(accepted.len(), 1, "{accepted:?}");
+            assert!(
+                accepted[0]["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains("빌드를 다시 봐 줘")
+            );
+            assert_eq!(
+                accepted[0]["delivery_channel_id"],
+                COMMAND_CHANNEL.to_string()
+            );
+        })
+        .await;
+        server.abort();
+        lease.unlock().await.unwrap();
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
 fn command_bot_answers_once_even_when_the_owner_cannot_receive_pg() {
     isolated(async {
         use crate::services::chat::{

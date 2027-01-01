@@ -2,6 +2,7 @@ use super::*;
 use crate::services::channel_roles::config_projection::{
     inherited_settings_parent, remember_channel_identity,
 };
+use crate::services::chat::actions::message_menu;
 use crate::services::chat::ids::{self, channel_info};
 use crate::services::chat::settings::check_owner;
 use crate::services::chat::{
@@ -234,6 +235,23 @@ enum CommandRoute {
     Unavailable,
 }
 
+fn command_receivers<'a>(
+    nodes: &'a [serde_json::Value],
+    event: &Interaction,
+) -> std::collections::BTreeSet<&'a str> {
+    let app = serde_json::Value::String(event.application_id().to_string());
+    nodes
+        .iter()
+        .filter(|node| {
+            node["status"] == "online"
+                && node["capabilities"]["discord_gateway_candidates"]["command"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&app))
+        })
+        .filter_map(|node| node["instance_id"].as_str())
+        .collect()
+}
+
 impl CommandBot {
     pub(super) fn new(
         registry: Arc<status::HealthRegistry>,
@@ -249,7 +267,7 @@ impl CommandBot {
             receiver: std::sync::OnceLock::new(),
             pool,
             options: poise::FrameworkOptions {
-                commands: actions::registration::slash_commands(),
+                commands: actions::registration::command_bot_commands(),
                 ..Default::default()
             },
         }
@@ -310,17 +328,7 @@ impl CommandBot {
         )
         .await
         .map_err(|_| "receiver_lookup")?;
-        let app = serde_json::Value::String(event.application_id().to_string());
-        let receivers = nodes
-            .iter()
-            .filter(|node| {
-                node["status"] == "online"
-                    && node["capabilities"]["discord_gateway_candidates"]["command"]
-                        .as_array()
-                        .is_some_and(|ids| ids.contains(&app))
-            })
-            .filter_map(|node| node["instance_id"].as_str())
-            .collect::<std::collections::BTreeSet<_>>();
+        let receivers = command_receivers(&nodes, event);
         let receiver = |id: &str| receivers.get(id).copied();
         let provider = gateway.as_deref().and_then(receiver);
         let primary = provider
@@ -421,13 +429,25 @@ impl CommandBot {
                 ids::channel_id(c.channel_id),
                 c.channel.as_ref(),
                 &c.user,
-                c.data.name.as_str(),
+                if message_menu::is_menu(c) {
+                    message_menu::NAME
+                } else {
+                    c.data.name.as_str()
+                },
+            ),
+            Interaction::Modal(m) if message_menu::target(&m.data.custom_id).is_some() => (
+                ids::channel_id(m.channel_id),
+                m.channel.as_ref(),
+                &m.user,
+                message_menu::NAME,
             ),
             Interaction::Component(c) => {
                 let channel = ids::channel_id(c.channel_id);
                 let id = &c.data.custom_id;
                 let name = if let Some(name) = crate::services::chat::a2ui::command::route(id) {
                     name
+                } else if message_menu::target(id).is_some() {
+                    message_menu::NAME
                 } else if actions::node::is_node_picker_custom_id(id) {
                     "node"
                 } else if is_sidecar_custom_id(id) {
@@ -443,12 +463,17 @@ impl CommandBot {
             }
             _ => return,
         };
-        let picker = event
-            .as_message_component()
-            .and_then(|c| actions::node::node_picker_target(&c.data.custom_id));
-        if picker.is_some_and(|target| {
-            target != gateway_holder::gateway_instance_tag(self.cluster.instance_id())
-        }) {
+        let picker = match event {
+            Interaction::Component(c) => actions::node::node_picker_target(&c.data.custom_id)
+                .or_else(|| message_menu::target(&c.data.custom_id)),
+            Interaction::Modal(m) => message_menu::target(&m.data.custom_id),
+            _ => None,
+        };
+        let here = gateway_holder::gateway_instance_tag(self.cluster.instance_id());
+        if let Some(opener) = picker.filter(|target| *target != here) {
+            if name == message_menu::NAME && self.leader() && !self.receiving(event, opener).await {
+                self.reply(ctx, event, message_menu::PRESS_AGAIN).await;
+            }
             return;
         }
         let deadline = actions::autocomplete::interaction_deadline(Some(event.id()));
@@ -495,6 +520,21 @@ impl CommandBot {
             Err(_) => (UNAVAILABLE, "routing_deadline"),
         };
         tracing::warn!(%channel, command = name, component = event.as_message_component().is_some(), reason, "Command interaction refused");
+        self.reply(ctx, event, notice).await;
+    }
+
+    async fn receiving(&self, event: &Interaction, opener: &str) -> bool {
+        let Ok(nodes) =
+            crate::services::chat::actions::node_choice::registry_nodes(self.pool.as_ref()).await
+        else {
+            return true;
+        };
+        command_receivers(&nodes, event)
+            .iter()
+            .any(|id| gateway_holder::gateway_instance_tag(id) == opener)
+    }
+
+    async fn reply(&self, ctx: &serenity::Context, event: &Interaction, notice: &str) {
         let reply = if event.as_autocomplete().is_some() {
             Response::Autocomplete(serenity::CreateAutocompleteResponse::new())
         } else {
@@ -507,6 +547,10 @@ impl CommandBot {
     }
 
     async fn run(&self, ctx: &serenity::Context, event: &Interaction, data: &Data, name: &str) {
+        if name == message_menu::NAME {
+            let here = gateway_holder::gateway_instance_tag(self.cluster.instance_id());
+            return message_menu::handle(ctx, event, data, &here).await;
+        }
         match event {
             Interaction::Component(c) => {
                 let result =

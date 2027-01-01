@@ -58,6 +58,7 @@ pub struct AttachRoutineBody {
     pub wake_on_check: Option<bool>,
     pub one_shot: Option<bool>,
     pub expires_at: Option<DateTime<Utc>>,
+    pub origin_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -544,6 +545,12 @@ impl<'a> Routines<'a> {
     ) -> Result<(RoutineRecord, Option<String>, Value), AttachRequestError<E>> {
         validate_post_prompt(body.post_prompt)?;
         let prompt = body.prompt.take();
+        let origin_id = body.origin_id.take();
+        if let Some(origin) = &origin_id
+            && (prompt.is_none() || origin.trim().is_empty() || origin.len() > 128)
+        {
+            return Err(invalid("origin_id requires prompt and 1 to 128 bytes").into());
+        }
         let mut choice = ProviderChoice {
             provider: body.provider.take(),
             model: None,
@@ -735,6 +742,7 @@ impl<'a> Routines<'a> {
                     wake_on_check,
                     one_shot,
                     expires_at: body.expires_at,
+                    origin_id,
                 },
             )
             .await
