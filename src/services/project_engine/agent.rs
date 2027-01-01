@@ -651,7 +651,7 @@ impl Engine {
         open: &Open,
         run: &Run,
         by: &Candidate,
-        (slots, danger): (&mut usize, Option<u64>),
+        (slots, danger, strained): (&mut usize, Option<u64>, bool),
     ) -> Result<()> {
         let evidence = &run.evidence;
         if evidence["cancel"] == true {
@@ -665,7 +665,7 @@ impl Engine {
         }
         if run.excused()
             || run.waiting_resource().is_some()
-            || (run.state == State::Reserved && *slots == 0)
+            || (run.state == State::Reserved && (*slots == 0 || strained))
         {
             return Ok(());
         }
@@ -758,6 +758,9 @@ impl Engine {
         if fresh && *slots == 0 {
             return Ok(());
         }
+        if fresh && strained {
+            return self.stalled(config, run, W::NodeStrained.label()).await;
+        }
         *slots -= usize::from(fresh);
         mark(&self.pool, config, run, |next, _| {
             if next != run {
@@ -824,8 +827,7 @@ impl Engine {
             && let Some(node) = run.node_id.as_ref()
         {
             anyhow::ensure!(
-                open.workspace()
-                    .is_some_and(|w| w.nodes.first() == Some(node)),
+                open.workspace().is_some_and(|w| w.nodes.contains(node)),
                 "실행 노드의 작업 공간 설정이 배정과 다릅니다."
             );
         }
@@ -1063,6 +1065,9 @@ impl Engine {
     }
 
     pub(super) async fn refused(&self, config: &Config, run: &Run, error: AnyError) -> Result<()> {
+        if run.node_id.is_some() && runs::get(&self.pool, run.id).await?.node_id != run.node_id {
+            return Err(error);
+        }
         let since = run.evidence["error_at"].as_str();
         let since = since.and_then(|at| at.parse::<DateTime<Utc>>().ok());
         let why = error.to_string();

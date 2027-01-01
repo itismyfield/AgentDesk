@@ -269,11 +269,26 @@ fn signature_from_dirs(dirs: &[PathBuf]) -> Option<u64> {
 }
 
 fn recent_rollout_membership_changed(index: &RootIndex) -> bool {
-    let mut dirs = index.dirs.clone();
+    let mut by_parent: HashMap<&Path, Vec<_>> = HashMap::new();
+    for (path, is_dir) in index
+        .files
+        .keys()
+        .map(|path| (path, false))
+        .chain(index.dirs.iter().map(|path| (path, true)))
+    {
+        if let Some(parent) = path.parent() {
+            by_parent
+                .entry(parent)
+                .or_default()
+                .push((path.clone(), is_dir));
+        }
+    }
+
+    let mut dirs: Vec<_> = index.dirs.iter().collect();
     dirs.sort();
     dirs.dedup();
     for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             return true;
         };
         let mut current = Vec::new();
@@ -284,14 +299,7 @@ fn recent_rollout_membership_changed(index: &RootIndex) -> bool {
                 current.push((path, is_dir));
             }
         }
-        let mut cached: Vec<_> = index
-            .files
-            .keys()
-            .map(|path| (path, false))
-            .chain(index.dirs.iter().map(|path| (path, true)))
-            .filter(|(path, _)| path.parent() == Some(dir.as_path()))
-            .map(|(path, is_dir)| (path.clone(), is_dir))
-            .collect();
+        let mut cached = by_parent.remove(dir.as_path()).unwrap_or_default();
         cached.sort();
         current.sort();
         if current != cached {
@@ -493,6 +501,28 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn membership_detects_a_new_rollout_in_the_second_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let first = write_rollout(root, "a/rollout-one.jsonl", "one", root);
+        let second = write_rollout(root, "b/rollout-two.jsonl", "two", root);
+        let cached = CachedFile {
+            modified: SystemTime::UNIX_EPOCH,
+            len: 0,
+            meta: None,
+        };
+        let index = RootIndex {
+            dirs: vec![root.to_path_buf(), root.join("a"), root.join("b")],
+            files: HashMap::from([(first, cached.clone()), (second, cached)]),
+            ..Default::default()
+        };
+
+        assert!(!recent_rollout_membership_changed(&index));
+        write_rollout(root, "b/rollout-three.jsonl", "three", root);
+        assert!(recent_rollout_membership_changed(&index));
     }
 
     #[test]
