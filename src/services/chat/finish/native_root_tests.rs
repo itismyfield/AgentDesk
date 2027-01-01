@@ -2350,6 +2350,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
         OtherQuestion,
         AfterCompact,
         AfterCompactThread,
+        Numbered,
     }
 
     #[test]
@@ -2419,6 +2420,17 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 (HerdrCore, Codex, Thread),
                 (Rex, Claude, Ended),
                 (HerdrCore, Claude, Blocked),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_restarted_turn_stays_visible_and_stops_only_by_its_own_message_pg() {
+        check_stops(
+            109750,
+            &[
+                (HerdrCore, Claude, Reply::Numbered),
+                (HerdrCore, Codex, Reply::Numbered),
             ],
         );
     }
@@ -2881,7 +2893,35 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 "content":[{"type":"tool_use","id":"asked","name":name,"input":input}]}}));
             }
             let (logs, _capture) = capture_stop_events();
-            let (stop, _) = runtime.block_on(begin_slash_stop(&shared, provider, case.channel, 7));
+            let stop = if matches!(reply, Reply::Numbered) {
+                let seen = runtime.block_on(async {
+                    let registry = crate::services::chat::outbound::registry::new_registry();
+                    let name = provider.as_str().to_owned();
+                    registry.register(name, shared.clone()).await;
+                    let seen = registry.snapshot_watcher_state(channel).await;
+                    serde_json::to_value(seen).unwrap()
+                });
+                assert_eq!(
+                    seen["mailbox_active_user_msg_id"],
+                    (channel + 1).to_string(),
+                    "{seen}"
+                );
+                assert_eq!(seen["relay_health"]["active_turn"], "foreground", "{seen}");
+                let by_message = |message| {
+                    use crate::services::chat::stop::ChannelStop;
+                    use crate::services::turn_orchestrator::FENCED_EXECUTION;
+                    let stop = ChannelStop::hosted_user_stop(&shared, provider, case.channel, None);
+                    runtime.block_on(
+                        FENCED_EXECUTION.scope(crate::domain::ids::MessageId::new(message), stop),
+                    )
+                };
+                assert!(by_message(channel + 9).is_none());
+                assert!(core.world().sessions[0].keys.is_empty());
+                by_message(channel + 1).expect("the running turn takes its own stop")
+            } else {
+                let stop = begin_slash_stop(&shared, provider, case.channel, 7);
+                runtime.block_on(stop).0
+            };
             let sent = matches!(
                 stop,
                 CommandStop::Hosted(HostedStop::Requested(HostedDelivery::Sent))
