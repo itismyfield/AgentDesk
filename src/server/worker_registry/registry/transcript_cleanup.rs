@@ -17,6 +17,13 @@ pub(super) use transcript_evidence::MAX_IDLE;
 const EVERY: Duration = Duration::from_secs(24 * 3_600);
 const DB_WAIT: Duration = Duration::from_secs(5);
 
+#[cfg(unix)]
+pub(super) use crate::services::process::recorded_group_gone as group_gone;
+#[cfg(windows)]
+pub(super) fn group_gone(_: u32, _: u32, _: Option<u128>, _: Option<u128>) -> bool {
+    false
+}
+
 type GroupGone = fn(u32, u32, Option<u128>, Option<u128>) -> bool;
 
 fn cadence() -> tokio::time::Interval {
@@ -188,7 +195,7 @@ fn foreign_windows_rollout_id(path: &str) -> Option<Uuid> {
     Uuid::parse_str(stem.get(stem.len().checked_sub(36)?..)?).ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use adk_runtime::services::agy_acp::relay::{Header, Relay, launch};

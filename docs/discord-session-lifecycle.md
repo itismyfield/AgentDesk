@@ -10,7 +10,7 @@ AgentDesk separates Discord session lifecycle actions into four categories:
 Current contract:
 
 - `/stop`, `!stop`, `/skill stop`, and turn-cancel APIs cancel the active turn.
-- Idle cleanup closes a session after `session_idle.close_minutes` (90 by default) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
+- Idle cleanup closes a session after `session_idle.close_minutes` (30 by default, including structured connections) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
 - Repeated lifecycle alerts are deduped in `message_outbox` by `(target, reason_code, session_key)` within a short TTL.
 
 ## Starting a conversation

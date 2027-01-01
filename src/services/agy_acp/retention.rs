@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use crate::services::tui_o::store::agy_delivery::{State, journal_channels, survey};
+use crate::services::tui_o::store::agy_delivery::{State, active, journal_channels};
 use uuid::Uuid;
 
 pub fn protected_conversation_ids(
@@ -20,7 +20,7 @@ pub fn protected_conversation_ids(
         )
     };
     for channel in journal_channels(root).map_err(|error| io::Error::other(format!("{error:?}")))? {
-        if !survey(root, channel).is_ok_and(|states| states.iter().all(&delivered)) {
+        if !active(root, channel).is_ok_and(|states| states.iter().all(&delivered)) {
             busy.insert(channel);
         }
     }
