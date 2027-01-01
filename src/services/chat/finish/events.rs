@@ -28,15 +28,6 @@ impl TurnCompletionEvent {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_turn(channel_id: ChannelId, turn_id: u64) -> Self {
-        Self {
-            channel_id,
-            turn_id: Some(turn_id),
-            phase: TurnCompletionPhase::QueueEligible,
-        }
-    }
-
     pub fn mailbox_released(channel_id: ChannelId, turn_id: Option<u64>) -> Self {
         Self {
             channel_id,

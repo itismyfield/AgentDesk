@@ -3,6 +3,7 @@ pub mod decision;
 pub mod planner;
 pub mod retention;
 pub mod rules;
+mod tell;
 pub mod tool;
 mod triage;
 pub mod work;
@@ -52,6 +53,7 @@ pub struct AgentPorts {
     pub close_session:
         for<'a> fn(&'a str, &'a str) -> futures::future::BoxFuture<'a, Result<Value, String>>,
     pub channel_profiles: ChannelProfiles,
+    pub latest_record: fn(&str, &str) -> Option<i64>,
 }
 
 #[derive(Clone)]

@@ -91,7 +91,9 @@ pub(super) async fn review_turn(
     origin_id: String,
     prompt: String,
 ) -> Result<u64> {
-    let target = bots.input_target(provider, parent, true).await?;
+    let target = bots
+        .input_target(provider, parent, existing != Some(parent))
+        .await?;
     let thread = match existing {
         Some(id) => id,
         None => target.open_scoped_thread(parent, title, private).await?,

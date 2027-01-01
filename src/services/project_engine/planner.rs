@@ -205,8 +205,12 @@ pub async fn runner_loop(
 ) {
     let (runner, engine) = (&runner, &engine);
     let round = |(), config| async move { ((), runner.round(&config).await.map(|(next, _)| next)) };
-    let deliver =
-        |(), config: Arc<Config>| async move { ((), engine.deliver(&config).await.map(|_| None)) };
+    let deliver = |(), config: Arc<Config>| async move {
+        if let Err(error) = engine.record_progress().await {
+            tracing::warn!(%error, "session progress not recorded");
+        }
+        ((), engine.deliver(&config).await.map(|_| None))
+    };
     let called = async |()| Some((runner.called.notified().await, ()));
     let called = stream::unfold((), called);
     tokio::join!(
@@ -685,6 +689,9 @@ impl Engine {
             }
         }
         evals::conclude(&self.pool, &opened).await?;
+        if let Err(error) = self.record_progress().await {
+            tracing::warn!(%error, "session progress not recorded");
+        }
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {
             if project.live()
@@ -693,6 +700,14 @@ impl Engine {
                     .await
             {
                 tracing::warn!(project=%project.id,%error,"goal review deferred");
+            }
+            if project.live() {
+                let admit = |name: &str| room.admit_review(name, 0);
+                let told = self.tell_items(config, project, admit);
+                let told = tokio::time::timeout(TEND_LIMIT, told).await;
+                if let Err(error) = told.map_err(Error::from).flatten() {
+                    tracing::warn!(project = %project.id, %error, "project items not told");
+                }
             }
             if let Err(error) = self.tell_finished(config, &project.id).await {
                 tracing::warn!(project = %project.id, %error, "finished project not told");
@@ -937,16 +952,8 @@ impl Engine {
         let (_, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
         let name = &project.name;
         let guide = W::ProviderLogin.label();
-        let message = OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &format!("{name} 프로젝트에서 {provider}에 {guide}"),
-            bot: UtilityBotRole::Notify.alias(),
-            source: "system",
-            reason_code: Some("project_login"),
-            session_key: Some(key),
-        };
-        crate::db::message_outbox::send_once(&self.pool, message, key).await?;
-        Ok(())
+        let content = format!("{name} 프로젝트에서 {provider}에 {guide}");
+        self.tell(channel, &content, "project_login", key).await
     }
 
     async fn tend(

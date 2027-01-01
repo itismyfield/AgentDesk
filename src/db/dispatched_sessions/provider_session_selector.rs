@@ -167,6 +167,23 @@ pub async fn conversation_folder_pg(
         .map(|place| place.split(':').next().unwrap_or_default().to_owned()))
 }
 
+pub async fn session_moved_pg(
+    pool: &PgPool,
+    channel: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sessions SET last_progress_at = LEAST($2, NOW())
+         WHERE COALESCE(NULLIF(thread_channel_id, ''), channel_id) = $1 AND status = 'turn_active'
+           AND (last_progress_at IS NULL OR last_progress_at < $2)",
+    )
+    .bind(channel)
+    .bind(at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 impl HostedExecution {
     pub async fn claim_turn_pg(
         &self,

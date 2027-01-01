@@ -339,12 +339,6 @@ pub(crate) fn process_argv(pid: u32) -> Result<Vec<String>, RestoreUnverified> {
     linux_environ(&raw)
 }
 
-#[cfg(unix)]
-#[cfg(any(test, feature = "test-support"))]
-pub fn process_exec_path_for_test(pid: u32) -> Option<String> {
-    process_exec_path(pid)
-}
-
 #[cfg(target_os = "linux")]
 pub(crate) fn process_exec_path(pid: u32) -> Option<String> {
     let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;

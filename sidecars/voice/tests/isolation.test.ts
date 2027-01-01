@@ -325,7 +325,7 @@ test('voice_room_edits_one_post_through_bursts_and_reconnect', async t => {
     }
     return f.http(url, init)
   }, () => ({ ...f.models(), async transcribe() { return { text, confidence: 1 } } }), f.speech)
-  assert.match(warning.mock.calls[0].arguments[0], /문구 33개/)
+  assert.match(warning.mock.calls[0].arguments[0], /문구 34개/)
   await f.join()
   await setImmediate()
   assert.equal(f.chat.size, 1)

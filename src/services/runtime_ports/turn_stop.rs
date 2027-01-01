@@ -18,21 +18,6 @@ pub struct RuntimeTurnStopResult {
 }
 
 impl RuntimeTurnStopResult {
-    pub fn native_preserved(
-        path: &'static str,
-        queue_depth: usize,
-        mailbox_foreground_free: bool,
-    ) -> Self {
-        Self {
-            lifecycle_path: path,
-            had_active_turn: true,
-            queue_depth,
-            inflight: InflightDisposition::PreservedByNativeStop,
-            termination_recorded: false,
-            mailbox_foreground_free,
-        }
-    }
-
     pub fn preserved_by_host_guard(queue_depth: usize) -> Self {
         Self {
             lifecycle_path: "host-guard-preserved",
@@ -69,7 +54,6 @@ pub const FINISH_UNOBSERVED_PATH: &str = "finish-unobserved";
 pub enum InflightDisposition {
     NotNeeded,
     PreservedByHostGuard,
-    PreservedByNativeStop,
 }
 
 pub trait PendingQueueView {

@@ -38,11 +38,6 @@ impl InjectedPromptClass {
         )
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn still_delivers_assistant_output(self) -> bool {
-        !self.suppresses_user_turn_lifecycle()
-    }
-
     pub fn is_subagent_notification_event(self) -> bool {
         matches!(self, InjectedPromptClass::SubagentNotificationEvent)
     }
