@@ -25,6 +25,11 @@ pub enum KeptUntil {
 }
 
 pub fn usable_place(place: &Path) -> Result<(), &'static str> {
+    real_place(place)?;
+    writable_place(place)
+}
+
+pub fn real_place(place: &Path) -> Result<(), &'static str> {
     if !place.is_absolute() {
         return Err("절대 경로로 적어 주세요");
     }
@@ -37,6 +42,10 @@ pub fn usable_place(place: &Path) -> Result<(), &'static str> {
     if !found.is_dir() {
         return Err("폴더가 아니에요");
     }
+    Ok(())
+}
+
+pub fn writable_place(place: &Path) -> Result<(), &'static str> {
     tempfile::tempfile_in(place)
         .map(drop)
         .map_err(|_| "폴더에 쓸 수 없어요. 권한과 디스크 상태를 확인해 주세요")

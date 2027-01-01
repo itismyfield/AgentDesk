@@ -38,7 +38,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
 use crate::services::chat::agentdesk_config::save_worktree_dirs;
 use crate::services::git::project_repo;
-use crate::services::git::worktree_resolver::{mount_point, usable_place};
+use crate::services::git::worktree_resolver::{mount_point, real_place, writable_place};
 use crate::services::platform::lasting_node_name;
 use crate::services::routines::discord_port::{RoutineBotHttpPort, forward_receipt};
 use crate::services::routines::provider_choice::{
@@ -342,12 +342,14 @@ pub struct WorktreeDir {
 async fn worktree_dir_refusal(path: String) -> Option<String> {
     let check = move || {
         let place = std::path::Path::new(&path);
-        usable_place(place).err().or_else(|| {
-            mount_point(place).then_some("디스크 맨 위 대신 그 안에 만든 폴더를 적어 주세요")
-        })
+        real_place(place)?;
+        if mount_point(place) {
+            return Err("디스크 맨 위 대신 그 안에 만든 폴더를 적어 주세요");
+        }
+        writable_place(place)
     };
     match tokio::task::spawn_blocking(check).await {
-        Ok(refusal) => refusal.map(str::to_owned),
+        Ok(checked) => checked.err().map(str::to_owned),
         Err(_) => Some("폴더를 확인하지 못했어요".into()),
     }
 }

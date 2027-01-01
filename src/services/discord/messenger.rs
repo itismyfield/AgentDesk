@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub const DISCORD_MESSENGER: Messenger = Messenger {
     fallback_notice: chat::terminal::notice_gateway::fallback_notice_sender,
     deliver_card: |s, p, c, e| Box::pin(chat::terminal::notice_gateway::deliver_card(s, p, c, e)),
+    draw_card: chat::button_cards::draw_card,
     provider_sender: |s, p, c| {
         Box::pin(chat::terminal::notice_gateway::channel_provider_sender(
             s, p, c,
