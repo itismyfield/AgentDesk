@@ -85,7 +85,7 @@ mod observation_values;
 mod observations;
 mod once;
 pub(super) use crate::db::turns::routine_input_origin;
-pub use once::INPUT_LOCK;
+pub use once::{INPUT_LOCK, bind_run_turn, run_ai_for_turn};
 mod pause_resume;
 mod records;
 mod recovery;
@@ -349,7 +349,7 @@ impl RoutineStore {
                 channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
                     .await?
                     .and_then(|bindings| {
-                        bindings.selected_channel(placement.choice.provider.as_deref())
+                        bindings.selected_channel(placement.choice.fixed_provider())
                     })
                     .as_deref()
                     .and_then(snowflake);
