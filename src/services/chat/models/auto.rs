@@ -158,7 +158,7 @@ fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> 
 }
 
 fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> Option<Candidate> {
-    let (.., tier, strength) = AUTO_DIFFICULTIES
+    let (_, _, tier, strength, _) = AUTO_DIFFICULTIES
         .iter()
         .find(|(name, ..)| *name == difficulty)?;
     let newest = |model: &str| {
@@ -192,17 +192,31 @@ fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> O
         .cloned()
 }
 
-fn company(leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind) -> (usize, &'static str) {
+fn company(
+    leads: &[(ProviderKind, Option<f64>)],
+    usual: &ProviderKind,
+    difficulty: &str,
+) -> (usize, &'static str) {
+    let first = AUTO_DIFFICULTIES
+        .iter()
+        .find(|(name, ..)| *name == difficulty)
+        .and_then(|(.., first)| *first)
+        .and_then(|first| {
+            leads
+                .iter()
+                .position(|(provider, _)| provider.as_str() == first)
+        });
     let usual = leads.iter().position(|(provider, _)| provider == usual);
     let most = leads
         .iter()
         .enumerate()
         .filter_map(|(at, (_, lead))| Some((at, (*lead)?)))
         .max_by(|(_, a), (_, b)| a.total_cmp(b));
-    match most {
+    match (first, most) {
         _ if leads.len() == 1 => (0, "only"),
-        None => (usual.unwrap_or(0), "unknown"),
-        Some((most, top)) => match usual {
+        (Some(first), _) => (first, "hardest"),
+        (None, None) => (usual.unwrap_or(0), "unknown"),
+        (None, Some((most, top))) => match usual {
             Some(usual)
                 if usual != most
                     && leads[usual]
@@ -531,7 +545,7 @@ async fn choose(
         .iter()
         .map(|(provider, profile, model, _)| (provider.clone(), lead(provider, profile, model)))
         .collect();
-    let (at, basis) = company(&leads, usual);
+    let (at, basis) = company(&leads, usual, &level);
     let (provider, _, model, effort) = picks.swap_remove(at);
     tracing::info!(
         ai = provider.as_str(),

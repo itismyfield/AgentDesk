@@ -264,6 +264,7 @@ describe("RoutineForm labels and helper text accessibility", () => {
 
   it.each([
     [{ mode: "auto", provider: "codex", model: "m1", reason: "selected:상:most" }, "오토 · Codex · m1 · 난이도 상 · 남은 사용량이 가장 많음"],
+    [{ mode: "auto", provider: "claude", model: "m2", reason: "selected:극상:hardest" }, "오토 · Claude · m2 · 난이도 극상 · 가장 어려운 일에 먼저 쓰는 AI"],
     [{ mode: "auto", provider: "claude", model: null, reason: "no_candidates" }, "오토 · Claude · 쓸 수 있는 AI가 없어 평소 AI로 실행"],
     [{ mode: "fixed", provider: "claude", model: "sonnet" }, "고정 · Claude · sonnet"],
   ])("shows the AI and reason of a run %#", async (ai, shown) => {

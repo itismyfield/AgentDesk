@@ -7,6 +7,7 @@ const BASES: Record<string, [string, string]> = {
   most: ["남은 사용량이 가장 많음", "most usage left"],
   usual: ["남은 사용량이 비슷해 평소 AI 사용", "usage is similar, so the usual AI ran"],
   only: ["쓸 수 있는 AI가 하나", "only one AI was available"],
+  hardest: ["가장 어려운 일에 먼저 쓰는 AI", "the AI used first for the hardest work"],
   unknown: ["남은 사용량을 몰라 평소 AI 사용", "usage unknown, so the usual AI ran"],
 };
 const FALLBACKS: Record<string, [string, string]> = {

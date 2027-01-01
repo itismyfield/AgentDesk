@@ -256,6 +256,12 @@ describe("HomePageView", () => {
       if (address.endsWith("/api/routines")) return Response.json(denied ? { error: "forbidden" } : { routines: [] }, { status: denied ? 403 : 200 });
       if (address.endsWith("/api/cluster/nodes")) return Response.json({ cluster: { enabled: false }, nodes: [] });
       if (address.endsWith("/api/cluster/join-instructions")) return Response.json(denied ? { error: "forbidden" } : { status: "cluster_disabled" }, { status: denied ? 403 : 200 });
+      if (address.startsWith("/api/transcripts?")) {
+        return Response.json({ results: [{
+          agent_id: "two", agent_name: "둘", channel_id: null, turn_id: "found", created_at: "2026-12-30T03:00:00Z",
+          sentence: "하나 예약했어요", match_start: 0, match_length: 2, open_before: "cursor", discord_url: null,
+        }], next_before: null, searched_to: "2026-10-01T00:00:00Z" });
+      }
       if (address.includes("/transcripts?")) return Response.json({ transcripts: [] });
       return Response.json({}, { status: 403 });
     });
@@ -306,9 +312,18 @@ describe("HomePageView", () => {
           expect(options().some((row) => row.textContent?.includes(expected))).toBe(true);
         }
       }
+      const agentReads = () => reads.filter((url) => /\/agents\/[^/]+\/transcripts\?/.test(url));
+      if (kind === "diagnosis") {
+        await type("하나");
+        await until(() => options().some((row) => row.textContent?.includes("예약했어요")));
+        expect(options()[0].textContent).toContain("하나");
+        expect(options().at(-1)?.textContent).toContain("예약했어요");
+        expect(input.getAttribute("aria-activedescendant")).toBe(options()[0].id);
+      }
       await type(phrase);
       expect(currentRoute()).toBe("/");
-      expect(reads.some((url) => url.endsWith("/cluster/join-instructions") || url.includes("/transcripts?"))).toBe(false);
+      expect(reads.some((url) => url.endsWith("/cluster/join-instructions"))).toBe(false);
+      expect(agentReads()).toEqual([]);
       const action = options().find((row) => row.querySelector(".aui-command-menu-name")?.textContent === label);
       expect(action).toBeTruthy();
       if (kind === "diagnosis") {
@@ -334,11 +349,11 @@ describe("HomePageView", () => {
         await until(machineNotice);
       } else {
         await until(() => container.querySelector('[data-testid="reply-diagnosis-page"] select'));
-        expect(reads.some((url) => url.includes("/transcripts?"))).toBe(false);
+        expect(agentReads()).toEqual([]);
         const chooser = container.querySelector<HTMLSelectElement>('[data-testid="reply-diagnosis-page"] select')!;
         await act(async () => { chooser.value = "two"; chooser.dispatchEvent(new Event("change", { bubbles: true })); });
         await until(() => container.textContent?.includes("아직 볼 수 있는 턴 기록이 없어요."));
-        expect(reads.filter((url) => url.includes("/transcripts?"))).toEqual(["/api/agents/two/transcripts?limit=8"]);
+        expect(agentReads()).toEqual(["/api/agents/two/transcripts?limit=8"]);
       }
       expect(currentRoute()).toBe(destination);
       if (denied) {
