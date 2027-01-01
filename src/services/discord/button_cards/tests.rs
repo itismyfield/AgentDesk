@@ -2499,7 +2499,8 @@ async fn check_permission_clicks() {
     let channel = 86_030_061u64;
     const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
     const SENDING: &str = "답을 전달하는 중이에요. 결과는 카드에 표시할게요.";
-    let refused: [(&str, &str, fn(&mut ComponentInteraction)); 5] = [
+    type RefusedCase = (&'static str, &'static str, fn(&mut ComponentInteraction));
+    let refused: [RefusedCase; 5] = [
         (
             "another person",
             "이 봇을 사용할 권한이 없어요.",
