@@ -104,8 +104,13 @@ fn requests(agent: &str, lines: &[&str]) -> Vec<usize> {
     let lines = lines.filter(|(_, s)| shown(s) && !ITEM.is_match(s));
     if judged(agent) {
         let strong = |s: &str| (ASK.is_match(s) || REPLY.is_match(s)) && !OPTIONAL.is_match(s);
-        let mut asked: Vec<_> = lines.filter(|(_, s)| asks(s)).collect();
-        asked.sort_by_key(|(_, s)| !strong(s));
+        let mut asked: Vec<_> = lines
+            .filter(|(_, s)| asks(s) || !BULLET.is_match(s))
+            .collect();
+        let has = |test: &dyn Fn(&str) -> bool| asked.iter().any(|(_, s)| test(s));
+        let linked = has(&strong) || has(&asks) && has(&|s| ALTERNATIVES.is_match(s));
+        asked.retain(|(_, s)| !linked || asks(s));
+        asked.sort_by_key(|(_, s)| (!strong(s), !asks(s)));
         asked.into_iter().map(|(at, _)| at).collect()
     } else {
         let mut closing = lines.take(2);
@@ -352,19 +357,11 @@ pub(super) async fn classify(
         attach("yes_no", items.into(), asked.first().copied())
     };
     let list = || {
-        let shown = |s: &str| s.contains(|c: char| c != '\0' && !c.is_whitespace());
-        let prose = |s: &str| shown(s) && !ITEM.is_match(s) && !BULLET.is_match(s);
-        let every = (0..lines.len()).rev().filter(|&at| prose(lines[at]));
-        let silent = judged(agent) && asked.is_empty();
-        let places = if silent {
-            every.collect()
-        } else {
-            asked.clone()
-        };
         let pick = |read: &dyn Fn(usize) -> Option<Vec<Choice>>| {
-            let mut found = places.iter().filter_map(|&at| Some((read(at)?, at)));
+            let mut found = asked.iter().filter_map(|&at| Some((read(at)?, at)));
             let first = found.next()?;
-            (!silent || found.all(|(items, _)| items == first.0)).then_some(first)
+            let sure = asks(lines[first.1]) || found.all(|(items, _)| items == first.0);
+            sure.then_some(first)
         };
         let listed = pick(&|at| linked(&lines, at));
         let found = if !judged(agent) {
