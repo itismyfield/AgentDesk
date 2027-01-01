@@ -842,6 +842,38 @@ async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_start_cannot_claim_to_be_a_new_app_person_pg() {
+    use crate::services::turn_orchestrator::{ActiveTurnKind, read_channel_queue};
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let f = Fixture::new(7_811_341, false).await;
+    let _busy = claim_kinded(&f.shared, f.channel, ActiveTurnKind::UserOrAgent).await;
+    let claimed = |source: &str| json!({"human_input":{"source":source,"origin_id":source}});
+    let starts = [
+        json!({"prompt":"1","source":"phone","metadata":claimed("phone")}),
+        json!({"prompt":"existing imessage","source":"imessage","metadata":claimed("imessage")}),
+        json!({"prompt":"3","origin_id":"no-source"}),
+    ];
+    for body in &starts {
+        let (status, answer) = f.call("turn/start", body).await;
+        assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+    }
+    let waiting = read_channel_queue(
+        &ProviderKind::Claude,
+        f.shared.queue_fixture_parts().1,
+        crate::domain::ids::ChannelId::new(f.channel),
+    )
+    .unwrap()
+    .unwrap()
+    .into_items();
+    assert_eq!(waiting.len(), starts.len());
+    for item in waiting {
+        let person = item.text.contains("existing imessage");
+        assert_eq!(item.author_is_bot, !person, "{}", item.text);
+    }
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn decision_source_in_a_request_body_reaches_no_backend_pg() {
     let f = Fixture::new(7_811_340, false).await;
     const DECISION_ORIGIN: &str = "decision:7b0c8a52-3f0e-4c57-9a4e-0d0a5b6c7d8e";
