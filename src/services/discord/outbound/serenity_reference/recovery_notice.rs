@@ -1,5 +1,6 @@
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
+use crate::services::chat::queue::retained_notice;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::message_outbox::forward_exhausted;
 use crate::services::message_outbox::recovery_refusal::{CORRELATION, REASON, SOURCE};
@@ -19,6 +20,9 @@ pub async fn deliver(
             forward_exhausted::SOURCE,
             code @ (forward_exhausted::OWNER_LOSS | forward_exhausted::OWNER_LOSS_RESEND),
         ) => (code, "다시 보내기"),
+        (retained_notice::SOURCE, retained_notice::RESEND) => {
+            (retained_notice::RESEND, "전달 상태")
+        }
         _ => return None,
     };
     let result = async {

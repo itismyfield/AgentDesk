@@ -401,7 +401,11 @@ async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_
 #[tokio::test(flavor = "current_thread")]
 async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_person_notice_pg() {
     use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
+    use crate::services::message_outbox::{
+        OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
+    };
     use crate::services::turn_orchestrator::{Waiting, waiting_origin};
+    use sha2::{Digest, Sha256};
 
     let _policy = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
     let db = TestPostgresDb::create().await;
@@ -463,6 +467,23 @@ async fn expired_unattempted_wake_watch_keeps_its_failure_receipt_without_a_pers
     let posted = posts(&pool).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(posted[0].0.contains("글을 전달하지 못해 원문을 보관했어요"));
+    assert_eq!(posted[0].1, "retained.resend");
+    let identity = (CHANNEL, BASE + 2, Some("retained_retry_required"));
+    let digest = Sha256::digest(serde_json::to_vec(&identity).unwrap());
+    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+        &pool,
+        OutboxMessage {
+            target: &format!("channel:{CHANNEL}"),
+            content: "previous release",
+            bot: "claude",
+            source: "retained_input_notice",
+            reason_code: Some("retained.unconfirmed"),
+            session_key: Some(&format!("retained:{digest:x}")),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(posts(&pool).await.len(), 1);
     let snapshot = handle
         .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
         .await

@@ -1,8 +1,6 @@
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::SharedData;
-use crate::services::message_outbox::{
-    OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
-};
+use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_with_persistent_identity};
 use crate::services::tui_input::input_key::{is_discord_key, is_real_discord_message_id_value};
 #[cfg(unix)]
 use crate::services::turn_orchestrator::{PendingQueueItem, pending_queue_item_to_intervention};
@@ -15,6 +13,9 @@ pub(crate) const NO_AUTO_RESEND: &str =
     "이미 시작한 일이 두 번 실행될 수 있어 자동으로 다시 보내지 않아요.";
 pub const HOST_CHANGE: &str = "대화를 시작한 컴퓨터와 지금 설정이 달라요. 관리자에게 이전 컴퓨터에서 대화를 끝낸 뒤 설정을 확인하고 다시 시작해 달라고 알려 주세요. 종료가 확인될 때까지 연결을 유지해 주세요.";
 
+pub const SOURCE: &str = "retained_input_notice";
+pub const RESEND: &str = "retained.resend";
+
 async fn enqueue_notice(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -22,18 +23,20 @@ async fn enqueue_notice(
     body: &str,
     reason_code: &str,
     session_key: &str,
+    resend: Option<&str>,
 ) -> Result<i64, String> {
     let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body);
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+    enqueue_outbox_pg_with_persistent_identity(
         pool,
         OutboxMessage {
             target: &format!("channel:{channel}"),
             content: &text,
             bot: provider,
-            source: "retained_input_notice",
-            reason_code: Some(reason_code),
-            session_key: Some(session_key),
+            source: SOURCE,
+            reason_code: Some(resend.map_or(reason_code, |_| RESEND)),
+            session_key: Some(resend.unwrap_or(session_key)),
         },
+        (Some(reason_code), Some(session_key)),
     )
     .await
     .map_err(|error| error.to_string())
@@ -157,6 +160,20 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     Some(detail)
 }
 
+fn resendable(entry: &Value) -> Option<u64> {
+    let original = &entry["input"]["original"];
+    let single = original["source_message_ids"]
+        .as_array()
+        .is_none_or(|ids| ids.len() <= 1);
+    (single
+        && entry["notice"]["kind"] == "retained_retry_required"
+        && entry["disposition"] == "known_not_sent"
+        && original["author_is_bot"] == false)
+        .then(|| original["message_id"].as_u64())
+        .flatten()
+        .filter(|id| is_real_discord_message_id_value(*id))
+}
+
 pub async fn enqueue(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -177,7 +194,8 @@ pub async fn enqueue(
         serde_json::to_vec(&(provider, channel, namespace, stable))
     }
     .map_err(|error| error.to_string())?;
-    let key = format!("retained:{:x}", Sha256::digest(bytes));
+    let digest = Sha256::digest(bytes);
+    let key = format!("retained:{digest:x}");
     let refused = kind == Some("readiness_unproven");
     let reason = &entry["reason"]["reason"];
     let mut body = match kind {
@@ -202,10 +220,23 @@ pub async fn enqueue(
     } else {
         "retained.unconfirmed"
     };
+    let resend = resendable(entry).map(|id| {
+        let claim = u64::from_be_bytes(digest[..8].try_into().expect("digest prefix"));
+        format!("{RESEND}:{id}:claim-{claim}")
+    });
     if let Some(detail) = original_detail(input, channel, lookup).await {
         body.push_str(&detail);
     }
-    enqueue_notice(pool, provider, channel, &body, reason_code, &key).await
+    enqueue_notice(
+        pool,
+        provider,
+        channel,
+        &body,
+        reason_code,
+        &key,
+        resend.as_deref(),
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -217,7 +248,7 @@ pub async fn provider_exit(
     body: &str,
 ) -> Result<i64, String> {
     let key = format!("provider-exit:{nonce}");
-    enqueue_notice(pool, provider, channel, body, "provider.exit", &key).await
+    enqueue_notice(pool, provider, channel, body, "provider.exit", &key, None).await
 }
 
 #[cfg(unix)]
@@ -228,7 +259,16 @@ pub async fn pending_unproven(
 ) -> Result<i64, String> {
     let key = format!("pending-unproven:{channel}:{nonce}");
     let body = "대화 상태를 확인하는 동안 글을 보관해요. 확인되면 자동으로 이어가요. 따로 하실 일은 없어요.";
-    enqueue_notice(pool, "claude", channel, body, "pending.unproven", &key).await
+    enqueue_notice(
+        pool,
+        "claude",
+        channel,
+        body,
+        "pending.unproven",
+        &key,
+        None,
+    )
+    .await
 }
 
 #[cfg(any(test, feature = "test-support"))]
