@@ -4,6 +4,7 @@ use crate::services::chat::ids;
 use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
 use discord::{ChannelId, GuildId, Http, UserId};
+use futures::future::BoxFuture;
 use poise::serenity_prelude as discord;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -163,18 +164,9 @@ pub async fn publish(
         Ok(json!({"name": title, "message": message}))
     };
     let payload = body(request)?;
-    let posted = if request.images.is_empty() {
-        admitted(ctx.http.create_forum_post(channel, &payload, None))
-            .await
-            .map_err(|e| (decision_forums::status(&e), e.to_string()))
-    } else {
-        post_images(&ctx.http, channel, &payload, request).await
-    };
+    let posted = post_thread(&ctx.http, channel, &payload, request).await;
     let posted = if let Some(fallback) = image_fallback(pool, request, &handles, &posted).await? {
-        let body = body(&fallback)?;
-        admitted(ctx.http.create_forum_post(channel, &body, None))
-            .await
-            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+        post_thread(&ctx.http, channel, &body(&fallback)?, &fallback).await
     } else {
         posted
     };
@@ -226,18 +218,9 @@ async fn publish_dm(
     if !requests::claim(pool, id, None, Some(channel.get()), identity, handles).await? {
         return Ok(());
     }
-    let sent = if request.images.is_empty() {
-        crate::services::chat::http::post_message(http, ids::channel_id(channel), payload)
-            .await
-            .map_err(|e| (decision_forums::status(&e), e.to_string()))
-    } else {
-        post_images::<discord::Message>(http, channel, &payload, request).await
-    };
+    let sent = post_direct(http, channel, &payload, request).await;
     let sent = if let Some(fallback) = image_fallback(pool, request, handles, &sent).await? {
-        let body = body(&fallback)?;
-        crate::services::chat::http::post_message(http, ids::channel_id(channel), body)
-            .await
-            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+        post_direct(http, channel, &body(&fallback)?, &fallback).await
     } else {
         sent
     };
@@ -253,6 +236,40 @@ async fn publish_dm(
     };
     requests::settle_place(pool, id, "dm", outcome).await?;
     Ok(())
+}
+
+type Posted<'a, T> = BoxFuture<'a, Result<T, (Option<u16>, String)>>;
+
+fn post_thread<'a>(
+    http: &'a Http,
+    channel: ChannelId,
+    body: &'a Value,
+    request: &'a RequestRow,
+) -> Posted<'a, discord::GuildChannel> {
+    Box::pin(async move {
+        if !request.images.is_empty() {
+            return post_images(http, channel, body, request).await;
+        }
+        admitted(http.create_forum_post(channel, body, None))
+            .await
+            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+    })
+}
+
+fn post_direct<'a>(
+    http: &'a Http,
+    channel: ChannelId,
+    body: &'a Value,
+    request: &'a RequestRow,
+) -> Posted<'a, discord::Message> {
+    Box::pin(async move {
+        if !request.images.is_empty() {
+            return post_images(http, channel, body, request).await;
+        }
+        crate::services::chat::http::post_message(http, ids::channel_id(channel), body)
+            .await
+            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+    })
 }
 
 async fn image_fallback<T>(
