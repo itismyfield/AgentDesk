@@ -2428,10 +2428,32 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
             live::current().unwrap()
         };
         if case == "rollback" {
-            reload();
+            let pending = reload();
+            assert!(policy::reconcile_channels(&pending, |ids| idle_inputs(&registry, ids)).await);
+            post_switch_input(&new, channel, first + 1).await;
             save_command_provider(&pool, &Claude).await;
-            reload();
+            let cancelled = reload();
+            assert!(
+                policy::reconcile_channels(&cancelled, |ids| idle_inputs(&registry, ids)).await
+            );
             assert!(old.ready_for_input(channel, true).await);
+            old.settings.write().await.owner_user_id = Some(7);
+            new.resume_switches(Some(id)).await;
+            assert!(
+                list_waiting_inputs(&new.mailbox(channel))
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let inputs = list_waiting_inputs(&old.mailbox(channel)).await.unwrap();
+            assert_eq!(
+                inputs
+                    .iter()
+                    .rev()
+                    .map(|m| m.message_id)
+                    .collect::<Vec<_>>(),
+                [first, first + 1]
+            );
             save_command_provider(&pool, &Codex).await;
         }
         let config = reload();
@@ -2445,7 +2467,7 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
             provider: Codex,
             token: "test-token".into(),
         };
-        if case != "restart" {
+        if case != "restart" && case != "rollback" {
             let message = if case == "late" { first } else { first + 1 };
             let selected = data
                 .selected(channel, channel, false, Some(message))
@@ -2498,6 +2520,45 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
         let binding = restored.agents[0].channels.get("claude").unwrap();
         assert_eq!(binding.e2e_cell, Some(true));
         assert!(binding.model.is_none() && binding.reasoning_effort.is_none());
+        if queued {
+            use crate::services::chat::queue::cancel_backstop_test_support::owner_wakes;
+            use crate::services::provider_hosting::resolve_provider_session_selection_with_channel;
+            old.settings.write().await.owner_user_id = Some(7);
+            let returned = crate::services::tui_o::ownership::gate("claude");
+            returned.acquired();
+            old.resume_switches(Some(id)).await;
+            assert_eq!(
+                channel_selection(&pool, id).await.unwrap(),
+                Some((Claude, None))
+            );
+            assert!(policy::reconcile_channels(&restored, |ids| idle_inputs(&registry, ids)).await);
+            let screen = |kind| {
+                resolve_provider_session_selection_with_channel(&kind, true, Some(id))
+                    .requested_tui_hosting
+            };
+            assert!(screen(Claude) && !screen(Codex));
+            let wakes = owner_wakes(channel);
+            old.resume_switches(Some(id)).await;
+            assert_eq!(owner_wakes(channel), wakes + 1);
+            post_switch_input(&old, channel, first + 2).await;
+            let inputs = list_waiting_inputs(&old.mailbox(channel)).await.unwrap();
+            assert_eq!(
+                inputs
+                    .iter()
+                    .rev()
+                    .map(|m| m.message_id)
+                    .collect::<Vec<_>>(),
+                [first, first + 1, first + 2],
+                "{case}"
+            );
+            assert!(
+                list_waiting_inputs(&new.mailbox(channel))
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            returned.lost();
+        }
         set_owner_wake_for_tests(channel, previous);
         gate.lost();
         pool.close().await;

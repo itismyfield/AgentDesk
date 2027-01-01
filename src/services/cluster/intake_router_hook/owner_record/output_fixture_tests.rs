@@ -84,6 +84,22 @@ pub async fn fixture(channel: &str) -> (FixtureDb, PgPool, Origin) {
     fixture_for_provider(channel, "claude").await
 }
 
+#[tokio::test]
+async fn completed_delivery_with_an_unclassified_receipt_releases_ai_switch_pg() {
+    use crate::db::agents::answering;
+    let (fixture, pool, origin) = fixture("93721").await;
+    assert!(answering(&pool, 93721, "claude").await.unwrap());
+    assert!(!answering(&pool, 93721, "codex").await.unwrap());
+    assert!(
+        outbox::mark_done(&pool, origin.delivery, "worker-token")
+            .await
+            .unwrap()
+    );
+    assert!(!answering(&pool, 93721, "claude").await.unwrap());
+    pool.close().await;
+    fixture._db.drop().await;
+}
+
 pub async fn fixture_for_provider(channel: &str, provider: &str) -> (FixtureDb, PgPool, Origin) {
     let root = RuntimeRoot::new();
     let db = TestPostgresDb::create().await;
