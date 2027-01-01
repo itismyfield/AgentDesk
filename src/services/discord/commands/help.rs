@@ -30,7 +30,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
             "compact" => (2, "대화 압축"),
             "clear" => (2, "대화 초기화"),
             "restart" => (2, "다시 시작"),
-            "model" => (3, "모델"),
+            "model" => (3, "모델 · `/model auto` 오토"),
             "effort" => (3, "추론 강도"),
             "fast" if matches!(provider, ProviderKind::Antigravity) => continue,
             "fast" => (3, "빠른 모드"),

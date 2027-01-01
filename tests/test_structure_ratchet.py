@@ -83,3 +83,46 @@ class ModuleRenameTests(unittest.TestCase):
 
     def test_same_files_without_a_git_rename_are_not_evidence(self):
         self.assertEqual([e["code"] for e in self.revisions(rename=False)], ["new-cyclic-dependency"])
+
+
+class ProviderNameTests(unittest.TestCase):
+    def test_new_provider_name_outside_the_table_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            src = repo / "src"
+            table = src / "domain/provider/mod.rs"
+            dialect = src / "services/agy_acp/dialect.rs"
+            for path in (table, dialect):
+                path.parent.mkdir(parents=True)
+                path.write_text("")
+            (repo / "Cargo.toml").write_text('[package]\nname="sample"\nversion="0.1.0"\n')
+            (src / "lib.rs").write_text("mod domain { mod provider; } mod services { mod agy_acp { mod dialect; } } mod probe;")
+            (src / "main.rs").write_text("mod probe; fn main() {}")
+            probe = src / "probe.rs"
+            probe.write_text("")
+
+            def snapshot():
+                return analyze(repo, measure_structure=True)["structure"]
+
+            base = snapshot()
+            for path in (table, dialect):
+                path.write_text('fn exempt(x: &str) -> bool { x == "claude" }')
+            for expr, count in (
+                ('id == ProviderKind::Codex', 1), ('x == "codex"', 1),
+                ('match x { "claude" | "codex" => true, _ => false }', 2),
+                ('x != "antigravity"', 1), ('ProviderKind::Claude == ProviderKind::Antigravity', 2),
+                ('matches!(x, "claude") || ["codex", "antigravity"].contains(&x) || x == "agy"', 0),
+                ('{ use ProviderKind::{Claude, Codex}; id == Claude || id == Codex }', 2),
+                ('{ use ProviderKind::*; matches!(id, Antigravity) }', 1),
+                ('{ use ProviderKind::{Claude}; true }'
+                 ' && { enum Other { Claude } use Other::*; matches!(Claude, Other::Claude) }', 0),
+                ('x == r#"codex"# || x.as_bytes() == b"claude" || "codex".is_empty()', 0),
+            ):
+                with self.subTest(expr=expr):
+                    probe.write_text('#[derive(PartialEq)] enum ProviderKind { Claude, Codex, Antigravity }\n'
+                                     f'fn branch(x: &str, id: ProviderKind) -> bool {{ {expr} }}\n'
+                                     '#[cfg(test)] fn only_test() { let _ = ProviderKind::Codex; }\n')
+                    errors = compare(base, snapshot())["errors"]
+                    self.assertEqual([e["code"] for e in errors], ["provider-names-growth"] if count else [])
+                    if count:
+                        self.assertIn(f"from 0 to {count}", errors[0]["message"])
