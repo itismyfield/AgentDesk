@@ -92,6 +92,7 @@ type Found = (Arc<SharedData>, bool);
 
 pub(super) struct ChannelBots {
     pub(super) new_input: Option<Found>,
+    answers_now: bool,
     existing: Option<Found>,
     missing: String,
 }
@@ -99,6 +100,11 @@ pub(super) struct ChannelBots {
 impl ChannelBots {
     fn for_new_input(self) -> Result<Found, String> {
         self.new_input.ok_or(self.missing)
+    }
+
+    fn for_forwarded_input(self) -> Result<Found, String> {
+        let answering = self.new_input.filter(|_| self.answers_now);
+        answering.ok_or(self.missing)
     }
 
     pub(super) fn for_existing(self) -> Result<Found, String> {
@@ -143,14 +149,17 @@ pub(super) async fn find_channel_bots(
         Err(missing) if listed == 1 => {
             return Ok(ChannelBots {
                 new_input: None,
+                answers_now: false,
                 existing: sole_listed,
                 missing,
             });
         }
         ai => ai?,
     };
-    let chosen = shared_candidates.len() == 1 && ai.chosen.contains(owner_provider);
+    let current = ai.chosen.contains(owner_provider);
+    let chosen = shared_candidates.len() == 1 && current;
     let parent = ChannelId::new(ai.parent);
+    let answers_now = current || ai.chosen.is_empty() || !routing::single_channel(parent);
     let name = crate::services::channel_roles::config_projection::channel_name(parent.get());
     let bound = routing::direct_role_binding(parent, name.as_deref()).is_some();
     let decided = bound || ai.bound.is_some() || !ai.chosen.is_empty();
@@ -197,6 +206,7 @@ pub(super) async fn find_channel_bots(
         } else {
             existing.clone()
         },
+        answers_now,
         existing,
         missing: runtime_error(if shared_candidates.is_empty() {
             format!("provider runtime not registered: {provider_name}")
@@ -244,7 +254,10 @@ pub async fn resolve_intake_worker_runtime(
     let registry = claimant
         .health_registry()
         .ok_or_else(|| "runner runtime registry unavailable".to_string())?;
-    let shared = resolve_direct_channel_shared(&registry, channel_id, &claimant.provider).await?;
+    let provider = &claimant.provider;
+    let candidates = registry.all_shared_for_provider(provider).await;
+    let bots = find_channel_bots(&candidates, channel_id, None, provider).await?;
+    let (shared, _) = bots.for_forwarded_input()?;
     let token = shared
         .http
         .cached_bot_token

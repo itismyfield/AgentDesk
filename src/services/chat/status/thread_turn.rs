@@ -11,6 +11,7 @@ use crate::domain::human_input::HumanInputError;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
 use crate::services::chat::session_runtime::{self, synthetic_thread_channel_name};
+use crate::services::chat::settings::bot_settings_allow_channel;
 use crate::services::session_host;
 use crate::services::turn_host::{self, TurnHost};
 
@@ -23,7 +24,7 @@ pub(super) enum ThreadHost {
 
 pub struct ThreadTurnRuntime {
     pub(super) shared: Arc<SharedData>,
-    new_input: Option<Arc<SharedData>>,
+    takes_input: bool,
     parent: ChannelId,
     pub private: bool,
     pub archived_or_locked: bool,
@@ -48,7 +49,7 @@ impl ThreadTurnRuntime {
     ) -> Result<(Option<u64>, Self), String> {
         let candidates = registry.all_shared_for_provider(provider).await;
         let bots = find_channel_bots(&candidates, channel, Some(parent), provider).await?;
-        let new_input = bots.new_input.as_ref().map(|(bot, _)| bot.clone());
+        let takes_input = bots.new_input.is_some();
         let (shared, _) = bots.for_existing()?;
         if shared.provider != *provider {
             return Err("Discord runtime provider differs from the binding".into());
@@ -82,7 +83,7 @@ impl ThreadTurnRuntime {
             observed,
             Self {
                 shared,
-                new_input,
+                takes_input,
                 parent,
                 private,
                 archived_or_locked,
@@ -138,12 +139,12 @@ impl ThreadTurnRuntime {
     }
 
     pub(super) fn input_runtime(&self) -> Result<Arc<SharedData>, String> {
-        let accepted = self.new_input.clone();
+        let accepted = self.takes_input.then(|| self.shared.clone());
         accepted.ok_or_else(|| "channel_bot_not_selected".to_owned())
     }
 
     pub async fn start_allowed(&mut self) -> Result<bool, ()> {
-        if self.new_input.is_none()
+        if !self.takes_input
             || crate::config::remote_agents::blocks_local(
                 self.channel.get(),
                 Some(self.parent.get()),
@@ -162,6 +163,7 @@ impl ThreadTurnRuntime {
         }
         let settings = self.shared.settings.read().await;
         if settings.provider != self.shared.provider
+            || !bot_settings_allow_channel(&settings, self.parent)
             || !super::super::agentdesk_config::thread_inheritance_enabled(
                 self.parent,
                 Some(&parent.name),
