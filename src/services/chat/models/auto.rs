@@ -461,7 +461,7 @@ async fn choose(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     input: &ConversationInput<'_>,
-    (usual, fixed): (&ProviderKind, bool),
+    (usual, current, fixed): (&ProviderKind, &ProviderKind, bool),
     deadline: Instant,
 ) -> Option<ChannelAssignment> {
     use adk_runtime::services::provider_usage::policy;
@@ -477,7 +477,7 @@ async fn choose(
     let permitted = crate::domain::provider::provider_catalog()
         .iter()
         .filter_map(|entry| entry.kind())
-        .filter(|p| !(fixed || input.same_provider_only) || p == usual);
+        .filter(|p| !(fixed || input.same_provider_only) || p == current);
     let verified: Vec<_> = futures::future::join_all(permitted.map(|p| async move {
         let profile = timeout_at(probe, candidate_ready(registry, input, &p, danger))
             .await
@@ -497,7 +497,7 @@ async fn choose(
     let catalog = tokio::task::spawn_blocking(move || candidates(channel, &providers));
     let gate = installed().map(|gate| gate.as_ref());
     let owner = match registry
-        .shared_for_provider_on_channel(usual, input.parent)
+        .shared_for_provider_on_channel(current, input.parent)
         .await
     {
         Some(shared) => shared.settings.read().await.owner_user_id,
@@ -622,12 +622,13 @@ pub(in crate::services::chat) async fn resolve_conversation(
             AutoPlan::Pick(pick) => pick,
         };
         let selected = select_or_usual(
-            usual_assignment(registry, &input, &pick.provider, choice),
+            usual_assignment(registry, &input, &pick.current, choice),
             async {
                 if pick.agent != input.agent {
                     return None;
                 }
-                choose(pool, registry, &input, (&pick.provider, pick.fixed), choice).await
+                let usual = (&pick.provider, &pick.current, pick.fixed);
+                choose(pool, registry, &input, usual, choice).await
             },
             choice,
         )
@@ -646,7 +647,7 @@ pub(in crate::services::chat) async fn choose_for_run(
     input: ConversationInput<'_>,
 ) -> ChannelAssignment {
     let deadline = Instant::now() + CHOICE_BUDGET;
-    let usual = (input.usual, input.same_provider_only);
+    let usual = (input.usual, input.usual, input.same_provider_only);
     select_or_usual(
         usual_assignment(registry, &input, input.usual, deadline),
         choose(pool, registry, &input, usual, deadline),

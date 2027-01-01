@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::db::chat_cards::{self as cards, Card};
+use crate::domain::human_input::{CARD_ORIGIN, RETAINED_RESEND_ORIGIN, resend_message};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::{
@@ -39,21 +40,9 @@ pub(in crate::services::chat) fn bound(id: u64, agent: &str) -> bool {
     bound_agent(id.into()).as_deref() == Some(agent)
 }
 
-const RESEND: u64 = 1;
 pub(in crate::services::chat) const NOTICE: &str = "resend-notice";
 pub(in crate::services::chat) const MISSING_FILES: &str =
     "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
-
-pub(in crate::services::chat) fn resend_token(message: u64) -> String {
-    uuid::Uuid::from_u64_pair(RESEND, message)
-        .simple()
-        .to_string()
-}
-
-pub(in crate::services::chat) fn resend_message(token: &str) -> Option<u64> {
-    let (kind, message) = uuid::Uuid::parse_str(token).ok()?.as_u64_pair();
-    (kind == RESEND).then_some(message)
-}
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ResendAttachments {
@@ -240,9 +229,14 @@ pub(in crate::services::chat) async fn accept(
         late,
         ..
     } = card;
+    let pressed = if surface.id() == NOTICE {
+        RETAINED_RESEND_ORIGIN
+    } else {
+        CARD_ORIGIN
+    };
     let (origin, action) = match input {
-        Input::Button => ("a2ui", surface.activate(at.index, None).ok()),
-        Input::Choice { values } => ("a2ui", surface.activate(at.index, Some(&values)).ok()),
+        Input::Button => (pressed, surface.activate(at.index, None).ok()),
+        Input::Choice { values } => (pressed, surface.activate(at.index, Some(&values)).ok()),
         Input::Form { values } => ("a2ui-modal", form.and_then(|form| fill(form, values))),
     };
     let Some((action, close)) = action else {

@@ -2457,6 +2457,12 @@
         "required": false,
         "type": "string"
       },
+      "target_files": {
+        "description": "Repository-relative file paths written last in the body under `## 대상 파일`. Items made from issues that list the same file start one after another. An invalid path returns 422 naming it. The other public fields still refuse paths.",
+        "location": "body",
+        "required": false,
+        "type": "array[string]"
+      },
       "title": {
         "description": "One sentence describing the user-visible change, without category prefixes",
         "location": "body",
@@ -8310,7 +8316,7 @@
         "type": "string"
       },
       "input": {
-        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
+        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository that both list the same path do not start making stages together, and an item without a list neither waits nor makes others wait. Items created from an issue take its `## 대상 파일` list and follow it until they start, unless `input` is written with its own `target_files`. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
         "location": "body",
         "required": false,
         "type": "object"
