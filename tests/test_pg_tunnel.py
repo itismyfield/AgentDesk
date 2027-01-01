@@ -265,12 +265,13 @@ class DeploymentWiringTests(unittest.TestCase):
             if re.match(r"^[ \t]*trap[ \t]", line)
         ]
         # The reset commands are deliberately indented as function-body lines.
-        # The raw expected literals themselves enforce that the three
+        # The raw expected literals themselves enforce that the four
         # registrations remain at column 0.
         expected_traps = [
             "    trap - EXIT",
-            "    trap '' INT TERM",
+            "    trap '' HUP INT TERM",
             "trap _cleanup_on_exit EXIT",
+            "trap '_handle_cleanup_signal 129' HUP",
             "trap '_handle_cleanup_signal 130' INT",
             "trap '_handle_cleanup_signal 143' TERM",
         ]
@@ -278,7 +279,7 @@ class DeploymentWiringTests(unittest.TestCase):
         self.assertEqual(
             observed_traps,
             expected_traps,
-            "expected exactly five trap lines in this order; observed rows="
+            "expected exactly six trap lines in this order; observed rows="
             + repr([f"line {line_number}: {text}" for line_number, text in trap_rows]),
         )
 

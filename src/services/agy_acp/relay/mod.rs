@@ -43,7 +43,7 @@ use crate::services::process::reaping::ReapingChild;
 
 pub(crate) use cancel::CancelExecution;
 pub use idle::sealed_quiet;
-pub(super) use idle::{background, ended};
+pub(super) use idle::{at_rest, background, ended};
 pub use journal::{
     Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
 };
@@ -86,6 +86,7 @@ struct State {
     causes: HashSet<u64>,
     accepted: HashSet<String>,
     upload_reads: HashSet<String>,
+    streaming: Option<[Value; 3]>,
     stdout_closed: bool,
     input_failed: bool,
     prompts: cancel::Prompts,
@@ -176,6 +177,7 @@ struct Ready {
     frame: Option<Value>,
     observed_ms: Option<i64>,
     tool_ended: bool,
+    streamed: bool,
 }
 
 impl State {
@@ -186,7 +188,7 @@ impl State {
         Ok(pos)
     }
 
-    fn receive(&mut self, lines: Vec<Vec<u8>>) -> io::Result<()> {
+    fn receive(&mut self, lines: Vec<Vec<u8>>) -> io::Result<bool> {
         let mut batch = Vec::new();
         for raw in lines {
             let ready = self.ready(Record::Inbound {
@@ -200,14 +202,17 @@ impl State {
                 self.commit(std::mem::take(&mut batch))?;
             }
         }
-        self.commit(batch)
+        self.commit(batch)?;
+        Ok(self.log.unsaved())
     }
 
     fn commit(&mut self, batch: Vec<Ready>) -> io::Result<()> {
         if batch.is_empty() {
             return Ok(());
         }
-        let records = batch.iter().map(|ready| (&ready.record, ready.observed_ms));
+        let records = batch
+            .iter()
+            .map(|ready| (&ready.record, ready.observed_ms, ready.streamed));
         let spans = self.log.append_all(records)?;
         for (ready, pos) in batch.into_iter().zip(spans) {
             self.appended(ready, pos);
@@ -254,11 +259,30 @@ impl State {
                 &mut self.upload_reads,
             );
         }
+        let streaming = update
+            .filter(|update| {
+                matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk"))
+                    && update["content"]["type"] == "text"
+                    && !dialect.turn_over(update)
+                    && dialect.turn_task(update).is_none()
+            })
+            .zip(frame.as_ref())
+            .map(|(update, frame)| {
+                [
+                    &update["sessionUpdate"],
+                    &update["messageId"],
+                    &frame["params"]["sessionId"],
+                ]
+                .map(Value::clone)
+            });
+        let streamed = streaming.is_some() && streaming == self.streaming;
+        self.streaming = streaming;
         Ready {
             record,
             frame,
             observed_ms,
             tool_ended,
+            streamed,
         }
     }
 
@@ -457,6 +481,7 @@ impl RelayChild {
     }
 }
 
+const SAVE_STREAM_EVERY: Duration = Duration::from_millis(500);
 const SPAWN_FAILED: &str = "spawn_failed";
 #[cfg(unix)]
 const GROUP_EXIT: Duration = Duration::from_secs(10);
@@ -551,6 +576,7 @@ impl Relay {
             causes: HashSet::new(),
             accepted: HashSet::new(),
             upload_reads: HashSet::new(),
+            streaming: None,
             stdout_closed: false,
             input_failed: false,
             prompts: cancel::Prompts::default(),
@@ -851,30 +877,39 @@ async fn capture(
     mut progress: watch::Receiver<Progress>,
 ) -> io::Result<()> {
     let mut source = BufReader::with_capacity(64 * 1024, stdout);
+    let mut save_at = None;
     loop {
         let mut raw = Vec::new();
         let size = {
             let read = source.read_until(b'\n', &mut raw);
             tokio::pin!(read);
-            tokio::select! {
-                biased;
-                size = &mut read => size?,
-                ended = async { progress.wait_for(|p| p.exited).await.map(drop) } => {
-                    ended.map_err(|_| invalid("relay progress ended during capture"))?;
-                    timeout(EXIT_DRAIN, &mut read).await
-                        .map_err(|_| invalid("relay stdout did not drain after child exit"))??
+            loop {
+                let due = save_at.unwrap_or_else(Instant::now);
+                tokio::select! {
+                    biased;
+                    () = sleep_until(due), if save_at.is_some() => {
+                        shared.with(|state| state.log.save()).await?;
+                        save_at = None;
+                    }
+                    size = &mut read => break size?,
+                    ended = async { progress.wait_for(|p| p.exited).await.map(drop) } => {
+                        ended.map_err(|_| invalid("relay progress ended during capture"))?;
+                        break timeout(EXIT_DRAIN, &mut read).await
+                            .map_err(|_| invalid("relay stdout did not drain after child exit"))??;
+                    }
                 }
             }
         };
         if size == 0 {
-            return Ok(());
+            return shared.with(|state| state.log.save()).await;
         }
         let mut lines = vec![raw];
         while let Some(end) = source.buffer().iter().position(|byte| *byte == b'\n') {
             lines.push(source.buffer()[..=end].to_vec());
             source.consume(end + 1);
         }
-        shared.with(move |state| state.receive(lines)).await?;
+        let unsaved = shared.with(move |state| state.receive(lines)).await?;
+        save_at = unsaved.then(|| save_at.unwrap_or_else(|| Instant::now() + SAVE_STREAM_EVERY));
     }
 }
 

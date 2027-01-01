@@ -16,6 +16,11 @@ use crate::services::agent_protocol::choice::ChoiceRequest;
 const HALF_HOUR: Duration = Duration::from_secs(30 * 60);
 pub(super) const LONG_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub static FORMER_PROMISE: std::cell::Cell<Option<fn(&mut Value)>> = const { std::cell::Cell::new(None) };
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Dialect {
     #[default]
@@ -425,6 +430,10 @@ impl Dialect {
                 "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}},
                 "terminal_output_delta": true,
             });
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(former) = FORMER_PROMISE.take() {
+            former(&mut initialize["clientCapabilities"]);
         }
         initialize
     }
