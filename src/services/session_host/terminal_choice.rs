@@ -78,7 +78,7 @@ impl Moving<String> {
 pub(super) struct Choices {
     #[cfg(unix)]
     pub(super) orders: HashMap<u64, std::sync::Weak<tokio::sync::Mutex<()>>>,
-    pub(super) homes: HashMap<u64, HashMap<String, (i64, Option<String>)>>,
+    pub(super) homes: HashMap<u64, (i64, Option<String>)>,
     pub(super) saved: HashMap<u64, HostKind>,
     pub(super) switching: HashMap<u64, Moving>,
     pub(super) live: HashMap<(u64, String), (HostKind, Mode)>,

@@ -2648,7 +2648,7 @@ async fn fresh_thread(
         RuntimeHandoffKind::CodexTui
     };
     let home = if moved {
-        session_host::thread_host::observe_home(parent, provider.as_str(), 1, Some(local.clone()));
+        session_host::thread_host::observe_home(parent, 1, Some(local.clone()));
         "former"
     } else {
         local.as_str()
@@ -2740,12 +2740,7 @@ async fn direct_home_receives_the_first_clear_without_a_thread_owner_pg() {
     let homes::WriteOutcome::Applied(home) = saved else {
         panic!("parent did not move")
     };
-    session_host::thread_host::observe_home(
-        parent,
-        "claude",
-        home.updated_at.timestamp_micros(),
-        home.home_instance_id,
-    );
+    session_host::thread_host::observe_home(parent, home.revision, home.home_instance_id);
     assert_forwarded_clear(&rig, &[child], target).await;
     rig.finish().await;
 }
@@ -2789,7 +2784,7 @@ async fn direct_first_commands_without_saved_parent_mode_pg() {
         })).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
         if moved {
-            thread_host::observe_home(parent, provider.as_str(), 1, Some(target.into()));
+            thread_host::observe_home(parent, 1, Some(target.into()));
         }
         assert_forwarded_clear(&rig, &[child, parent.into()], target).await;
         if provider != Antigravity {

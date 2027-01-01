@@ -44,7 +44,7 @@ fn resolve_mode(channel: u64, provider: Option<&ProviderKind>) -> Result<Mode, S
         Relation::Child { parent } if !has_core_assignment(channel, None) => parent,
         _ => channel,
     };
-    let (home, explicit) = terminal_home(policy, provider.map_or("", ProviderKind::as_str));
+    let (home, explicit) = terminal_home(policy);
     let direct = match home.as_ref() {
         Some(home) => core_on(policy, home).is_none(),
         None => !has_core_assignment(policy, None),
@@ -166,23 +166,20 @@ pub(crate) static EXECUTOR: OnceLock<fn(u64, &str) -> Option<String>> = OnceLock
 pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
 pub(crate) static KNOWN_CHANNELS: OnceLock<KnownChannels> = OnceLock::new();
 
-pub(crate) fn selected_home(id: u64, provider: &str) -> Option<String> {
-    let choices = choices();
-    let homes = choices.homes.get(&id)?.iter();
-    let (_, (_, home)) = homes.max_by_key(|(ai, (at, _))| (*ai == provider, *at))?;
-    home.clone()
+pub(crate) fn selected_home(id: u64) -> Option<String> {
+    choices().homes.get(&id)?.1.clone()
 }
 
-pub(super) fn terminal_home(id: u64, provider: &str) -> (Option<String>, bool) {
-    let chosen = selected_home(id, provider);
+pub(super) fn terminal_home(id: u64) -> (Option<String>, bool) {
+    let chosen = selected_home(id);
     let explicit = chosen.is_some();
     let remote = || HOME.get()?(id).filter(|h| h.1).map(|h| h.0);
     (chosen.or_else(remote), explicit)
 }
 
-pub fn effective_home(channel: u64, provider: &str) -> Option<String> {
+pub fn effective_home(channel: u64) -> Option<String> {
     let id = policy_channel(channel);
-    selected_home(id, provider).or_else(|| Some(HOME.get()?(id)?.0))
+    selected_home(id).or_else(|| Some(HOME.get()?(id)?.0))
 }
 
 pub fn relation(channel: u64) -> Relation {

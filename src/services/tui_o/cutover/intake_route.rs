@@ -68,7 +68,7 @@ fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, Stri
         }
         let (policy, home, routed) = boot.home_for(channel, provider)?;
         Some(
-            match crate::services::session_host::thread_host::selected_home(policy, provider) {
+            match crate::services::session_host::thread_host::selected_home(policy) {
                 Some(selected) => (policy, selected, true),
                 None => (policy, home, routed),
             },
@@ -195,8 +195,7 @@ pub(crate) fn agy_home_instance(provider: &str, channel: &str, leader: &str) -> 
             .home_for(channel, provider)
             .is_some_and(|(policy, _, routed)| {
                 routed
-                    || crate::services::session_host::thread_host::selected_home(policy, provider)
-                        .is_some()
+                    || crate::services::session_host::thread_host::selected_home(policy).is_some()
             })
         {
             return None;

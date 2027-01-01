@@ -907,12 +907,7 @@ pub async fn apply(
         targets.release().await;
     }
     use crate::services::session_host::thread_host::observe_home;
-    observe_home(
-        parent,
-        &saved.provider,
-        saved.updated_at.timestamp_micros(),
-        saved.home_instance_id.clone(),
-    );
+    observe_home(parent, saved.revision, saved.home_instance_id.clone());
     match homes::read(pool, id).await {
         Ok(read) if read.as_ref() == Some(saved) => Ok(outcome),
         other => Ok(WriteOutcome::Conflict(other.ok().flatten())),

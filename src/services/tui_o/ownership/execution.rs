@@ -297,12 +297,7 @@ pub async fn read_observation_on(
         .as_ref()
         .is_some_and(|h| h.home_instance_id.is_some());
     if let Some(home) = preference {
-        session_host::thread_host::observe_home(
-            policy,
-            &home.provider,
-            home.updated_at.timestamp_micros(),
-            home.home_instance_id,
-        );
+        session_host::thread_host::observe_home(policy, home.revision, home.home_instance_id);
     }
     let hosted: Option<Value> = sqlx::query_scalar(
         "SELECT hosted_execution FROM sessions WHERE channel_id=$2 AND hosted_execution IS NOT NULL

@@ -1,6 +1,5 @@
 use super::{OwnerIdentity, OwnerRecordSnapshot, fallback};
 use crate::db::channel_custody_lock;
-use crate::db::channel_home_preferences::home_proof_sql;
 use crate::services::cluster::intake_router_hook::model::IntakeBlockedReason;
 use crate::services::cluster::{execution_requirements::ExecutionRequirements, readiness};
 use fallback::{Availability, Held, Target};
@@ -74,14 +73,13 @@ pub(crate) async fn home_rows(
 ) -> Result<Value, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object(
-         'raw',{raw},
-         'parent',CASE WHEN $2<>$1 THEN {parent} END,
+         'raw',(SELECT to_jsonb(h)-'updated_at' FROM {homes} h WHERE raw_channel_id=$2),
+         'parent',(SELECT to_jsonb(h)-'updated_at' FROM {homes} h WHERE raw_channel_id=$1 AND $2<>$1),
          'agents',(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'home',default_execution_node_id,'requirements',execution_requirements) ORDER BY id),'[]'::jsonb) FROM {}))",
         crate::db::agents::CHANNEL_AGENTS_SQL,
-        raw = home_proof_sql("$3", "$2"),
-        parent = home_proof_sql("$3", "$1"),
+        homes = crate::db::channel_home_preferences::CHANNEL_HOMES_SQL
     )))
-    .bind(policy_channel).bind(id.raw_channel_id()).bind(id.provider())
+    .bind(policy_channel).bind(id.raw_channel_id())
     .fetch_one(&mut **tx).await
 }
 

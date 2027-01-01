@@ -237,7 +237,7 @@ async fn read_authority(
                 o.owner_instance_id, o.generation, x.record
          FROM UNNEST($2::TEXT[], $3::TEXT[]) AS c(ch, policy)
          LEFT JOIN managed m ON m.channel_id = c.ch
-         LEFT JOIN LATERAL {home} h ON TRUE
+         LEFT JOIN {homes} h ON h.raw_channel_id=c.policy
          LEFT JOIN LATERAL (
              SELECT hosted_execution AS record FROM sessions
              WHERE channel_id=c.ch AND hosted_execution IS NOT NULL
@@ -246,7 +246,7 @@ async fn read_authority(
          ) x ON TRUE
          LEFT JOIN LATERAL adk_latest_owner($1,c.ch) o ON o.status='active'
          LEFT JOIN intake_session_owners p ON p.provider=$1 AND p.raw_channel_id=c.ch
-            AND p.generation=o.generation AND COALESCE(p.project_run_id,p.project_handoff_id) IS NOT NULL AND p.routing_cleanup IS NULL", home = crate::db::channel_home_preferences::home_sql("$1", "c.policy"))),
+            AND p.generation=o.generation AND COALESCE(p.project_run_id,p.project_handoff_id) IS NOT NULL AND p.routing_cleanup IS NULL", homes = crate::db::channel_home_preferences::CHANNEL_HOMES_SQL)),
     )
     .bind(provider)
     .bind(&ids)
