@@ -1,5 +1,0 @@
-adk-chat services::chat::models::auto::tests::auto_requires_both_decision_access_and_a_routing_command | removed | i13110-auto-in-server (landing train): test removed by the item, justification row restored at assembly
-adk-chat services::chat::models::auto::tests::chat_cli_accepts_only_offered_triples_and_reads_text_from_stdin | removed | i13110-auto-in-server (landing train): test removed by the item, justification row restored at assembly
-adk-chat services::chat::models::auto::tests::missing_invalid_or_late_decision_keeps_usual_model_within_five_seconds | removed | i13110-auto-in-server (landing train): test removed by the item, justification row restored at assembly
-adk-chat services::chat::models::auto::tests::protected_input_stays_out_of_both_requests_and_local_choice_can_use_sonnet | removed | i13110-auto-in-server (landing train): test removed by the item, justification row restored at assembly
-adk-runtime services::turn_summary_line::quota::tests::antigravity_idle_windows_allow_auto_without_inventing_footer_resets | removed | i13110-auto-in-server (landing train): test removed by the item, justification row restored at assembly
