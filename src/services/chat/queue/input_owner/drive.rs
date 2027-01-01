@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
-use super::origin::{joins_turn, steerable};
+use super::origin::steerable;
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
@@ -886,7 +886,8 @@ async fn next_grant<'a>(
         && let Some(seat) = active_for(channel, shared.provider.as_str())
     {
         order = Some(lane.steering.lock().await);
-        joins_turn(shared, channel)
+        shared
+            .joins_turn(channel)
             .await
             .then(|| (shared.provider.clone(), seat))
     } else {

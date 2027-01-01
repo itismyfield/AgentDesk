@@ -22,17 +22,6 @@ pub enum Execution {
     NonTuiProvider,
 }
 
-pub(in crate::services::chat) async fn joins_turn(
-    shared: &crate::services::chat::SharedData,
-    channel: u64,
-) -> bool {
-    let Some(pool) = &shared.pg_pool else {
-        return !shared.restart_held(channel.into());
-    };
-    !shared.restart_held(channel.into())
-        && crate::db::agents::can_join_turn(pool, channel, shared.provider.as_str()).await
-}
-
 pub(in crate::services::chat) fn joins_text(text: &str) -> bool {
     !text.trim().is_empty()
         && !crate::services::chat::actions::is_text_command(text)

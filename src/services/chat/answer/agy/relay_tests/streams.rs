@@ -2170,26 +2170,27 @@ fn restarted_turns(restart: Restart) {
                 gate.lost();
                 return;
             }
-            let join_all = async |agent: &mut Agent, shared: &Arc<_>| {
-                let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                for id in &people {
-                    let steer = tokio::select! {
-                        biased;
-                        frame = agent.frame() => frame,
-                        early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
-                    };
-                    assert_eq!(steer["method"], "_session/steering");
-                    assert!(
-                        steer.to_string().contains(&format!("person {id}")),
-                        "{steer}"
-                    );
-                    agent
-                        .reply(steer["id"].clone(), json!({"outcome":"injected"}))
-                        .await;
-                }
-                assert!(offer.await);
-                assert_eq!(queue(&shared.mailbox(target)).await, routines);
-            };
+            let join_all =
+                async |agent: &mut Agent, shared: &Arc<crate::services::chat::SharedData>| {
+                    let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
+                    for id in &people {
+                        let steer = tokio::select! {
+                            biased;
+                            frame = agent.frame() => frame,
+                            early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
+                        };
+                        assert_eq!(steer["method"], "_session/steering");
+                        assert!(
+                            steer.to_string().contains(&format!("person {id}")),
+                            "{steer}"
+                        );
+                        agent
+                            .reply(steer["id"].clone(), json!({"outcome":"injected"}))
+                            .await;
+                    }
+                    assert!(offer.await);
+                    assert_eq!(queue(&shared.mailbox(target)).await, routines);
+                };
             let finish = async |agent: &mut Agent, prompt: u64| {
                 agent
                     .update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t",

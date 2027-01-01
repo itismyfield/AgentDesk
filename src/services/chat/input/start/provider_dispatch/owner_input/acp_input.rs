@@ -88,7 +88,7 @@ pub(super) async fn wait_for_turn(
     if let Some(seat) = active_for(channel, shared.provider.as_str())
         && crate::services::chat::queue::input_owner::origin::steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
-        && crate::services::chat::queue::input_owner::origin::joins_turn(shared, channel).await
+        && shared.joins_turn(channel).await
         && let Some(input) = queued_input(shared, id, item, context).await?
     {
         let claim = claim_turn(mailbox, item.message_id, front)

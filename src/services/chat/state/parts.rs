@@ -425,6 +425,18 @@ impl SharedData {
         !self.restart.shutting_down.load(Ordering::Acquire) && !self.restart_held(channel)
     }
 
+    pub(in crate::services::chat) async fn joins_turn(&self, channel: u64) -> bool {
+        if self.restart_held(channel.into()) {
+            return false;
+        }
+        match &self.pg_pool {
+            Some(pool) => {
+                crate::db::agents::can_join_turn(pool, channel, self.provider.as_str()).await
+            }
+            None => true,
+        }
+    }
+
     pub(in crate::services::chat) fn live_input_ready(&self, channel: ChannelId) -> bool {
         let ready = self.delivery_ready(channel);
         if !ready {
