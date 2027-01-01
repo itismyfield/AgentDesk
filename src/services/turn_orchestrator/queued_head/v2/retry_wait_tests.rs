@@ -49,6 +49,68 @@ fn wait(owner: &Owner) -> RetryWait {
     owner.snapshot.retry_wait().cloned().expect("a retry wait")
 }
 
+fn fail_setup(owner: &mut Owner, now: u64) -> bool {
+    let (front, number) = claim(owner);
+    owner
+        .retry_setup_claimed((&front, number), now, None)
+        .unwrap()
+}
+
+#[test]
+fn an_unchanged_broken_launch_is_tried_a_few_times_told_once_and_resumed_only_by_a_change() {
+    let dir = queue_dir();
+    let mut owner = adopt(&dir);
+    admit(&mut owner, 10);
+    let (mut launches, mut told) = (0, 0);
+    for now in (0..300_000).step_by(1_000) {
+        owner.tick(now).unwrap();
+        if owner.front().is_some() {
+            launches += 1;
+            told += usize::from(fail_setup(&mut owner, now));
+        }
+    }
+    assert!((2..=5).contains(&launches), "launched {launches} times");
+    assert_eq!(told, 1);
+    assert!(owner.front().is_none());
+
+    drop(owner);
+    let mut owner = adopt(&dir);
+    owner.boot_tick(300_000).unwrap();
+    assert_eq!(owner.front().unwrap().1.message_id, 10);
+    fail_setup(&mut owner, 300_000);
+    assert!(owner.front().is_none());
+
+    admit(&mut owner, 11);
+    for id in [10, 11] {
+        let (front, number) = claim(&mut owner);
+        assert_eq!(front.1.message_id, id);
+        owner.hand_off_claimed((&front, number), 0).unwrap();
+    }
+    assert!(owner.snapshot.items.is_empty());
+}
+
+#[test]
+fn a_resend_takes_the_place_of_its_waiting_original() {
+    let dir = queue_dir();
+    let mut owner = adopt(&dir);
+    admit(&mut owner, 10);
+    let mut now = 0;
+    while !fail_setup(&mut owner, now) {
+        now += 300_000;
+        owner.tick(now).unwrap();
+    }
+    let token = uuid::Uuid::from_u64_pair(1, 10).simple().to_string();
+    let context = json!({"origin":"headless","source":"a2ui_card",
+        "metadata":{"human_input":{"origin_id":format!("a2ui:{token}:r1:0")}}});
+    owner
+        .admit_with_context(&item(90), Ticket::new("resend").unwrap(), context)
+        .unwrap();
+    let (front, number) = claim(&mut owner);
+    assert_eq!(front.1.message_id, 90);
+    owner.hand_off_claimed((&front, number), 0).unwrap();
+    assert!(owner.snapshot.items.is_empty());
+}
+
 #[test]
 fn switch_moves_a_message_waiting_for_the_previous_ai_login() {
     let dir = queue_dir();
