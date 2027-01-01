@@ -12,6 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 const POLL: Duration = Duration::from_millis(200);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 const LEAVE_LIMIT: Duration = Duration::from_secs(6);
+const SETTLED: Duration = Duration::from_secs(3 * 60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum IdleRelay {
@@ -139,31 +140,43 @@ fn promised(prefix: &mut Prefix, end: u64) -> io::Result<Option<serde_json::Valu
     Ok(None)
 }
 
-pub async fn outdated_rest(record: &HostedExecution) -> io::Result<Option<u64>> {
+pub struct Outdated {
+    pub relay: (PathBuf, Header),
+    end: u64,
+}
+
+pub async fn outdated_rest(record: &HostedExecution) -> io::Result<Option<Outdated>> {
     let (Some(dialect), Some((dir, header, mut prefix, end))) = (
         Dialect::named(&record.owner.provider),
         inspect(record).await?,
     ) else {
         return Ok(None);
     };
+    if prefix.silence()? < SETTLED {
+        return Ok(None);
+    }
     let sent = tokio::task::spawn_blocking(move || promised(&mut prefix, end)).await??;
-    let mut current = dialect.declare(wire::initialize_params());
-    if sent.is_none_or(|sent| sent == current["clientCapabilities"].take()) {
+    let current = dialect.declare(wire::initialize_params());
+    if sent.is_none_or(|sent| {
+        !wire::announces(&sent, "asyncTasks") || sent == current["clientCapabilities"]
+    }) {
         return Ok(None);
     }
     let quiet = relay::check_quiet(&dir, header.clone(), end).await;
     if !quiet.or_else(|error| gone(&error).then_some(true).ok_or(error))? {
         return Ok(None);
     }
-    let rests = move || relay::at_rest(Prefix::open(&dir, &header)?, end);
-    let rests = tokio::task::spawn_blocking(rests).await??;
-    Ok(rests.then_some(end))
+    let relay = (dir, header);
+    let rests = move || {
+        let prefix = Prefix::open(&relay.0, &relay.1)?;
+        let rests = relay::at_rest(prefix, end)?;
+        Ok(rests.then_some(Outdated { relay, end }))
+    };
+    tokio::task::spawn_blocking(rests).await?
 }
 
-pub async fn leave_outdated(record: &HostedExecution, end: u64) -> io::Result<bool> {
-    let Some((dir, header, _, _)) = inspect(record).await? else {
-        return Ok(false);
-    };
+pub async fn leave_outdated(Outdated { relay, end }: Outdated) -> io::Result<bool> {
+    let (dir, header) = relay;
     let left = tokio::time::timeout(LEAVE_LIMIT, relay::retire_quiet(&dir, header, end)).await?;
     left.or_else(|error| gone(&error).then_some(true).ok_or(error))
 }

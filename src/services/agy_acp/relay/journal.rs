@@ -639,6 +639,11 @@ impl Prefix {
         self.cursor.0.end
     }
 
+    pub(in crate::services::agy_acp) fn silence(&self) -> io::Result<std::time::Duration> {
+        let written = self.file.metadata()?.modified()?;
+        Ok(written.elapsed().unwrap_or_default())
+    }
+
     pub fn durable_end(&mut self) -> io::Result<u64> {
         let next: Frontier = serde_json::from_reader(open_private(&self.frontier_path)?)
             .map_err(|_| invalid("invalid relay frontier"))?;

@@ -56,7 +56,6 @@ pub(super) struct Activity {
     tools: HashSet<(String, String)>,
     tasks: HashSet<String>,
     subagents: HashMap<String, Instant>,
-    reporting: bool,
     holds_turn: bool,
     dialect: Dialect,
     repeating: bool,
@@ -77,7 +76,6 @@ impl Activity {
             tools: HashSet::new(),
             tasks: HashSet::new(),
             subagents: HashMap::new(),
-            reporting: false,
             holds_turn: false,
             dialect: Dialect::default(),
             repeating: false,
@@ -130,7 +128,6 @@ impl Activity {
                     .and_then(|id| self.incoming.remove_entry(id));
                 let setup = self.rpc(&action.raw, true, Some(action));
                 if self.has_open_prompt() {
-                    self.reporting = false;
                     self.prompt_admitted.get_or_insert(start);
                     self.setup = None;
                 }
@@ -197,7 +194,10 @@ impl Activity {
             match (outgoing, request) {
                 (true, true) => {
                     if setup && frame["method"] == "initialize" {
-                        self.holds_turn = !wire::outlives_turn(&frame["params"]);
+                        self.holds_turn = !wire::announces(
+                            &frame["params"]["clientCapabilities"],
+                            "backgroundSubagents",
+                        );
                     }
                     let kind = if setup {
                         Outgoing::Setup
@@ -265,7 +265,6 @@ impl Activity {
         if outgoing || frame["method"] != "session/update" {
             return setup;
         }
-        self.follow_report(update);
         match self.dialect.task(update) {
             Some((task, true)) => self.tasks.insert(task.to_owned()),
             Some((task, false)) => self.tasks.remove(task),
@@ -295,30 +294,6 @@ impl Activity {
             };
         }
         setup
-    }
-
-    fn follow_report(&mut self, update: &Value) {
-        let dialect = self.dialect;
-        if !dialect.streams() || self.has_open_prompt() {
-            return;
-        }
-        let says = match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk" | "agent_thought_chunk") => {
-                update["content"]["text"] != "" && !dialect.sent_by_subagent(update)
-            }
-            Some("tool_call") => {
-                !wire::starts_compaction(update) && !dialect.sent_by_subagent(update)
-            }
-            _ => false,
-        };
-        if dialect.turn_task(update) == Some(false) || dialect.turn_over(update) {
-            self.reporting = false;
-        } else if says
-            || dialect.handed_back(update).is_some()
-            || dialect.task(update).is_some_and(|(_, open)| !open)
-        {
-            self.reporting = true;
-        }
     }
 
     fn follow_subagent(&mut self, update: &Value) {
@@ -457,7 +432,7 @@ pub(in crate::services::agy_acp) fn at_rest(mut prefix: Prefix, end: u64) -> io:
         }
         activity.record(&entry.record, entry.span.start, at);
     }
-    Ok(activity.quiet() && !activity.repeating && !activity.reporting && activity.resting(now))
+    Ok(activity.quiet() && !activity.repeating && activity.resting(now))
 }
 
 pub(in crate::services::agy_acp) fn ended(
@@ -703,25 +678,17 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_connection_rests_only_after_its_background_work_is_reported() {
+    fn a_recorded_connection_rests_only_after_its_background_work_ends() {
         let call = |id: &str, meta: Value, input: Value| {
             update(
                 serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": id,
                 "status": "completed", "rawInput": input, "_meta": {"claudeCode": meta}}),
             )
         };
-        let shell = |kind: &str, state: &str| {
-            update(serde_json::json!({"sessionUpdate": kind, "asyncTaskId": "a", "state": state}))
-        };
         let launch = || {
             let response = serde_json::json!({"status": "async_launched"});
             let meta = serde_json::json!({"toolName": "Agent", "toolResponse": response});
             call("worker", meta, Value::Null)
-        };
-        let report = || {
-            let meta =
-                serde_json::json!({"toolName": "SubagentHandback", "parentToolUseId": "worker"});
-            call("report", meta, Value::Null)
         };
         let wake = || {
             let meta = serde_json::json!({"toolName": "ScheduleWakeup"});
@@ -731,11 +698,9 @@ mod tests {
             update(serde_json::json!({"sessionUpdate": "usage_update",
                 "cost": {"amount": 0.1, "currency": "USD"}}))
         };
-        let spawned = || shell("async_task_spawned", "running");
-        let finished = || shell("async_task_state_update", "completed");
-        let said = || {
-            update(serde_json::json!({"sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "half of the report"}}))
+        let spawned = || {
+            update(serde_json::json!({"sessionUpdate": "async_task_spawned",
+                "asyncTaskId": "a", "state": "running"}))
         };
         let prompt = || sent("foreground-prompt:a", 2, "session/prompt", false);
         let ended = || {
@@ -756,34 +721,6 @@ mod tests {
             ),
             ("wakes soon", 0, false, vec![wake(), over()], false),
             ("woke long ago", hour, false, vec![wake(), over()], true),
-            (
-                "shell unreported",
-                0,
-                false,
-                vec![spawned(), finished()],
-                false,
-            ),
-            (
-                "worker unreported",
-                0,
-                false,
-                vec![launch(), report()],
-                false,
-            ),
-            (
-                "answers",
-                0,
-                false,
-                vec![spawned(), said(), finished()],
-                false,
-            ),
-            (
-                "answered",
-                0,
-                false,
-                vec![spawned(), finished(), said(), over()],
-                true,
-            ),
             ("held turn runs", 0, true, vec![prompt(), launch()], false),
             (
                 "held turn ended",

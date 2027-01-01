@@ -275,10 +275,10 @@ pub(super) fn starts_compaction(update: &Value) -> bool {
         || update["kind"] == "think" && update["title"] == "Compact conversation"
 }
 
-pub(super) fn outlives_turn(initialize: &Value) -> bool {
-    initialize["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"]
+pub(super) fn announces(capabilities: &Value, name: &str) -> bool {
+    capabilities["_meta"]["jetbrains"]["air"]["capabilities"]
         .as_array()
-        .is_some_and(|known| known.iter().any(|name| name == "backgroundSubagents"))
+        .is_some_and(|known| known.iter().any(|known| known == name))
 }
 
 pub(super) fn launches_subagent(update: &Value) -> bool {

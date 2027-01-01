@@ -4,7 +4,8 @@ use crate::db::dispatched_sessions::termination;
 use crate::domain::ids::ChannelId;
 use crate::services::chat::session_canonical_identity::lookup_hosted;
 use crate::services::{
-    agy_acp::{self, IdleRelay},
+    agy_acp::{self, IdleRelay, Outdated},
+    chat::agy_delivery::autonomous,
     session_host::registry,
 };
 use sqlx::PgPool;
@@ -214,7 +215,14 @@ pub(super) async fn cleanup_idle_agy(
         let HostedRecord::Known(candidate) = HostedRecord::decode(Some(&execution)) else {
             continue;
         };
-        let outdated = agy_acp::outdated_rest(&candidate).await.unwrap_or(None);
+        let mut outdated = agy_acp::outdated_rest(&candidate).await.unwrap_or(None);
+        if let Some(found) = &outdated
+            && !autonomous::all_posted(root, id.get(), &found.relay)
+                .await
+                .unwrap_or(false)
+        {
+            outdated = None;
+        }
         if !expired && outdated.is_none() {
             continue;
         }
@@ -275,13 +283,12 @@ async fn retire_idle_agy(
     pool: &PgPool,
     (node, root): (&str, &std::path::Path),
     channel: ChannelId,
-    (candidate_nonce, outdated): (&str, Option<u64>),
+    (candidate_nonce, outdated): (&str, Option<Outdated>),
 ) -> Result<(), String> {
     use crate::db::dispatched_sessions::hosted_execution::{
         self, HostedCasOutcome, HostedLookup, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
-    use crate::services::chat::agy_delivery::autonomous;
 
     let raw = channel.get().to_string();
     let HostedLookup::Found(row) =
@@ -303,7 +310,11 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    let rest = outdated.map_or(dialect.idle_limit(), |_| Duration::ZERO);
+    let rest = if outdated.is_some() {
+        Duration::ZERO
+    } else {
+        dialect.idle_limit()
+    };
     let db = |error: sqlx::Error| error.to_string();
     let mut tx = pool.begin().await.map_err(db)?;
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
@@ -328,10 +339,9 @@ async fn retire_idle_agy(
         return Ok(());
     }
     let setup = selector.is_none();
-    if let Some(end) = outdated
-        && (autonomous::has_running(channel.get(), dialect.id())
-            || !agy_custody_settled(record, setup).await
-            || !agy_acp::leave_outdated(record, end)
+    if let Some(outdated) = outdated
+        && (!agy_custody_settled(record, setup).await
+            || !agy_acp::leave_outdated(outdated)
                 .await
                 .map_err(|error| error.to_string())?)
     {
