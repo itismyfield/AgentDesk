@@ -24,8 +24,7 @@ pub enum Execution {
 }
 
 pub(in crate::services::chat) fn joins_text(text: &str) -> bool {
-    !text.trim().is_empty()
-        && !crate::services::chat::actions::is_text_command(text)
+    !crate::services::chat::actions::is_text_command(text)
         && !crate::services::agy_acp::plan::independent_task(text)
 }
 
@@ -35,6 +34,7 @@ pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
             && !InterruptPolicy::waits_for_turn(context.get("metadata"))
     }) && !item.author_is_bot
         && item.pending_uploads.is_empty()
+        && !item.text.trim().is_empty()
         && joins_text(&item.text)
 }
 

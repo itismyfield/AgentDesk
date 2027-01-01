@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::native_owners::ChannelOwner;
 use crate::services::chat::queue::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::chat::queue::input_owner::effect::{Completion, Leaf, MODAL, PreparedPayload};
@@ -1689,7 +1690,7 @@ async fn imessage_held_by_a_survived_turn_keeps_the_person_in_front() {
             let owner = slot.as_mut().unwrap();
             owner.end_episode_for_turn(&front)?;
             owner.hold_front(&front)?;
-            owner.prefer_person(&front)
+            owner.prefer_person(&front, |_| true)
         })
         .await
         .unwrap();

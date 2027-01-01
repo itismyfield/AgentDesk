@@ -57,11 +57,11 @@ fn person_selection_moves_items_and_ticket_binds_atomically_across_restart() {
     );
     let before = std::fs::read(&path).unwrap();
     owner.fault = super::super::Fault::Before;
-    assert!(owner.prefer_person(&front).is_err());
+    assert!(owner.prefer_person(&front, |_| true).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(matches!(turn(&owner, 1, &machine), TurnBind::NotArmed));
     owner.fault = super::super::Fault::None;
-    assert!(owner.prefer_person(&front).unwrap());
+    assert!(owner.prefer_person(&front, |_| true).unwrap());
     drop(owner);
     let mut owner = Owner::adopt(path.clone(), "people".into()).unwrap();
     assert_eq!(
@@ -114,7 +114,11 @@ fn person_selection_moves_items_and_ticket_binds_atomically_across_restart() {
     retry.text = "changed retry".into();
     assert!(owner.retry_original("person-2", &retry).is_err());
     assert!(matches!(turn(&owner, 1, &machine), TurnBind::NotArmed));
-    assert!(owner.prefer_person(&owner.front().unwrap()).unwrap());
+    assert!(
+        owner
+            .prefer_person(&owner.front().unwrap(), |_| true)
+            .unwrap()
+    );
     assert_eq!(owner.front().unwrap().1.message_id, second.message_id);
     assert!(matches!(turn(&owner, 3, &second), TurnBind::NotArmed));
     assert!(matches!(turn(&owner, 1, &machine), TurnBind::NotArmed));
