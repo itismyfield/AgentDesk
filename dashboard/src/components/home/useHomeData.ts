@@ -138,15 +138,11 @@ export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
   return data.routines ?? [];
 }
 
-function nextRoutineRead(rows: RoutineRecord[], now: number): number {
+export function nextRoutineRead(rows: RoutineRecord[], now: number): number {
   return rows.reduce((next, row) => {
     const at = routineOverdueAt(row);
     return at !== null && at > now && !row.overdue_reason ? Math.min(next, at) : next;
   }, Infinity);
-}
-
-export function useHomeRoutines(enabled = true): Loaded<RoutineRecord[]> {
-  return useLiveRead(loadHomeRoutines, TURN_TOPICS, enabled, nextRoutineRead);
 }
 
 const rateLimitsResponse = z.object({

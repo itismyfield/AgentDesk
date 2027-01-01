@@ -20,7 +20,7 @@ usageDetail,
 type RawUsageProvider,
 type Tr
 } from "./homeModel";
-import { useHomeRoutines, loadHomeUsage, TURN_TOPICS, useLiveRead, type Loaded } from "./useHomeData";
+import { loadHomeRoutines, nextRoutineRead, loadHomeUsage, TURN_TOPICS, useLiveRead, type Loaded } from "./useHomeData";
 
 const UsageMeter = lazyRoute(() => import("../../kit/pro/usage-meter").then(({ UsageMeter }) => ({ default: UsageMeter })));
 const PROJECT_ROWS = 4;
@@ -83,7 +83,7 @@ export function HomeProjectsCard({ projects, failed, tr, className }: { projects
 }
 
 export function HomeRoutinesCard({ tr, isKo, className }: { tr: Tr; isKo: boolean; className?: string }) {
-  const routines = useHomeRoutines();
+  const routines = useLiveRead(loadHomeRoutines, TURN_TOPICS, true, nextRoutineRead);
   const now = useNow(60_000);
   const t = useCallback((messages: { ko: string; en?: string }) => (isKo ? messages.ko : messages.en ?? messages.ko), [isKo]);
   const rows = buildTodayRoutines(routines.data ?? [], now, tr);

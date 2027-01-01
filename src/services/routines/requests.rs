@@ -364,12 +364,24 @@ impl<'a> Routines<'a> {
                 && routine.in_flight_run_id.is_none()
                 && !last_run.as_ref().is_some_and(|run| run.status == "running")
             {
-                let choice = execution.as_ref().map_or(&default_choice, |row| &row.choice);
-                let key = (routine.agent_id.clone(), routine.execution_mode.clone(), choice.provider.clone(), choice.model.clone());
+                let choice = execution
+                    .as_ref()
+                    .map_or(&default_choice, |row| &row.choice);
+                let key = (
+                    routine.agent_id.clone(),
+                    routine.execution_mode.clone(),
+                    choice.provider.clone(),
+                    choice.model.clone(),
+                );
                 let reason = match reasons.get(&key) {
                     Some(reason) => *reason,
                     None => {
-                        let reason = explain(routine.agent_id.as_deref(), routine.execution_mode.as_deref(), choice).await;
+                        let reason = explain(
+                            routine.agent_id.as_deref(),
+                            routine.execution_mode.as_deref(),
+                            choice,
+                        )
+                        .await;
                         reasons.insert(key, reason);
                         reason
                     }

@@ -14,7 +14,8 @@ use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
 pub(super) use autocomplete::{PROVIDERS, selectable_providers};
 
-const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널에서 이어 갈 대화를 찾지 못했어요. 채널에 글을 한 번 보낸 뒤 다시 시도해 주세요.";
+const RESUME_SESSION_KEY_UNRESOLVED: &str =
+    "이 채널에서 이어 갈 대화를 찾지 못했어요. 채널에 글을 한 번 보낸 뒤 다시 시도해 주세요.";
 
 #[doc = "이 채널에서 이전 대화를 이어갑니다"]
 #[poise::command(slash_command, rename = "resume")]

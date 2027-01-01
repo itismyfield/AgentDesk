@@ -439,7 +439,9 @@ pub(crate) async fn scheduler_loop(
     );
     let node = crate::services::platform::hostname_short();
     let scheduler = run_scheduler_loop(&pg_pool, &table, scope, &node, pg_pool.as_ref(), None);
-    if scope == WorkerLocal && let Some(registry) = registry {
+    if scope == WorkerLocal
+        && let Some(registry) = registry
+    {
         tokio::select! {
             () = scheduler => {},
             () = database::run(&pg_pool, &registry, &cluster) => {},
@@ -811,7 +813,14 @@ mod registry_membership_tests {
                 assert_eq!(watch.healthy(new_leader), None);
             }
             assert_eq!(down, if seconds > 60 { vec![1] } else { vec![] });
-            assert_eq!(back, if seconds > 60 && received { vec![1] } else { vec![] });
+            assert_eq!(
+                back,
+                if seconds > 60 && received {
+                    vec![1]
+                } else {
+                    vec![]
+                }
+            );
             down.clear();
             back.clear();
         }

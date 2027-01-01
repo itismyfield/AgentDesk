@@ -1061,17 +1061,42 @@ async fn scheduled_card_and_input_show_the_original_time_only_after_ten_minutes_
         let mock = input_discord(None).await;
         let bot = InputBotHttp::new(mock.http.clone());
         let output = crate::services::routines::execute_claimed_script_run(
-            &store, &loader, Some(&bot), run, false, None
-        ).await.unwrap().unwrap();
+            &store,
+            &loader,
+            Some(&bot),
+            run,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(output.status, "succeeded");
         let late = minutes > 10 && !manual;
-        let expected = if late { format!("원래 예약 시각은 {}였어요. 늦게 시작했어요.\n{prompt}", due.to_rfc3339()) } else { prompt.into() };
+        let expected = if late {
+            format!(
+                "원래 예약 시각은 {}였어요. 늦게 시작했어요.\n{prompt}",
+                due.to_rfc3339()
+            )
+        } else {
+            prompt.into()
+        };
         bot.assert_start(PARENT, &expected, &id, &run_id);
         let payload = posted_messages(&mock, PARENT);
         assert_eq!(payload.len(), 1);
-        let due_line = if late { format!("\n원래 예약 시각: <t:{}:f>", due.timestamp()) } else { String::new() };
-        let text = format!("### input\n**실행 중** · <t:{}:t>{due_line}\nStored routine description / second line", started.timestamp());
-        let expected = crate::domain::outbound::alert_origin::mailbox_content(&text, payload[0]["nonce"].as_str().unwrap());
+        let due_line = if late {
+            format!("\n원래 예약 시각: <t:{}:f>", due.timestamp())
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "### input\n**실행 중** · <t:{}:t>{due_line}\nStored routine description / second line",
+            started.timestamp()
+        );
+        let expected = crate::domain::outbound::alert_origin::mailbox_content(
+            &text,
+            payload[0]["nonce"].as_str().unwrap(),
+        );
         assert_eq!(posted_bodies(&mock, PARENT), [expected]);
     }
     pool.close().await;

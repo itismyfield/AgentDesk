@@ -99,14 +99,22 @@ impl RoutineStore {
     pub async fn run_delivery_spec(
         &self,
         run_id: &str,
-    ) -> Result<(Option<RoutineExecutionMode>, bool, Option<String>, Option<DateTime<Utc>>)> {
+    ) -> Result<(
+        Option<RoutineExecutionMode>,
+        bool,
+        Option<String>,
+        Option<DateTime<Utc>>,
+    )> {
         let (spec, late): (Option<Value>, Option<DateTime<Utc>>) = sqlx::query_as(
             "SELECT run_spec, CASE WHEN run_spec->'scheduled_start'='true'::jsonb
                  AND jsonb_typeof(run_spec->'scheduled_for')='number'
                  AND EXTRACT(EPOCH FROM started_at) - (run_spec->>'scheduled_for')::numeric > 600
              THEN to_timestamp((run_spec->>'scheduled_for')::double precision) END
-             FROM routine_runs WHERE id=$1"
-        ).bind(run_id).fetch_one(self.pool()).await?;
+             FROM routine_runs WHERE id=$1",
+        )
+        .bind(run_id)
+        .fetch_one(self.pool())
+        .await?;
         let spec = spec.unwrap_or_default();
         let mode = match &spec["execution_mode"] {
             Value::Null => None,

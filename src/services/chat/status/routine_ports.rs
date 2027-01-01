@@ -105,9 +105,7 @@ async fn resolve_routine_target(
         super::runtime_resolve::resolve_direct_channel_shared(registry, channel, &route.provider)
             .await;
     Ok(match owner {
-        Ok(owner) if owner.live_input_ready(channel) => {
-            RoutineTarget::Node(instance.to_owned())
-        }
+        Ok(owner) if owner.live_input_ready(channel) => RoutineTarget::Node(instance.to_owned()),
         Ok(_) => RoutineTarget::Unavailable("channel_owner_not_reconciled"),
         Err(_) => RoutineTarget::Unavailable("bot_unresolved"),
     })

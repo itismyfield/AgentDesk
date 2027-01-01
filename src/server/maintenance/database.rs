@@ -26,7 +26,12 @@ pub(super) struct Watch<T> {
 
 impl<T> Default for Watch<T> {
     fn default() -> Self {
-        Self { target: None, failed_since: None, attempted: false, announced: false }
+        Self {
+            target: None,
+            failed_since: None,
+            attempted: false,
+            announced: false,
+        }
     }
 }
 
@@ -35,7 +40,9 @@ impl<T> Watch<T> {
         let last = std::mem::replace(&mut self.target, target);
         self.failed_since = None;
         self.attempted = false;
-        std::mem::take(&mut self.announced).then_some(last).flatten()
+        std::mem::take(&mut self.announced)
+            .then_some(last)
+            .flatten()
     }
 
     pub(super) fn failed(&mut self, now: Instant) -> Option<&T> {
@@ -79,18 +86,40 @@ struct Destination {
 }
 
 impl Destination {
-    async fn lookup(pool: &PgPool, registry: &HealthRegistry, route: &Route, epoch: u64) -> Result<Option<Self>, ()> {
+    async fn lookup(
+        pool: &PgPool,
+        registry: &HealthRegistry,
+        route: &Route,
+        epoch: u64,
+    ) -> Result<Option<Self>, ()> {
         use crate::services::routines::provider_choice::ProviderRouteError;
-        let (provider, channel) = match crate::services::project_engine::agent::parent_of(pool, &route.agent, None).await {
-            Ok(pair) => pair,
-            Err(e) if matches!(e.downcast_ref::<ProviderRouteError>(), Some(ProviderRouteError::Database(_))) => return Err(()),
-            Err(_) => return Ok(None),
-        };
+        let (provider, channel) =
+            match crate::services::project_engine::agent::parent_of(pool, &route.agent, None).await
+            {
+                Ok(pair) => pair,
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<ProviderRouteError>(),
+                        Some(ProviderRouteError::Database(_))
+                    ) =>
+                {
+                    return Err(());
+                }
+                Err(_) => return Ok(None),
+            };
         let channel = ChannelId::new(channel);
-        let Some(provider) = ProviderKind::from_str(&provider) else { return Ok(None); };
-        Ok(send_gate::provider_http(registry, &provider, channel).await.ok().map(|http|
-            Self { route: route.clone(), epoch, http, channel }
-        ))
+        let Some(provider) = ProviderKind::from_str(&provider) else {
+            return Ok(None);
+        };
+        Ok(send_gate::provider_http(registry, &provider, channel)
+            .await
+            .ok()
+            .map(|http| Self {
+                route: route.clone(),
+                epoch,
+                http,
+                channel,
+            }))
     }
 
     async fn post(&self, notice: &str) -> bool {
@@ -101,8 +130,15 @@ impl Destination {
             "allowed_mentions":{"parse":[]}, "nonce": &nonce[..24], "enforce_nonce":true,
         });
         for attempt in 0..3 {
-            if Route::active().as_ref() != Some(&self.route) { return false; }
-            match timeout(POST_LIMIT, http::dispatch_channel_card(&self.http, self.channel, &body)).await {
+            if Route::active().as_ref() != Some(&self.route) {
+                return false;
+            }
+            match timeout(
+                POST_LIMIT,
+                http::dispatch_channel_card_once(&self.http, self.channel, &body),
+            )
+            .await
+            {
                 Ok(Ok(_)) => return true,
                 Ok(Err(error)) => {
                     let error = http::classify_discord_post_error(error);
@@ -119,9 +155,18 @@ impl Destination {
 }
 
 pub(super) async fn run(pool: &PgPool, registry: &HealthRegistry, cluster: &ClusterRuntime) {
-    let probe = pool.options().clone().min_connections(0).max_connections(1)
-        .acquire_timeout(PROBE_LIMIT).idle_timeout(Some(Duration::from_secs(60)))
-        .connect_lazy_with((*pool.connect_options()).clone().application_name("agentdesk-db-health"));
+    let probe = pool
+        .options()
+        .clone()
+        .min_connections(0)
+        .max_connections(1)
+        .acquire_timeout(PROBE_LIMIT)
+        .idle_timeout(Some(Duration::from_secs(60)))
+        .connect_lazy_with(
+            (*pool.connect_options())
+                .clone()
+                .application_name("agentdesk-db-health"),
+        );
     let mut watch: Watch<Destination> = Watch::default();
     let mut ticks = tokio::time::interval(INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -131,7 +176,10 @@ pub(super) async fn run(pool: &PgPool, registry: &HealthRegistry, cluster: &Clus
             let _ = watch.healthy(None);
             continue;
         };
-        if !matches!(timeout(PROBE_LIMIT, sqlx::query("SELECT 1").execute(&probe)).await, Ok(Ok(_))) {
+        if !matches!(
+            timeout(PROBE_LIMIT, sqlx::query("SELECT 1").execute(&probe)).await,
+            Ok(Ok(_))
+        ) {
             if let Some(last) = watch.failed(Instant::now()) {
                 let confirmed = last.post(DOWN).await;
                 watch.sent(confirmed);
@@ -139,11 +187,22 @@ pub(super) async fn run(pool: &PgPool, registry: &HealthRegistry, cluster: &Clus
             continue;
         }
         let destination = if let Some(epoch) = cluster.leader_epoch() {
-            match timeout(PROBE_LIMIT, Destination::lookup(&probe, registry, &route, epoch)).await {
+            match timeout(
+                PROBE_LIMIT,
+                Destination::lookup(&probe, registry, &route, epoch),
+            )
+            .await
+            {
                 Ok(Ok(target)) => target,
-                _ => watch.target.as_ref().filter(|target| target.epoch == epoch && target.route == route).cloned(),
+                _ => watch
+                    .target
+                    .as_ref()
+                    .filter(|target| target.epoch == epoch && target.route == route)
+                    .cloned(),
             }
-        } else { None };
+        } else {
+            None
+        };
         if let Some(last) = watch.healthy(destination) {
             last.post(BACK).await;
         }
