@@ -405,6 +405,7 @@ impl Case {
                 Reserved if evidence["paused_build"] == true => W::PausedBuildNodes,
                 Reserved | Consumed if repo_error => W::RepoUnmapped,
                 Reserved if run.waiting_resource().is_some() => W::Resource,
+                Consumed | Started if run.session_waits(self.now) => W::Resource,
                 Reserved if evidence["idle"] == true => W::NoNode,
                 Reserved | Consumed | Started | Settled => continue,
             };
