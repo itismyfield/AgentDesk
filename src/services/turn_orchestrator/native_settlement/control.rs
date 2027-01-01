@@ -350,6 +350,16 @@ impl ChannelSettlement {
                         return Err(Refusal::ControlMismatch);
                     }
                 }
+                let effects_finished = fence
+                    .episode
+                    .as_ref()
+                    .and_then(|owner| next.attempts.get(&owner.attempt))
+                    .is_some_and(|attempt| {
+                        matches!(
+                            attempt.phase,
+                            AttemptPhase::CleanupDone { .. } | AttemptPhase::Retired { .. }
+                        )
+                    });
                 next.clear = Some(ClearProgress {
                     fence: *fence,
                     published_revision: self.issued.checked_add(1).ok_or(Refusal::OverBudget)?,
@@ -358,7 +368,7 @@ impl ChannelSettlement {
                     selector: None,
                     host: None,
                     memory_applied: false,
-                    effects_finished: false,
+                    effects_finished,
                 });
                 Ok(true)
             }
