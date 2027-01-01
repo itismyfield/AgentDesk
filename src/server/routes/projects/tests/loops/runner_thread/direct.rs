@@ -118,7 +118,7 @@ async fn stop_direct(bound: bool, interrupted: bool, close_seat: Option<&str>) {
         site.get(project).await["project"]["controls"]["sessions"],
         1
     );
-    ready_input_worker(pool, node, provider).await;
+    super::super::ready_input_worker(pool, node, provider).await;
     let text = "로그인 후 이어 주세요";
     let (delivery, input) =
         route_input(pool, provider, child, parent, "940000007438131", text).await;

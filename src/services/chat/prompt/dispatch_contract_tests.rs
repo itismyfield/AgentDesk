@@ -1369,8 +1369,21 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
                 )
                 .unwrap()
                 .text;
-            assert!(prompt.contains("facts only, related questions in one call"));
-            assert!(!prompt.contains("one single-choice") && asks(provider, 42, false));
+            let forms = cfg!(unix);
+            let single = !forms && provider == &Claude;
+            assert_eq!(
+                prompt.contains("facts only, related questions in one call"),
+                forms
+            );
+            assert_eq!(
+                prompt.contains("facts only, one single-choice question per call"),
+                single
+            );
+            assert_eq!(
+                prompt.contains("Do NOT call AskUserQuestion"),
+                !forms && !single
+            );
+            assert_eq!(asks(provider, 42, false), forms || single);
         }
         assert!(!asks(&Antigravity, 42, false) && !asks(&Codex, 42, true));
         thread_host::note_live(42, None);
