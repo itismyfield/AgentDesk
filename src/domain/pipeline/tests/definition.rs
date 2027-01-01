@@ -12,7 +12,8 @@ fn refusals(source: &Value, workspace: &str) -> Vec<Problem> {
         ("personal-obiseo", "claude"),
         ("wtfw", "codex"),
     ];
-    let threads = threads.map(|(agent, provider)| (agent.to_owned(), provider.to_owned()));
+    let threads =
+        threads.map(|(agent, provider)| ((agent.to_owned(), provider.to_owned()), Ok(())));
     let (tools, threads) = (tools(workspace), threads.into());
     let catalog = Catalog {
         tools: &tools,

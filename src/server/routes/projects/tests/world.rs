@@ -67,6 +67,12 @@ pub(super) struct Turn {
     pub prompt: String,
 }
 
+fn agent_of(prompt: &str) -> &str {
+    let named = prompt.split("--agent ").nth(1);
+    let named = named.and_then(|rest| rest.split_whitespace().next());
+    named.unwrap_or("lab-agent")
+}
+
 impl Turn {
     pub fn told(&self, command: &str) -> &str {
         let mut quoted = self.prompt.split('`').skip(1).step_by(2);
@@ -158,7 +164,7 @@ impl RoutineBotHttpPort for Bots {
             let session = crate::db::projects::runs::thread_session(
                 &self.pool,
                 (request.channel_id, request.parent_channel_id),
-                ("lab-agent", &request.provider),
+                (agent_of(&request.prompt), &request.provider),
             )
             .await?;
             let turn = Turn {

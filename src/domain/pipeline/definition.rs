@@ -274,7 +274,7 @@ pub struct Price {
 pub struct Catalog<'a> {
     pub tools: &'a BTreeMap<String, Tool>,
     pub resources: &'a BTreeMap<String, u32>,
-    pub threads: &'a BTreeSet<(String, String)>,
+    pub threads: &'a BTreeMap<(String, String), Result<(), String>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -898,13 +898,25 @@ impl Check<'_> {
             );
         }
         let thread = (agent.clone(), provider.clone());
-        let missing = !self.catalog.threads.contains(&thread);
+        let why = match self.catalog.threads.get(&thread) {
+            Some(Ok(())) => return,
+            Some(Err(why)) => why,
+            None => "등록되지 않았어요",
+        };
+        let stages = self.definition.stages.iter();
+        let stages = stages.filter(|stage| stage.role() == Some(role));
+        let stages: Vec<_> = stages.map(|stage| &*stage.name).collect();
+        let place = if stages.is_empty() {
+            format!("{role} 역할")
+        } else {
+            format!("{} 단계", stages.join(", "))
+        };
         self.flag(
-            missing,
+            true,
             "",
             UNKNOWN,
             format_args!(
-                "{agent}/{provider} 담당은 등록되지 않았으니 등록된 담당으로 바꿔 주세요."
+                "{place}의 {agent}/{provider} 담당은 맡을 수 없으니({why}) 다른 담당으로 바꿔 주세요."
             ),
         );
     }

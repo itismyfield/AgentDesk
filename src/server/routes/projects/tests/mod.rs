@@ -128,6 +128,12 @@ impl Site {
         }
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
         config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
+        if let Some(agents) = source.get("agents") {
+            config.agents = serde_json::from_value(agents.clone()).unwrap();
+        }
+        if let Some(channels) = source.get("secretary_channels") {
+            config.discord.secretary_channels = serde_json::from_value(channels.clone()).unwrap();
+        }
         let config = Arc::new(config);
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {

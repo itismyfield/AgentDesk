@@ -5,7 +5,6 @@ pub(super) mod runs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -37,6 +36,7 @@ use crate::domain::pipeline::{Command, ProjectInput, ProjectStatus, StopMode};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
 use crate::services::git::project_repo;
+use crate::services::project_engine::agent::registered_parent;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
@@ -489,7 +489,7 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
         let options = None;
         return Ok(Json(PipelineResponse { pipeline, options }));
     };
-    let threads = pipeline_threads(&scope, ws, saved).await?;
+    let threads = agent_threads(&scope, &saved).await?;
     let options = Some(pipeline_options::list(
         &ws.tools,
         &pipeline.definition,
@@ -499,49 +499,27 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
     Ok(Json(PipelineResponse { pipeline, options }))
 }
 
-async fn pipeline_threads(
-    scope: &Scope,
-    ws: &WorkspaceConfig,
-    saved: Vec<Value>,
-) -> AppResult<Vec<Value>> {
-    let mut agents = BTreeSet::from([ws.decision_agent.as_str()]);
-    agents.extend(saved.iter().filter_map(|by| by["agent"].as_str()));
+async fn agent_threads(scope: &Scope, saved: &[Value]) -> AppResult<Vec<Value>> {
+    let agents = crate::db::agents::load_all_agent_channel_bindings_pg(&scope.pool).await;
     let mut threads = Vec::new();
-    for agent in agents {
-        if let Some(channels) = scope.channels(agent).await? {
-            append_threads(&mut threads, &channels, agent, &saved);
+    for (agent, bindings) in agents.map_err(error)? {
+        let channels = AgentProviderChannels::from(bindings);
+        for kind in channels.owner_providers() {
+            let provider = kind.as_str();
+            let Ok((_, parent)) = registered_parent(&channels, &agent, Some(provider)) else {
+                continue;
+            };
+            if scope.config.secretary_scope(parent, Some(&agent)).is_some() {
+                continue;
+            }
+            threads.push(json!({"agent": agent, "provider": provider}));
+            let same = |by: &&Value| {
+                by["lane"].is_null() && by["agent"] == *agent && by["provider"] == provider
+            };
+            threads.extend(saved.iter().filter(same).cloned());
         }
     }
     Ok(threads)
-}
-
-fn append_threads(
-    threads: &mut Vec<Value>,
-    channels: &AgentProviderChannels,
-    agent: &str,
-    saved: &[Value],
-) {
-    for kind in channels.owner_providers() {
-        let provider = kind.as_str();
-        if crate::services::project_engine::agent::registered_parent(
-            channels,
-            agent,
-            Some(provider),
-        )
-        .is_err()
-        {
-            continue;
-        }
-        threads.push(json!({"agent": agent, "provider": provider}));
-        threads.extend(
-            saved
-                .iter()
-                .filter(|by| {
-                    by["lane"].is_null() && by["agent"] == agent && by["provider"] == provider
-                })
-                .cloned(),
-        );
-    }
 }
 
 #[derive(Deserialize)]
@@ -617,13 +595,7 @@ pub async fn generate_draft(
             "프로젝트와 정의 판을 함께 지정해 주세요.",
         )));
     }
-    let mut threads = Vec::new();
-    for (agent, bindings) in crate::db::agents::load_all_agent_channel_bindings_pg(&scope.pool)
-        .await
-        .map_err(error)?
-    {
-        append_threads(&mut threads, &bindings.into(), &agent, &saved);
-    }
+    let threads = agent_threads(&scope, &saved).await?;
     let tools = ws
         .tools
         .iter()
@@ -681,7 +653,7 @@ pub async fn draft_options(
             "편집할 단계와 역할을 확인해 주세요.",
         )));
     }
-    let threads = pipeline_threads(&scope, ws, Vec::new()).await?;
+    let threads = agent_threads(&scope, &[]).await?;
     Ok(Json(pipeline_options::list(
         &ws.tools, source, &threads, true,
     )))
