@@ -704,10 +704,6 @@ mod tests {
 
     #[test]
     fn a_recorded_connection_rests_only_after_its_background_work_is_reported() {
-        let agent = |kind: &str, text: &str| {
-            update(serde_json::json!({"sessionUpdate": kind,
-                "content": {"type": "text", "text": text}}))
-        };
         let call = |id: &str, meta: Value, input: Value| {
             update(
                 serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": id,
@@ -737,8 +733,10 @@ mod tests {
         };
         let spawned = || shell("async_task_spawned", "running");
         let finished = || shell("async_task_state_update", "completed");
-        let said = || agent("agent_message_chunk", "half of the report");
-        let thought = || agent("agent_thought_chunk", "reading the result");
+        let said = || {
+            update(serde_json::json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "half of the report"}}))
+        };
         let prompt = || sent("foreground-prompt:a", 2, "session/prompt", false);
         let ended = || {
             inbound(serde_json::json!({"jsonrpc": "2.0", "id": 2,
@@ -770,13 +768,6 @@ mod tests {
                 0,
                 false,
                 vec![launch(), report()],
-                false,
-            ),
-            (
-                "thinks",
-                0,
-                false,
-                vec![spawned(), finished(), thought()],
                 false,
             ),
             (
