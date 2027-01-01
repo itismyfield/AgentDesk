@@ -102,6 +102,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
             let mut owner = watcher.gate.subscribe();
             let (mut shown, mut listening) = (None, None);
             let (mut pending, mut warned) = (false, false);
+            let (mut seen, mut sent) = (HashSet::new(), HashSet::new());
             changed.mark_changed();
             'wake: loop {
                 let (expired, tick) = tokio::select! {
@@ -154,11 +155,17 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 };
                 let timeout = expired
                     && (host.is_some() || external::detached(&pool, &id).await.unwrap_or(false));
-                let mut sent = HashSet::new();
-                for state in survey(&watcher.root, channel).ok()? {
+                use crate::services::tui_o::store::agy_delivery::{self as journal, with_history};
+                let open = journal::active(&watcher.root, channel).ok()?;
+                let states = with_history(open, &watcher.root, channel, &mut seen).ok()?;
+                let mut blocked = false;
+                for state in states {
                     match (state.is_terminal(), state.autonomous(), state.sealed()) {
                         (false, true, _) => continue,
-                        (false, _, false) => continue 'wake,
+                        (false, _, false) => {
+                            blocked = true;
+                            continue;
+                        }
                         _ => {}
                     }
                     let same = state.recorded_source().is_ok_and(|(seal, _)| {
@@ -168,6 +175,9 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                     if same || live.execution_nonce == execution {
                         sent.extend(live.screen_inputs);
                     }
+                }
+                if blocked {
+                    continue 'wake;
                 }
                 let source = (dest, execution, conversation);
                 let at = (window.path.clone(), start);

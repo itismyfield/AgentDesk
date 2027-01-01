@@ -2,6 +2,7 @@ import { routineDefaults } from "../../../tests/routineDefaults";
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,7 +100,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   }
 
   async function mountPage() {
-    await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><ToastProvider><RoutinesPageView /></ToastProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><ToastProvider><RoutinesPageView /></ToastProvider></MemoryRouter></QueryClientProvider>));
     await flush();
   }
 

@@ -9,6 +9,7 @@ use crate::services::chat::watch::activity::choice_window::{
     QuestionInput::{Direct, Text},
     WindowQuestion, admitted_execution, channel_execution, is_trust_window_text, trust_window_text,
 };
+use adk_runtime::services::agy_acp::dialect::Dialect;
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state_for};
 use chrono::{SubsecRound, Utc};
 use poise::serenity_prelude::{
@@ -81,6 +82,24 @@ impl SharedData {
         } else {
             DISCONNECTED
         }
+    }
+
+    pub(super) async fn resume_unanswered(
+        self: &Arc<Self>,
+        pool: &PgPool,
+        card: &Card,
+    ) -> Result<(), Error> {
+        let refused = card.ended == Some(Ended::Answered) && card.timed_out();
+        if !refused
+            || !Dialect::named(self.provider.as_str()).is_some_and(Dialect::ends_turn_on_refusal)
+            || active_project_thread(pool, card.channel).await?
+        {
+            return Ok(());
+        }
+        if let Err(why) = self.resume_refused_turn(ChannelId::new(card.channel)).await {
+            tracing::warn!(channel = card.channel, %why, "refused permission left its turn ended");
+        }
+        Ok(())
     }
 }
 
@@ -811,6 +830,9 @@ impl Worker {
             row.change(&self.pool, |card| {
                 (card.boot, card.opened) = (self.boot, window.opened);
                 card.prompt = prompt;
+                if notice {
+                    card.tool_permission = tool_permission(window);
+                }
                 if card.deadline.is_none() {
                     card.start_deadline();
                 }
@@ -842,6 +864,7 @@ impl Worker {
             notified: owner.filter(|_| tool_permission(&window)),
             deadline: None,
             tool_question: tool_question(&window, &prompt),
+            tool_permission: tool_permission(&window),
             home: Some(Home {
                 parent: server.parent,
                 agent: server.agent,
@@ -937,6 +960,8 @@ impl Worker {
                 let ours = row.card.boot == self.boot;
                 let recorded = row.card.recorded();
                 let seen = ours && CHOICE_WINDOWS.borrow().active.contains_key(&self.channel);
+                let expired =
+                    row.card.hook().and_then(hook_server::permission_end) == Some("expired");
                 let why = match (ours, recorded || seen, row.card.state) {
                     _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
@@ -947,11 +972,7 @@ impl Worker {
                     {
                         CODEX_UNANSWERED
                     }
-                    _ if row.card.hook().and_then(hook_server::permission_end)
-                        == Some("expired") =>
-                    {
-                        EXPIRED
-                    }
+                    _ if expired => EXPIRED,
                     _ if row.card.hook().is_some() => {
                         self.shared
                             .permission_hook_end(self.channel.into(), &row.card.nonce)
@@ -971,6 +992,7 @@ impl Worker {
                     && (row.card.hook().is_some() || recorded || !seen);
                 let ended = match row.card.state {
                     State::Sending => Ended::Unknown,
+                    _ if expired => Ended::ByAi,
                     _ => Ended::Withdrawn,
                 };
                 let result = (why.to_owned(), ended);
@@ -986,6 +1008,7 @@ impl Worker {
                 let prompt = prompt.clone();
                 row.change(&self.pool, |card| {
                     card.tool_question = tool_question(window, &prompt);
+                    card.tool_permission = tool_permission(window);
                     (card.prompt, card.result) = (prompt, None);
                     card.revision += 1;
                 })
@@ -1072,6 +1095,7 @@ impl Worker {
             Delivery::Reopened => Ok(pg_wakeup::FALLBACK),
             Delivery::Ended(result, ended) => {
                 self.finish(row, (result, ended), true, false).await?;
+                self.shared.resume_unanswered(&self.pool, &row.card).await?;
                 Ok(RETRY)
             }
         }
@@ -1288,6 +1312,7 @@ pub(super) mod tests {
             prompt: describe(&window, false).unwrap(),
             home: None,
             tool_question: true,
+            tool_permission: false,
             answer_request: None,
             answered_by: None,
             ended: None,

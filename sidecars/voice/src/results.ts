@@ -205,10 +205,12 @@ const mentionPattern = (name: string) => new RegExp(
 const within = (key: string, longer: string) => key !== longer && longer.includes(key)
 function agentsMatching(text: string, agents: Agent[], pattern: (name: string) => RegExp, project = '') {
   const heard = text.normalize('NFKC').toLowerCase()
+  const taken = project ? [...heard.matchAll(new RegExp(loose(project), 'gu'))].map(({ 0: part, index }) => [index, index + part.length]) : []
   const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
     const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
     if (key.length < 2 && !(key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name))) return []
-    return !within(key, project) && pattern(spoken).test(heard) ? [{ agent, key }] : []
+    return [...heard.matchAll(new RegExp(pattern(spoken), 'gu'))].some(({ index }) =>
+      !within(key, project) || !taken.some(([from, to]) => from <= index && index < to)) ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => within(hit.key, other.key)))
   return [...new Set(longest.map(hit => hit.agent))]
@@ -224,31 +226,43 @@ export const mentioned = (text: string, agents: Agent[]) => agentsMatching(text,
 const unfinished = (job: Job) => job.state !== 'done' && job.state !== 'failed'
 const spokenPattern = (name: string) => new RegExp(
   `${name}(?:\\s*(?:님|씨))?(?:이?가|[은는도의야아]|이야|이?랑|한테|에게)?(?![\\p{L}\\p{N}])`, 'u')
-type Project = { id: string; name: string; private: boolean }
-const listed = new WeakMap<Job[], Project[]>()
-const listProjects = (jobs: Job[], get: <T>(path: string) => Promise<T>) =>
-  get<{ projects: Project[] }>('/api/projects?limit=200').then(({ projects }) => { listed.set(jobs, projects) }).catch(() => {})
+export type Project = { id: string; name: string; private: boolean }
+const listed = new WeakMap<Job[], { projects: Project[]; order: number }>()
+let listings = 0
+export function listProjects(jobs: Job[], get: <T>(path: string) => Promise<T>) {
+  const order = ++listings
+  return get<{ projects: Project[] }>('/api/projects?limit=200').then(({ projects }) => {
+    if (order > (listed.get(jobs)?.order ?? 0)) listed.set(jobs, { projects, order })
+  }).catch(() => {})
+}
+const projectsOf = (jobs: Job[]) => listed.get(jobs)?.projects ?? []
 function oneSoundApart(heard: string, name: string) {
   const [short, long] = [heard, name].map(text => [...text.normalize('NFD')]).sort((a, b) => a.length - b.length)
   if (short.length < 4 || heard.replace(/\D/g, '') !== name.replace(/\D/g, '')) return false
   const at = long.findIndex((sound, i) => sound !== short[i]), rest = long.slice(at + 1).join('')
   return rest === short.slice(at).join('') || rest === short.slice(at + 1).join('')
 }
-function projectsIn(text: string, jobs: Job[]) {
+function projectsIn(text: string, projects: Project[]) {
   const words = text.normalize('NFKC').toLowerCase().split(/[^\p{L}\p{N}]+/u), query = words.join('')
   const starts = words.map((_, i) => words.slice(i).join(''))
-  const hits = (listed.get(jobs) ?? []).flatMap(project => {
+  const hits = projects.flatMap(project => {
     const key = letters(project.name), exact = query.includes(key)
-    const span = exact ? key : [0, 1, -1].flatMap(more => starts.map(start => start.slice(0, key.length + more))).find(span => oneSoundApart(span, key))
+    const span = exact ? key : key.length < 3 ? undefined : [0, 1, -1].flatMap(more => starts.map(start => start.slice(0, key.length + more))).find(span => oneSoundApart(span, key))
     return span && key.length > 1 ? [{ project, span, exact }] : []
   })
   const longest = hits.filter(hit => hits.every(other => other.span.length <= hit.span.length))
   const exact = longest.filter(hit => hit.exact), best = exact.length ? exact : longest
   return { span: best[0]?.span ?? '', found: best.map(hit => hit.project) }
 }
+const replyEnd = /^(?:프로젝트)?(?:[은는이가을를도]|으?로|쪽|이?야|이?요|이에요|예요|입니다|[을를]?(?:말이야|말한거(?:야|예요)?|말하는거야))?$/
+export function projectReply(text: string, asked: Project[]) {
+  const query = letters(text), exact = asked.filter(({ name }) => query.includes(letters(name)))
+  const { span, found } = projectsIn(text, exact.length ? exact : asked)
+  if (found.length === 1 && query.startsWith(span) && replyEnd.test(query.slice(span.length))) return found[0].id
+}
 
 export function agentWork(text: string, agents: Agent[], jobs: Job[], own: string) {
-  const { span } = projectsIn(text, jobs), named = agentsMatching(text, agents, spokenPattern, span)
+  const { span } = projectsIn(text, projectsOf(jobs)), named = agentsMatching(text, agents, spokenPattern, span)
   const spoken = named.filter(agent => agent.id !== own)
   if (!spoken.length) return named.length ? 'active' : span ? 'none' : undefined
   const theirs = jobs.filter(job => job.request && spoken.some(agent => job.agent === agent.id))
@@ -262,16 +276,22 @@ type Items = { items: { title: string; stage: string; status: string }[] }
 const turns: Record<string, string> = { turn_active: '일하는 중이야.', awaiting_user: '답을 기다리는 중이야.', awaiting_bg: '돌려 둔 일이 끝나기를 기다리는 중이야.' }
 const titled = (title: string) => title.replace(/https?:\/\/\S+|\S*[\\/]\S*/g, ' ').replace(/#?\d{3,}/g, ' ').replace(/[#*`|_()[\]{}<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
 
-export async function currentStatus(text: string, agents: Agent[], jobs: Job[], own: string, get: <T>(path: string) => Promise<T>) {
+export async function currentStatus(text: string, agents: Agent[], jobs: Job[], own: string, get: <T>(path: string) => Promise<T>, chosen?: string, ask?: (projects: Project[]) => void) {
   await listProjects(jobs, get)
-  const { span, found } = projectsIn(text, jobs)
-  const spoken = agentsMatching(text, agents, spokenPattern, span).filter(agent => agent.id !== own)
+  const projects = projectsOf(jobs)
+  const { span, found } = chosen ? { span: '', found: projects.filter(({ id }) => id === chosen) } : projectsIn(text, projects)
+  const spoken = chosen ? [] : agentsMatching(text, agents, spokenPattern, span).filter(agent => agent.id !== own)
   if (spoken.length) return (await Promise.all(spoken.map(async agent => {
     const { status } = await get<Turn>(agentPath(agent.id) + '/turn'), name = label(agents, agent.id)
     const job = jobs.find(job => job.request && job.agent === agent.id && job.state === 'running')
     return job ? progress(job) : `${name}${batchim(name) ? '은' : '는'} 지금 ${turns[status] ?? '하는 일이 없어.'}`
   }))).join(' ')
-  if (found.length > 1) return '어느 프로젝트인지 찾지 못했어.'
+  if (found.length > 1) {
+    if (!ask || found.some(project => project.private)) return '어느 프로젝트인지 찾지 못했어.'
+    ask(found)
+    const names = found.slice(0, 2).map(project => project.name).join(', ')
+    return names + (found.length > 2 ? ' 말고도 비슷한 프로젝트가 있어. 어느 프로젝트야?' : ' 중 어느 프로젝트야?')
+  }
   const [project] = found
   if (!project || project.private) return
   const path = '/api/projects/' + encodeURIComponent(project.id)
@@ -360,7 +380,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     if (candidates.length === 1 && /맡긴일|그일|그작업|그조사/.test(query)) return candidates
     const bySubject = candidates.filter(job => subjectWords(job).some(word => query.includes(letters(word))))
     if (bySubject.length) return bySubject
-    const { span } = projectsIn(text, jobs)
+    const { span } = projectsIn(text, projectsOf(jobs))
     const byAgent = candidates.filter(job => job.to && job.to !== self && query.includes(letters(job.to)) && !within(letters(job.to), span))
     return byAgent.length ? byAgent : undefined
   }

@@ -5,7 +5,7 @@ import type { WorkflowNode } from "../../kit/pro/workflow-canvas";
 import type { Agent } from "../../types";
 import { avatarRoster } from "../agent-avatar/botAvatar";
 import { resolveRoutineAgent } from "../dashboard/routineBoard";
-import { dependencies, findChoice, modelKey, routes, workOf, type Definition, type Gate, type Stage } from "./pipelineDefinition";
+import { candidatesOf, dependencies, findChoice, modelKey, routes, workOf, type Definition, type Gate, type Stage } from "./pipelineDefinition";
 
 function condition(g: Gate, s: Stage, options: PipelineOptions) {
   const metric = findChoice(workOf(s, options)?.measures, g.measure);
@@ -27,13 +27,19 @@ export function summary(s: Stage, options: PipelineOptions) {
   return workOf(s, options)?.description ?? "작업을 마치면 다음으로 넘어가요.";
 }
 
-function assignees(def: Definition, role: string, agents: Agent[], language: UiLanguage) {
-  const ids = [...new Set(def.roles?.[role]?.flatMap(({ agent }) => agent ?? []))];
+export function faces(ids: string[], agents: Agent[], language: UiLanguage) {
+  const roster = avatarRoster(agents);
+  return ids.map(id => {
+    const { name, mark } = resolveRoutineAgent(id, language, agents, roster);
+    return { id, name, face: <img src={mark} alt="" className="size-4 shrink-0" /> };
+  });
+}
+
+function assignees(def: Definition, s: Stage, agents: Agent[], language: UiLanguage) {
+  const ids = [...new Set(candidatesOf(def, s).flatMap(({ agent }) => agent ?? []))];
   if (!ids.length) return "에이전트가 해요";
-  return <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 normal-case">{ids.map(id => {
-    const { name, mark } = resolveRoutineAgent(id, language, agents, avatarRoster(agents));
-    return <span key={id} className="inline-flex items-center gap-1"><img src={mark} alt="" className="size-4 shrink-0" />{name}</span>;
-  })}</span>;
+  return <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 normal-case">{faces(ids, agents, language)
+    .map(({ id, name, face }) => <span key={id} className="inline-flex items-center gap-1">{face}{name}</span>)}</span>;
 }
 
 export function graph(def: Definition, options: PipelineOptions, counts: Project["stage_counts"], errors: Map<string, string>, agents: Agent[], language: UiLanguage) {
@@ -42,7 +48,7 @@ export function graph(def: Definition, options: PipelineOptions, counts: Project
     const count = counts.find(c => c.board_stage === s.id)?.count ?? 0;
     const agent = s.run?.agent;
     const role = findChoice(options.roles, agent);
-    const providers = agent && def.roles?.[agent]?.map(by => findChoice(role?.models, modelKey(by))?.provider ?? by.provider);
+    const providers = agent && candidatesOf(def, s).map(by => findChoice(role?.models, modelKey(by))?.provider ?? by.provider);
     const action = workOf(s, options);
     const routesByClass = Object.entries(routes(s)).sort(([a], [b]) => Number(a === "default") - Number(b === "default"));
     const title = s.name || "이름을 적어 주세요";
@@ -50,7 +56,7 @@ export function graph(def: Definition, options: PipelineOptions, counts: Project
       : s.run?.decision ? "사람이 결정해요" : action?.label ?? s.run?.tool;
     return {
       id: s.id, title, parents: parents(s.id), kind: agent ? "agent" : "tool",
-      tag: agent ? assignees(def, agent, agents, language) : "서버가 자동으로 해요",
+      tag: agent ? assignees(def, s, agents, language) : "서버가 자동으로 해요",
       status: `일감 ${count}개`, active: count > 0, error: errors.get(s.id),
       icon: agent ? (s.judges ? <ScanSearch /> : <Bot />) : s.judges ? <ListChecks /> : s.run?.decision ? <FileCheck2 /> : <GitBranch />,
       description: [who, s.timeout_min != null && `${s.timeout_min}분`].filter(Boolean).join(" · "),

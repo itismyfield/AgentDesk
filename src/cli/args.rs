@@ -1205,14 +1205,19 @@ esac
             );
             assert!(body.get("title").is_none());
         }
-        let close = "agentdesk screen-handoff --agent writer --close http://127.0.0.1/handoff/link";
-        assert_cli_success(invoke(&base, close));
-        let request = requests.try_recv().unwrap();
-        assert_eq!(request["path"], "/api/handoffs/close");
-        assert_eq!(
-            request["body"],
-            serde_json::json!({"agent_id":"writer","id":"link"})
-        );
+        for (close, id) in [
+            ("http://127.0.0.1/handoff/link", "link"),
+            ("-link", "-link"),
+        ] {
+            let close = format!("agentdesk screen-handoff --agent writer --close {close}");
+            assert_cli_success(invoke(&base, &close));
+            let request = requests.try_recv().unwrap();
+            assert_eq!(request["path"], "/api/handoffs/close");
+            assert_eq!(
+                request["body"],
+                serde_json::json!({"agent_id":"writer","id":id})
+            );
+        }
     }
 
     #[test]
@@ -1277,6 +1282,8 @@ esac
             "123",
             "--execution-mode",
             "channel",
+            "--provider",
+            "auto",
         ]);
         assert_cli_success(isolated_cli(&base, &args));
         let posted: Vec<_> = requests.try_iter().collect();
@@ -1287,7 +1294,7 @@ esac
             serde_json::json!({
                 "name":"용어 정리", "description":"매일 아침 용어를 정리해요.", "is_test":true,
                 "script_ref":"daily.js","schedule":"0 9 * * *","agent_id":"writer","execution_mode":"channel",
-                "requester_channel_id":"123"
+                "requester_channel_id":"123","provider":"auto","model":null
             })
         );
     }

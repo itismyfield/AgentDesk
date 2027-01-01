@@ -152,6 +152,10 @@ impl Dialect {
         self != Self::Agy
     }
 
+    pub fn ends_turn_on_refusal(self) -> bool {
+        self == Self::Agy
+    }
+
     pub(super) fn exit_grace(self) -> Duration {
         Duration::from_millis(if self.streams() { 1_000 } else { 200 })
     }
@@ -426,6 +430,10 @@ impl Dialect {
             initialize["clientCapabilities"]["session"] = json!({"notices": {}});
         } else if self == Self::Codex {
             initialize["clientCapabilities"]["subagents"] = json!({});
+            initialize["clientCapabilities"]["_meta"] = json!({
+                "jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}},
+                "terminal_output_delta": true,
+            });
         }
         #[cfg(any(test, feature = "test-support"))]
         if let Some(former) = FORMER_PROMISE.take() {
@@ -491,10 +499,6 @@ impl Dialect {
         "_session/steering"
     }
 
-    pub const fn idle_limit(self) -> Duration {
-        HALF_HOUR
-    }
-
     pub(super) fn wake(self, update: &Value, now: DateTime<Local>) -> Option<Wake> {
         let input = &update["rawInput"];
         let tool = update["name"]
@@ -517,14 +521,24 @@ impl Dialect {
 
     pub(super) fn task(self, update: &Value) -> Option<(&str, bool)> {
         let open = match (self, update["sessionUpdate"].as_str()?) {
-            (Self::Claude, "async_task_spawned") => true,
-            (Self::Claude, "async_task_state_update") => !matches!(
+            (Self::Claude | Self::Codex, "async_task_spawned") => true,
+            (Self::Claude | Self::Codex, "async_task_state_update") => !matches!(
                 update["state"].as_str()?,
                 "completed" | "failed" | "stopped"
             ),
             _ => return None,
         };
         Some((update["asyncTaskId"].as_str()?, open))
+    }
+
+    pub(super) fn command_output(self, update: &Value) -> Option<&str> {
+        (self == Self::Codex)
+            .then(|| update["_meta"]["terminal_output_delta"]["data"].as_str())
+            .flatten()
+    }
+
+    pub(super) fn speaks_after_task(self) -> bool {
+        self != Self::Codex
     }
 
     pub(super) fn turn_task(self, update: &Value) -> Option<bool> {

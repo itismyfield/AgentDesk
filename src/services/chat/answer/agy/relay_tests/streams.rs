@@ -1756,60 +1756,214 @@ async fn claude_answers_end_while_subagents_run_and_each_result_is_posted_once()
 }
 
 #[tokio::test]
-async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_description() {
+async fn background_task_finished_mid_sentence_keeps_the_answer_and_posts_one_line() {
+    const COMMAND: &str = "cargo build /fixtures/work";
+    for (kind, tool, name, states, line) in [
+        (
+            "shell",
+            "Bash",
+            COMMAND,
+            &["stopped", "completed"][..],
+            "-# ✅ 완료 · 빌드",
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["completed"][..],
+            r#"-# ✅ Monitor "빌드" stream ended"#,
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["failed"][..],
+            r#"-# ❌ Monitor "빌드" script failed"#,
+        ),
+        (
+            "monitor",
+            "Monitor",
+            "빌드",
+            &["stopped"][..],
+            r#"-# 🛑 Monitor "빌드" stopped"#,
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["completed"][..],
+            "-# ✅ 워크플로 완료 · 빌드",
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["failed"][..],
+            "-# ❌ 워크플로 실패 · 빌드",
+        ),
+        (
+            "workflow",
+            "Workflow",
+            "build-flow",
+            &["stopped"][..],
+            "-# 🛑 워크플로 멈춤 · 빌드",
+        ),
+    ] {
+        within(async {
+            let mut stream = Stream::start(Dialect::Claude).await;
+            let request = stream.relay.request(None);
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.open().await;
+                    agent
+                        .update(json!({"sessionUpdate":"tool_call","toolCallId":"bash",
+                "_meta":{"claudeCode":{"toolName":tool}}, "kind":"execute","status":"in_progress",
+                "rawInput":{"command":"cargo build /fixtures/work","description":"빌드"}}))
+                        .await;
+                    agent
+                        .update(
+                            json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
+                "asyncTaskId":"job","taskType":kind,"name":name,"description":"빌드"}),
+                        )
+                        .await;
+                    agent
+                        .update(
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"bash",
+                "status":"completed"}),
+                        )
+                        .await;
+                    agent.say("first").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            stream.relay.reattach();
+            stream.agent.say("백그라운드 작업이 끝났").await;
+            for status in states {
+                stream
+                    .agent
+                    .update(json!({"sessionUpdate":"async_task_state_update",
+                "asyncTaskId":"job","state":status}))
+                    .await;
+            }
+            stream.agent.say("습니다.").await;
+            stream.agent.over().await;
+            stream.logged("USD").await;
+            let wire = Wire::default();
+            stream.watch(&wire);
+            until(|| stream.sealed().is_some()).await;
+            autonomous::flush(CHANNEL, WAIT_CAP).await;
+            let (body, footer, _) = stream.sealed().unwrap();
+            assert_eq!(body, "백그라운드 작업이 끝났습니다.");
+            let posted = contents(&wire);
+            assert_eq!(
+                crate::domain::outbound::alert_origin::strip_operational_alert_origin(&posted[0]).0,
+                line
+            );
+            assert_eq!(posted[1..], [body, footer]);
+            stream.restart().await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn long_codex_command_result_fits_one_message_during_the_next_answer() {
     within(async {
-        let mut stream = Stream::start(Dialect::Claude).await;
+        let job = |kind: &str| {
+            json!({"sessionUpdate": kind, "toolCallId": "build", "asyncTaskId": "job",
+                "taskType": "shell", "name": "build", "state": "completed"})
+        };
+        let mut stream = Stream::start(Dialect::Codex).await;
         let request = stream.relay.request(None);
         let (done, _) = stream
             .turn(request, async |agent: &mut Agent| {
                 let id = agent.open().await;
                 agent
-                    .update(json!({"sessionUpdate":"tool_call","toolCallId":"bash",
-                "_meta":{"claudeCode":{"toolName":"Bash"}}, "kind":"execute","status":"in_progress",
-                "rawInput":{"command":"cargo build /fixtures/work","description":"빌드"}}))
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "build",
+                        "kind": "execute", "status": "in_progress"}))
                     .await;
-                agent
-                    .update(
-                        json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
-                "asyncTaskId":"job","taskType":"shell","name":"cargo build /fixtures/work"}),
-                    )
-                    .await;
-                agent
-                    .update(
-                        json!({"sessionUpdate":"tool_call_update","toolCallId":"bash",
-                "status":"completed"}),
-                    )
-                    .await;
+                agent.update(job("async_task_spawned")).await;
                 agent.say("first").await;
                 agent.end(id).await;
             })
             .await;
         done.unwrap();
         stream.relay.reattach();
-        stream.agent.say("백그라운드 작업이 끝났").await;
-        for status in ["stopped", "completed"] {
-            stream
-                .agent
-                .update(json!({"sessionUpdate":"async_task_state_update",
-                "asyncTaskId":"job","state":status}))
-                .await;
-        }
-        stream.agent.say("습니다.").await;
-        stream.agent.over().await;
-        stream.logged("USD").await;
+        let request = stream.next();
+        let lease = TurnLease {
+            key: request.key,
+            revision: NonZeroU64::MIN,
+        };
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.followup().await;
+                agent.update(job("async_task_state_update")).await;
+                let data = format!("{}build-end", "abc 😀 ".repeat(500));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "build",
+                        "status": "completed",
+                        "_meta": {"terminal_output_delta": {"data": data}}}),
+                    )
+                    .await;
+                agent.say("second").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        let output = snapshot(&stream.relay, lease.key).output;
+        let source = (stream.execution(), &[][..], None);
+        let (root, gate) = (stream.root.path(), stream.gate.as_ref());
+        let mut live = crate::services::chat::agy_delivery::LiveReplay::reserve_recorded(
+            root,
+            gate,
+            stream.epoch,
+            lease,
+            source,
+            None,
+        )
+        .unwrap();
+        live.capture(root, &output, None).unwrap();
         let wire = Wire::default();
-        stream.watch(&wire);
-        until(|| stream.sealed().is_some()).await;
-        autonomous::flush(CHANNEL, WAIT_CAP).await;
-        let (body, footer, _) = stream.sealed().unwrap();
-        assert_eq!(body, "백그라운드 작업이 끝났습니다.");
+        live.drain_all(&wire, &Delivery).await.unwrap();
         let posted = contents(&wire);
-        assert_eq!(
-            crate::domain::outbound::alert_origin::strip_operational_alert_origin(&posted[0]).0,
-            "-# ✅ 완료 · 빌드"
-        );
-        assert_eq!(posted[1..], [body, footer]);
-        stream.restart().await;
+        let results: Vec<_> = posted.iter().filter(|p| p.contains("build-end")).collect();
+        assert_eq!(results.len(), 1, "{posted:?}");
+        assert!(results[0].encode_utf16().count() <= 2000);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agy_background_work_is_held_as_soon_as_its_answer_is_out() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Agy).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate": "tool_call", "toolCallId": "one",
+                        "kind": "execute", "status": "in_progress"}))
+                    .await;
+                agent.say("started").await;
+                agent
+                    .update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100}))
+                    .await;
+                let agy = Dialect::Agy.id();
+                until(|| autonomous::holds_background(CHANNEL, agy)).await;
+                assert!(!autonomous::answer_left_background(CHANNEL, agy));
+                agent
+                    .update(
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "one",
+                        "status": "completed"}),
+                    )
+                    .await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
     })
     .await;
 }
@@ -1990,7 +2144,8 @@ fn agy_answer_after_restart_reaches_discord_once_pg() {
     restarted_turns(Restart::AgyQuestion);
 }
 
-use joined_turn::{Busy, screen_turn_takes_people, switch_ai, wait_behind};
+use joined_turn::screen_turn_takes_people;
+pub(crate) use joined_turn::{Busy, send_people, switch_ai, wait_behind};
 
 mod joined_turn {
     use super::{Arc, Path, TestPostgresDb, Value, admit_phone, json};
@@ -2031,14 +2186,14 @@ mod joined_turn {
     use std::{fs::File, io::Write, sync::atomic::Ordering};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum Busy {
+    pub(crate) enum Busy {
         RoutineFirst,
         Subagents,
         Restarted,
         Switched,
     }
 
-    pub(super) async fn switch_ai(
+    pub(crate) async fn switch_ai(
         pool: &sqlx::PgPool,
         channel: u64,
         provider: &ProviderKind,
@@ -2077,15 +2232,14 @@ mod joined_turn {
         assert!(!state["read"][new]["from"].is_null(), "{state}");
     }
 
-    pub(super) async fn wait_behind(
+    pub(crate) async fn wait_behind(
         shared: &Arc<SharedData>,
         channel: u64,
         first: u64,
         busy: Busy,
     ) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
         let target = ChannelId::new(channel);
-        let provider = &shared.provider;
-        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
+        let persistence = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
         hydrate(&shared.mailbox(target), persistence, target).await;
         let mut waits = Vec::new();
         if matches!(busy, Busy::RoutineFirst | Busy::Restarted) {
@@ -2105,16 +2259,36 @@ mod joined_turn {
                 .await
                 .unwrap();
         }
-        let texts = (first + 4..first + 11).map(|id| (id, format!("person {id}")));
+        send(shared, channel, waits.iter().skip(2).cloned()).await;
+        let people = send_people(shared, channel, first + 4..first + 11).await;
+        (waits, people)
+    }
+
+    pub(crate) async fn send_people(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        ids: std::ops::Range<u64>,
+    ) -> Vec<(u64, String)> {
         let mut people = Vec::new();
-        for (id, text) in waits.iter().skip(2).cloned().chain(texts) {
-            if id > first + 3 && id % 2 == 0 {
-                people.push((admit_phone(shared, channel, &text).await, text));
-                continue;
-            }
-            if id > first + 3 {
-                people.push((id, text.clone()));
-            }
+        for id in ids {
+            let text = format!("person {id}");
+            let sent = if id % 2 == 0 {
+                admit_phone(shared, channel, &text).await
+            } else {
+                send(shared, channel, std::iter::once((id, text.clone()))).await;
+                id
+            };
+            people.push((sent, text));
+        }
+        people
+    }
+
+    async fn send(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        texts: impl Iterator<Item = (u64, String)>,
+    ) {
+        for (id, text) in texts {
             let input = chat::mailbox_ops::soft_input(
                 id.into(),
                 7.into(),
@@ -2123,10 +2297,9 @@ mod joined_turn {
                 Some("discord"),
                 None,
             );
-            let queued = enqueue(shared, provider, target, &input).await;
+            let queued = enqueue(shared, &shared.provider, ChannelId::new(channel), &input).await;
             assert!(queued.unwrap().enqueued);
         }
-        (waits, people)
     }
 
     pub(super) fn screen_turn_takes_people(provider: ProviderKind, busy: Busy) {
@@ -2341,12 +2514,13 @@ mod joined_turn {
                     "arguments":"{}"}})
             });
         }
-        let (mut waits, people) = wait_behind(&shared, channel, first, busy).await;
+        let (mut waits, mut people) = wait_behind(&shared, channel, first, busy).await;
         if busy == Busy::Restarted {
             waits.rotate_right(1);
             shared = open(shared).await;
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
             hydrate(&shared.mailbox(target), persistence, target).await;
+            people.extend(send_people(&shared, channel, first + 11..first + 14).await);
             assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
         } else {
             b2b_active(&turn, &shared).await;
@@ -2399,19 +2573,12 @@ mod joined_turn {
 
 #[test]
 fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
+    use crate::services::chat::agy_delivery::recovery_tests::agy_screen_takes_people;
     let mut waited = Vec::new();
     for (dialect, screen) in Dialect::ALL
         .into_iter()
         .flat_map(|dialect| [(dialect, false), (dialect, true)])
     {
-        if dialect == Dialect::Agy && screen {
-            use crate::services::session_host::surface_policy::uses_relay;
-            assert!(
-                uses_relay(&dialect.provider(), CHANNEL),
-                "Antigravity has no screen mode in a channel"
-            );
-            continue;
-        }
         for busy in [
             Busy::RoutineFirst,
             Busy::Subagents,
@@ -2419,6 +2586,7 @@ fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
             Busy::Switched,
         ] {
             let row = || match screen {
+                true if dialect == Dialect::Agy => agy_screen_takes_people(busy),
                 true => screen_turn_takes_people(dialect.provider(), busy),
                 false => restarted_turns(Restart::Join(dialect, busy)),
             };
@@ -2594,6 +2762,7 @@ fn restarted_turns(restart: Restart) {
             quota::publish("codex", &profile, &data.to_string(), now);
         }
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key,
@@ -2660,7 +2829,7 @@ fn restarted_turns(restart: Restart) {
             assert!(dialect == Dialect::Agy || mode(&provider, channel) == Ok(wanted));
             let persistence =
                 || QueuePersistenceContext::new(&provider, &owner.discord_token_hash, None);
-            let (waits, people) = wait_behind(&shared, channel, first, busy).await;
+            let (waits, mut people) = wait_behind(&shared, channel, first, busy).await;
             assert!(can_join_turn(pool, channel, provider.as_str()).await);
             let steering = if dialect == Dialect::Agy {
                 "session/prompt"
@@ -2669,10 +2838,11 @@ fn restarted_turns(restart: Restart) {
             };
             let join_all = async |agent: &mut Agent,
                                   shared: &Arc<crate::services::chat::SharedData>,
-                                  prompt: u64| {
+                                  prompt: u64,
+                                  people: &[(u64, String)]| {
                 let mut open = vec![prompt];
                 let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                for (id, text) in &people {
+                for (id, text) in people {
                     let steer = tokio::select! {
                         biased;
                         frame = agent.frame() => frame,
@@ -2728,7 +2898,7 @@ fn restarted_turns(restart: Restart) {
                 if busy == Busy::Restarted {
                     gate.lost();
                 } else {
-                    join_all(agent, &shared, prompt).await;
+                    join_all(agent, &shared, prompt, &people).await;
                 }
                 prompt
             });
@@ -2739,6 +2909,7 @@ fn restarted_turns(restart: Restart) {
                 drop(shared);
                 shared = open();
                 hydrate(&shared.mailbox(target), persistence(), target).await;
+                people.extend(send_people(&shared, channel, first + 11..first + 14).await);
                 let wire = Wire::default();
                 let projection = AgyProjection(shared.clone());
                 let recovery = async {
@@ -2763,7 +2934,7 @@ fn restarted_turns(restart: Restart) {
                 };
                 tokio::join!(Box::pin(recovery), async {
                     until(|| active_for(channel, dialect.id()).is_some()).await;
-                    join_all(&mut stream.agent, &shared, prompt).await;
+                    join_all(&mut stream.agent, &shared, prompt, &people).await;
                 });
             } else {
                 done.unwrap();
@@ -4340,6 +4511,7 @@ async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
             let (dir, header) = stream.source();
             let root = stream.root.path();
             let transcript = TranscriptSource {
+                person_wrote: false,
                 resumed: Vec::new(),
                 typing_bot: None,
                 session_key: format!("{}/fixture", dialect.id()),
@@ -4816,6 +4988,171 @@ async fn prompt_required_keeps_the_input_at_the_front_pg() {
             assert_eq!(relay.accepted("session/prompt"), 1);
         })
         .await;
+    }
+}
+
+#[tokio::test]
+async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_threads() {
+    use crate::services::chat::agy_delivery::{LiveReplay, TranscriptSource};
+    use crate::services::chat::make_shared_data_for_tests;
+    use crate::services::chat::{shared_state::RegistryPorts, status::HealthRegistry};
+    use crate::test_support::wait::poll_within;
+
+    let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let cases = [
+        (Dialect::Claude, false),
+        (Dialect::Codex, false),
+        (Dialect::Agy, false),
+        (Dialect::Claude, true),
+    ];
+    for (index, (dialect, thread)) in cases.into_iter().enumerate() {
+        within(async {
+            let runtime = crate::config::TestRuntimeRootGuard::new();
+            let root = runtime.path();
+            let channel = 940_000_000_013_346 + 2 * index as u64;
+            let parent = if thread { channel - 1 } else { channel };
+            let (relay, peer) = Peer::start_at(root, dialect.id(), channel, parent).await;
+            let owner = &relay.launch.plan().owner;
+            let mut shared = make_shared_data_for_tests();
+            let settings = Arc::get_mut(&mut shared).unwrap();
+            settings.provider = dialect.provider();
+            settings.set_token_hash_for_test(&owner.discord_token_hash);
+            let registry = HealthRegistry::with_ports(RegistryPorts {
+                clients: Box::new(()),
+                api_timestamps: Default::default(),
+                runtime: crate::services::chat::state::test_fixture::RUNTIME_PORTS,
+                init: |_| {},
+                reply: |_, _| {},
+                identity: |_, _| unreachable!(),
+                messenger: |_| unreachable!(),
+            });
+            registry.register(dialect.id().into(), shared.clone()).await;
+            let read = async |id| {
+                let (turns, error) = registry.live_turns(&shared.provider, id, None).await;
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(turns),
+                }
+            };
+            let gate = shared.receiver_gate.clone();
+            let epoch = gate.acquired();
+            let started = chrono::Utc::now();
+            let session = format!(
+                "{}/{}/{}:{}",
+                owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
+            );
+            let source = TranscriptSource {
+                person_wrote: false,
+                resumed: Vec::new(),
+                typing_bot: None,
+                session_key: session.clone(),
+                logical_channel: parent,
+                channel_name: None,
+                dispatch_id: None,
+                user_text: "original".into(),
+                started_at: started.to_rfc3339(),
+                channel_context: true,
+                prompt_context: None,
+                default_usage_profile: false,
+                usage_profile_id: None,
+            };
+            let lease = TurnLease {
+                key: relay.key,
+                revision: NonZeroU64::MIN,
+            };
+            let mut live = LiveReplay::reserve_recorded(
+                root,
+                &gate,
+                epoch,
+                lease,
+                (relay.launch.header().execution_nonce, &[], Some(&source)),
+                None,
+            )
+            .unwrap();
+            let mut seen = Seen(|prompt: &output::RecordedPrompt| {
+                live.capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .unwrap();
+            });
+            let mut agent = Agent {
+                dialect,
+                peer,
+                notices: false,
+                forms: false,
+                leaves_subagents_running: false,
+            };
+            let request = relay.request(None);
+            let drive = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen);
+            let (done, ()) = tokio::join!(drive, async {
+                let id = agent.open().await;
+                agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"read",
+                    "kind":"read","title":"Read fixture.txt","rawInput":{"path":"fixture.txt","Path":"fixture.txt"},
+                    "status":"in_progress"})).await;
+                let current = async |name: &str| {
+                    poll_within(
+                        async || {
+                            let turns = read(channel).await?;
+                            let [turn] = turns.as_slice() else {
+                                return Err(format!("expected one live turn, got {}", turns.len()));
+                            };
+                            let has_running = turn.turn.events.as_array().is_some_and(|events| {
+                                events.iter().any(|event| {
+                                    event["kind"] == "tool_use"
+                                        && event["tool_name"] == name
+                                        && event["status"] == "in_progress"
+                                })
+                            });
+                            has_running.then_some(turns).ok_or_else(|| format!("{name} not running"))
+                        },
+                        WAIT_CAP / 2,
+                        "the actual relay appears in live transcripts",
+                    )
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap()
+                };
+                let first = current("Read").await;
+                assert_eq!(first.status, "running");
+                assert_eq!(first.turn.channel_id.as_deref(), Some(channel.to_string().as_str()));
+                assert_eq!(first.turn.session_key.as_deref(), Some(session.as_str()));
+                assert_eq!(first.turn.provider.as_deref(), Some(dialect.id()));
+                let at = chrono::DateTime::parse_from_rfc3339(&first.turn.created_at)
+                    .map(|at| at.to_utc())
+                    .or_else(|_| chrono::NaiveDateTime::parse_from_str(
+                        &first.turn.created_at, "%Y-%m-%d %H:%M:%S"
+                    ).map(|at| at.and_utc()))
+                    .unwrap();
+                assert!((at - started).num_seconds().abs() <= 1);
+                agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"read","status":"completed"})).await;
+                agent.update(json!({"sessionUpdate":"tool_call","toolCallId":"run","kind":"execute",
+                    "title":"sleep 30","rawInput":{"command":"sleep 30","CommandLine":"sleep 30"},
+                    "status":"in_progress"})).await;
+                let next = current("Bash").await;
+                assert_eq!(first.turn.turn_id, next.turn.turn_id);
+                assert_eq!(first.turn.created_at, next.turn.created_at);
+                let events = next.turn.events.as_array().unwrap();
+                let reads = events.iter().filter(|event| {
+                    event["kind"] == "tool_use" && event["tool_name"] == "Read"
+                }).count();
+                assert_eq!(reads, 1);
+                assert!(events.iter().any(|event| {
+                    event["kind"] == "tool_result" && event["span_id"] == "read"
+                }));
+                let bash = events.iter().find(|event| {
+                    event["kind"] == "tool_use" && event["tool_name"] == "Bash"
+                }).unwrap();
+                assert!(bash["offset_ms"].as_i64().is_some_and(|ms| ms >= 0));
+                if thread {
+                    assert!(read(parent).await.unwrap().is_empty());
+                }
+                agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"run",
+                    "status":"completed","rawOutput":{"exitCode":0}})).await;
+                agent.say("answer").await;
+                agent.end(id).await;
+            });
+            done.unwrap();
+            assert!(read(channel).await.unwrap().is_empty());
+        }).await;
     }
 }
 

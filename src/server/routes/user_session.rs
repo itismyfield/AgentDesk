@@ -67,6 +67,7 @@ fn browser(headers: &HeaderMap) -> String {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct BrowserUser<'a> {
+    home_start_views: i16,
     id: &'a str,
     name: &'a str,
     role: &'a str,
@@ -76,6 +77,9 @@ pub(super) struct BrowserUser<'a> {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct UserSessionResponse<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    show_start: Option<bool>,
     authenticated: bool,
     user: Option<BrowserUser<'a>>,
     expires_at: Option<DateTime<Utc>>,
@@ -95,8 +99,10 @@ pub(super) struct SessionRevokedResponse {
 
 fn session_body(user: Option<&UserSession>) -> Json<UserSessionResponse<'_>> {
     Json(UserSessionResponse {
+        show_start: None,
         authenticated: user.is_some(),
         user: user.map(|user| BrowserUser {
+            home_start_views: user.home_start_views,
             id: &user.user_id,
             name: &user.name,
             role: &user.role,
@@ -104,6 +110,28 @@ fn session_body(user: Option<&UserSession>) -> Json<UserSessionResponse<'_>> {
         }),
         expires_at: user.map(|user| user.expires_at),
     })
+}
+
+pub(super) async fn start_card(
+    State(state): State<DashboardState>,
+    Extension(origin): Extension<OriginRule>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    same_origin(&origin, &headers)?;
+    let Some(mut actor) = signed_in(&state, &headers)
+        .await?
+        .filter(|actor| actor.is_connected)
+    else {
+        return Ok(session_body(None).into_response());
+    };
+    let views = crate::db::dashboard_users::claim_start_card(state.pool()?, &actor.user.user_id)
+        .await
+        .map_err(database_unavailable)?;
+    actor.user.home_start_views = views.unwrap_or(2);
+    let mut body = session_body(Some(&actor.user));
+    body.show_start = Some(views.is_some());
+    let response = body.into_response();
+    Ok(actor.answer(response))
 }
 
 pub(super) async fn show(

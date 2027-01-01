@@ -202,8 +202,51 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
-        let level = judged_difficulty(&gate, agent, input).await.unwrap();
+        let level = judged_difficulty(&gate, (agent, work_channel(agent)), input)
+            .await
+            .unwrap();
         assert_eq!(level, if send { "하" } else { "중" });
+    }
+    server.abort();
+    let (seen, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let route = post(move |body: Json<Value>| {
+        seen.send(body.0.to_string()).unwrap();
+        answer(body)
+    });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/", route))
+            .await
+            .unwrap();
+    });
+    let gate = DecisionGate::for_test(Default::default(), [Some("model-routing-test"), None], url);
+    let plain = MESSAGES.iter().find(|(_, send)| *send).unwrap().0;
+    let receiver = crate::services::tui_o::ownership::OwnershipGate::default();
+    for (agent, actor, text, sent) in [
+        ("personal-desk", Some(7), plain, true),
+        ("personal-desk", Some(8), plain, false),
+        ("personal-desk", Some(7), "비번은 a2bC", false),
+        ("family", Some(7), plain, false),
+        ("family", None, plain, true),
+        ("family", None, "비번은 a2bC", false),
+    ] {
+        let opener = actor.map_or(Opener::Routine, |actor| Opener::Person {
+            actor: UserId::new(actor),
+            message_id: 1,
+            receiver_epoch: (&receiver, 1),
+        });
+        let readable = readable(agent, &opener, &["personal-desk".into()], Some(7));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        difficulty(Some(&gate), (agent, readable), text, deadline).await;
+        let body: Value = serde_json::from_str(&asked.try_recv().unwrap()).unwrap();
+        let context: Value =
+            serde_json::from_str(body["input"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            context["첫 글"].as_str(),
+            sent.then_some(text),
+            "{agent} {actor:?}"
+        );
     }
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("models");
@@ -300,7 +343,7 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
         );
         let start = Instant::now();
         let deadline = start + CHOICE_BUDGET - SAVE_MARGIN;
-        let level = difficulty(Some(&gate), "ch-work", "간단한 요약", deadline).await;
+        let level = difficulty(Some(&gate), ("ch-work", true), "간단한 요약", deadline).await;
         assert_eq!(level, "중", "{mode}");
         assert!(start.elapsed() < CHOICE_BUDGET, "{mode}");
     }
@@ -422,6 +465,126 @@ fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
         }
         assert!(model_for(&provider, "상", &rows[..1]).is_some());
     }
+}
+
+#[tokio::test]
+async fn similar_usage_picks_the_configured_ai_instead_of_the_last_answer_pg() -> anyhow::Result<()>
+{
+    use crate::db::session_transcripts::{
+        RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
+    };
+    use ProviderKind::{Antigravity, Claude, Codex};
+
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    agents::insert_agent_channels_for_tests(&pool, "auto-solo", None, Some("103")).await;
+    let pick = async |id, initial: &ProviderKind| -> anyhow::Result<agents::AutoPick> {
+        let AutoPlan::Pick(pick) =
+            agents::prepare_auto_channel(&pool, id, 103, initial, None).await?
+        else {
+            panic!("expected a new conversation in {id}")
+        };
+        Ok(pick)
+    };
+    let choice = |(provider, basis), level: &str| ChannelAssignment {
+        provider,
+        model: "selected".into(),
+        effort: "medium".into(),
+        reason: format!("selected:{level}:{basis}"),
+    };
+    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let card = async |current: &ProviderKind| {
+        crate::services::chat::actions::build_status_report(&shared, current, ChannelId::new(103))
+            .await
+            .0
+            .environment
+    };
+    let similar = [
+        (Claude, Some(12.0)),
+        (Codex, Some(10.0)),
+        (Antigravity, Some(11.0)),
+    ];
+    let chosen_at = |leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind, level: &str| {
+        let (at, basis) = company(leads, usual, level);
+        (leads[at].0.clone(), basis)
+    };
+    let chosen =
+        |leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind| chosen_at(leads, usual, "중");
+
+    agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
+    let hardest = pick(103, &Codex).await?;
+    let behind = [(Claude, Some(-39.5)), (Codex, Some(-24.5))];
+    let selected = chosen_at(&behind, &hardest.provider, "극상");
+    hardest.finish(&pool, choice(selected, "극상")).await?;
+    assert_eq!(
+        card(&Codex).await,
+        "오토 · Claude · selected · 추론 강도 medium · 난이도 극상 · 가장 어려운 일에 먼저 쓰는 AI\n작업 폴더 없음"
+    );
+    agents::finish_switch(&pool, 103, &Codex, &Claude).await?;
+    let cleared = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session: None,
+    };
+    record_recent_context_boundary(Some(&pool), "103", &cleared).await?;
+    assert_eq!(
+        agents::channel_ai(&pool, 103, 103, &Codex, None).await?,
+        Claude
+    );
+    let next = pick(103, &Claude).await?;
+    assert_eq!(chosen(&similar, &next.provider), (Codex, "usual"));
+    assert_eq!(next.current, Claude);
+
+    assert_eq!(
+        agents::channel_ai(&pool, 203, 103, &Codex, None).await?,
+        Claude
+    );
+    let thread = pick(203, &Claude).await?;
+    assert_eq!(chosen(&similar, &thread.provider), (Codex, "usual"));
+
+    let selected = chosen(&similar, &next.provider);
+    next.finish(&pool, choice(selected, "중")).await?;
+    assert_eq!(
+        card(&Claude).await,
+        "오토 · Codex · selected · 추론 강도 medium · 난이도 중 · 남은 사용량이 비슷해 평소 AI\n작업 폴더 없음"
+    );
+    assert_eq!(
+        agents::channel_selection(&pool, 103).await?,
+        Some((Codex, Some(Claude)))
+    );
+    agents::finish_switch(&pool, 103, &Claude, &Codex).await?;
+    record_recent_context_boundary(Some(&pool), "103", &cleared).await?;
+
+    for id in [204, 103] {
+        agents::channel_ai(&pool, id, 103, &Codex, None).await?;
+        agents::channel_ai(&pool, id, 103, &Codex, Some(&Claude)).await?;
+        agents::finish_switch(&pool, id, &Codex, &Claude).await?;
+        assert!(matches!(
+            agents::prepare_auto_channel(&pool, id, 103, &Claude, None).await?,
+            AutoPlan::Ready(ConversationRoute::Current)
+        ));
+        assert_eq!(
+            agents::channel_ai(&pool, id, 103, &Codex, None).await?,
+            Claude
+        );
+    }
+    agents::set_auto_channel_mode(&pool, 205, 103, true).await?;
+    assert_eq!(pick(205, &Claude).await?.provider, Claude);
+
+    sqlx::query(
+        "UPDATE agents SET provider='antigravity', discord_channel_cdx=NULL,
+            provider_channels='{\"antigravity\":\"103\"}' WHERE id='auto-solo'",
+    )
+    .execute(&pool)
+    .await?;
+    agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
+    let agy = pick(103, &Claude).await?;
+    assert_eq!(chosen(&similar, &agy.provider), (Antigravity, "usual"));
+    assert_eq!(chosen(&similar[..2], &agy.provider), (Claude, "most"));
+    pool.close().await;
+    db.drop().await;
+    Ok(())
 }
 
 #[tokio::test]

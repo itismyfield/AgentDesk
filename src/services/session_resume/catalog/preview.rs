@@ -155,7 +155,7 @@ pub(super) fn read_preview(mut reader: impl Read + Seek) -> std::io::Result<Prev
     }
     Ok(Preview {
         title: title.or(prompt).unwrap_or_default(),
-        tui: entrypoint.map_or(len <= WINDOW as u64, |value| !value.starts_with("sdk-")),
+        tui: entrypoint.map_or(len <= WINDOW as u64, |value| value != "sdk-cli"),
     })
 }
 

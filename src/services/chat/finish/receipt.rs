@@ -11,22 +11,25 @@ pub(in crate::services::chat) async fn commit_native_receipt(
     outcome: crate::db::turns::TerminalOutcome,
     usage: Option<crate::db::turns::TurnTokenUsage>,
 ) -> Result<(), String> {
-    use crate::db::turns::{TurnReceipt, discord_turn_id, record_native_turn_receipt};
+    use crate::db::turns::{
+        TurnReceipt, discord_turn_id, record_native_turn_receipt, recorded_origins,
+    };
     if turn.user_msg_id == 0
         || turn.channel_id == 0
         || turn.turn_nonce.as_deref().is_none_or(str::is_empty)
     {
         return Err("native receipt episode mismatch".into());
     }
+    let turn_id = discord_turn_id(turn.channel_id, turn.user_msg_id);
     let channel = turn.logical_channel_id.unwrap_or(turn.channel_id);
     let receipt = TurnReceipt {
-        turn_id: &discord_turn_id(turn.channel_id, turn.user_msg_id),
+        turn_id: &turn_id,
         channel_id: &channel.to_string(),
         agent_id: None,
         provider: turn.provider.as_str(),
         session_key: turn.session_key.as_deref(),
         started_at: Some(turn.started_at.as_str()),
-        consumed_origin_ids: origins,
+        consumed_origin_ids: &recorded_origins(&turn_id, origins, turn.person_wrote),
         outcome,
         confirmed_at,
     };

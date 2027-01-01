@@ -1,15 +1,16 @@
 use super::ids;
 use crate::db::chat_cards::{self as cards, Card, View};
+use crate::domain::human_input::{resend_message, resend_token};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Phase, Surface, SurfaceError};
 use crate::services::chat::cards::receipt::{
-    self, At, By, CONTINUE, MISSING_FILES, NOTICE, Opened, Receipt, binding, bound, bound_agent,
-    continuation_token, publish_button, resend_message, resend_model, resend_token,
+    self, At, By, CONTINUE, MISSING_FILES, NOTICE, Opened, Receipt, ResendAttachments, binding,
+    bound, bound_agent, continuation_token, menu_token, publish_button, resend_model,
 };
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::questions::Input;
-use crate::services::chat::queue::retained_notice::ResendInput;
+use crate::services::chat::queue::retained_notice::{ResendInput, UNCONFIRMED_NOTICE};
 use axum::http::StatusCode as Code;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
@@ -456,6 +457,116 @@ async fn original_input(
     let context = build_reply_context(http, channel, original).await;
     let prompt = render_input_chunks(&[], context, original.content.clone());
     Ok((excerpt, resend_model(prompt, uploads)))
+}
+
+pub async fn stored_files(
+    data: &Data,
+    message: &poise::serenity_prelude::Message,
+    prompt: String,
+) -> Result<ResendAttachments, &'static str> {
+    use super::input::dispatch::attachment::prepare_catch_up_uploads;
+    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, message)
+        .await
+        .map_err(|_| MISSING_FILES)?;
+    Ok(ResendAttachments::new(uploads, prompt))
+}
+
+pub async fn stored_prompt(
+    data: &Data,
+    channel: ChannelId,
+    message: &poise::serenity_prelude::Message,
+    prompt: String,
+) -> Result<String, &'static str> {
+    if message.attachments.is_empty() {
+        return Ok(prompt);
+    }
+    let pool = data.shared.pg_pool.as_ref().ok_or(MISSING_FILES)?;
+    stored_files(data, message, prompt)
+        .await?
+        .prepare(pool, channel)
+        .await
+        .ok_or(MISSING_FILES)
+}
+
+const SENDS_LATER: &str =
+    "지금은 준비 중이라, 준비되는 대로 한 번 보낼게요. 다시 누르지 않아도 돼요.";
+
+pub async fn resend_pressed(
+    data: &Data,
+    press: u64,
+    message: &poise::serenity_prelude::Message,
+    user: u64,
+    parent: Option<ChannelId>,
+) -> String {
+    match Box::pin(resend_press(data, press, message, user, parent)).await {
+        Ok(answer) => answer,
+        Err(error) => match error.downcast_ref::<Refusal>() {
+            Some(reason) => reason.0.into(),
+            None => {
+                tracing::warn!(%error, "menu resend unconfirmed");
+                UNCONFIRMED_NOTICE.into()
+            }
+        },
+    }
+}
+
+async fn resend_press(
+    data: &Data,
+    press: u64,
+    message: &poise::serenity_prelude::Message,
+    user: u64,
+    parent: Option<ChannelId>,
+) -> Result<String, Error> {
+    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+    let http = bot_http::bot(&data.shared.http).ok_or("missing Discord client")?;
+    let channel = ids::channel_id(message.channel_id);
+    let closed = || "다시 보내지 못했어요. 이 채널은 지금 글을 받지 않아요.".to_owned();
+    let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
+        return Ok(closed());
+    };
+    let (_, mut model) = Box::pin(original_input(&http, channel, message, Some(data))).await?;
+    model["source"] = json!(message.id.to_string());
+    let token = menu_token(press);
+    let provider = data.provider.as_str();
+    let place = (channel.get(), parent.map(ChannelId::get), press);
+    publish_button(
+        pool,
+        &token,
+        place,
+        (&agent, provider),
+        (NOTICE, "다시 보내기"),
+    )
+    .await?;
+    cards::displayed(pool, &token, 0, View::Hidden).await?;
+    let at = At {
+        token: &token,
+        revision: 0,
+        index: 0,
+        channel,
+        message: press.into(),
+    };
+    let Some(mut card) = receipt::open(pool, at, provider, bound).await? else {
+        return Ok(closed());
+    };
+    card.surface
+        .apply(&json!({"version":"1.0","updateDataModel":{"surfaceId":NOTICE,"value":model}}))?;
+    match receipt::accept(pool, By::Discord(user), card, Input::Button).await? {
+        Receipt::Recorded(token) => {
+            let sent = Box::pin(data.shared.deliver_card_answer(pool, &token)).await;
+            let unanswered = sent.is_err_and(|error| {
+                tracing::warn!(%error, "menu resend delivery deferred");
+                error.is::<receipt::Unanswered>()
+            });
+            let (state, refused) = receipt::delivery(pool, &token).await?;
+            Ok(match state.as_str() {
+                "confirmed" => "다시 보냈어요.".into(),
+                "pending" if !unanswered => SENDS_LATER.into(),
+                "pending" | "unknown" => UNCONFIRMED_NOTICE.into(),
+                _ => refused.unwrap_or_else(closed),
+            })
+        }
+        Receipt::Lost | Receipt::Invalid => Ok(closed()),
+    }
 }
 
 fn may_resend(i: &ComponentInteraction, thread: bool) -> bool {

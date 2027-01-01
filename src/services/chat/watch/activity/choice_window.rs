@@ -336,9 +336,16 @@ impl ChoiceWindow {
             static MODEL: LazyLock<Regex> = LazyLock::new(|| {
                 Regex::new(r"\A(?:Switch to|Edit prompt and retry with) (?:Opus|Sonnet|Haiku|Fable) [0-9]+\.[0-9]+\z").unwrap()
             });
+            static TIMED: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(concat!(
+                    r"\AWait here, then continue automatically (?:shortly|when the limit resets",
+                    r"|at (?:[A-Z][a-z]{2} [0-9]{1,2}, )?[0-9]{1,2}(?::[0-9]{2})?[ap]m)\z"
+                ))
+                .unwrap()
+            });
             return detail.is_empty()
                 && (matches!(
-                    label,
+                    label.replace('’', "'").as_str(),
                     WAIT | CONTINUE
                         | AUTO
                         | "Continue with the fallback model"
@@ -347,7 +354,8 @@ impl ChoiceWindow {
                         | "Don't continue automatically"
                         | "Do not continue automatically"
                         | "Edit prompt and retry"
-                ) || MODEL.is_match(label));
+                ) || MODEL.is_match(label)
+                    || TIMED.is_match(label));
         }
         static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)\b(?:account|billing|buy|credits?|log ?in|pay(?:ment)?|plans?|sign ?in|subscribe|upgrade|verify)\b").unwrap()

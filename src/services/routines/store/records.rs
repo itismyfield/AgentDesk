@@ -129,6 +129,7 @@ pub struct RoutineLifecycle {
     pub wake_on_check: bool,
     pub one_shot: bool,
     pub expires_at: Option<DateTime<Utc>>,
+    pub origin_id: Option<String>,
 }
 
 #[derive(PartialEq, Eq)]

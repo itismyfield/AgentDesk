@@ -246,6 +246,7 @@ pub(in crate::server::routes) mod fixture {
         pub name: Option<&'static str>,
         pub status_code: Option<StatusCode>,
         monitor: Option<PathBuf>,
+        pub display_reads: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Fake {
@@ -345,7 +346,12 @@ pub(in crate::server::routes) mod fixture {
                         .count()
                 );
                 assert!(path.exists());
-                frames["display"] = json!({"x":1200,"y":0,"width":720,"height":960});
+                let [width, height] = std::fs::read(path.with_file_name("resolution"))
+                    .map(|bytes| serde_json::from_slice::<[u32; 2]>(&bytes).unwrap())
+                    .unwrap_or([720, 960]);
+                frames["display"] = json!({"x":1200,"y":0,"width":width,"height":height});
+                self.display_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 frames["present"] = json!(frames["93"]["x"] == 1200);
                 frames["other"] = json!(path.with_file_name("other").exists());
             }

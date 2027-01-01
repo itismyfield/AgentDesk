@@ -15,6 +15,10 @@ server:
 #   public_origin: https://mobile.example.com
 #   link_required: false
 #   cards: false
+# A second loopback-only port for connected phones. Every request there needs a device
+# signature; access read opens seven dashboard addresses, none opens nothing.
+#   listen_port: 8792
+#   access: none
 
 decision_gate:
   enabled: true
@@ -207,7 +211,7 @@ agents:
 
 # Both settings reload without a restart when config_hot_reload is enabled.
 session_idle:
-  close_minutes: 90      # Minutes idle before closing on the next sweep (default 90). Keeps the conversation.
+  close_minutes: 30
   new_session_hours: 48 # After more than this many idle hours, start fresh with recent context (default 48).
 
 # A session core, Herdr Core (`herdr_core`) or Rex (`rex`), runs one session per channel. Each node takes at

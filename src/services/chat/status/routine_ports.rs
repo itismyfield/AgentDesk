@@ -23,11 +23,11 @@ use crate::services::chat::session_runtime::resolve_channel_name;
 use crate::services::chat::settings::validate_bot_channel_routing;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
+    RoutineAiRequest, RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
     RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
-use crate::services::routines::provider_choice::ProviderChoice;
-use crate::services::routines::store::INPUT_LOCK;
+use crate::services::routines::provider_choice::{ProviderChoice, RunAi, RunAiMode};
+use crate::services::routines::store::{INPUT_LOCK, bind_run_turn};
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 
@@ -70,7 +70,9 @@ async fn resolve_routine_target(
     choice: &ProviderChoice,
     claimant: Option<(&str, bool)>,
 ) -> anyhow::Result<RoutineTarget> {
-    use crate::services::routines::provider_choice::{AgentProviderChannels, channel_snowflake};
+    use crate::services::routines::provider_choice::{
+        AgentProviderChannels, RunPick, channel_snowflake,
+    };
     let Some(agent) = agent.filter(|_| mode != Some("script")) else {
         return Ok(RoutineTarget::CallerDefault);
     };
@@ -85,13 +87,44 @@ async fn resolve_routine_target(
         }
     };
     let Some((route, channel)) = channels
-        .route(agent, choice)
+        .run_route(pool, agent, choice, None)
+        .await
         .ok()
         .and_then(|route| channel_snowflake(&route.channel).map(|channel| (route, channel)))
     else {
         return Ok(RoutineTarget::Unavailable("agent_channel_unresolved"));
     };
-    let placement = || placed_channel(pool, registry, &route.provider, channel, mode);
+    let others = crate::domain::provider::provider_catalog()
+        .iter()
+        .filter_map(|entry| entry.kind())
+        .filter(|provider| {
+            *provider != route.provider
+                && route.pick
+                    == RunPick::Auto {
+                        same_provider_only: false,
+                    }
+        });
+    let usual = provider_target(pool, registry, &route.provider, channel, mode, claimant).await?;
+    if matches!(usual, RoutineTarget::Unavailable(_)) {
+        for other in others {
+            let target = provider_target(pool, registry, &other, channel, mode, claimant).await?;
+            if !matches!(target, RoutineTarget::Unavailable(_)) {
+                return Ok(target);
+            }
+        }
+    }
+    Ok(usual)
+}
+
+async fn provider_target(
+    pool: &PgPool,
+    registry: &HealthRegistry,
+    provider: &ProviderKind,
+    channel: u64,
+    mode: Option<&str>,
+    claimant: Option<(&str, bool)>,
+) -> anyhow::Result<RoutineTarget> {
+    let placement = || placed_channel(pool, registry, provider, channel, mode);
     let Some((instance, clustered)) = claimant else {
         return placement().await;
     };
@@ -103,8 +136,7 @@ async fn resolve_routine_target(
     }
     let channel = ChannelId::new(channel);
     let owner =
-        super::runtime_resolve::resolve_direct_channel_shared(registry, channel, &route.provider)
-            .await;
+        super::runtime_resolve::resolve_direct_channel_shared(registry, channel, provider).await;
     Ok(match owner {
         Ok(owner) if owner.live_input_ready(channel) => RoutineTarget::Node(instance.to_owned()),
         Ok(_) => RoutineTarget::Unavailable("channel_owner_not_reconciled"),
@@ -191,6 +223,30 @@ impl RoutineBotHttpPort for HealthRegistry {
             resolve_recipient(&bot, recipient)
                 .await
                 .map_err(anyhow::Error::msg)
+        })
+    }
+
+    fn choose_ai<'a>(&'a self, request: RoutineAiRequest<'a>) -> BoxFuture<'a, Result<RunAi>> {
+        use crate::services::chat::models::auto::{ConversationInput, Opener, choose_for_run};
+        Box::pin(async move {
+            let input = ConversationInput {
+                channel: ChannelId::new(request.channel),
+                parent: ChannelId::new(request.parent),
+                usual: request.usual,
+                agent: request.agent,
+                text: request.text,
+                same_provider_only: request.same_provider_only,
+                opener: Opener::Routine,
+            };
+            let chosen = choose_for_run(request.pool, self, input).await;
+            let named = |value: String| (value != "default").then_some(value);
+            Ok(RunAi {
+                mode: RunAiMode::Auto,
+                provider: chosen.provider.as_str().into(),
+                model: named(chosen.model),
+                effort: named(chosen.effort),
+                reason: Some(chosen.reason),
+            })
         })
     }
 
@@ -396,6 +452,7 @@ pub(super) async fn start_routine_turn(
     {
         Some((turn_id, status)) => (turn_id, status),
         None => {
+            bind_run_turn(pool, &request.origin_id, &start.turn_id()).await?;
             if crate::services::session_host::surface_policy::uses_relay(&provider, channel.get()) {
                 use crate::services::chat::agy_delivery::official_ready;
                 official_ready(&provider, channel.get(), &start.shared().settings)

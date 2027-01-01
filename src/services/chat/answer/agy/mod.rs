@@ -7,6 +7,7 @@ pub mod recovery_ports;
 mod saved_cards;
 mod translate;
 
+pub(in crate::services::chat) use live::running_transcript;
 pub use live::{LatePort, LiveReplay, LiveTransport, hash_echo};
 
 mod producer;
@@ -62,8 +63,8 @@ pub(crate) mod recovery_tests {
     use super::*;
     use crate::services::tui_o::ownership::OwnershipGate;
     pub(crate) use agy_delivery_tests::{
-        Delivery, Settled, Wire, check_timer_settlement, contents, finish_switch_reply,
-        restarted_footer,
+        Delivery, Settled, Wire, agy_screen_takes_people, check_timer_settlement, contents,
+        finish_switch_reply, restarted_footer,
     };
     use std::num::NonZeroU64;
 

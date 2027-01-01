@@ -12,13 +12,17 @@ pub struct SessionIdleConfig {
 impl Default for SessionIdleConfig {
     fn default() -> Self {
         Self {
-            close_minutes: 90,
+            close_minutes: 30,
             new_session_hours: 48,
         }
     }
 }
 
 impl SessionIdleConfig {
+    pub fn close_after(self) -> Duration {
+        Duration::from_secs(self.close_minutes.saturating_mul(60))
+    }
+
     pub fn new_session_after(self) -> Duration {
         Duration::from_secs(self.new_session_hours.saturating_mul(3600))
     }

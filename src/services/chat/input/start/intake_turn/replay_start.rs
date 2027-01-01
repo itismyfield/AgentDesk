@@ -220,13 +220,8 @@ pub async fn settle_owner_setup(
         SetupError::Failed(why) if crate::services::agy_acp::login_required(&why) => {
             owner.settle(OwnedEnd::NextTurn).await
         }
-        SetupError::Failed(why) => {
-            if let Some(body) = owner.setup_failed(why).await
-                && let Err(error) = (replay.send)(channel, body).await
-            {
-                tracing::warn!(channel_id = channel.get(), %error, "setup retry notice failed");
-            }
-        }
+        SetupError::Failed(why) if !setup_failure(&why) => owner.settle(OwnedEnd::NextTurn).await,
+        SetupError::Failed(why) => owner.setup_failed(why).await,
     }
     release.arm(hold);
 }

@@ -189,6 +189,18 @@ pub async fn discord_press(
 }
 
 #[cfg(unix)]
+pub fn permission_prompt(command: &str) -> Value {
+    use crate::services::chat::questions::prompt::{Answer, Prompt};
+    let mut prompt = Prompt {
+        title: "Claude 권한 요청".into(),
+        choices: vec![Answer::AllowOnce, Answer::Deny],
+        ..Default::default()
+    };
+    prompt.show_permission("작업 폴더 · /work\n".into(), command.into());
+    json!(prompt)
+}
+
+#[cfg(unix)]
 pub async fn choose(
     shared: &Arc<SharedData>,
     custom_id: &str,
@@ -209,6 +221,37 @@ pub async fn choose(
     let taken =
         crate::services::chat::session_choice::click(pool, access, &press, &shared.provider);
     taken.await.unwrap().is_some()
+}
+
+#[cfg(unix)]
+pub async fn queued_after_refusal(
+    pool: &PgPool,
+    provider: ProviderKind,
+    card: &str,
+) -> Vec<String> {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::questions::record::Row;
+    use crate::services::chat::queue::input_owner::ingress::adopt;
+    use crate::services::provider::CancelToken;
+
+    let (nonce, _) = card.rsplit_once('-').unwrap();
+    let card = Row::load(pool, nonce).await.unwrap().unwrap().card;
+    let channel = ChannelId::new(card.channel);
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    shared.settings.write().await.owner_user_id = Some(77);
+    adopt(&shared, &provider, channel).await.unwrap();
+    let mailbox = shared.mailbox(channel);
+    let (running, message) = (Arc::new(CancelToken::new()), MessageId::new(401));
+    let started = mailbox.try_start_turn(running, UserId::new(77), message);
+    assert!(started.await);
+    shared.resume_unanswered(pool, &card).await.unwrap();
+    let queued = mailbox.v2_request(|slot| {
+        let items = slot.iter().flat_map(|owner| &owner.snapshot.items);
+        Ok(items.map(|item| item.text.clone()).collect())
+    });
+    queued.await.unwrap()
 }
 
 pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
