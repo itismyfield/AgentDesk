@@ -5,6 +5,7 @@ async fn thread_mode_route_changes_only_an_idle_thread_pg() {
     use crate::domain::ids::{MessageId, UserId};
     use crate::server::routes::{cancel_route_test_app, cancel_route_test_post as post};
     use crate::services::session_host::terminal_choice::{Mode, saved_mode};
+    use crate::services::session_host::thread_host::saved_mode_for_test;
     use crate::services::{agent_protocol::RuntimeHandoffKind, chat, provider::CancelToken};
     use axum::http::StatusCode;
     use chat::terminal::relay_e2e::discord_mock;
@@ -60,6 +61,13 @@ async fn thread_mode_route_changes_only_an_idle_thread_pg() {
     let (status, reply) = post(&app, &parent_uri, &headers, on).await;
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     assert!(reply["error"].as_str().unwrap().contains("스레드"));
+    for (mode, name) in [(Mode::Stream, "stream"), (Mode::Tui, "tui")] {
+        saved_mode_for_test(parent.get(), Some(mode));
+        let (status, reply) = post(&app, &parent_uri, &headers, "{}").await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["mode"], name);
+    }
+    saved_mode_for_test(parent.get(), before);
     let (status, reply) = change(on).await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(change("{}").await.1["mode"], "tui");
