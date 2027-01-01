@@ -394,7 +394,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         notices()
             .await
             .iter()
-            .any(|card| card.contains("이 채널에 다시 켜 달라고 쓰면 돼요."))
+            .any(|card| card.ends_with("이 채널에 다시 켜 달라고 쓰면 돼요."))
     );
     let resume = format!("/api/routines/{id}/resume");
     assert_eq!(

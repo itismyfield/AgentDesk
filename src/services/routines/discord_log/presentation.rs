@@ -9,8 +9,8 @@ pub(super) fn public_name(routine: &RoutineRecord) -> &str {
     shown_name(&routine.name, script, routine.post_prompt)
 }
 
-pub fn resume_guidance(scheduled: bool) -> &'static str {
-    if scheduled {
+pub fn resume_guidance(has_next_run: bool) -> &'static str {
+    if has_next_run {
         "이 채널에 다시 켜 달라고 쓰면 돼요."
     } else {
         "이 채널에 다시 켜 달라고 쓰면 돼요. 언제 다시 할지 시각과 함께 써 주세요."
@@ -23,6 +23,7 @@ pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> Strin
 }
 
 pub(super) fn resume_hint(routine: &RoutineRecord, target: &str) -> String {
+    let has_next_run = routine.schedule.is_some() || routine.next_due_at.is_some();
     let resumable = routine.status == "paused"
         && matches!(
             routine.pause_reason.as_deref(),
@@ -33,7 +34,7 @@ pub(super) fn resume_hint(routine: &RoutineRecord, target: &str) -> String {
             .strip_prefix("channel:")
             .is_some_and(|id| routine.resume_channel_id.as_deref() == Some(id));
     resumable
-        .then(|| format!("\n{}", resume_guidance(routine.schedule.is_some())))
+        .then(|| format!("\n{}", resume_guidance(has_next_run)))
         .unwrap_or_default()
 }
 
