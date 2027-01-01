@@ -737,6 +737,13 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
     };
     let literal =
         |path: &std::path::Path| format!("image(await tools.view_image({{path:{path:?}}}));");
+    let shadowed = format!(
+        "const path = {copy:?};\nawait Promise.all([{opened:?}].map(async (path) => image(await tools.view_image({{path}}))));"
+    );
+    let aliased = format!(
+        "const shot = {copy:?};\nconst file = shot;\nimage(await tools.view_image({{path: file}}));"
+    );
+    const ALIASED: (&str, &str) = ("image/png", "iVBORw0KGgpuZXcy");
     let (slow, plain) = (
         "Script running with cell ID 7",
         "Script running with cell ID 8",
@@ -752,9 +759,13 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
         output(wait_end, "slow-first", slow, None),
         wait("slow-last", "7"),
         output(wait_end, "slow-last", done, Some(JPEG)),
-        exec("public", literal(&copy)),
+        exec("public", by_variable(&copy)),
         output(script_end, "public", done, Some(PNG)),
-        exec("plain", literal(&copy)),
+        exec("shadowed", shadowed),
+        output(script_end, "shadowed", done, Some(JPEG)),
+        exec("aliased", aliased),
+        output(script_end, "aliased", done, Some(ALIASED)),
+        exec("plain", format!("// view_image\n{}", literal(&copy))),
         output(script_end, "plain", plain, None),
         wait("plain-last", "8"),
         output(wait_end, "plain-last", done, Some(RESIZED)),
@@ -786,10 +797,11 @@ async fn codex_private_image_stays_off_the_channel_through_variables_and_waits()
         let png = b"\x89PNG\r\n\x1a\n";
         let expected = [
             &png[..],
+            b"\x89PNG\r\n\x1a\nnew2",
             b"\x89PNG\r\n\x1a\nresized",
             b"\x89PNG\r\n\x1a\nnew",
         ];
-        assert_eq!(posted, expected[..if span.len() == 5 { 0 } else { 3 }]);
+        assert_eq!(posted, expected[..if span.len() == 5 { 0 } else { 4 }]);
     }
 }
 
