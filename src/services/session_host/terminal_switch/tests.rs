@@ -14,7 +14,7 @@ use crate::db::postgres::shared_config::Setting;
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::runtime_store::channel_prefs::{
-    change_surface, end_terminal_move, settle_move,
+    change_surface, choose_next, end_asked_move, end_terminal_move, settle_move,
 };
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
@@ -800,6 +800,20 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         assert_eq!(mode(&provider, channel), Ok(Mode::Tui));
         drop(changing(&rig, Mode::Stream, None, unopened()).await);
         assert_eq!(restart(&rig).await, (None, Mode::Tui), "{provider:?}");
+        let waiting = interrupted(&rig.pool, &provider).await.unwrap();
+        let (at, wanted, asked) = &waiting[0];
+        assert_eq!((waiting.len(), *at, *wanted), (1, channel, Mode::Stream));
+        assert!(!asked.new);
+        let chosen = choose_next(&rig.pool, channel, 2, (Mode::Tui, true));
+        chosen.await.unwrap();
+        let late = choose_next(&rig.pool, channel, 1, (Mode::Stream, false));
+        late.await.unwrap();
+        end_asked_move(&rig.pool, channel, asked).await.unwrap();
+        let waiting = interrupted(&rig.pool, &provider).await.unwrap();
+        let (_, wanted, asked) = &waiting[0];
+        assert_eq!((*wanted, asked.new), (Mode::Tui, true), "{provider:?}");
+        end_asked_move(&rig.pool, channel, asked).await.unwrap();
+        assert!(terminal_moves(&rig.pool).await.unwrap().is_empty());
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(sessions(&rig), [vec![(true, 2)], vec![]], "{provider:?}");
 
