@@ -256,13 +256,6 @@ impl Tool {
         }
     }
 
-    pub(super) fn permission_name(&self) -> Option<&str> {
-        let kind = self.kind.as_deref();
-        let name = self.name.as_deref();
-        name.filter(|name| kind != Some("execute") || *name == "Bash")
-            .or(kind)
-    }
-
     fn card_name(&self) -> Option<&str> {
         self.name.as_deref().or(match self.kind.as_deref() {
             Some("execute") => Some("Bash"),
@@ -1090,6 +1083,16 @@ impl<'a> SessionOutput<'a> {
             && self.turn.open_tools.contains(&format!("subagent:{id}"))
         {
             params["sessionId"] = self.session.as_ref().into();
+        }
+        if params["sessionId"] == *self.session
+            && !wire::names_tool(&params)
+            && let Some(id) = params["toolCall"]["toolCallId"].as_str()
+            && let Some(tool) = self.turn.tools.get(id)
+        {
+            let kind = tool.kind.as_deref().filter(|kind| *kind != "switch_mode");
+            let name = tool.name.as_deref().or(tool.kind.as_deref());
+            params["toolCall"]["kind"] = kind.into();
+            params["_meta"]["claudeCode"]["toolName"] = name.into();
         }
         wire::with_deadline(params, observed_ms)
     }

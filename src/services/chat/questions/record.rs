@@ -295,7 +295,13 @@ impl Card {
             children.push(json!("line"));
             nodes.push(text("line", line));
         }
-        for (row, choices) in self.prompt.choices.chunks(5).enumerate() {
+        let refused = self.state == State::Closed && self.timed_out();
+        let choices = if refused {
+            &[]
+        } else {
+            &self.prompt.choices[..]
+        };
+        for (row, choices) in choices.chunks(5).enumerate() {
             let mut buttons = Vec::new();
             for (at, choice) in choices.iter().enumerate() {
                 let index = row * 5 + at;

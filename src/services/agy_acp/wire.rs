@@ -329,6 +329,10 @@ pub(super) fn permission_outcome(option: Option<&str>) -> Value {
     }
 }
 
+pub(super) fn changes_mode(p: &Value) -> bool {
+    p["toolCall"]["kind"] == "switch_mode" || p["_meta"]["claudeCode"]["toolName"] == "ExitPlanMode"
+}
+
 pub(super) fn names_tool(p: &Value) -> bool {
     let call = &p["toolCall"];
     [
@@ -514,7 +518,9 @@ pub(super) fn approval(p: &Value) -> ChoiceRequest {
         .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
         .filter(|name| kind != "execute" || *name == "Bash")
         .or((!kind.is_empty()).then_some(kind))
-        .or(input["command"].is_string().then_some("execute"))
+        .or(input["command"]
+            .as_str()
+            .and_then(|command| (!command.trim().is_empty()).then_some("execute")))
         .unwrap_or_default();
     let mut request = ChoiceRequest::approval(
         name,

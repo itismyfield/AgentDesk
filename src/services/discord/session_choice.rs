@@ -99,10 +99,13 @@ impl Card {
             );
         }
         if let Some(owner) = self.notified {
-            body["components"]
+            body["components"][0]["components"]
                 .as_array_mut()
                 .ok_or("missing card")?
-                .push(json!({"type":10,"content":mention(Some(owner.into())).trim_end()}));
+                .insert(
+                    0,
+                    json!({"type":10,"content":mention(Some(owner.into())).trim_end()}),
+                );
             if self.message == 0 {
                 body["allowed_mentions"]["users"] = json!([owner.to_string()]);
             }
