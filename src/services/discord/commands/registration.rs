@@ -27,6 +27,7 @@ pub fn slash_commands() -> Vec<poise::Command<Data, Error>> {
     slash_commands.extend([
         super::diagnostics::cmd_queue(),
         super::diagnostics::cmd_health(),
+        super::find::cmd_find(),
         super::config::cmd_allowall(),
         super::receipt::cmd_usage(),
         super::usage_footer::cmd_usage_footer(),

@@ -28,6 +28,7 @@ impl super::super::live::LatePort for Wire {
             titles: self.titles.clone(),
             replies: self.replies.clone(),
             fail_next_history: self.fail_next_history.clone(),
+            turn_posts: self.turn_posts.clone(),
             ..Wire::default()
         }
     }
