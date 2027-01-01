@@ -1034,7 +1034,7 @@ pub async fn can_join_turn(pool: &PgPool, channel: u64, provider: &str) -> bool 
             && (read["from"].is_null()
                 || taken.is_object()
                     && taken["from"].is_null()
-                    && taken["revision"] == read["revision"])
+                    && taken.get("revision") == Some(&read["revision"]))
     })
 }
 

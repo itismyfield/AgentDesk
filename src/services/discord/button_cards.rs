@@ -1,10 +1,10 @@
 use super::ids;
-use crate::db::chat_cards::{self as cards, View};
+use crate::db::chat_cards::{self as cards, Card, View};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Phase, Surface, SurfaceError};
 use crate::services::chat::cards::receipt::{
-    self, At, By, CONTINUE, Card, MISSING_FILES, NOTICE, Opened, Receipt, binding, bound,
-    bound_agent, continuation_token, publish_button, resend_message, resend_model, resend_token,
+    self, At, By, CONTINUE, MISSING_FILES, NOTICE, Opened, Receipt, binding, bound, bound_agent,
+    continuation_token, publish_button, resend_message, resend_model, resend_token,
 };
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;

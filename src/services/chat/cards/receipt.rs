@@ -5,7 +5,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::db::chat_cards as cards;
+use crate::db::chat_cards::{self as cards, Card};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::{
@@ -398,25 +398,6 @@ pub async fn auto_continue(
     };
     tokio::spawn(async move { shared.deliver_card_answer(&pool, &token).await });
     Some(())
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Card {
-    pub(in crate::services::chat) automatic: bool,
-    pub(in crate::services::chat) restored_notice: Option<String>,
-    pub(in crate::services::chat) agent_id: String,
-    pub(in crate::services::chat) channel_id: i64,
-    pub(in crate::services::chat) card_message_id: i64,
-    pub(in crate::services::chat) revision: i64,
-    pub(in crate::services::chat) displayed_revision: i64,
-    pub(in crate::services::chat) snapshot: Value,
-    pub(in crate::services::chat) closed: bool,
-    pub(in crate::services::chat) pending: Option<Value>,
-    pub(in crate::services::chat) delivery_state: String,
-    pub(in crate::services::chat) pressed: i32,
-    pub(in crate::services::chat) refused: Option<String>,
-    pub(in crate::services::chat) app: bool,
-    pub(in crate::services::chat) discord_view: String,
 }
 
 impl SharedData {

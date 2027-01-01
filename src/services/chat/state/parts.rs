@@ -21,7 +21,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::cards::{CardEnsureError, TaskCardEvent, receipt};
+use super::cards::{CardEnsureError, TaskCardEvent};
 use super::state::HealthRegistry;
 use crate::services::routines::discord_port::{OpenThread, RoutineInputTarget};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +191,7 @@ type DrawCardPort = for<'a> fn(
     &'a RuntimeHttpCache,
     &'a sqlx::PgPool,
     &'a str,
-    &'a receipt::Card,
+    &'a crate::db::chat_cards::Card,
 ) -> PortFuture<'a, Result<(), String>>;
 type ProviderSenderPort = for<'a> fn(
     &'a SharedData,
