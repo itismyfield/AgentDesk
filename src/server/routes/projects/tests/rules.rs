@@ -1369,6 +1369,7 @@ async fn a_goal_review_starts_only_when_the_leader_has_headroom_pg() {
     }
     assert!(world.quiet());
     load_is(&world, world.node, 60, 20.0, 600_000).await;
+    tick(&world).await;
     let turn = deliver_goal(&mut world).await;
     assert!(turn.prompt.contains("first"));
     world.site.close().await;
