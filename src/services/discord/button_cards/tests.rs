@@ -3040,6 +3040,13 @@ fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() 
             let request = json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":"touch note"}});
             let hook = permission_hook(desk, endpoint, &request, None).await;
             let card = desk.shown(1).await;
+            let end = sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
+                "SELECT (value::jsonb->>'deadline')::timestamptz FROM kv_meta
+                 WHERE key LIKE 'session_choice:%'",
+            );
+            let end = end.fetch_one(desk.rig.pool()).await.unwrap().timestamp();
+            let until = format!("<t:{end}:T>까지 누르지 않으면 자동으로 거절해요.");
+            assert!(card.to_string().contains(&until), "{card}");
             if case != Running {
                 desk.stop().await;
                 down.notify_waiters();
