@@ -174,9 +174,8 @@ void adk_capture_stop(void *handle) {
     }
 }
 
-char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
+char *adk_window_json(CFArrayRef list, bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
     @autoreleasepool {
-        if (titles && !CGPreflightScreenCaptureAccess()) return NULL;
         CGRect area = CGRectZero;
         NSMutableDictionary *frames = [NSMutableDictionary dictionary];
         if (target) {
@@ -185,12 +184,8 @@ char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint
             frames[screen ? @"display" : @"main"] = @{@"x":@(area.origin.x), @"y":@(area.origin.y),
                                    @"width":@(area.size.width), @"height":@(area.size.height)};
         }
-        CGWindowListOption options = kCGWindowListExcludeDesktopElements;
-        if (target) options |= kCGWindowListOptionOnScreenOnly;
-        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
-        if (!windows) return NULL;
         NSMutableArray *rows = [NSMutableArray array];
-        for (NSDictionary *window in windows) {
+        for (NSDictionary *window in (__bridge NSArray *)list) {
             int layer = [window[(__bridge NSString *)kCGWindowLayer] intValue];
             if (layer && (!target || layer < 0 || layer >= NSMainMenuWindowLevel)) continue;
             NSNumber *wid = window[(__bridge NSString *)kCGWindowNumber];
@@ -204,6 +199,7 @@ char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint
             }
             CGRect r;
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &r)) return NULL;
+            if (CGRectIsNull(r)) continue;
             frames[wid.stringValue] = @{@"pid":pid, @"window_id":wid, @"x":@(r.origin.x), @"y":@(r.origin.y),
                                         @"width":@(r.size.width), @"height":@(r.size.height)};
             if (screen && CGRectIntersectsRect(area, r))
@@ -213,6 +209,17 @@ char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint
         NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
         return data ? strndup(data.bytes, data.length) : NULL;
     }
+}
+
+char *adk_window_list(bool terminal, bool titles, CGDirectDisplayID screen, uint64_t target) {
+    if (titles && !CGPreflightScreenCaptureAccess()) return NULL;
+    CGWindowListOption options = kCGWindowListExcludeDesktopElements;
+    if (target) options |= kCGWindowListOptionOnScreenOnly;
+    CFArrayRef windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID);
+    if (!windows) return NULL;
+    char *json = adk_window_json(windows, terminal, titles, screen, target);
+    CFRelease(windows);
+    return json;
 }
 
 void adk_app_name(pid_t pid, char *name, size_t cap) {

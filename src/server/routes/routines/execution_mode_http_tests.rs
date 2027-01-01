@@ -3146,7 +3146,10 @@ async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_
     f.finish().await;
 }
 
-struct OneInput(std::sync::Mutex<Option<crate::services::automation::list::LiveInput>>);
+struct OneInput(
+    std::sync::Mutex<Option<crate::services::automation::list::LiveInput>>,
+    std::sync::atomic::AtomicBool,
+);
 
 impl OneInput {
     fn new(live: Option<(crate::services::automation::list::LiveInputKind, &str)>) -> Arc<Self> {
@@ -3161,7 +3164,7 @@ impl OneInput {
                 origins: vec![origin.into()],
             },
         );
-        Arc::new(Self(std::sync::Mutex::new(live)))
+        Arc::new(Self(std::sync::Mutex::new(live), false.into()))
     }
 
     fn live(&self) -> bool {
@@ -3196,7 +3199,10 @@ impl crate::services::automation::stop::InputStop for OneInput {
             live.as_mut().unwrap().kind = Turn;
             return Err("not_waiting".into());
         }
-        *live = None;
+        if self.1.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            *live = None;
+            return Err("no_active_turn".into());
+        }
         Ok(("stopped", None))
     }
 }

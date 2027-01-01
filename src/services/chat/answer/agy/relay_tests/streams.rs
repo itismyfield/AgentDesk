@@ -1979,6 +1979,11 @@ fn adopted_tool_turns_publish_without_a_periodic_sweep_pg() {
 }
 
 #[test]
+fn woken_answer_is_posted_while_a_command_runs_without_a_periodic_sweep_pg() {
+    restarted_turns(Restart::Woken);
+}
+
+#[test]
 fn agy_answer_after_restart_reaches_discord_once_pg() {
     restarted_turns(Restart::AgyQuestion);
 }
@@ -1996,6 +2001,7 @@ enum Restart {
     Sweep,
     Adopt,
     AgyQuestion,
+    Woken,
 }
 
 fn restarted_turns(restart: Restart) {
@@ -2009,6 +2015,7 @@ fn restarted_turns(restart: Restart) {
         outbound::answer_port::agy::recovery::{adopt_restarted_turns, recover_pending},
         recovery::boot::periodic_recovery_pass,
         shared_state::ChannelOwners,
+        state::test_rest,
         task_supervisor::spawn_observed,
         test_fixtures::{
             discord_http::{MockDiscord, message_json},
@@ -2029,7 +2036,11 @@ fn restarted_turns(restart: Restart) {
         activation: ActivationRoot,
         restart: Restart,
     ) {
-        let adopt = matches!(restart, Restart::Adopt | Restart::AgyQuestion);
+        let adopt = matches!(
+            restart,
+            Restart::Adopt | Restart::AgyQuestion | Restart::Woken
+        );
+        let woken = matches!(restart, Restart::Woken);
         let stop = match restart {
             Restart::Stop(generation, replace) => Some((generation, replace)),
             _ => None,
@@ -2135,7 +2146,6 @@ fn restarted_turns(restart: Restart) {
             use crate::services::chat::{
                 agy_delivery::{projection::AgyProjection, recover_custody},
                 runtime_store::dispatched,
-                state::test_rest,
             };
             use crate::services::tui_input::human_frame;
             use crate::services::turn_orchestrator::{
@@ -2395,6 +2405,7 @@ fn restarted_turns(restart: Restart) {
             std::future::ready(Some((200, result)))
         })
         .await;
+        let _rest = woken.then(|| test_rest::install(mock.http.clone()));
         let http = mock.http.clone();
         let recovery = spawn_observed("periodic_catch_up", async move {
             if adopt {
@@ -2461,6 +2472,23 @@ fn restarted_turns(restart: Restart) {
             .await
             .unwrap();
         }
+        if woken {
+            let command = json!({"sessionUpdate":"async_task_spawned",
+                "asyncTaskId":"child","taskType":"shell","name":"cargo test"});
+            stream.agent.update(command).await;
+            stream.agent.say("woken answer").await;
+            stream.agent.over().await;
+            let posts = || {
+                let posts = mock.successful_requests_for(channel);
+                let woken = posts
+                    .iter()
+                    .filter(|p| p.starts_with("POST ") && p.contains("woken answer"));
+                woken.count()
+            };
+            until(|| posts() > 0).await;
+            autonomous::flush(channel, WAIT_CAP).await;
+            assert_eq!(posts(), 1);
+        }
         let posted = mock.successful_requests_for(channel);
         let answers: Vec<_> = posted
             .iter()
@@ -2506,7 +2534,11 @@ fn restarted_turns(restart: Restart) {
     };
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let agy = matches!(restart, Restart::AgyQuestion);
-    let adopt = matches!(restart, Restart::Adopt | Restart::AgyQuestion);
+    let adopt = matches!(
+        restart,
+        Restart::Adopt | Restart::AgyQuestion | Restart::Woken
+    );
+    let alone = agy || matches!(restart, Restart::Woken);
     let _boot = if agy {
         use crate::services::tui_o::channel_policy::BootChannels;
         let config = serde_json::from_value(json!({
@@ -2541,10 +2573,10 @@ fn restarted_turns(restart: Restart) {
         .block_on(async {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let both = Barrier::new(if agy { 1 } else { 2 });
+            let both = Barrier::new(if alone { 1 } else { 2 });
             let turn = |d, c| Box::pin(run(d, c, &both, &base, &pool, owners(d), restart));
             within(async {
-                if matches!(restart, Restart::Stop(..)) {
+                if matches!(restart, Restart::Stop(..) | Restart::Woken) {
                     turn(Dialect::Claude, 88341).await;
                 } else if agy {
                     turn(Dialect::Agy, 88341).await;
