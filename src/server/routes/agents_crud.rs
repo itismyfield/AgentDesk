@@ -435,6 +435,17 @@ pub(super) async fn update_agent(
             agents::DefinitionWrite::Refresh
         };
         save_definition(tx, edit, write).await?;
+        if provider.is_some()
+            && let Some(registry) = &state.health_registry
+            && let Ok(Some(binding)) = agents::load_agent_channel_bindings_pg(pool, &id).await
+            && let Some(previous) = &binding.previous
+            && let Some(channel) = binding.switchable_channel().and_then(|id| id.parse().ok())
+            && let Some(source) = registry
+                .shared_for_provider_on_channel(previous, channel)
+                .await
+        {
+            let _ = source.transfer_waiting(channel).await;
+        }
     } else {
         tx.commit().await.map_err(database_error)?;
     }

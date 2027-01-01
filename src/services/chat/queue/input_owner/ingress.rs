@@ -800,10 +800,7 @@ impl SharedData {
         direct_role_binding(ChannelId::new(parent), channel_name(parent).as_deref())?.provider
     }
 
-    pub(in crate::services::chat) async fn transfer_waiting(
-        &self,
-        channel: ChannelId,
-    ) -> Result<bool, Error> {
+    pub async fn transfer_waiting(&self, channel: ChannelId) -> Result<bool, Error> {
         self.advance_switch(channel, false).await
     }
 
