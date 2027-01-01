@@ -1709,6 +1709,7 @@ fn write_agentdesk_config(
     let yaml = merge_org_channels(&existing, &bindings, provider)?;
     config.discord.guild_id = Some(channel::runtime_guild_id(body).trim().to_string());
     config.discord.owner_id = parse_owner_id(body.owner_id.as_deref())?;
+    config.onboarding.default_provider = Some(provider.to_string());
     let mut prompts = Vec::new();
     for c in representatives(channels) {
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
@@ -2165,6 +2166,7 @@ mod role_map_retirement_tests {
         )
         .unwrap();
         let web = read(&onboarding_config_path(&web_dir));
+        assert_eq!(web.onboarding.default_provider.as_deref(), Some("codex"));
         let policies = [policy(&saved, cli_id), policy(&web, web_id)];
         for (config, policy) in [(&saved, &policies[0]), (&web, &policies[1])] {
             let thread_host::PolicyHost::Hosted { endpoint, .. } = policy else {
