@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { absent, handed, running, stillWorking } from './fillers.ts'
 import type { SpeechDecision } from './player.ts'
 import { maxTextBytes } from './tts.ts'
+import { similarSpans } from './listen.ts'
 
 export interface Target { agentId: string; channelId: string; parentId?: string }
 export type Speech = 'notice' | 'reply' | 'result' | 'progress'
@@ -202,12 +203,15 @@ const assignedPattern = (name: string) => new RegExp(
 const mentionPattern = (name: string) => new RegExp(
   `${name}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고|\\s*(?:맡겨|시켜|물어봐)|(?:야|아)\\s|(?:야|아)?\\s*[.,!?])`, 'u')
 
-function agentsMatching(text: string, agents: Agent[], pattern: (name: string) => RegExp) {
+function agentsMatching(text: string, agents: Agent[], pattern: (name: string) => RegExp, shadowed?: (start: number, width: number) => boolean) {
   const heard = text.normalize('NFKC').toLowerCase()
   const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
     const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
     if (key.length < 2 && !(key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name))) return []
-    return pattern(spoken).test(heard) ? [{ agent, key }] : []
+    const regex = pattern(spoken)
+    const found = !shadowed ? regex.test(heard) : [...heard.matchAll(new RegExp(regex, 'gu'))].some(match =>
+      !shadowed(letters(heard.slice(0, match.index)).normalize('NFD').length, key.normalize('NFD').length))
+    return found ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
   return [...new Set(longest.map(hit => hit.agent))]
@@ -223,32 +227,63 @@ export const mentioned = (text: string, agents: Agent[]) => agentsMatching(text,
 const unfinished = (job: Job) => job.state !== 'done' && job.state !== 'failed'
 const spokenPattern = (name: string) => new RegExp(
   `${name}(?:\\s*(?:님|씨))?(?:이?가|[은는도의야아]|이야|이?랑|한테|에게)?(?![\\p{L}\\p{N}])`, 'u')
-export function agentWork(text: string, agents: Agent[], jobs: Job[], own: string) {
-  const spoken = agentsMatching(text, agents, spokenPattern).filter(agent => agent.id !== own)
-  if (!spoken.length) return agentsMatching(text, agents, spokenPattern).length ? 'active' : undefined
+function statusNames(text: string, agents: Agent[], projects: Project[]) {
+  const query = letters(text), jamo = query.normalize('NFD')
+  const names = projects.map(project => ({ project, key: letters(project.name) })).filter(({ key }) => key)
+  const exact = names.flatMap(({ project, key }) => {
+    const hits = []
+    for (let i = query.indexOf(key); i >= 0; i = query.indexOf(key, i + 1)) {
+      const start = query.slice(0, i).normalize('NFD').length
+      hits.push({ project, start, end: start + key.normalize('NFD').length, distance: 0 })
+    }
+    return hits
+  })
+  const boundaries = new Set([0])
+  let offset = 0
+  if (!exact.length) for (const letter of query) boundaries.add(offset += letter.normalize('NFD').length)
+  const hits = exact.length ? exact : names.flatMap(({ project, key }) => [...key].length < 3 ? []
+    : similarSpans(key.normalize('NFD'), jamo, boundaries).map(span => ({ project, ...span })))
+  const distance = hits.reduce((min, hit) => Math.min(min, hit.distance), Infinity)
+  const best = hits.filter(hit => hit.distance === distance)
+  const spoken = agentsMatching(text, agents, spokenPattern, best.length ? (start, width) =>
+    best.some(hit => hit.start < start + width && start < hit.end && hit.end - hit.start > width) : undefined)
+  return { spoken, projects: [...new Set(best.map(hit => hit.project))] }
+}
+
+export function agentWork(text: string, agents: Agent[], jobs: Job[], own: string, projects: Project[]) {
+  const named = statusNames(text, agents, projects), spoken = named.spoken.filter(agent => agent.id !== own)
+  if (!spoken.length) return named.spoken.length ? 'active' : named.projects.length ? 'none' : undefined
   const theirs = jobs.filter(job => job.request && spoken.some(agent => job.agent === agent.id))
   if (theirs.some(unfinished)) return 'active'
   return theirs.length ? 'ended' : 'none'
 }
 
 type Turn = { status: string }
-type Project = { id: string; name: string; private: boolean }
+export type Project = { id: string; name: string; private: boolean }
+export const projectList = '/api/projects?limit=200', statusUnavailable = '지금은 확인할 수 없어.'
 type Board = { project: { board?: { id: string; name: string }[] } }
 type Items = { items: { title: string; stage: string; status: string }[] }
 const turns: Record<string, string> = { turn_active: '일하는 중이야.', awaiting_user: '답을 기다리는 중이야.', awaiting_bg: '돌려 둔 일이 끝나기를 기다리는 중이야.' }
 const titled = (title: string) => title.replace(/https?:\/\/\S+|\S*[\\/]\S*/g, ' ').replace(/#?\d{3,}/g, ' ').replace(/[#*`|_()[\]{}<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
 
-export async function currentStatus(text: string, agents: Agent[], jobs: Job[], own: string, get: <T>(path: string) => Promise<T>) {
-  const spoken = agentsMatching(text, agents, spokenPattern).filter(agent => agent.id !== own)
-  if (spoken.length) return (await Promise.all(spoken.map(async agent => {
+export async function currentStatus(text: string, agents: Agent[], jobs: Job[], own: string, projects: Project[], get: <T>(path: string) => Promise<T>) {
+  const agentLine = async (agent: Agent) => {
     const { status } = await get<Turn>(agentPath(agent.id) + '/turn'), name = label(agents, agent.id)
     const job = jobs.find(job => job.request && job.agent === agent.id && job.state === 'running')
     return job ? progress(job) : `${name}${batchim(name) ? '은' : '는'} 지금 ${turns[status] ?? '하는 일이 없어.'}`
-  }))).join(' ')
-  const { projects } = await get<{ projects: Project[] }>('/api/projects?limit=200'), query = letters(text)
-  const found = projects.filter(({ name }) => letters(name).length > 1 && query.includes(letters(name)))
-  const project = found.sort((a, b) => b.name.length - a.name.length)[0]
-  if (!project || project.private) return
+  }
+  const hinted = statusNames(text, agents, projects)
+  const early = new Map(hinted.spoken.filter(agent => agent.id !== own).map(agent => [agent, agentLine(agent).catch(() => undefined)]))
+  const fresh = (await get<{ projects: Project[] }>(projectList).catch(() => undefined))?.projects
+  const named = Array.isArray(fresh) ? statusNames(text, agents, fresh) : hinted, spoken = named.spoken.filter(agent => agent.id !== own)
+  if (spoken.length) {
+    const lines = await Promise.all(spoken.map(agent => early.get(agent) ?? agentLine(agent)))
+    return lines.every(Boolean) ? lines.join(' ') : undefined
+  }
+  const [project] = named.projects
+  if (!project) return
+  if (!Array.isArray(fresh) || named.projects.some(p => p.private !== false)) return statusUnavailable
+  if (named.projects.length > 1) return `${named.projects.map(p => p.name).join(', ')} 중 어느 프로젝트야?`
   const path = '/api/projects/' + encodeURIComponent(project.id)
   const [{ items }, detail] = await Promise.all([get<Items>(path + '/status'), get<Board>(path).catch(() => undefined)])
   const going = items.filter(({ status }) => ['running', 'needs_decision'].includes(status)), { name } = project

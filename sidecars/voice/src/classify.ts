@@ -65,7 +65,7 @@ async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 
     return response.body as { answer?: string; confidence?: number; probabilities?: Record<string, number> } | null
 }
 
-export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, scene?: Scene, discarded?: AbortSignal, named?: (action: boolean) => boolean, agentWork?: () => AgentWork | undefined): Promise<Classified | undefined> {
+export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, scene?: Scene, discarded?: AbortSignal, named?: (action: boolean) => boolean, agentWork?: (projectStatus: boolean) => AgentWork | undefined): Promise<Classified | undefined> {
   if (!scope.accepts(u) || discarded?.aborted) return
   const fallback = (uncertain: Classified['uncertain'] = 'unknown'): Classified | undefined =>
     scope.accepts(u) && !discarded?.aborted ? { intent: 'chat', route: 'conversation', uncertain } : undefined
@@ -74,7 +74,7 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     const value = await decide(scope, u, io, request, AbortSignal.any([AbortSignal.timeout(3000), ...(discarded ? [discarded] : [])]))
     if (!scope.accepts(u) || !value || !options.some(([key]) => key === value.answer)) return fallback()
     const choice = scene?.assistant_asked && value.answer === 'backchannel' ? 'not_for_me' : value.answer as Choice
-    const work = choice === 'agent_status' || choice === 'status' || choice === 'research' ? agentWork?.() : undefined
+    const work = choice === 'agent_status' || choice === 'status' || choice === 'research' ? agentWork?.(choice === 'agent_status') : undefined
     const intent = choice === 'side_talk' || choice === 'backchannel' ? 'not_for_me' : choice === 'agent_status' ? 'status' : choice
     const { confidence, probabilities: p } = value
     if (typeof confidence !== 'number' || !(confidence >= 0 && confidence <= 1)) return fallback(intent)

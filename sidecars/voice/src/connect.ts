@@ -8,7 +8,7 @@ import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff, nod, question } from './record.ts'
 import { cutMark, voicePlayer, type Purpose, type SpeechDecision } from './player.ts'
-import { accepted, agentWork, currentStatus, called, mentioned, dropped, label, later, ledger, namesOf, namedRequest, recipientReply, self, snowflake, statusText, type Agent, type Answering, type Api, type Decision, type Job, type Receipts, type Speech, type Task, type Target } from './results.ts'
+import { accepted, agentWork, currentStatus, projectList, statusUnavailable, called, mentioned, dropped, label, later, ledger, namesOf, namedRequest, recipientReply, self, snowflake, statusText, type Agent, type Answering, type Api, type Decision, type Job, type Project, type Receipts, type Speech, type Task, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -90,7 +90,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       void say(text, kind, player.stream(generation, ownerId, { kind, refs, title, answerRefs,
         purpose: answerRefs?.length === 0 ? 'failure' : undefined }))
     }, player.idle, assign, received, log.missed)
-  let agents: Agent[] = [], timer: NodeJS.Timeout | undefined
+  let agents: Agent[] = [], projects: Project[] = [], timer: NodeJS.Timeout | undefined
   let anchors: Memory[] = []
 
   function assign(job: Job, id: string) {
@@ -295,7 +295,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   async function serverStatus(text: string, signal: AbortSignal) {
     const limit = AbortSignal.any([signal, AbortSignal.timeout(3200)])
-    return currentStatus(text, agents, jobs, agentId, async <T>(path: string) => {
+    return currentStatus(text, agents, jobs, agentId, projects, async <T>(path: string) => {
       const response = await request(path, undefined, limit)
       if (!response.ok) throw new Error('status unavailable')
       return await response.json() as T
@@ -335,7 +335,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         return await remember(u, [reference(u)], ready?.found ?? recall(u, play.signal), ready?.answer)
       }
       if (instruction.agentStatus) {
-        const text = await serverStatus(u.text, play.signal) ?? '지금은 확인할 수 없어.'
+        const text = await serverStatus(u.text, play.signal) ?? statusUnavailable
         return valid() && !play.signal.aborted ? await say(text, 'reply', play) : undefined
       }
       const active = await instruction.foreground
@@ -553,8 +553,8 @@ export function connectVoice(input: Binding, ports: Ports) {
       grave: consequential(scope, turn, io, signal),
     }
     const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action),
-      () => {
-        const seen = agentWork(turn.text, agents, jobs, agentId)
+      projectStatus => {
+        const seen = agentWork(turn.text, agents, jobs, agentId, projectStatus ? projects : [])
         return seen === 'none' && work.matching(turn.text)?.length ? 'ended' : seen
       })
     if (choice === 'classify' && result?.intent === 'chat' && result.uncertain !== 'stop' && result.uncertain !== 'stop_speaking')
@@ -654,6 +654,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (!valid()) return leave()
       player.observe(event)
       void read<{ agents: Agent[] } | null>('/api/agents').then(list => { agents = list?.agents ?? [] }).catch(failed)
+      void read<{ projects: Project[] } | null>(projectList).then(list => { if (Array.isArray(list?.projects)) projects = list.projects }).catch(failed)
       void read<{ anchors: { text: string }[] } | null>(`/api/agents/${encodeURIComponent(agentId)}/anchors`)
         .then(found => { anchors = found?.anchors.map(({ text }) => ({ content: text })) ?? [] }).catch(failed)
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')

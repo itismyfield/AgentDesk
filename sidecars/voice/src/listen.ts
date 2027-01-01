@@ -97,14 +97,27 @@ function echo(text: string, history: string[], playing: string) {
   const a = normalize(text)
   if (a.length < 3) return [...history, playing].some(sentence => normalize(sentence).startsWith(a))
   const b = normalize(history.join('') + (history.at(-1) === playing ? '' : playing))
-  let row = new Array<number>(b.length + 1).fill(0)
-  for (let i = 0; i < a.length; i++) {
-    const next = [i + 1]
-    for (let j = 0; j < b.length; j++)
-      next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + Number(a[i] !== b[j])))
-    row = next
+  return similarSpans(a, b).length > 0
+}
+
+export function similarSpans(a: string, b: string, boundaries?: Set<number>) {
+  let row = new Array<number>(b.length + 1).fill(0), starts = row.map((_, i) => i)
+  if (boundaries) for (let j = 1; j <= b.length; j++) if (!boundaries.has(j)) {
+    row[j] = row[j - 1] + 1
+    starts[j] = starts[j - 1]
   }
-  return row.some(distance => distance <= a.length * 0.2)
+  for (let i = 0; i < a.length; i++) {
+    const next = [i + 1], from = [0]
+    for (let j = 0; j < b.length; j++) {
+      const change = row[j] + Number(a[i] !== b[j]), distance = Math.min(next[j] + 1, row[j + 1] + 1, change)
+      next.push(distance)
+      from.push(distance === change ? starts[j] : distance === next[j] + 1 ? from[j] : starts[j + 1])
+    }
+    row = next
+    starts = from
+  }
+  return row.flatMap((distance, end) => distance <= a.length * 0.2 && (!boundaries || boundaries.has(end))
+    ? [{ distance, start: starts[end], end }] : [])
 }
 
 const pauseMs = 1000, earlyMs = 300, maxSpeechBytes = 960_000, silenceBytes = 32 * 1024, leadBytes = 6400
