@@ -2049,3 +2049,248 @@ async fn a_redo_asked_for_around_an_outside_merge_is_kept_whenever_the_merge_is_
         world.close(server).await;
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn goal_draft_uses_registered_private_turn_and_stays_unsaved_pg() {
+    use super::world::{World, draft, thread};
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+        persist_turn_db,
+    };
+    use crate::db::turns::TerminalOutcome;
+    use crate::db::user_sessions::{self, Secret};
+    use crate::server::routes::request_actor::{DashboardState, OriginRule};
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let mut world = World::open().await;
+    let next = Arc::new(AtomicU64::new(51000));
+    world.discord = MockDiscord::start_with_request(move |method, uri, body| {
+        let result = if method == Method::POST && uri.path() == "/api/v10/channels/4242/threads" {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(request["type"], 12, "draft must use a private thread");
+            let id = next.fetch_add(1, Ordering::SeqCst).to_string();
+            Some((
+                200,
+                json!({
+                    "id":id,"type":12,"name":"단계 초안","guild_id":"1234","parent_id":"4242",
+                    "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,
+                        "archive_timestamp":"2026-10-02T00:00:00Z"}
+                }),
+            ))
+        } else {
+            None
+        };
+        std::future::ready(result)
+    })
+    .await;
+    let pool = world.site.pool.clone();
+    let dashboard = DashboardState::new(Some(pool.clone()), Some(1));
+    let router = Router::new()
+        .route(
+            "/projects/pipeline/draft",
+            axum::routing::post(super::super::generate_draft),
+        )
+        .with_state(super::super::Site {
+            pool: Some(pool.clone()),
+            config: world.site.config.clone(),
+            dashboard,
+            node: "here".into(),
+            bots: Some(world.bots()),
+        })
+        .layer(axum::Extension(OriginRule::new(|_| {
+            Some("https://example.test".into())
+        })));
+    let [browser, button, session] = std::array::from_fn(|_| Secret::generate());
+    user_sessions::open_pairing(&pool, 1, None, None, &browser.hash, "draft")
+        .await
+        .unwrap();
+    let pair = user_sessions::claim_dm(&pool, user_sessions::PairingFor::Browser, 1, &button.hash)
+        .await
+        .unwrap()
+        .unwrap();
+    user_sessions::press(
+        &pool,
+        user_sessions::PairingFor::Browser,
+        &button.hash,
+        1,
+        true,
+    )
+    .await
+    .unwrap();
+    user_sessions::redeem(
+        &pool,
+        (pair.pairing_id, &browser.hash),
+        1,
+        (&session.hash, true),
+    )
+    .await
+    .unwrap();
+    let cookie = format!("adk_user_session={}", session.token);
+    let request = |body: Value| {
+        let req = Request::post("/projects/pipeline/draft")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let app = router.clone();
+        tokio::spawn(async move {
+            let (parts, body) = app.oneshot(req).await.unwrap().into_parts();
+            Reply {
+                status: parts.status,
+                headers: parts.headers,
+                bytes: to_bytes(body, 1 << 20).await.unwrap().to_vec(),
+            }
+        })
+    };
+    let respond = async |world: &World, turn: &super::world::Turn, answer: Value| {
+        let id = world.finish_turn(turn, TerminalOutcome::Completed).await;
+        let channel = turn.channel.to_string();
+        let text = answer.to_string();
+        let events = [SessionTranscriptEvent {
+            content: text.clone(),
+            status: Some("success".into()),
+            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
+        }];
+        assert!(
+            persist_turn_db(
+                Some(&world.site.pool),
+                PersistSessionTranscript {
+                    turn_id: &id,
+                    session_key: None,
+                    channel_id: Some(&channel),
+                    agent_id: Some("lab-agent"),
+                    provider: Some(&turn.provider),
+                    user_message: &turn.prompt,
+                    assistant_message: &text,
+                    events: &events,
+                    duration_ms: Some(10),
+                    turn_started_at_millis: None,
+                }
+            )
+            .await
+            .unwrap()
+        );
+    };
+    let counts = async || {
+        sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            "SELECT (SELECT count(*) FROM projects), (SELECT count(*) FROM project_pipeline_revisions),
+                    (SELECT count(*) FROM project_items), (SELECT count(*) FROM stage_runs)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let goal = json!({"workspace_id":"lab","goal":"요청대로 구현하고 검사해줘"});
+    let definition = draft("preview", thread())["pipeline"].clone();
+    let running = request(goal.clone());
+    let turn = world.turn().await;
+    assert_eq!(
+        (turn.provider.as_str(), turn.parent, turn.channel),
+        ("claude", 4242, 51000)
+    );
+    assert!(turn.origin.starts_with("project-draft:"));
+    assert_eq!(turn.task()["goal"], goal["goal"]);
+    assert!(turn.task()["definition"].is_null());
+    respond(&world, &turn, json!({"definition":definition})).await;
+    let first = await_within(running, WAIT_CAP).await.unwrap();
+    assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+    let preview = first.json();
+    assert_eq!(preview["definition"], definition);
+    assert_eq!(preview["revision"], Value::Null);
+    assert!(
+        preview["options"]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["value"] == "check")
+    );
+    assert_eq!(counts().await, (0, 0, 0, 0));
+
+    let mut rejected = definition.clone();
+    rejected["roles"]["writer"][0]["agent"] = json!("absent-agent");
+    rejected["stages"][1]["run"]["tool"] = json!("absent-tool");
+    let running = request(goal.clone());
+    let turn = world.turn().await;
+    respond(&world, &turn, json!({"definition":rejected})).await;
+    let rejected = await_within(running, WAIT_CAP)
+        .await
+        .unwrap()
+        .refused(422, "pipeline_invalid");
+    let problems = rejected["context"]["problems"].as_array().unwrap();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p["at"] == "roles.writer[0]" && p["detail"] == "absent-agent/claude")
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p["at"] == "stages.check.run.tool" && p["detail"] == "absent-tool")
+    );
+    assert_eq!(counts().await, (0, 0, 0, 0));
+
+    let saved = world
+        .site
+        .done(
+            "POST",
+            "/projects",
+            json!({
+                "project":{"id":"preview","workspace_id":"lab","name":"준비","status":"planned"},
+                "pipeline":preview["definition"]
+            }),
+        )
+        .await;
+    assert_eq!(saved["project"]["status"], "planned");
+    assert_eq!(counts().await, (1, 1, 0, 0));
+
+    let goal = json!({"workspace_id":"lab","project_id":"preview","expected_revision":1,"goal":"검사 방법 변경"});
+    let running = request(goal.clone());
+    let turn = world.turn().await;
+    assert_eq!(turn.task()["definition"], definition);
+    let mut updated = definition.clone();
+    updated["stages"][0]["run"]["brief"] = json!("새로 만든다");
+    respond(&world, &turn, json!({"definition":updated})).await;
+    let reply = await_within(running, WAIT_CAP).await.unwrap();
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert_eq!(reply.json()["revision"], 1);
+    assert_eq!(reply.json()["definition"], updated);
+    assert_eq!(
+        world.site.get("/projects/preview/pipeline").await["pipeline"]["definition"],
+        definition
+    );
+    assert_eq!(counts().await, (1, 1, 0, 0));
+
+    let running = request(goal.clone());
+    let turn = world.turn().await;
+    world
+        .site
+        .done(
+            "PUT",
+            "/projects/preview/pipeline",
+            json!({
+                "definition":updated,"expected_revision":1,"reason":"직접 변경"
+            }),
+        )
+        .await;
+    respond(&world, &turn, json!({"definition":definition})).await;
+    await_within(running, WAIT_CAP)
+        .await
+        .unwrap()
+        .refused(409, "pipeline_revision_conflict");
+    assert_eq!(
+        world.site.get("/projects/preview/pipeline").await["pipeline"]["definition"],
+        updated
+    );
+    assert_eq!(counts().await, (1, 2, 0, 0));
+    await_within(request(goal), WAIT_CAP)
+        .await
+        .unwrap()
+        .refused(409, "pipeline_revision_conflict");
+    assert!(
+        world.quiet(),
+        "a stale revision must not start another turn"
+    );
+    world.site.close().await;
+}
