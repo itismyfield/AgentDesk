@@ -114,19 +114,23 @@ fn models(threads: &[Value], sized: bool) -> Vec<Value> {
 }
 
 pub(super) fn bounded_draft(source: &Value) -> bool {
+    let listed = |rows: &Value| {
+        rows.as_array()
+            .is_some_and(|rows| rows.len() <= 100 && rows.iter().all(Value::is_object))
+    };
+    let staged = |stage: &Value| {
+        let own = stage.pointer("/run/candidates");
+        stage.is_object() && own.is_none_or(listed)
+    };
     source["stages"]
         .as_array()
-        .is_some_and(|stages| stages.len() <= 30 && stages.iter().all(Value::is_object))
+        .is_some_and(|stages| stages.len() <= 30 && stages.iter().all(staged))
         && source.get("roles").is_none_or(|roles| {
             roles.as_object().is_some_and(|roles| {
                 roles.len() <= 100
-                    && roles.iter().all(|(name, rows)| {
-                        !name.is_empty()
-                            && name.len() <= 100
-                            && rows.as_array().is_some_and(|rows| {
-                                rows.len() <= 100 && rows.iter().all(Value::is_object)
-                            })
-                    })
+                    && roles
+                        .iter()
+                        .all(|(name, rows)| !name.is_empty() && name.len() <= 100 && listed(rows))
             })
         })
 }
@@ -139,10 +143,17 @@ pub(super) fn list(
 ) -> Value {
     let stages = source["stages"].as_array().map_or(&[][..], Vec::as_slice);
     let definition = Definition::parse(source).ok();
+    let shared = source["roles"].as_object().into_iter().flatten();
+    let shared = shared.map(|(id, listed)| (id.as_str(), listed));
+    let own = stages.iter().filter_map(|stage| {
+        let run = &stage["run"];
+        Some((run["agent"].as_str()?, &run["candidates"]))
+    });
     let mut roles = Vec::new();
-    for (id, candidates) in source["roles"].as_object().into_iter().flatten() {
-        if candidates[0].is_object() || (draft && candidates.as_array().is_some_and(Vec::is_empty))
-        {
+    let mut seen = BTreeSet::new();
+    for (id, listed) in shared.chain(own) {
+        let empty = draft && listed.as_array().is_some_and(Vec::is_empty);
+        if (listed[0].is_object() || empty) && seen.insert(id) {
             let (label, description) = role(id);
             let mut item = choice(id, label, description);
             let sized = definition.as_ref().is_some_and(|by| by.takes_model(id));
