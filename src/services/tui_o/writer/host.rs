@@ -33,6 +33,8 @@ pub(super) struct Waiting<'a, I: HostIo> {
 mod activation_io;
 mod child_retirement;
 pub(super) mod first_init;
+#[cfg(unix)]
+mod first_use;
 mod fresh_input;
 mod managed_start;
 mod missing;
@@ -664,6 +666,15 @@ async fn host_channel<I: HostIo>(
     (claim, stopping): (&ReadinessClaim, watch::Receiver<bool>),
 ) {
     let alarms = io.alarms();
+    #[cfg(unix)]
+    {
+        let at = (runtime_root.as_path(), &candidate, &gate);
+        let watch = (&*claim.readiness, &stopping);
+        let wait = first_use::wait(&*io, (channel, provider), at, watch);
+        if unless_stopped(&stopping, wait).await.is_none() {
+            return;
+        }
+    }
     let boot = super::boot::Trace::new(channel, Some(provider), claim.generation, 0);
     let mut bindings = None;
     let phase = boot.phase("recover");

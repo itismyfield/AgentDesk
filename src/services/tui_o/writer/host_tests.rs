@@ -261,6 +261,64 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
         assert_eq!(std::fs::read(init_path(&harness, CHANNEL)).unwrap(), saved);
         abort(tasks);
         polls(2).await;
+        if registered && pending {
+            unused_store_opens_on_first_use(&harness, &path, reboot).await;
+        }
+    }
+}
+
+async fn unused_store_opens_on_first_use(
+    harness: &Harness,
+    path: &Path,
+    reboot: impl Fn() -> BootChannels,
+) {
+    use crate::services::tui_o::writer::boot;
+    let mut posts = harness.port.posts();
+    let opened = || {
+        let opening = |event: &boot::Event| event.stage == "recover" && event.status == "start";
+        boot::events().iter().filter(|e| opening(e)).count()
+    };
+    for (owed, busy, days, opens, used) in [
+        (false, false, 8, false, true),
+        (true, false, 8, true, false),
+        (false, true, 8, true, false),
+        (false, false, 1, true, false),
+        (false, false, 8, false, false),
+        (false, false, 8, false, true),
+    ] {
+        if owed {
+            append(path, &row("owed", "owed before the restart"));
+            posts.push("owed before the restart".into());
+        }
+        let last = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+        let transcript = std::fs::File::options().append(true).open(path).unwrap();
+        transcript.set_modified(last).unwrap();
+        let _boot = test_override::force_boot(reboot());
+        let (io, ready) = (TestIo::over(harness), Arc::new(Readiness::default()));
+        io.busy.store(busy, Ordering::SeqCst);
+        boot::capture();
+        let tasks = start_host(harness, &io, &ready);
+        polls(5).await;
+        assert!(ready.accepts(CHANNEL));
+        assert_eq!(opened(), usize::from(opens), "{owed} {busy} {days}");
+        assert_eq!(harness.port.posts(), posts);
+        if used {
+            let pair = [
+                format!("first {}", posts.len()),
+                format!("second {}", posts.len()),
+            ];
+            let rows = pair.each_ref().map(|body| row(body, body));
+            append(path, &rows.concat());
+            posts.extend(pair);
+            polls(6).await;
+            assert!(ready.accepts(CHANNEL));
+            assert_eq!(opened(), 1);
+            assert_eq!(harness.port.posts(), posts);
+        }
+        assert_eq!(io.alarms.halted(), []);
+        ready.retire(CHANNEL).await;
+        assert!(!ready.is_hosted(CHANNEL));
+        abort(tasks);
     }
 }
 

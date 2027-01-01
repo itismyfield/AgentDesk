@@ -46,6 +46,7 @@ pub struct BootChannels {
     candidates: BTreeMap<u64, Candidate>,
     foreign_stores: BTreeMap<u64, Arc<Once>>,
     recovering: Arc<Mutex<BTreeMap<u64, RuntimeHandoffKind>>>,
+    settled: Arc<Mutex<BTreeSet<u64>>>,
     store_root: Option<std::path::PathBuf>,
     execution: Arc<Mutex<BTreeMap<(u64, String), View>>>,
     execution_install: Arc<Mutex<()>>,
@@ -151,6 +152,7 @@ impl BootChannels {
             candidates: BTreeMap::new(),
             foreign_stores: BTreeMap::new(),
             recovering: Arc::default(),
+            settled: Arc::default(),
             store_root: None,
             execution: Arc::default(),
             execution_install: Arc::default(),
@@ -173,10 +175,14 @@ impl BootChannels {
             return;
         };
         for id in self.output_channels() {
-            if self.kind(id).is_some()
-                && store.read_init(id).ok().flatten().is_some()
-                && self.stored_output_settled(id) != Some(true)
-                && let Ok(events) = BindingLog.binding_history(id)
+            if self.kind(id).is_none() || store.read_init(id).ok().flatten().is_none() {
+                continue;
+            }
+            if self.stored_output_settled(id) == Some(true) {
+                if !self.child_dormant(id) {
+                    self.settled().insert(id);
+                }
+            } else if let Ok(events) = BindingLog.binding_history(id)
                 && let Some(last) = events.into_iter().rfind(|e| {
                     e.channel_id == id && matches!(e.record, BindingRecord::Bound { .. })
                 })
@@ -453,6 +459,10 @@ impl BootChannels {
         self.recovering
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn settled(&self) -> std::sync::MutexGuard<'_, BTreeSet<u64>> {
+        self.settled.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn writer_aligned(&self, channel: u64) -> bool {
