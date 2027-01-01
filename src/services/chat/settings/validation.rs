@@ -111,12 +111,10 @@ pub fn validate_shared_channel_routing(
     settings: &DiscordBotSettings,
     provider: &ProviderKind,
     ai: &SharedChannelAi,
-    only_candidate: bool,
+    allowed: bool,
 ) -> Result<(), BotChannelRoutingGuardFailure> {
     let channel_id = ChannelId::new(ai.parent);
-    if !bot_settings_allow_channel(settings, channel_id)
-        && !(only_candidate && ai.chosen.contains(provider))
-    {
+    if !allowed && !bot_settings_allow_channel(settings, channel_id) {
         return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
     }
     let name = channel_name(ai.parent);

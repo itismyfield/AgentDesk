@@ -23,7 +23,7 @@ pub(super) enum ThreadHost {
 
 pub struct ThreadTurnRuntime {
     pub(super) shared: Arc<SharedData>,
-    takes_input: bool,
+    new_input: Option<Arc<SharedData>>,
     parent: ChannelId,
     pub private: bool,
     pub archived_or_locked: bool,
@@ -47,8 +47,8 @@ impl ThreadTurnRuntime {
         channel: ChannelId,
     ) -> Result<(Option<u64>, Self), String> {
         let candidates = registry.all_shared_for_provider(provider).await;
-        let bots = find_channel_bots(&candidates, parent, provider).await?;
-        let takes_input = bots.new_input.is_some();
+        let bots = find_channel_bots(&candidates, channel, Some(parent), provider).await?;
+        let new_input = bots.new_input.as_ref().map(|(bot, _)| bot.clone());
         let (shared, _) = bots.for_existing()?;
         if shared.provider != *provider {
             return Err("Discord runtime provider differs from the binding".into());
@@ -82,7 +82,7 @@ impl ThreadTurnRuntime {
             observed,
             Self {
                 shared,
-                takes_input,
+                new_input,
                 parent,
                 private,
                 archived_or_locked,
@@ -138,12 +138,12 @@ impl ThreadTurnRuntime {
     }
 
     pub(super) fn input_runtime(&self) -> Result<Arc<SharedData>, String> {
-        let accepted = self.takes_input.then(|| self.shared.clone());
+        let accepted = self.new_input.clone();
         accepted.ok_or_else(|| "channel_bot_not_selected".to_owned())
     }
 
     pub async fn start_allowed(&mut self) -> Result<bool, ()> {
-        if !self.takes_input
+        if self.new_input.is_none()
             || crate::config::remote_agents::blocks_local(
                 self.channel.get(),
                 Some(self.parent.get()),

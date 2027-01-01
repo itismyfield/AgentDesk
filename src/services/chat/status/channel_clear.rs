@@ -61,7 +61,8 @@ impl HealthRegistry {
         if let Some(token) = row.token.as_deref().filter(|token| !token.is_empty()) {
             candidates.retain(|shared| shared.token_hash == token);
         }
-        let bots = super::runtime_resolve::find_channel_bots(&candidates, channel, &provider).await;
+        let bots =
+            super::runtime_resolve::find_channel_bots(&candidates, channel, None, &provider).await;
         let (shared, _) = bots?.for_existing()?;
         let mut core = shared.core.lock().await;
         let session = core.sessions.get_mut(&channel);
