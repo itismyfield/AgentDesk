@@ -242,6 +242,12 @@ const AUTO_DIFFICULTIES: [AutoDifficulty; 4] = [
 ];
 const AUTO_USUAL_DIFFICULTY: &str = AUTO_DIFFICULTIES[1].0;
 
+pub fn auto_first_companies() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    AUTO_DIFFICULTIES
+        .iter()
+        .map(|(difficulty, .., first)| (*difficulty, *first))
+}
+
 fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
     let Ok(entry) = provider.descriptor() else {
         return false;

@@ -2902,6 +2902,10 @@ async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg()
     let mut world = World::open().await;
     let limits = world.site.get("/rate-limits").await;
     assert_eq!(limits["work_line"], json!({"pct":95, "free_sec":10800}));
+    assert_eq!(
+        limits["auto_first_company"],
+        json!({"하":null, "중":null, "상":null, "극상":"claude"})
+    );
     let repo = world.repository();
     world.channels(json!({"codex": "4343"})).await;
     let tomorrow = Utc::now().timestamp() + 86_400;
