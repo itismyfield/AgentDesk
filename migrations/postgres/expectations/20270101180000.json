@@ -1,0 +1,6 @@
+[
+  "column:sessions.resource_seat",
+  "index:sessions_resource_seat_idx",
+  "function:sessions_keep_resource_seat",
+  "trigger:sessions:trg_sessions_resource_seat"
+]
