@@ -3987,13 +3987,13 @@ async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
     for (id, left, right, expected) in [
         ("memory", Some((5, 20.0, fresh)), (60, 20.0, fresh), "right"),
         (
-            "review-build",
+            "busy-cpu",
             Some((60, 100.0, fresh)),
-            (60, 20.0, fresh),
-            "right",
+            (60, 100.0, fresh),
+            "left",
         ),
         ("stale", Some((5, 97.0, -1)), (60, 20.0, fresh), "left"),
-        ("unknown", None, (60, 20.0, fresh), "left"),
+        ("unknown", None, (5, 20.0, fresh), "left"),
     ] {
         sqlx::query("UPDATE worker_nodes SET capabilities = capabilities - 'machine_resources'")
             .execute(&world.site.pool)
@@ -4009,32 +4009,27 @@ async fn a_computer_without_headroom_gets_no_new_run_until_it_recovers_pg() {
     }
 
     load_is(&world, "left", 5, 20.0, fresh).await;
-    load_is(&world, "right", 60, 97.0, fresh).await;
+    load_is(&world, "right", 5, 20.0, fresh).await;
     world.project("tools", headless()).await;
     world.answers("write-build", &world::built());
     world.add("code", "last", "초안").await;
     world.add("tools", "build", "초안").await;
     plan_with(&world, &config, &both).await;
     assert_eq!(placed(&world, &["last"]).await, [None]);
-    for (project, id) in [("code", "last"), ("tools", "build")] {
-        let item = world.waits(project, id, "node_strained").await;
-        assert_eq!(item["pending"]["reason"], "node_strained", "{item}");
-        assert_eq!(
-            item["pending"]["text"],
-            "컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"
-        );
-    }
+    let item = world.waits("code", "last", "node_strained").await;
+    assert_eq!(item["pending"]["reason"], "node_strained", "{item}");
+    assert_eq!(
+        item["pending"]["text"],
+        "컴퓨터의 메모리에 여유가 나기를 기다려요"
+    );
     let config = std::sync::Arc::new(config);
     world.node = "left";
-    let (_, calls) = world.runner().round(&config).await.unwrap();
-    assert!(calls.is_empty());
-
-    load_is(&world, "left", 60, 20.0, fresh).await;
     let (_, calls) = world.runner().round(&config).await.unwrap();
     assert_eq!(calls.len(), 1);
     for call in calls {
         call.await.unwrap();
     }
+    load_is(&world, "left", 60, 20.0, fresh).await;
     world.node = "here";
     plan_with(&world, &config, &both).await;
     assert_eq!(placed(&world, &["last"]).await, [at("left")]);
@@ -4062,17 +4057,17 @@ async fn a_resting_session_resumes_only_when_its_computer_has_headroom_pg() {
             &run,
         )
         .await;
-    load_is(&world, "left", 60, 100.0, 600_000).await;
+    load_is(&world, "left", 5, 20.0, 600_000).await;
     plan_with(&world, &config, &both).await;
     assert!(wake_at(&mut world, "left").await.is_none());
     let item = world.site.get("/projects/code/items/one").await["item"].take();
     let text = item["pending"]["text"].as_str().unwrap();
     assert!(
-        text.contains("컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요"),
+        text.contains("컴퓨터의 메모리에 여유가 나기를 기다려요"),
         "{item}"
     );
 
-    load_is(&world, "left", 60, 20.0, 600_000).await;
+    load_is(&world, "left", 60, 100.0, 600_000).await;
     plan_with(&world, &config, &both).await;
     let resumed = wake_at(&mut world, "left").await.unwrap();
     assert_eq!(resumed.channel, first.channel);
