@@ -119,7 +119,7 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 |N23|외부 에이전트 회신·실패·만료|글·카드|S/remote_agent_mailbox/store.rs:239,270,275,280 · O:22,24,25|상대가 보낸 답은 원문을 보존한다. 실패와 만료는 카드로 보낸다|
 |N24|재개 실패 후 새 대화·보관한 인계|카드·글|S/claude/fresh_notice.rs:27 · O:26 · R/routes/agents_turn_target/rotation.rs:79|보관한 인계의 값을 복사할 수 있도록 글로 둔다|
 |N25|출력 실패·중단|카드·글|S/tui_o/alarm.rs:236,443 · O:27–34|운영자에게 보내는 사건 번호와 진단 기록은 검색·복사를 위해 글로 둔다|
-|N26|프로젝트 완료·마지막 항목|카드|S/project_engine/planner.rs:387 · O:35|진행 결과를 표시한다|
+|N26|프로젝트 일감 상태·로그인 대기·프로젝트 완료|카드|S/project_engine/tell.rs · S/project_engine/planner.rs · G/delegation_card.rs `notice_payloads`, `post_notice`|상태, 일감 제목, 이유, 프로젝트 이름을 차례로 두고 PR·결정·작업 대화 가운데 한 곳으로 연결한다. 카드가 거절되면 같은 내용을 글로 한 번 보낸다. 받았는지 모르면 다시 보내지 않는다|
 |N27|프로젝트 문제·확인 요청|카드|S/project_engine/triage.rs:64–72 · S/project_engine/decision.rs:63,348 · D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|결정 포럼의 카드에 모으고 별도 공지를 반복하지 않는다|
 |N28|결정 미응답·의견·파일 제외·결과·장기 지연|글·카드|G/decisions/followup.rs:164,185,238,414,445|스레드의 호출과 응답 번호를 보존한다. 하루를 넘긴 지연은 카드로 알린다|
 |N29|루틴 변경·시작·재개·분리·멈춤·연속 실패|글·카드|S/routines/discord_log.rs:470,528 · S/routines/discord_log/presentation.rs:68 · S/routines/discord_log/failure_alert.rs:94 · O:36–39|변경 이력은 스레드에서 시간순으로 읽는다. 중단과 실패 경고는 카드로 구분한다|

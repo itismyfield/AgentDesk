@@ -4,6 +4,7 @@ use crate::services::message_outbox::is_non_turn_operational_alert;
 use sqlx::PgPool;
 
 use super::super::PendingMessageOutboxRow;
+use crate::services::chat::delegation_card::post_notice;
 use crate::services::chat::outbound::send_gate::{ManualDeliveryAttempt, attempt_manual_delivery};
 use crate::services::chat::status::HealthRegistry;
 
@@ -35,6 +36,11 @@ pub(super) async fn deliver(
         Ok(None) => return Some(unavailable("claimed session notice row disappeared")),
         Err(error) => return Some(unavailable(format!("load session notice: {error}"))),
     };
+    if raw["card"].is_object() {
+        let route = (&*row.target, &*row.bot);
+        let post = Box::pin(post_notice(registry, pg_pool, row.lease(), route, &raw));
+        return Some(adk_runtime::services::observability::ops_alerts::untracked(post).await);
+    }
     Some(deliver_marked(registry, pg_pool, row, raw).await)
 }
 

@@ -213,7 +213,7 @@ pub(crate) async fn reconcile_post(
         }
         let oldest = page.last().expect("nonempty page checked");
         if oldest.created_at <= post_started_at || page.len() < PAGE_SIZE {
-            return CardPostReconcile::Ambiguous(
+            return CardPostReconcile::Absent(
                 "task-card history reached the attempt boundary without deletion proof".into(),
             );
         }

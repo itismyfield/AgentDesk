@@ -298,6 +298,8 @@ pub fn subagent_message(
         "진행 중" => 0x3498DB,
         "완료" => 0x2ECC71,
         "실패" => 0xE74C3C,
+        "머지" => 0x57F287,
+        "기다림" => 0xFEE75C,
         _ => 0x95A5A6,
     };
     let text = json!({"type": 10, "content": text});

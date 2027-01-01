@@ -4132,7 +4132,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     assert!(!worked(&world).await);
     let mut told = orders(&world).await;
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("‘초안’ 일감이") && told[0].contains("‘remote 확인’(취소)"));
+    assert!(told[0].contains("일감: 초안\n") && told[0].contains("‘remote 확인’(취소)"));
     assert!(told[0].contains("남은 앞 일감을 기다려요"));
     assert!(!told[0].contains("시작") && !told[0].contains("other"));
     item_action(&world, "other", "cancel").await;
@@ -4209,7 +4209,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert_eq!(lines[0], told[0]);
     for title in ["마지막 확인", "다음 확인"] {
-        let by = format!("‘{title}’ 일감이");
+        let by = format!("일감: {title}\n");
         let line = lines.iter().find(|line| line.contains(&by)).unwrap();
         assert!(line.contains("‘시험 채널 확인’(실패)") && line.contains("시작해요"));
     }
@@ -4226,13 +4226,35 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     told = orders(&world).await;
     assert_eq!(told.len(), 4, "{told:?}");
     assert_eq!(told[..3], lines);
-    assert!(told[3].contains("‘발행’ 일감이") && told[3].contains("‘자료 확인’(취소)"));
+    assert!(told[3].contains("일감: 발행\n") && told[3].contains("‘자료 확인’(취소)"));
     assert!(told[3].contains("시작해요"));
     for line in &told {
-        assert_eq!(line.lines().count(), 1, "{line}");
-        assert!(line.contains("담당이 순서에서 뺀 앞 일감"), "{line}");
+        let removed = |part: &&str| part.starts_with("이유: 담당이 순서에서 뺀 앞 일감: ");
+        assert_eq!(line.lines().filter(removed).count(), 1, "{line}");
     }
     assert_eq!(orders(&world).await, told);
+    let cards = notice_cards(&world).await;
+    for (status, title, dropped, color) in [
+        (
+            "남은 앞 일감을 기다려요",
+            "초안",
+            "‘remote 확인’(취소)",
+            16705372,
+        ),
+        (
+            "시작해요",
+            "마지막 확인",
+            "‘시험 채널 확인’(실패)",
+            0x3498DB,
+        ),
+    ] {
+        let text =
+            format!("`{status}`\n**{title}**\n담당이 순서에서 뺀 앞 일감: {dropped}\n-# code");
+        let card = cards.iter().find(|card| card.0 == text);
+        let card = card.unwrap_or_else(|| panic!("{text}: {cards:?}"));
+        assert_eq!(card.1, color);
+        assert_eq!(card.2[0], "작업 대화 보기");
+    }
     assert!(world.quiet());
 
     sqlx::raw_sql(
@@ -4509,6 +4531,16 @@ async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
                 assert!(world.quiet());
             }
         }
+        let cards = notice_cards(&world).await;
+        assert_eq!(cards.len(), rounds * expected);
+        for (text, color, button) in cards {
+            let lines: Vec<_> = text.lines().collect();
+            assert_eq!(lines[0], "`구현 단계를 15분 넘게 시작하지 못했어요`");
+            assert_eq!(lines[1], "**대기 중인 일감**");
+            assert_eq!(lines[2].replace('\\', ""), label.replace('\n', " "));
+            assert_eq!((lines.len(), lines[3]), (4, "-# code"));
+            assert_eq!((color, button), (json!(16705372), json!([null, null])));
+        }
         world.site.close().await;
     }
 }
@@ -4590,7 +4622,11 @@ async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_
         for round in 1..=2 {
             let lines = item_lines(&world).await;
             assert_eq!(lines.len(), round, "{lines:?}");
-            assert!(lines.iter().all(|line| line.contains("움직이지 않아요")));
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| line.contains("10분 넘게 멈춰 있어요"))
+            );
             if wake {
                 let turn = world.turn().await;
                 assert_eq!((turn.channel, turn.parent), (4242, 4242));
@@ -4615,6 +4651,13 @@ async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_
                 sqlx::query(aged).execute(&world.site.pool).await.unwrap();
             }
         }
+        let url = format!("https://discord.com/channels/72280701/{}", first.channel);
+        let stalled = (
+            "`구현에서 10분 넘게 멈춰 있어요`\n**초안**\n-# code".to_owned(),
+            json!(16705372),
+            json!(["작업 대화 보기", url]),
+        );
+        assert_eq!(notice_cards(&world).await, [stalled.clone(), stalled]);
         world.site.close().await;
     }
 }
@@ -4648,9 +4691,32 @@ async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_p
         let told = |words: &str| lines.iter().filter(|line| line.contains(words)).count();
         let words = ["다시 하고 있어요", "실패해 멈췄어요", "사람의 답을"];
         assert_eq!((lines.len(), words.map(told)), (3, [1, 1, 1]), "{lines:?}");
+        let mut cards = notice_cards(&world).await;
+        cards.retain(|(text, ..)| text.contains("**제목**"));
+        cards.sort_by(|a, b| a.0.cmp(&b.0));
+        let shown = cards
+            .iter()
+            .map(|(text, color, _)| (&**text, color.clone()));
+        let expected = [
+            (
+                "`검사에서 실패해 다시 하고 있어요`\n**제목**\n-# code",
+                json!(0x3498DB),
+            ),
+            (
+                "`검사에서 실패해 멈췄어요`\n**제목**\n-# code",
+                json!(0xE74C3C),
+            ),
+            (
+                "`구현에서 사람의 답을 기다려요`\n**제목**\n-# code",
+                json!(16705372),
+            ),
+        ];
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
         if wake {
             let turn = world.turn().await;
             assert_eq!((turn.channel, turn.parent), (4242, 4242));
+            let plain = "프로젝트: code\n일감: 제목\n상태: 구현에서 실패해 멈췄어요\n";
+            assert!(turn.prompt.starts_with(plain), "{}", turn.prompt);
         }
         world.decide(&question, Some("stop")).await;
         assert_eq!(item_lines(&world).await, lines);
@@ -4754,8 +4820,16 @@ async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
     before.rollback().await.unwrap();
     let lines = third(&world).await;
     assert_eq!(lines.len(), usize::from(limit > 2), "{lines:?}");
+    let mut cards = notice_cards(&world).await;
+    cards.retain(|(text, ..)| text.contains("번째"));
+    assert_eq!(cards.len(), lines.len());
+    for (text, color, button) in cards {
+        let shown = "`구현 단계를 3번째로 시작했어요`\n**제목**\n마지막으로 되돌아온 이유: 제목이 빠졌습니다\n-# code";
+        assert_eq!((&*text, color), (shown, json!(0x3498DB)));
+        assert_eq!(button[0], "작업 대화 보기");
+    }
     for line in &lines {
-        for part in ["‘제목’", "구현", "3번째", "제목이 빠졌습니다"] {
+        for part in ["일감: 제목\n", "구현", "3번째", "제목이 빠졌습니다"] {
             assert!(line.contains(part), "{part}: {line}");
         }
     }

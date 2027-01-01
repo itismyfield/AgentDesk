@@ -1,7 +1,7 @@
 use sqlx::postgres::{PgQueryResult, PgRow};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 
-use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::outbound::outbox::{NoticeCard, OutboxMessage};
 use routine_incident::Lease;
 
 macro_rules! leased_update {
@@ -18,7 +18,7 @@ macro_rules! leased_update {
     };
 }
 
-pub(crate) mod notice;
+pub mod notice;
 pub mod routine_incident;
 
 pub(crate) struct NewRow<'a> {
@@ -91,16 +91,21 @@ pub(crate) async fn insert_unless_duplicate(
         .await
 }
 
-pub async fn send_once(pool: &PgPool, message: OutboxMessage<'_>, key: &str) -> sqlx::Result<()> {
+pub async fn send_once(
+    connection: &mut PgConnection,
+    message: OutboxMessage<'_>,
+    key: &str,
+    card: &NoticeCard,
+) -> sqlx::Result<()> {
     let row = NewRow {
         message,
         dedupe_key: Some(key),
         dedupe_ttl_secs: 0,
-        session_notice: None,
+        session_notice: Some(serde_json::json!({ "card": card })),
         output_origin: None,
         producer_turn_nonce: None,
     };
-    insert_unless_duplicate(&mut *pool.acquire().await?, row).await?;
+    insert_unless_duplicate(connection, row).await?;
     Ok(())
 }
 
@@ -206,7 +211,7 @@ pub async fn settle(
 ) -> Result<bool, sqlx::Error> {
     let settled = leased_update!(
         lease,
-        "status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
+        "status = CASE WHEN $4='failed' AND (starts_with(reason_code,'remote_agent.') OR session_notice->>'started' IS NOT NULL) THEN 'held' ELSE $4 END,
                 dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
                 sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
                 error = $5,

@@ -3130,6 +3130,13 @@ async fn project_login_wait_tells_each_project_per_outage_once_without_account_d
     for id in &ids {
         assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
     }
+    let cards = super::notice_cards(&world).await;
+    let [(shown, color, button)] = &cards[..] else {
+        panic!("{cards:?}")
+    };
+    assert!(shown.starts_with("`AI 로그인을 기다려요`\n**claude 로그인**\n다시 로그인"));
+    assert!(shown.ends_with("\n-# code"));
+    assert_eq!((color, button), (&json!(16705372), &json!([null, null])));
     let later = world.site.get("/projects/code/items/later").await["item"].take();
     assert_eq!(later["pending"]["reason"], "provider_login");
     assert!(world.runs(&later).await.is_empty());

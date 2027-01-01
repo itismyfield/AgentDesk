@@ -155,9 +155,9 @@ pub async fn mailbox_seen_receipt(
     .await
     {
         CardPostReconcile::Found(id) => Ok(id.to_string()),
-        CardPostReconcile::Ambiguous(reason) | CardPostReconcile::Transient(reason) => {
-            Err(("503 Service Unavailable", reason))
-        }
+        CardPostReconcile::Absent(reason)
+        | CardPostReconcile::Ambiguous(reason)
+        | CardPostReconcile::Transient(reason) => Err(("503 Service Unavailable", reason)),
         CardPostReconcile::Permanent(reason) => Err(("422 Unprocessable Entity", reason)),
     }
 }

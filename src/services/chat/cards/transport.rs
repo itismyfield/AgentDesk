@@ -1,6 +1,7 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardPostReconcile {
     Found(u64),
+    Absent(String),
     Ambiguous(String),
     Transient(String),
     Permanent(String),

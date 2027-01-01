@@ -1,5 +1,22 @@
-use sqlx::PgConnection;
+use super::routine_incident::Lease;
 use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, PgPool};
+
+pub async fn mark_card(
+    pool: &PgPool,
+    lease: Lease<'_>,
+    started: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<bool, sqlx::Error> {
+    let marked = leased_update!(
+        lease,
+        "session_notice = session_notice || jsonb_build_object('started', $4::timestamptz)",
+        " AND status = 'processing'"
+    )
+    .bind(started)
+    .execute(pool)
+    .await?;
+    Ok(marked.rows_affected() == 1)
+}
 
 pub(crate) async fn provider_rows(
     connection: &mut PgConnection,

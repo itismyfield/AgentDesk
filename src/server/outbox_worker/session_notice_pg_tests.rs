@@ -53,6 +53,8 @@ pub(crate) struct Discord {
     provider: Arc<Http>,
     seen: Seen,
     blocked: Arc<std::sync::atomic::AtomicBool>,
+    fault: Arc<Mutex<&'static str>>,
+    kept: Arc<Mutex<Vec<serde_json::Value>>>,
     task: tokio::task::AbortHandle,
 }
 
@@ -70,8 +72,12 @@ impl Discord {
         let recorded = seen.clone();
         let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let refusing = blocked.clone();
+        let fault = Arc::new(Mutex::new(""));
+        let kept = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let (faulted, keeping) = (fault.clone(), kept.clone());
         let app = axum::Router::new().fallback(move |request: Request<Body>| {
             let recorded = recorded.clone();
+            let (fault, kept) = (*faulted.lock().unwrap(), keeping.clone());
             let refused = refusing.load(std::sync::atomic::Ordering::SeqCst);
             let channel = request
                 .uri()
@@ -91,6 +97,11 @@ impl Discord {
                 let body = axum::body::to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
                 let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 recorded.lock().unwrap().push((method.to_string(), authorization, body.clone()));
+                if path == "/api/v10/users/@me" {
+                    return axum::Json(serde_json::json!({
+                        "id":"72280798", "username":"fixture", "discriminator":"0001", "avatar":null, "bot":true
+                    })).into_response();
+                }
                 let Some(channel) = channel else {
                     return StatusCode::NOT_FOUND.into_response();
                 };
@@ -101,14 +112,37 @@ impl Discord {
                         "guild_id": "72280701", "position": 0, "permission_overwrites": [],
                         "nsfw": false, "parent_id": null
                     })).into_response()
+                } else if method == Method::GET && path == format!("{channel_path}/messages") {
+                    let mut history = kept.lock().unwrap().clone();
+                    history.reverse();
+                    if fault == "blind" { history.clear(); }
+                    axum::Json(history).into_response()
                 } else if method == Method::POST && path == format!("{channel_path}/messages") {
-                    axum::Json(serde_json::json!({
-                        "id": (channel + 99).to_string(), "channel_id": channel.to_string(),
+                    let card = body["components"].is_array();
+                    if fault == "denied" || card && matches!(fault, "403" | "400") {
+                        let status = if fault == "400" { 400 } else { 403 };
+                        let error = axum::Json(serde_json::json!({"code":50013,"message":"refused"}));
+                        return (StatusCode::from_u16(status).unwrap(), error).into_response();
+                    }
+                    let mut kept = kept.lock().unwrap();
+                    let same = kept.iter().find(|message| {
+                        body["enforce_nonce"] == true && message["nonce"] == body["nonce"]
+                    }).cloned();
+                    let repeated = same.is_some();
+                    let message = same.unwrap_or_else(|| serde_json::json!({
+                        "id": (channel + 99 + kept.len() as u64).to_string(), "channel_id": channel.to_string(),
                         "author": { "id":"72280798", "username":"fixture", "discriminator":"0001", "avatar":null, "bot":true },
-                        "content": body["content"], "timestamp":"2026-10-23T00:00:00+00:00",
+                        "content": body["content"].as_str().unwrap_or_default(),
+                        "components": body["components"].as_array().cloned().unwrap_or_default(),
+                        "nonce": body["nonce"], "timestamp": chrono::Utc::now(),
                         "edited_timestamp":null, "tts":false, "mention_everyone":false,
                         "mentions":[], "mention_roles":[], "attachments":[], "embeds":[], "pinned":false, "type":0
-                    })).into_response()
+                    }));
+                    if !repeated { kept.push(message.clone()); }
+                    if fault == "lost" {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    axum::Json(message).into_response()
                 } else { StatusCode::NOT_FOUND.into_response() }
             }
         });
@@ -130,6 +164,8 @@ impl Discord {
             provider,
             seen,
             blocked,
+            fault,
+            kept,
             task,
         }
     }
@@ -173,6 +209,152 @@ async fn designation(pool: &PgPool, id: i64) -> Option<serde_json::Value> {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn a_notice_card_reaches_discord_once_across_refusals_and_restarts_pg() {
+    let _isolation = Isolation::new();
+    let (db, pool) = database("notice card delivery").await;
+    let status = async |id: i64| {
+        sqlx::query_as::<_, (String, bool)>(
+            "SELECT status, session_notice->>'started' IS NOT NULL FROM message_outbox WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(pool.as_ref())
+        .await
+        .unwrap()
+    };
+    let add = async |fault: &str, tone: &str, place: serde_json::Value| {
+        let card = serde_json::json!({"card":{
+            "tone":tone, "status":"코드 `리뷰`에서 멈춰 있어요", "title":"**굵은** `제목`",
+            "project":"에이전트데스크", "reason":null, "place":place}});
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO message_outbox (target, content, bot, source, reason_code, session_key, dedupe_key, session_notice)
+             VALUES ($1, '알림', 'notify', 'system', 'project_item', $2, $2, $3) RETURNING id",
+        )
+        .bind(TARGET)
+        .bind(format!("project:code:{fault}:{tone}"))
+        .bind(card)
+        .fetch_one(pool.as_ref())
+        .await
+        .unwrap()
+    };
+    let text = "`코드 '리뷰'에서 멈춰 있어요`\n**\\*\\*굵은\\*\\* \\`제목\\`**\n-# 에이전트데스크";
+    let shown = |message: &serde_json::Value| {
+        let card = &message["components"][0]["components"];
+        let body = card[0]["content"].as_str().or(message["content"].as_str());
+        let body = body.unwrap().replace(['\u{200b}', '\u{200c}'], "");
+        let button = &card[1]["components"][0];
+        (body, serde_json::json!([button["label"], button["url"]]))
+    };
+    let pr = "https://github.com/Owner/Repo/pull/12";
+    let post = "https://discord.com/channels/1/2/3";
+    for (tone, place, button) in [
+        (
+            "머지",
+            serde_json::json!(pr),
+            serde_json::json!(["PR 보기", pr]),
+        ),
+        (
+            "기다림",
+            serde_json::json!(post),
+            serde_json::json!(["결정 보기", post]),
+        ),
+        (
+            "실패",
+            serde_json::json!("<#42>"),
+            serde_json::json!(["작업 대화 보기", "https://discord.com/channels/72280701/42"]),
+        ),
+        (
+            "진행 중",
+            serde_json::Value::Null,
+            serde_json::json!([null, null]),
+        ),
+    ] {
+        let discord = Discord::new().await;
+        let registry = discord.registry().await;
+        let id = add("", tone, place).await;
+        assert_eq!(drain_message_outbox_once(&pool, &registry, "card").await, 1);
+        assert_eq!(
+            drain_message_outbox_once(&pool, &registry, "again").await,
+            0
+        );
+        let kept = discord.kept.lock().unwrap().clone();
+        assert_eq!(
+            kept.iter().map(shown).collect::<Vec<_>>(),
+            [(text.to_owned(), button)]
+        );
+        assert_eq!(status(id).await, ("sent".into(), true));
+    }
+
+    for (fault, first, age, later, last, kept_as) in [
+        ("403", "sent", 0, "", "sent", Some("text")),
+        ("400", "sent", 0, "", "sent", Some("text")),
+        ("denied", "failed", 0, "", "failed", None),
+        ("lost", "pending", 0, "", "sent", Some("card")),
+        ("lost", "pending", 10, "", "sent", Some("card")),
+        ("lost", "pending", 10, "blind", "held", Some("card")),
+        ("unposted", "", 10, "", "sent", Some("card")),
+        ("unposted", "", 10, "blind", "held", None),
+    ] {
+        let case = format!("{fault} {age} {later}");
+        let discord = Discord::new().await;
+        let registry = discord.registry().await;
+        let id = add(&case, "머지", serde_json::json!(pr)).await;
+        if fault == "unposted" {
+            discord
+                .notify
+                .send_message(
+                    CHANNEL.into(),
+                    vec![],
+                    &serde_json::json!({"content":"앞선 글"}),
+                )
+                .await
+                .unwrap();
+        } else {
+            *discord.fault.lock().unwrap() = fault;
+            assert_eq!(
+                drain_message_outbox_once(&pool, &registry, "first").await,
+                1
+            );
+            assert_eq!(status(id).await.0, first, "{case}");
+        }
+        *discord.fault.lock().unwrap() = later;
+        sqlx::query(
+            "UPDATE message_outbox SET next_attempt_at = NULL, status = 'processing', claim_owner = 'stopped',
+                 claimed_at = NOW() - INTERVAL '10 minutes', session_notice = CASE WHEN $2 > 0 THEN
+                     session_notice || jsonb_build_object('started', NOW() - make_interval(mins => $2)) ELSE session_notice END
+             WHERE id = $1 AND status = 'pending'",
+        )
+        .bind(id)
+        .bind(age)
+        .execute(pool.as_ref())
+        .await
+        .unwrap();
+        let reopened = Arc::new(db.connect_and_migrate().await);
+        drain_message_outbox_once(&reopened, &registry, "restarted").await;
+        assert_eq!(
+            drain_message_outbox_once(&reopened, &registry, "again").await,
+            0
+        );
+        reopened.close().await;
+        assert_eq!(status(id).await, (last.into(), last != "failed"), "{case}");
+        let kept = discord.kept.lock().unwrap().clone();
+        let mut ours = kept
+            .iter()
+            .filter(|message| message["content"] != "앞선 글");
+        let message = ours.next();
+        assert!(ours.next().is_none(), "{case}");
+        let form = message.map(|message| {
+            let card = message["components"][0].is_object();
+            let link = format!("{text}\n[PR 보기]({pr})");
+            assert_eq!(shown(message).0, if card { text.to_owned() } else { link });
+            if card { "card" } else { "text" }
+        });
+        assert_eq!(form, kept_as, "{case}");
+    }
+    pool.close().await;
+    db.drop().await;
 }
 
 fn assert_inline(content: &str) {

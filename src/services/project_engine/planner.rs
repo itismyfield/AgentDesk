@@ -8,21 +8,21 @@ use futures::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::tell::tell;
 use super::tool::{Runner, pause_restricted};
 use super::triage::Held;
-use super::{ACTOR, Engine, agent, cancel, decision, end, work};
+use super::work::{self, shown_title};
+use super::{ACTOR, Engine, agent, cancel, decision, end};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::events::record;
 use crate::db::projects::runs::{self, Open, Seat};
 use crate::db::projects::{self, Control, Project, evals};
-use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::outbound::outbox::NoticeCard;
 use crate::domain::pipeline::{
     Candidate, Executor, ItemStatus, Kind, Outcome, PickOrder, PickRequest, Picked, Priority, Run,
     Stage, State, StopMode, WaitReason as W,
 };
 use crate::services::cluster::{machine_resources::strained, node_registry::list_worker_nodes};
-use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::org_schema::{project_account, project_accounts_enabled};
 use crate::services::provider_usage::{policy, snapshots::refresh_provider_pressure_from_db};
 use crate::services::routines::provider_choice::ProviderRouteError;
@@ -862,20 +862,15 @@ impl Engine {
         let owner = decision::asker(config, &project);
         let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
         record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;
-        let name = &project.name;
-        let session = format!("project:{id}:done:{seq}");
-        let title = super::work::shown_title(&title);
-        let message = OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &format!(
-                "{name} 프로젝트의 마지막 일감 ‘{title}’까지 마쳤어요. 따로 하실 일은 없어요."
-            ),
-            bot: UtilityBotRole::Notify.alias(),
-            source: "system",
-            reason_code: Some("project_done"),
-            session_key: Some(&session),
+        let card = NoticeCard {
+            tone: "완료".into(),
+            status: "프로젝트의 일감을 모두 마쳤어요".into(),
+            title: shown_title(&title),
+            project: shown_title(&project.name),
+            ..NoticeCard::default()
         };
-        enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(&mut tx, message).await?;
+        let key = format!("project:{id}:done:{seq}");
+        tell(&mut tx, channel, &card, "project_done", &key).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1084,10 +1079,16 @@ impl Engine {
     async fn tell_login(&self, project: &Project, by: &Candidate, key: &str) -> Result<()> {
         let (agent, provider) = by.subject();
         let (_, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
-        let name = &project.name;
-        let guide = W::ProviderLogin.label();
-        let content = format!("{name} 프로젝트에서 {provider}에 {guide}");
-        self.tell(channel, &content, "project_login", key).await
+        let card = NoticeCard {
+            tone: "기다림".into(),
+            status: "AI 로그인을 기다려요".into(),
+            title: format!("{provider} 로그인"),
+            project: shown_title(&project.name),
+            reason: Some(W::ProviderLogin.label().into()),
+            ..NoticeCard::default()
+        };
+        let mut conn = self.pool.acquire().await?;
+        tell(&mut conn, channel, &card, "project_login", key).await
     }
 
     async fn tend(

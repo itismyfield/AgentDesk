@@ -2104,8 +2104,15 @@ async fn an_item_merged_elsewhere_resumes_at_merge_and_is_rebuilt_only_after_ver
     world.lift("merge-fix.hold");
     let steps = world.steps("code", "fix").await;
     let lines = item_lines(&world).await;
-    let merged = lines.iter().filter(|line| line.contains("합쳐졌어요"));
+    let merged = lines.iter().filter(|line| line.contains("머지됐어요"));
     assert_eq!(merged.count(), 1, "{lines:?}");
+    let shown = (
+        "`머지됐어요`\n**초안**\n-# code".to_owned(),
+        json!(5763719),
+        json!(["PR 보기", "https://github.com/owner/repo/pull/12"]),
+    );
+    let cards = notice_cards(&world).await;
+    assert!(cards.contains(&shown), "{cards:?}");
     let begun = [
         "make rejected",
         "review passed",

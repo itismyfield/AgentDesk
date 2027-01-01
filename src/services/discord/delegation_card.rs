@@ -11,9 +11,14 @@ use super::{
     http,
     outbound::{manual_delivery::folded_item, send_gate},
 };
+use crate::db::message_outbox::{notice::mark_card, routine_incident::Lease};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::message_split::{
     byte_index_at_discord_message_units as unit_end, discord_message_units as units,
+};
+use crate::domain::outbound::{
+    outbox::NoticeCard,
+    port::{DispatchMessagePostError, rejected_status},
 };
 use crate::services::agents::delegation::{
     Actor, CARD_TEXT_LIMIT, Click, Delegation, DelegationControl, DelegationOrigin, RequestStage,
@@ -192,6 +197,131 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     json!(super::status_panel_orphan_store::subagent_message(
         &text, color, parts
     ))
+}
+
+pub fn notice_payloads(notice: &NoticeCard, guild: Option<u64>, nonce: &str) -> [Value; 2] {
+    let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = |text: &str| adk_runtime::services::session_notice::preview(&joined(text));
+    let status = joined(&notice.status.replace('`', "'"));
+    let mut text = format!("`{status}`\n**{}**", line(&notice.title));
+    if let Some(reason) = &notice.reason {
+        text.push_str(&format!("\n{}", line(reason)));
+    }
+    text.push_str(&format!("\n-# {}", line(&notice.project)));
+    let place = notice.place.as_deref().unwrap_or_default();
+    let thread = (place.strip_prefix("<#")).and_then(|id| id.strip_suffix('>'));
+    let button = match (thread, guild) {
+        (Some(id), Some(guild)) => {
+            let url = format!("https://discord.com/channels/{guild}/{id}");
+            Some(("작업 대화 보기", url))
+        }
+        _ if !place.starts_with("https://") => None,
+        _ if notice.tone == "머지" => Some(("PR 보기", place.to_owned())),
+        _ => Some(("결정 보기", place.to_owned())),
+    };
+    let marked = |text: &str| crate::domain::outbound::alert_origin::mailbox_content(text, nonce);
+    let row = button.as_ref().map(|(label, url)| {
+        json!({"type":1,"components":[{"type":2,"style":5,"label":label,"url":url}]})
+    });
+    let mut card = json!(super::status_panel_orphan_store::subagent_message(
+        &marked(&text),
+        &notice.tone,
+        row
+    ));
+    if let Some((label, url)) = button {
+        text.push_str(&format!("\n[{label}]({url})"));
+    }
+    let mut plain = json!({"content":marked(&text),"allowed_mentions":{"parse":[]}});
+    for payload in [&mut card, &mut plain] {
+        payload["nonce"] = json!(nonce);
+        payload["enforce_nonce"] = json!(true);
+    }
+    [card, plain]
+}
+
+pub async fn post_notice(
+    registry: &HealthRegistry,
+    pool: &sqlx::PgPool,
+    lease: Lease<'_>,
+    (target, bot): (&str, &str),
+    stored: &Value,
+) -> send_gate::ManualDeliveryAttempt {
+    use super::outbound::manual_delivery::post_status;
+    use crate::services::chat::cards::{
+        CardPostReconcile, content_hash, gateway::reconcile_post, nonce_retry_allowed,
+    };
+    use adk_runtime::services::discord_http::admitted;
+    use sha2::{Digest, Sha256};
+
+    let deferred = |error: String| ("503 Service Unavailable", error);
+    let failed = |error: serenity::Error| {
+        let error = http::classify_discord_post_error(error);
+        (post_status(&error, "503 Service Unavailable"), error)
+    };
+    let refused = |error| {
+        let (status, error) = failed(error);
+        (status, error.to_string())
+    };
+    let receipt = |id: u64| json!({"ok":true,"message_id":id.to_string()}).to_string();
+    let sent = |id| Ok(("200 OK", receipt(id)));
+    let mark = async |at| {
+        let marked = mark_card(pool, lease, at).await;
+        marked.map_err(|error| deferred(error.to_string()))
+    };
+    let parts = json!([stored["card"], stored["started"]]);
+    let (notice, mut started): (NoticeCard, Option<chrono::DateTime<chrono::Utc>>) =
+        serde_json::from_value(parts)
+            .map_err(|error| ("422 Unprocessable Entity", error.to_string()))?;
+    let channel = (target.strip_prefix("channel:"))
+        .and_then(|id| id.parse().ok().filter(|id| *id != 0))
+        .map(ChannelId::new)
+        .ok_or(("422 Unprocessable Entity", "invalid notice channel".into()))?;
+    let bots = super::outbound::bot_http::clients(registry);
+    let client = bots.resolve_bot_http(bot).await?;
+    let at = admitted(ids::sdk_channel(channel).to_channel(&client)).await;
+    let guild = at.map_err(refused)?.guild().map(|at| at.guild_id.get());
+    let digest = hex::encode(Sha256::digest(format!("notice-card:{}", lease.id)));
+    let nonce = &digest[..24];
+    let [card, text] = notice_payloads(&notice, guild, nonce);
+    if let Some(at) = started.filter(|at| !nonce_retry_allowed(*at, chrono::Utc::now())) {
+        let me = admitted(client.get_current_user()).await.map_err(refused)?;
+        let inside = &card["components"][0]["components"][0]["content"];
+        let hash = |text: &Value| content_hash(text.as_str().unwrap_or_default());
+        let shown = [&*hash(inside), &*hash(&text["content"])];
+        match reconcile_post(&client, channel.get(), nonce, Some(me.id.get()), &shown, at).await {
+            CardPostReconcile::Found(id) => return sent(id),
+            CardPostReconcile::Absent(_) => started = None,
+            CardPostReconcile::Transient(reason) => return Err(deferred(reason)),
+            CardPostReconcile::Ambiguous(reason) | CardPostReconcile::Permanent(reason) => {
+                return Err(("409 Conflict", reason));
+            }
+        }
+    }
+    let first = started.is_none();
+    if first && !mark(Some(chrono::Utc::now())).await? {
+        return Err(deferred("notice card lease lost".into()));
+    }
+    let post = async |payload: &Value| {
+        let posted = http::dispatch_channel_card(&client, channel, payload).await;
+        posted.map_err(failed)
+    };
+    let mut posted = post(&card).await;
+    let status = |error: &DispatchMessagePostError| error.http_status().map(|s| s.as_u16());
+    if let Err((_, error)) = &posted
+        && matches!(status(error), Some(400 | 403))
+    {
+        tracing::warn!(outbox_id = lease.id, %error, "notice card refused; sending text");
+        posted = post(&text).await;
+    }
+    match posted {
+        Ok(message) => sent(message.id.get()),
+        Err((answer, error)) => {
+            if first && (error.unsent() || status(&error).is_some_and(rejected_status)) {
+                mark(None).await?;
+            }
+            Err((answer, error.to_string()))
+        }
+    }
 }
 
 pub async fn accept_card(
@@ -494,7 +624,9 @@ async fn routine_card_post(
                 CardPostReconcile::Transient(_) => {
                     return Err(anyhow::anyhow!("routine card reconciliation deferred"));
                 }
-                CardPostReconcile::Ambiguous(_) | CardPostReconcile::Permanent(_) => {
+                CardPostReconcile::Absent(_)
+                | CardPostReconcile::Ambiguous(_)
+                | CardPostReconcile::Permanent(_) => {
                     save_routine_card(pool, id, json!({"post":"unknown"})).await?;
                     return Ok(None);
                 }

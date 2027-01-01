@@ -811,10 +811,8 @@ fn tick_engine(
 #[cfg(unix)]
 async fn item_lines(world: &world::World) -> Vec<String> {
     for _ in 0..3 {
-        tick_engine(world, Some(world.bots()))
-            .tick(&world.site.config)
-            .await
-            .unwrap();
+        let engine = tick_engine(world, Some(world.bots()));
+        Box::pin(engine.tick(&world.site.config)).await.unwrap();
     }
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT target, content FROM message_outbox WHERE reason_code = 'project_item' ORDER BY id",
@@ -827,6 +825,26 @@ async fn item_lines(world: &world::World) -> Vec<String> {
         "{rows:?}"
     );
     rows.into_iter().map(|(_, content)| content).collect()
+}
+
+#[cfg(unix)]
+async fn notice_cards(world: &world::World) -> Vec<(String, Value, Value)> {
+    use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
+    let discord = Discord::for_channels(&[4242]).await;
+    let registry = discord.registry().await;
+    let pool = Arc::new(world.site.pool.clone());
+    while Box::pin(drain_message_outbox_once(&pool, &registry, "notice-cards")).await != 0 {}
+    let shown = discord.posts().into_iter().map(|(_, body)| {
+        let card = &body["components"][0];
+        let text = card["components"][0]["content"].as_str();
+        let text = text
+            .unwrap_or_default()
+            .replace(['\u{200b}', '\u{200c}'], "");
+        let button = &card["components"][1]["components"][0];
+        let button = json!([button["label"], button["url"]]);
+        (text, card["accent_color"].clone(), button)
+    });
+    shown.collect()
 }
 
 #[cfg(unix)]
@@ -1058,9 +1076,8 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     let titles = rows
         .iter()
         .map(|(message, _)| {
-            let (_, end) = message.split_once("마지막 일감 ‘").unwrap();
-            end.strip_suffix("’까지 마쳤어요. 따로 하실 일은 없어요.")
-                .unwrap()
+            let (_, end) = message.split_once("일감: ").unwrap();
+            end.split_once('\n').unwrap().0
         })
         .collect::<Vec<_>>();
     assert_eq!(titles[0], "A 완료 일감");
@@ -1074,6 +1091,15 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
             .all(|(_, key)| key.starts_with("project:code:done:"))
     );
     assert_ne!(rows[0].1, rows[1].1);
+    let mut cards = notice_cards(&world).await;
+    cards.retain(|(text, ..)| text.contains("모두 마쳤어요"));
+    assert_eq!(cards.len(), 2);
+    let done = "`프로젝트의 일감을 모두 마쳤어요`\n**A 완료 일감**\n-# code";
+    assert_eq!(
+        cards[0],
+        (done.into(), json!(0x2ECC71), json!([null, null]))
+    );
+    assert!(!cards[1].0.contains(hidden.as_str()) && cards[1].0.ends_with("**\n-# code"));
     world.project("followup", world::headless()).await;
     world.add("followup", "three", "초안").await;
     world.steps("followup", "three").await;
