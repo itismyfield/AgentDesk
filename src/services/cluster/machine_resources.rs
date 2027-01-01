@@ -93,7 +93,7 @@ pub(crate) fn publish(capabilities: &mut Map<String, Value>) {
     );
 }
 
-pub(crate) fn strained(node: &Value) -> bool {
+pub fn strained(node: &Value) -> bool {
     let sample = &node["capabilities"]["machine_resources"];
     let now = chrono::Utc::now().timestamp_millis();
     if sample["expires_at_ms"].as_i64().is_none_or(|at| at <= now) {
