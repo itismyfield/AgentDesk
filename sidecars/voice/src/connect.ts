@@ -330,6 +330,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       return result
     }
     async function remember(turn: Turn, excluded: string[], search: Search, draft?: Preparation) {
+      mine.recalling = true
       const wanted = () => valid() && scope.accepts(turn) && !play.signal.aborted
       await Promise.race([search.found, search.late])
       if (search.ms === undefined && wanted()) {
