@@ -509,7 +509,7 @@ impl Data {
             message_id,
         )
         .await?;
-        let provider = if stop
+        let provider = if (stop || message_id.is_some())
             && let Some((_, Some(answering))) =
                 crate::db::agents::channel_selection(pool, channel.get()).await?
         {
@@ -608,9 +608,20 @@ impl Data {
                 "대상 AI 준비 후 선택 저장을 확인하지 못했어요. /status에서 확인해 주세요."
             })?;
         drop(guard);
-        if let Err(error) = self.shared.transfer_waiting(channel).await {
-            tracing::warn!(%error, "queued channel transfer deferred");
-        }
+        self.complete_channel_switch(channel).await?;
         Ok(result)
+    }
+
+    pub(in crate::services::chat) async fn complete_channel_switch(
+        &self,
+        channel: ChannelId,
+    ) -> Result<bool, Error> {
+        self.shared
+            .transfer_waiting(channel)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "queued channel transfer deferred");
+                "AI 선택은 저장했지만 새 연결 준비와 대기 글 이관을 마치지 못했어요.".into()
+            })
     }
 }

@@ -4,7 +4,7 @@ use sqlx::{PgConnection, PgPool, Row};
 
 use super::channel_common::{
     AgentChannelBindings, channel_clear_floor, channel_owner_rows, channel_provider,
-    channel_snapshot, fixed_channel_provider, open_channel_session,
+    channel_snapshot, choose_channel_ai, fixed_channel_provider, open_channel_session,
 };
 use crate::db::postgres::shared_config::Setting;
 use crate::domain::provider::ProviderKind;
@@ -292,7 +292,7 @@ impl AutoPick {
         if self.parent != self.id {
             state["parent"] = self.parent.into();
         }
-        state["provider"] = choice.provider.as_str().into();
+        choose_channel_ai(&mut state, &self.provider, &choice.provider);
         state["model"] = choice.model.clone().into();
         state["effort"] = choice.effort.clone().into();
         state["auto_reason"] = choice.reason.clone().into();

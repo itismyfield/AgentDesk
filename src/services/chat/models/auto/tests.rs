@@ -433,11 +433,18 @@ async fn http_uses_normal_defaults_without_changing_the_discord_choice() -> anyh
     use crate::services::chat::models::launch::auto_assignment_defaults;
     use ProviderKind::{Claude, Codex};
 
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    use crate::services::chat::runtime_store::channel_prefs::{change_surface, surfaces};
+    use crate::services::session_host::terminal_choice::Mode;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(103);
     agents::insert_agent_channels_for_tests(&pool, "auto-solo", Some("103"), None).await;
     assert!(!agents::auto_channel_mode(&pool, 103, 103).await?);
+    change_surface(&pool, channel.get(), |saved| saved.mode = Some(Mode::Tui))
+        .await
+        .unwrap();
     agents::set_auto_channel_mode(&pool, 103, 103, true).await?;
     assert_eq!(
         auto_assignment_defaults(Some(&pool), channel, &Claude, false).await?,
@@ -460,6 +467,13 @@ async fn http_uses_normal_defaults_without_changing_the_discord_choice() -> anyh
         pick.finish(&pool, choice.clone()).await?,
         ConversationRoute::Assigned(choice.clone())
     );
+    assert_eq!(
+        surfaces(&pool).await.unwrap()[&channel.get()]
+            .as_ref()
+            .unwrap()
+            .mode,
+        Some(Mode::Tui)
+    );
     for provider in [Claude, Codex] {
         assert_eq!(
             auto_assignment_defaults(Some(&pool), channel, &provider, false).await?,
@@ -474,7 +488,100 @@ async fn http_uses_normal_defaults_without_changing_the_discord_choice() -> anyh
         auto_assignment_defaults(Some(&pool), channel, &Claude, true).await?,
         Some((Some("sonnet".to_string()), Some("low".to_string())))
     );
+    #[cfg(unix)]
+    check_auto_launches(&pool, channel).await?;
     pool.close().await;
     db.drop().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn check_auto_launches(pool: &sqlx::PgPool, parent: ChannelId) -> anyhow::Result<()> {
+    use crate::services::chat::models::launch::auto_assignment_defaults;
+    use crate::services::claude_tui::session::{ClaudeTuiLaunchConfig, launch_args_for_test};
+    use crate::services::codex::{CodexLaunchOptions, tui_option_args};
+    use ProviderKind::{Antigravity, Claude, Codex};
+    use adk_runtime::services::claude_command::ClaudeBinary;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    for (id, provider, model, effort) in [
+        (202, Claude, "opus", "high"),
+        (203, Codex, "gpt-6.3-astra", "high"),
+        (204, Antigravity, "gemini-pro", "low"),
+    ] {
+        let AutoPlan::Pick(pick) =
+            agents::prepare_auto_channel(pool, id, parent.get(), &Claude, Some(1)).await?
+        else {
+            panic!("expected a fresh thread")
+        };
+        let choice = ChannelAssignment {
+            provider: provider.clone(),
+            model: model.into(),
+            effort: effort.into(),
+            reason: "selected:중".into(),
+        };
+        let ConversationRoute::Assigned(saved) = pick.finish(pool, choice).await? else {
+            panic!("expected an assignment")
+        };
+        let settings =
+            auto_assignment_defaults(Some(pool), ChannelId::new(id), &saved.provider, true)
+                .await?
+                .unwrap();
+        let bin = dir.path().join(saved.provider.as_str());
+        std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\n' \"${0##*/}\" \"$@\"\n")?;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))?;
+        let args = match saved.provider {
+            Claude => {
+                let launch = ClaudeTuiLaunchConfig {
+                    tmux_session_name: id.to_string(),
+                    working_dir: dir.path().into(),
+                    claude_bin: ClaudeBinary::from_fixture_path(bin.to_str().unwrap()),
+                    agentdesk_exe: "agentdesk".into(),
+                    hook_endpoint: String::new(),
+                    session_id: "fixture".into(),
+                    system_prompt: None,
+                    model: settings.0,
+                    resume: false,
+                };
+                launch_args_for_test(&launch, settings.1.as_deref()).unwrap()
+            }
+            Codex => tui_option_args(
+                &CodexLaunchOptions::new("")
+                    .with_model(settings.0.as_deref())
+                    .with_reasoning_effort(settings.1.as_deref()),
+                false,
+            ),
+            Antigravity => {
+                let mut launch = crate::services::agy_acp::Launch {
+                    program: bin.clone(),
+                    cwd: dir.path().into(),
+                    resolution: None,
+                    args: vec![],
+                    env: vec![],
+                    unset_env: vec![],
+                };
+                launch.on_screen(None, &settings);
+                launch.args
+            }
+            _ => unreachable!(),
+        };
+        let output = std::process::Command::new(bin).args(args).output()?;
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout)?;
+        let argv: Vec<_> = stdout.lines().collect();
+        assert_eq!(argv[0], provider.as_str());
+        let has = |k: &str, v: &str| argv.windows(2).any(|pair| pair == [k, v]);
+        if provider == Codex {
+            assert!(has("-m", model));
+            assert!(has("-c", &format!(r#"model_reasoning_effort="{effort}""#)));
+        } else {
+            assert!(has("--model", model));
+            assert!(has("--effort", effort));
+        }
+        if provider == Claude {
+            assert!(argv.contains(&"--dangerously-skip-permissions"));
+        }
+    }
     Ok(())
 }
