@@ -2988,8 +2988,14 @@ fn a_tool_permission_notifies_the_owner_once_in_channels_and_threads_pg() {
 #[cfg(unix)]
 #[test]
 fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() {
+    use crate::services::claude_tui::hook_server;
     use crate::services::session_host::HostKind;
+    use axum::response::IntoResponse;
     use chrono::{Duration, Utc};
+    use tower::ServiceExt;
+    if relayed_permission() {
+        return;
+    }
     #[derive(Clone, Copy, PartialEq)]
     enum Case {
         Running,
@@ -3005,10 +3011,28 @@ fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() 
         (HostKind::Rex, 86_032_515, None, PressedFirst),
     ] {
         on_desk(kind, (id, parent), async |desk| {
-            let hook = desk.permission("Bash", json!({"tool_input":{"command":"touch note"}}));
+            let down = Arc::new(Notify::new());
+            let gateway = down.clone();
+            let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+                let down = gateway.clone();
+                async move {
+                    let state = hook_server::HookServerState::new();
+                    let router = hook_server::hook_receiver_router_with_state(state);
+                    tokio::select! {
+                        () = down.notified() => Code::SERVICE_UNAVAILABLE.into_response(),
+                        response = router.oneshot(request) => response.unwrap(),
+                    }
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let request = json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":"touch note"}});
+            let hook = permission_hook(desk, endpoint, &request, None).await;
             let card = desk.shown(1).await;
             if case != Running {
                 desk.stop().await;
+                down.notify_waiters();
             }
             if case == PressedFirst {
                 assert!(desk.press(1, &card, 0).await);
@@ -3033,21 +3057,23 @@ fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() 
                     ProviderKind::Claude,
                 ));
             }
-            let reply = await_within(hook, WAIT_CAP).await.unwrap();
+            let output = await_within(hook.wait_with_output(), WAIT_CAP)
+                .await
+                .unwrap();
             assert!(Utc::now() >= deadline);
             let (behavior, result) = if case == PressedFirst {
                 ("allow", "접수")
             } else {
                 ("deny", "10분 동안 누르지 않아 거절했어요.")
             };
-            assert_eq!(
-                reply["hookSpecificOutput"]["decision"]["behavior"],
-                behavior
-            );
+            let reply = json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}});
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(stdout.matches(&reply.to_string()).count(), 1, "{stdout}");
             desk.closed_with(1, result).await;
             assert!(!desk.press(1, &card, 0).await);
             assert_eq!(desk.posts(), 1);
             assert!(desk.keys().is_empty());
+            server.abort();
         });
     }
 }
