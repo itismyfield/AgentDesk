@@ -13,7 +13,6 @@ use super::TuiRuntimeBinding;
 use super::binding_context::{SpawnNonceMarker, launch_mode, observe_spawn_nonce_marker};
 mod hosted_resume;
 use crate::domain::file_sync::fsync_parent_dir;
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::source_verify::{
     Observation, PinJudgment, SourceHistory, judge_pin, observe_transcript,
 };
@@ -210,11 +209,7 @@ impl<'a> Proposal<'a> {
         replaced: Option<&'a TuiRuntimeBinding>,
         cause: CauseSource,
     ) -> Option<Self> {
-        let provider = match binding.runtime_kind {
-            RuntimeHandoffKind::ClaudeTui => "claude",
-            RuntimeHandoffKind::CodexTui => "codex",
-            _ => return None,
-        };
+        let provider = binding.runtime_kind.provider()?.as_str();
         Some(Self {
             channel_id: channel_id.filter(|id| *id != 0)?,
             provider,

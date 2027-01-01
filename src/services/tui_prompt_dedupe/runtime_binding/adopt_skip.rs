@@ -303,11 +303,7 @@ fn recorded_hosted_source(
     let (BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }) = event.new else {
         return None;
     };
-    let provider = match live.runtime_kind {
-        RuntimeHandoffKind::ClaudeTui => "claude",
-        RuntimeHandoffKind::CodexTui => "codex",
-        _ => return None,
-    };
+    let provider = live.runtime_kind.provider()?.as_str();
     (event.execution_nonce.as_deref() == Some(nonce)
         && event.provider == provider
         && live.session_id.as_deref() == Some(source.session_id.as_str())

@@ -3,6 +3,26 @@ use super::{
     ProviderDescriptor, ProviderExecutionAdapter, ProviderInput, ProviderKind,
     ProviderReadinessAdapter, SessionFeatures, derived_counterpart_ids, provider_catalog,
 };
+use crate::domain::{runtime_handoff::RuntimeHandoffKind, unit_identity::ShadowProvider};
+
+impl ShadowProvider {
+    pub fn provider(self) -> &'static ProviderKind {
+        match self {
+            Self::Claude => &ProviderKind::Claude,
+            Self::Codex => &ProviderKind::Codex,
+        }
+    }
+}
+
+impl RuntimeHandoffKind {
+    pub fn provider(self) -> Option<&'static ProviderKind> {
+        Some(match self {
+            Self::ClaudeTui => ShadowProvider::Claude.provider(),
+            Self::CodexTui => ShadowProvider::Codex.provider(),
+            Self::LegacyTmuxWrapper => return None,
+        })
+    }
+}
 
 impl ProviderKind {
     fn catalog_entry(&self) -> Option<&'static ProviderDescriptor> {

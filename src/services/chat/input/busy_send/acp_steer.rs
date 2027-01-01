@@ -46,14 +46,14 @@ pub async fn offer_seat(
     (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,
     message: u64,
-    input: String,
+    input: (String, Option<String>),
 ) -> recorded_steering::SteeringOffer {
     use crate::domain::ids::ChannelId;
     use crate::services::chat::queue::input_owner::ingress;
     let id = ChannelId::new(channel);
-    if shared.provider == ProviderKind::Antigravity
-        && message != seat.primary_message()
-        && (ingress::adopt(shared, &shared.provider, id).await != Ok(true)
+    if message != seat.primary_message()
+        && (!shared.joins_turn(channel).await
+            || ingress::adopt(shared, &shared.provider, id).await != Ok(true)
             || !(shared.runtime_ports.steer_waiting)(shared, id).await)
     {
         return recorded_steering::prior_offer(
@@ -65,7 +65,7 @@ pub async fn offer_seat(
         )
         .await;
     }
-    submit(shared, (channel, seat), pool, message, (input, None)).await
+    submit(shared, (channel, seat), pool, message, input).await
 }
 
 pub(crate) async fn submit(
@@ -107,39 +107,18 @@ pub async fn offer_body(
     if !steerable(&shared.provider, channel) {
         return None;
     }
-    if crate::services::agy_acp::plan::independent_task(&shared.provider, text) {
+    if crate::services::agy_acp::plan::independent_task(text) {
         return Some(Queue);
     }
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Some(Held);
     };
     if let Some(seat) = recorded_steering::active_for(channel, shared.provider.as_str()) {
-        if shared.provider != ProviderKind::Antigravity
-            && message != seat.primary_message()
-            && !shared
-                .observed_mailbox(channel.into())
-                .await
-                .is_ok_and(|mailbox| mailbox.is_none_or(|state| state.queue_depth() == 0))
-        {
-            return Some(
-                recorded_steering::prior_offer(
-                    pool,
-                    channel,
-                    message,
-                    shared.provider.clone(),
-                    record_joined,
-                )
-                .await,
-            );
-        }
         let (frame, input) = content.await?;
         let target = (channel, &*seat);
-        if shared.provider == ProviderKind::Antigravity {
-            return Some(offer_seat(shared, target, pool, message, frame).await);
-        }
         use crate::services::chat::agy_delivery::projection::save_steering;
         let saved = save_steering(channel.into(), &frame, &input);
-        return Some(submit(shared, target, pool, message, (frame, saved)).await);
+        return Some(offer_seat(shared, target, pool, message, (frame, saved)).await);
     }
     let provider = shared.provider.clone();
     Some(recorded_steering::prior_offer(pool, channel, message, provider, record_joined).await)

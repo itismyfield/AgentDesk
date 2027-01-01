@@ -66,8 +66,7 @@ pub async fn handoff(
                 .map_err(|_| veto(Cause::SessionSwitch, "session_transition_busy"))?;
             if origin == InputOrigin::Discord
                 && let Some(shared) = runtime
-                && let Some(pool) = &shared.pg_pool
-                && !crate::db::agents::can_join_turn(pool, channel, provider.as_str()).await
+                && !shared.joins_turn(channel).await
             {
                 let held = acp_input::hold(mailbox, front.clone(), None, false).await;
                 drop(guard);
@@ -229,7 +228,7 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        if owner.late.own_turn || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        if owner.late.own_turn || !provider.supports_tui_hosting() {
             return Ok(Some(owner));
         }
         let Some(session) = session.filter(|session| !session.is_empty()) else {

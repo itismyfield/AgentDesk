@@ -549,10 +549,7 @@ impl TurnSummaryRun {
         };
         let restored_pairs = turn.info.started.and_then(|started| {
             recovery::for_turn(
-                match self.provider {
-                    ShadowProvider::Claude => "claude",
-                    ShadowProvider::Codex => "codex",
-                },
+                self.provider.provider().as_str(),
                 self.channel,
                 started,
                 &key.native_key,
