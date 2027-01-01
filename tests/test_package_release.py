@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import runpy
 from pathlib import Path
 import shutil
@@ -968,6 +969,11 @@ class ReleasePackagingTests(unittest.TestCase):
             return {m.name: bundle.extractfile(m).read() for m in bundle if m.isfile()}
 
     def test_all_three_platform_layouts_and_manifest_hashes(self):
+        guide = (ROOT / "docs/native-installation.md").read_text(encoding="utf-8")
+        _, _, adapters = guide.partition("## Install the Claude and Codex connection programs\n")
+        adapters = adapters.partition("\n## ")[0]
+        linux, windows = ("".join(re.findall(rf"```{shell}\n(.*?)```", adapters, re.S)) for shell in ("sh", "powershell"))
+        pins = {Path(name).name for name in packaging.WSL_ACP if name.startswith("sidecars/acp-agents/")}
         for target, system in [("x86_64-pc-windows-msvc", "windows"),
                                ("aarch64-apple-darwin", "darwin"),
                                ("x86_64-unknown-linux-gnu", "linux")]:
@@ -983,6 +989,15 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertNotIn("agentdesk.yaml", manifest["files"])
                 self.assertNotIn("routines/operator-local.yaml", manifest["files"])
                 self.assertFalse(any("/launchd-migrated/" in path for path in files))
+                if system == "linux":
+                    source = re.search(r"cp -R (\S+) acp-agents\n", linux)
+                    self.assertIsNotNone(source, "connection program setup is missing from the guide")
+                    self.assertLessEqual({f"{source[1]}/{name}" for name in pins}, set(manifest["files"]))
+                elif system == "windows":
+                    self.assertIn(r"-LiteralPath .\VERSION", windows)
+                    self.assertIn(prefix + "VERSION", files)
+                    self.assertIn(prefix + "agentdesk.exe", files)
+                    self.assertEqual(set(re.findall(r"'([^']+)'", windows)), pins)
                 for relative, digest in manifest["files"].items():
                     self.assertEqual(hashlib.sha256(files[prefix + relative]).hexdigest(), digest)
                 runtime = json.loads(files[prefix + "runtime/release-source.json"])
