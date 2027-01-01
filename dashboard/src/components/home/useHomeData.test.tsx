@@ -67,7 +67,7 @@ describe("home data", () => {
     await act(async () => root.unmount());
   });
 
-  it("keeps a tool that starts while the reads are pending, and drops it when that turn ends", async () => {
+  it("keeps a tool that starts while the reads are pending, and follows the session still working", async () => {
     const answers: Array<(turn: unknown) => void> = [];
     vi.mocked(request).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
     const root = createRoot(document.createElement("div"));
@@ -76,10 +76,17 @@ describe("home data", () => {
     const tool = { name: "Bash", started_at: "2027-01-02T00:00:05Z" };
     const hint = { agent_id: "a", channel_id: "1", running: true, session_key: "s-a" };
     await act(async () => emit("turn", "turn-1", { ...hint, tool }));
-    await act(async () => answers[1]({ status: "working", session_key: "s-b" }));
+    await act(async () => answers[1]({ status: "idle", session_key: "s-b" }));
     expect(latest.get("a")?.live_tool).toEqual(tool);
     expect(latest.get("b")?.live_tool).toBeUndefined();
-    await act(async () => emit("turn", "turn-1", { agent_id: "a", channel_id: "1", running: false }));
+    await act(async () => emit("turn", "turn-3", { agent_id: "b", channel_id: "3", running: true, session_key: "s-b", tool }));
+    expect(latest.get("b")).toMatchObject({ status: "working", live_tool: tool });
+    const read = { name: "Read", started_at: "2027-01-02T00:00:07Z" };
+    await act(async () => emit("turn", "turn-2", { ...hint, channel_id: "2", session_key: "s-thread", tool: read }));
+    expect(latest.get("a")?.live_tool).toEqual(tool);
+    await act(async () => emit("agent", "a", { working: true, session: { key: "s-a", active: false } }));
+    expect(latest.get("a")?.live_tool).toEqual(read);
+    await act(async () => emit("turn", "turn-2", { agent_id: "a", channel_id: "2", running: false }));
     expect(latest.get("a")?.live_tool).toBeUndefined();
     await act(async () => root.unmount());
   });

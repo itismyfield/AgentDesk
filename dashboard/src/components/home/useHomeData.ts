@@ -224,8 +224,12 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
   const alive = useRef(true);
   const tools = useRef(new Map<string, HeardTool>());
   const heard = useRef(0);
-  const withTool = useRef((turn: HomeTurn): HomeTurn =>
-    ({ ...turn, live_tool: turn.session_key ? tools.current.get(turn.session_key)?.tool : undefined }));
+  const withTool = useRef((id: string, turn: HomeTurn): HomeTurn => {
+    if (turn.session_key && turn.status !== "idle") return { ...turn, live_tool: tools.current.get(turn.session_key)?.tool };
+    const [latest] = [...tools.current].filter(([, { agentId }]) => agentId === id).sort(([, a], [, b]) => b.at - a.at);
+    if (!latest) return { ...turn, live_tool: undefined };
+    return { status: "working", started_at: null, updated_at: null, provider: null, current_tool_line: null, session_key: latest[0], live_tool: latest[1].tool };
+  });
   const read = useRef((targets: string[]) => {
     if (targets.length === 0) return;
     const heardBefore = heard.current;
@@ -242,7 +246,7 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
       }
       setTurns((previous) => {
         const merged = new Map([...previous].filter(([id]) => !fresh.includes(id)));
-        for (const id of fresh) if (answer.has(id)) merged.set(id, withTool.current(answer.get(id)!));
+        for (const id of fresh) if (answer.has(id)) merged.set(id, withTool.current(id, answer.get(id)!));
         return new Map([...merged].filter(([id]) => wanted.current.includes(id)));
       });
     });
@@ -272,7 +276,17 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
         return;
       }
       const { topic, id, hint } = signal.change;
-      if (topic === "agent") reread(id);
+      if (topic === "agent") {
+        reread(id);
+        const ended = hint && "working" in hint && hint.session?.active === false ? hint.session.key : null;
+        if (!ended) return;
+        tools.current.delete(ended);
+        setTurns((previous) => {
+          const turn = previous.get(id);
+          return turn?.session_key === ended ? new Map(previous).set(id, withTool.current(id, { ...turn, status: "idle" })) : previous;
+        });
+        return;
+      }
       if (topic !== "turn" || !hint || !("agent_id" in hint) || !hint.agent_id) return;
       const { agent_id: agentId, session_key: session, tool, running } = hint;
       if (tool && session) {
@@ -285,7 +299,7 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
       }
       setTurns((previous) => {
         const turn = previous.get(agentId);
-        return turn ? new Map(previous).set(agentId, withTool.current(turn)) : previous;
+        return turn ? new Map(previous).set(agentId, withTool.current(agentId, turn)) : previous;
       });
     });
     return () => {
