@@ -788,7 +788,14 @@ async fn on_queue(mailbox: &ChannelMailboxHandle) -> serde_json::Value {
 async fn an_answered_original_leaves_the_front_and_the_rest_is_delivered_once() {
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-    let cases: [(u64, &'static [u64], &[&str], u64, &[u64]); 3] = [
+    type Case = (
+        u64,
+        &'static [u64],
+        &'static [&'static str],
+        u64,
+        &'static [u64],
+    );
+    let cases: [Case; 3] = [
         (905431, &[42], &[], 43, &[42]),
         (905432, &[43], &[], 42, &[43]),
         (905433, &[42], &["upload"], 44, &[42, 43]),

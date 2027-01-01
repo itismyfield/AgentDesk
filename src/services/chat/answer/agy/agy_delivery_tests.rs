@@ -129,10 +129,12 @@ impl Fixture {
     }
 }
 
+type WireAnswer = (i64, Option<i64>, Option<String>);
+
 #[derive(Default)]
 pub(crate) struct Wire {
     store: Option<(sqlx::PgPool, &'static str)>,
-    answers: Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
+    answers: Mutex<Vec<WireAnswer>>,
     titles: Arc<Mutex<Vec<Option<&'static str>>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Arc<Mutex<Vec<(String, u64)>>>,

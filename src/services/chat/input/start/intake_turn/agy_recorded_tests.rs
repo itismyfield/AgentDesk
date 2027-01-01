@@ -780,10 +780,9 @@ fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
     frames.lines().filter(|line| line.contains(text)).count()
 }
 
-fn acp_launch(
-    channel: ChannelId,
-    root: PathBuf,
-) -> Box<dyn FnOnce(super::super::OwnerTurn, &str) -> Result<(), String>> {
+type AcpLaunch = Box<dyn FnOnce(super::super::OwnerTurn, &str) -> Result<(), String>>;
+
+fn acp_launch(channel: ChannelId, root: PathBuf) -> AcpLaunch {
     Box::new(move |owner, text| {
         let next = acp_launch(channel, root.clone());
         std::mem::forget(super::super::install_root_recovery_launch(channel, next));
@@ -4591,14 +4590,11 @@ async fn failed_start(
         assert!(result.await.unwrap().is_ok(), "{stage:?}");
     }
 }
+type OpenedGateway = std::pin::Pin<Box<dyn Future<Output = Result<GatewayPort, String>> + Send>>;
+
 fn recorded_io(
     http: &Arc<serenity::Http>,
-) -> (
-    impl FnOnce(Scope) -> std::pin::Pin<Box<dyn Future<Output = Result<GatewayPort, String>> + Send>>
-    + Send
-    + use<>,
-    ReplayIo,
-) {
+) -> (impl FnOnce(Scope) -> OpenedGateway + Send + use<>, ReplayIo) {
     let replay = GatewayPort::replay_io(http);
     let http = http.clone();
     (

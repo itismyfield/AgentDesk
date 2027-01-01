@@ -304,7 +304,8 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
         confirmation: None,
         settled_coord: None,
     };
-    let ends: [(fn(u64) -> LedgerEntry, Option<u16>, bool); 6] = [
+    type End = (fn(u64) -> LedgerEntry, Option<u16>, bool);
+    let ends: [End; 6] = [
         (
             |serial| LedgerEntry::NotSent {
                 serial,
