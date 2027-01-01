@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::db::chat_cards::app::{AppCard, Cursor, LIST_LIMIT};
 use crate::server::routes::respond::{cursor_position, next_cursor};
-use crate::services::chat::button_cards::app;
+use crate::services::chat::cards::receipt::app;
 use crate::services::chat::questions::{Input, Press, Refused as CardRefused};
 
 fn view(card: AppCard) -> serde_json::Value {

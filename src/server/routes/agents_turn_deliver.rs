@@ -36,7 +36,7 @@ struct DeliverTurnInputBody {
     provider: Option<String>,
     source: Option<String>,
     origin_id: Option<String>,
-    resend: Option<crate::services::chat::button_cards::ResendAttachments>,
+    resend: Option<crate::services::chat::cards::receipt::ResendAttachments>,
 }
 
 type RouteResponse = (StatusCode, Json<Value>);

@@ -15,10 +15,11 @@ export const goodbye = '음성 사용 한도에 닿아서 통화를 마칠게. �
 export const written = '지금은 소리로 읽을 수 없어서 글로 남겼어.'
 export const unanswered = '지금은 답을 못 했어.'
 export const running = '지금 작업이 돌고 있어.'
+export const stillWorking = '아직 보고 있어.'
 export const absent = '지금 확인된 작업은 없어.'
 export const handed = '요청을 넘겼어. 진행 여부는 아직 몰라.'
 export const listening = [phrases.think[0], entrusting, goodbye]
-export const phraseList = Object.freeze([...Object.values(phrases).flat(), entrusting, goodbye, written, unanswered, running, absent, handed,
+export const phraseList = Object.freeze([...Object.values(phrases).flat(), entrusting, goodbye, written, unanswered, running, stillWorking, absent, handed,
   '잘 못 들었어. 한 번만 다시 말해 줘.'])
 
 export function fillerCycle(cached: (text: string) => Buffer | undefined, used: string[] = []) {

@@ -6,6 +6,7 @@ pub mod evals;
 pub mod events;
 pub mod items;
 pub mod moving;
+pub mod notices;
 pub(crate) mod phases;
 pub mod pipelines;
 mod repeats;
@@ -57,6 +58,7 @@ pub struct Project {
     pub control_epoch: i64,
     pub max_active_items: i32,
     pub decision_agent: Option<String>,
+    pub wake_owner: bool,
     pub paid_cap_usd: Option<f64>,
     pub pipeline_revision: i64,
     pub revision: i64,
@@ -386,7 +388,7 @@ pub async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
 macro_rules! columns {
     () => {
         "id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
-         max_active_items, decision_agent, paid_cap_usd, pipeline_revision, revision,
+         max_active_items, decision_agent, wake_owner, paid_cap_usd, pipeline_revision, revision,
          description, private, owner_user_id, goals"
     };
 }
@@ -553,6 +555,7 @@ pub async fn create(
         control_epoch: 1,
         max_active_items: input.max_active_items,
         decision_agent: input.decision_agent.clone(),
+        wake_owner: input.wake_owner,
         paid_cap_usd: None,
         pipeline_revision: 1,
         revision: 1,

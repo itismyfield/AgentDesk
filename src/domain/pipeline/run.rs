@@ -12,6 +12,7 @@ use super::definition::{
 use crate::domain::decision_options::AskOption;
 
 pub const TOOL_INTENT: &str = "tool_intent";
+pub const TOOL_CALLED_AT: &str = "tool_called_at";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

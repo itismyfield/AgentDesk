@@ -95,7 +95,6 @@ impl ProviderKind {
             .unwrap_or(ProviderDefaultBehavior {
                 resume_without_reset: true,
                 runtime_model: None,
-                source_label: "provider default",
             })
     }
 
@@ -105,6 +104,11 @@ impl ProviderKind {
             .iter()
             .find(|entry| entry.matches_id_or_alias(&normalized))
             .and_then(ProviderDescriptor::kind)
+    }
+
+    pub fn canonical_short_name(raw: &str) -> Option<&'static str> {
+        let entry = Self::from_str(raw)?.descriptor().ok()?;
+        (entry.id == raw).then_some(entry.short_name)
     }
 
     pub fn from_str_or_retired(raw: &str) -> Option<Self> {

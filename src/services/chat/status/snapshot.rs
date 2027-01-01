@@ -266,12 +266,10 @@ async fn watcher_state_snapshot_for_shared(
     let mailbox_has_cancel_token = mailbox_snapshot.cancel_token.is_some();
     let mailbox_active_user_msg_id = mailbox_snapshot.active_user_message_id;
     #[cfg(unix)]
-    let restarted = if mailbox_has_cancel_token || mailbox_active_user_msg_id.is_some() {
-        None
-    } else {
-        use crate::services::chat::finish::live_turn::{RunningTurn, running};
-        let turns = running(&shared, channel.get()).await;
-        turns.last().and_then(RunningTurn::message)
+    let restarted = {
+        let turn = shared.restarted_turn(channel.get(), &mailbox_snapshot);
+        let turn = turn.await;
+        turn.and_then(|turn| turn.message())
     };
     #[cfg(not(unix))]
     let restarted = None;

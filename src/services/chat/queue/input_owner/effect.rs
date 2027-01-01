@@ -276,8 +276,6 @@ mod codex;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "effect_unowned_test_support.rs"]
 mod unowned;
-#[cfg(any(test, feature = "test-support"))]
-pub use claude::pause_capture as pause_claude_capture;
 pub use claude::{BusyClaude, ProbeGuard};
 pub use codex::{BusyCodex, CodexInput};
 

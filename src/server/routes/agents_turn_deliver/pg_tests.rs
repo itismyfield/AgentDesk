@@ -743,10 +743,8 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
-    use crate::services::chat::button_cards::{
-        fixtures::{continuation_edit, pending_continuation},
-        settle,
-    };
+    use crate::services::chat::button_cards::fixtures::{continuation_edit, pending_continuation};
+    use crate::services::chat::cards::receipt::settle;
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     use crate::services::chat::status::{queue_texts, register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;

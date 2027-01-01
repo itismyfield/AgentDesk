@@ -1,8 +1,7 @@
 use std::sync::Mutex;
 
-use super::super::suspension::Suspension;
 use super::super::{AlarmSink, DeliveryLease, DiscordPort};
-use super::{ChannelWriter, LAST_POSTED, Step, note_posted};
+use super::{ChannelWriter, LAST_POSTED, Step};
 use crate::services::tui_o::store::ledger::LedgerEntry;
 
 pub fn last_posted(channel: u64) -> Option<u64> {
@@ -10,10 +9,6 @@ pub fn last_posted(channel: u64) -> Option<u64> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     posted.get(&channel).copied()
-}
-
-pub fn note_posted_for_tests(channel: u64, msg_id: u64) {
-    note_posted(channel, msg_id);
 }
 
 pub fn forget_posted_for_tests(channel: u64) -> std::sync::MutexGuard<'static, ()> {
@@ -24,12 +19,6 @@ pub fn forget_posted_for_tests(channel: u64) -> std::sync::MutexGuard<'static, (
         .unwrap_or_else(|poison| poison.into_inner())
         .remove(&channel);
     restart
-}
-
-impl<P, L, A> ChannelWriter<P, L, A> {
-    pub fn suspension_for_test(&self) -> Suspension {
-        self.suspension.clone()
-    }
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {

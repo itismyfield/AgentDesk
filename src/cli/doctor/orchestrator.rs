@@ -11,6 +11,7 @@ use provider_bindings::build_provider_checks;
 mod runtime_checks;
 mod service_manager;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::IsTerminal;
@@ -77,7 +78,7 @@ enum CheckStatus {
 struct Check {
     id: &'static str,
     group: CheckGroup,
-    name: &'static str,
+    name: Cow<'static, str>,
     status: CheckStatus,
     severity: Severity,
     subsystem: &'static str,
@@ -154,7 +155,7 @@ impl Check {
 struct CheckTemplate {
     id: &'static str,
     group: CheckGroup,
-    name: &'static str,
+    name: Cow<'static, str>,
     subsystem: &'static str,
     path: Option<String>,
     security_exposure: SecurityExposure,
@@ -162,11 +163,11 @@ struct CheckTemplate {
 }
 
 impl CheckTemplate {
-    fn new(id: &'static str, group: CheckGroup, name: &'static str) -> Self {
+    fn new(id: &'static str, group: CheckGroup, name: impl Into<Cow<'static, str>>) -> Self {
         Self {
             id,
             group,
-            name,
+            name: name.into(),
             subsystem: group.default_subsystem(),
             path: None,
             security_exposure: SecurityExposure::None,

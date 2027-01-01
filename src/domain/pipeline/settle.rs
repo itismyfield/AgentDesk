@@ -6,7 +6,9 @@ use uuid::Uuid;
 use super::board::Case;
 use super::definition::{ChoiceResult, Work, option, refused, stop};
 use super::plan::Step;
-use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, TOOL_INTENT, Verdict};
+use super::run::{
+    Ask, Executor, Failure, Input, Kind, Outcome, Run, State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
+};
 use super::verdict::{Refusal, Report, Status};
 use crate::domain::decision_options::AskOption;
 
@@ -74,6 +76,7 @@ impl Case {
         if let Some(fields) = run.evidence.as_object_mut() {
             fields.remove("recheck_block");
             fields.remove("cloud_lease");
+            fields.remove(TOOL_CALLED_AT);
             if let Some(at) = run.check_after
                 && fields.contains_key("recheck_at")
             {
