@@ -90,7 +90,7 @@ const effects = [['delete', '파일·글·기록·브랜치·계정 등을 지�
   ['none', '넷에 들지 않음. 찾기·조사·요약·초안 쓰기·고치기·합치기·배포·재시작·적어 두기·알려 주기. 이미 지웠거나 보냈거나 결제한 것을 찾거나 확인하기, 그런 기능의 코드 고치기, 지우지 말거나 보내지 말라는 말도 여기에 속한다']]
 const effectMinimum = 0.5, askAgainMs = 3000, verdictMs = 10_000
 
-export function consequential(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, discarded: AbortSignal, internal: boolean) {
+export function consequential(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, discarded: AbortSignal, internal: Promise<boolean>) {
   const started = Date.now(), over = new AbortController()
   let needed = false
   discarded.addEventListener('abort', () => { if (!needed) over.abort() }, { once: true })
@@ -98,7 +98,7 @@ export function consequential(scope: VoiceScope, u: Utterance, io: Pick<VoiceTra
   async function ask() {
     const question = 'utterance가 지금 실제로 하라고 시킨 일의 종류. 낱말이 아니라 시킨 일의 결과로 고른다.'
       + ' internal_assignment가 참이면 안쪽 담당에게 맡긴 일이다. 맡기는 것 자체는 외부 발송이 아니다. 담당에게 실제 외부 발송을 시키면 send를 고른다.'
-    const request = { format: 'choice', question, options: effects, state: { utterance: u.text, internal_assignment: internal } }
+    const request = { format: 'choice', question, options: effects, state: { utterance: u.text, internal_assignment: await internal } }
     const { answer, confidence } = await decide(scope, u, io, request, over.signal, true) ?? {}
     if (typeof confidence !== 'number' || !effects.some(([key]) => key === answer)) throw new Error('no verdict')
     return answer !== 'none' && confidence >= effectMinimum

@@ -172,16 +172,27 @@ export function namesOf(agent: Agent) {
   return [agent.name_ko, agent.name, agent.id, ...aliases].filter((s): s is string => !!s)
 }
 
-const assignment = String.raw`(?:(?:한테|에게|께)\s*(?:.*\s)?(?:맡겨|시켜|물어봐|찾아)|(?:한테|에게|께|더러|보고\s+).*라고\s*(?:해|전해))(?:\s*(?:줘|주세요|줄래|봐))?[\s.!?？]*$`
+const relative = /^\s*(?:보[낸낼]|받[은을]|드[린릴]|[온올준줄]|보내는|받는|주는|오는)\s+/u
+const clause = /한테|에게|께|더러|보고\s|이라고|라고|[,.!?？"'“”‘’\n]/u
+
+function addressed(text: string, spoken: string) {
+  const pattern = new RegExp(`${spoken}\\s*(?:님|씨)?(?:(한테|에게|께|더러|보고)|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'gu')
+  for (const match of text.matchAll(pattern)) {
+    if (!match[1]) return true
+    const rest = text.slice(match.index + match[0].length)
+    if (match[1] === '보고' ? /^\s/u.test(rest) && clause.exec(rest)?.[0] === '라고' : !relative.test(rest)) return true
+  }
+  return false
+}
 
 export function called(text: string, agents: Agent[], answering = false) {
   if (answering && declined.test(text)) return []
   const heard = text.normalize('NFKC').toLowerCase()
   const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
     const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
-    const address = answering ? recipientPattern(spoken)
-      : new RegExp(`${spoken}\\s*(?:님|씨)?(?:${assignment}|\\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
-    return (key.length > 1 || key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name)) && address.test(heard) ? [{ agent, key }] : []
+    if (key.length < 2 && !(key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name))) return []
+    const hit = answering ? recipientPattern(spoken).test(heard) : addressed(heard, spoken)
+    return hit ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
   return [...new Set(longest.map(hit => hit.agent))]

@@ -104,10 +104,31 @@ fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(r"[\s_-]*");
-    let assignment = r"(?:(?:한테|에게|께)\s*(?:.*\s)?(?:맡겨|시켜|물어봐|찾아)|(?:한테|에게|께|더러|보고\s+).*라고\s*(?:해|전해))(?:\s*(?:줘|주세요|줄래|봐))?[\s.!?？]*$";
-    regex::Regex::new(&format!(
-        r"(?i)(?:^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){spoken}\s*(?:님|씨)?(?:{assignment}|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
-    )).is_ok_and(|pattern| pattern.is_match(text)).then_some(key)
+    static RELATIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^\s*(?:보[낸낼]|받[은을]|드[린릴]|[온올준줄]|보내는|받는|주는|오는)\s+")
+            .unwrap()
+    });
+    static CLAUSE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"한테|에게|께|더러|보고\s|이라고|라고|[,.!?？"'“”‘’\n]"#).unwrap()
+    });
+    let pattern = regex::Regex::new(&format!(
+        r"(?i)(?:^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]|(?:^|[^\pL\pN]){spoken}\s*(?:님|씨)?(?:(한테|에게|께|더러|보고)|\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)))"
+    )).ok()?;
+    pattern
+        .captures_iter(text)
+        .any(|hit| {
+            let Some(particle) = hit.get(1) else {
+                return true;
+            };
+            let rest = &text[particle.end()..];
+            if particle.as_str() == "보고" {
+                rest.starts_with(char::is_whitespace)
+                    && CLAUSE.find(rest).is_some_and(|m| m.as_str() == "라고")
+            } else {
+                !RELATIVE.is_match(rest)
+            }
+        })
+        .then_some(key)
 }
 
 fn domains(fields: &[String]) -> impl Iterator<Item = &str> {

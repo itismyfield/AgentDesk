@@ -2816,19 +2816,45 @@ test('voice_only_routes_to_the_named_worker_when_addressed_and_keeps_external_se
   const f = await room(t)
   f.state.agents[1].peer_keywords = ['호칭:연출가', '호칭:별돌']
   f.state.agents[2].peer_keywords = ['호칭:상황판']
-  const indirect = ['드라마 연출가한테 보낼 편지 초안을 써 줘', '상황판 보고 숫자가 맞는지 조사해 줘']
-  const direct = ['연출가한테 일정표 초안 맡겨 줘', '별돌보고 조사하라고 해', '상황판한테 물어봐 줘']
+  const indirect = ['드라마 연출가한테 보낼 편지 초안을 써 줘', '상황판 보고 숫자가 맞는지 조사해 줘',
+    '드라마 연출가한테 보낼 편지 찾아 줘', '드라마 연출가한테 온 편지 찾아 줘', '상황판 보고 마감이라고 전해 줘']
+  const direct = ['연출가한테 일정표 초안 맡겨 줘', '별돌보고 조사하라고 해', '상황판한테 물어봐 줘',
+    '드라마 연출가한테 보낼 편지 초안 상황판한테 맡겨 줘', '상황판 보고 숫자가 맞는지 별돌한테 물어보라고 해']
   for (const text of [...indirect, ...direct]) {
     await f.say(text)
     await f.drain()
   }
   assert.deepEqual(f.state.routed, indirect)
-  assert.deepEqual(f.state.handoffs.map(h => h.to), ['agent', 'agent', 'helper', 'helper', 'archive'])
+  assert.deepEqual(f.state.handoffs.map(h => h.to), [...indirect.map(() => 'agent'), 'helper', 'helper', 'archive', 'archive', 'helper'])
   f.state.effect = 'send'
   const external = '별돌한테 고객에게 편지를 보내라고 해'
   await f.say(external)
   await f.drain()
   assert.deepEqual(f.state.internalAssignments, new Set([...direct, external]))
   assert.equal(f.state.decision.agent_id, 'helper')
-  assert.equal(f.state.handoffs.length, 5)
+  assert.equal(f.state.handoffs.length, indirect.length + direct.length)
+})
+
+test('voice_recognizes_assignments_across_request_forms_even_on_the_first_turn', async t => {
+  const f = await room(t)
+  await f.leave()
+  const listed = Promise.withResolvers<void>()
+  f.state.listing = listed.promise
+  f.state.agents[1].peer_keywords = ['호칭:별돌']
+  await f.restart()
+  const first = '별돌한테 일정표 초안 맡겨 줘'
+  await f.say(first)
+  listed.resolve()
+  await setImmediate()
+  await f.drain()
+  const requests = ['한테 회의록 부탁해', '에게 맡길게', '께 회의록 찾아봐 줘', '더러 확인시켜 줘',
+    '한테 시켜서 회의록 정리해 줘', '한테 조사 맡기고 결과 알려 줘', '한테 회의록 찾아 달라고 말해 줘']
+  for (const suffix of requests) {
+    if (suffix.includes('달라고')) f.state.answer = 'chat'
+    await f.say('별돌' + suffix)
+    await f.drain()
+  }
+  assert.deepEqual(f.state.handoffs.map(h => h.to), [first, ...requests].map(() => 'helper'))
+  assert.deepEqual(f.state.internalAssignments, new Set([first, ...requests.map(suffix => '별돌' + suffix)]))
+  assert.deepEqual(f.state.routed, [])
 })
