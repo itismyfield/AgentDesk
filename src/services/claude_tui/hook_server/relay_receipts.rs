@@ -23,27 +23,41 @@ pub(crate) fn decision(allow: bool) -> Value {
 }
 
 pub(crate) const RESPONSE_BYTES: usize = 4096;
+const JOIN_STEPS: usize = 4096;
 
 fn joins_ambiguously(labels: &[&str]) -> bool {
     let words: Vec<_> = labels.iter().map(|label| format!("{label}, ")).collect();
-    let rest = |whole: &str, head: &str| {
-        let rest = whole.strip_prefix(head)?;
-        (!rest.is_empty()).then(|| rest.to_owned())
-    };
-    let mut open: Vec<String> = words
-        .iter()
-        .flat_map(|a| words.iter().filter_map(move |b| rest(b, a)))
-        .collect();
+    let mut open = Vec::new();
+    for (i, short) in words.iter().enumerate() {
+        for (j, long) in words.iter().enumerate().filter(|(j, _)| *j != i) {
+            let tail = long.strip_prefix(short.as_str());
+            open.extend(tail.map(|t| (t, 1u64 << j, 1u64 << i)));
+        }
+    }
     let mut seen = HashSet::new();
-    while let Some(tail) = open.pop() {
-        if words.contains(&tail) {
+    while let Some(state) = open.pop() {
+        if seen.len() == JOIN_STEPS {
             return true;
         }
-        for word in &words {
-            open.extend(rest(word, &tail).into_iter().chain(rest(&tail, word)));
+        if !seen.insert(state) {
+            continue;
         }
-        seen.insert(tail);
-        open.retain(|tail| !seen.contains(tail));
+        let (tail, ahead, behind) = state;
+        for (i, word) in words.iter().enumerate() {
+            let taken = behind | 1 << i;
+            if behind == taken {
+                continue;
+            }
+            if word == tail {
+                if taken != ahead {
+                    return true;
+                }
+            } else if let Some(rest) = tail.strip_prefix(word.as_str()) {
+                open.push((rest, ahead, taken));
+            } else if let Some(rest) = word.strip_prefix(tail) {
+                open.push((rest, taken, ahead));
+            }
+        }
     }
     false
 }

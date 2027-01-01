@@ -534,7 +534,6 @@ impl Worker {
             let question = window.as_ref().and_then(|w| w.question.as_ref());
             let gone = |id: &str| question.is_none_or(|q| q.request.1 != id);
             if let Some(id) = card.live_question()
-                && gone(id)
                 && let Some(kept) = &card.prompt.kept
                 && restore_question(&card.nonce, id, kept)
             {
@@ -549,12 +548,15 @@ impl Worker {
                         || (card.recorded() || card.prompt.missing_start) && window.is_none())
                 }
             };
-            if missing
-                && let Some(left) = SEEN_AGAIN_WITHIN
-                    .checked_sub(self.lost.get_or_insert_with(Instant::now).elapsed())
-            {
-                self.nonce = Some(card.nonce.clone());
-                return Ok(Some(left.min(RETRY)));
+            if missing {
+                let lost = self.lost.get_or_insert_with(Instant::now).elapsed();
+                if let Some(left) = SEEN_AGAIN_WITHIN.checked_sub(lost) {
+                    self.nonce = Some(card.nonce.clone());
+                    return Ok(Some(left.min(RETRY)));
+                }
+                if let Some(id) = card.live_question().filter(|_| old) {
+                    hook_server::stop_requests(&[id.to_owned()], Utc::now());
+                }
             }
             if let Some(w) = &window
                 && (old || w.opened != card.opened && w.record.is_none())

@@ -3434,11 +3434,14 @@ fn survey_answers_once_in_one_card() {
                 }
             });
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let asked = json!({"prompt_id":"turn","tool_name":tool,"tool_input":{"questions":[
+            let mut asked = json!({"prompt_id":"turn","tool_name":tool,"tool_input":{"questions":[
                 {"question":"Ship it?","header":"Ship","multiSelect":false,
                     "options":[{"label":"allow"},{"label":"deny"}]},
                 {"question":"Which parts?","header":"Parts","multiSelect":true,
                     "options":[{"label":"Server"},{"label":"Docs"},{"label":"Tests"}]}]}});
+            if parent.is_some() {
+                asked["tool_use_id"] = json!("q1");
+            }
             desk.hook("PreToolUse", tool, Some("q1"), asked.clone())
                 .await;
             let mut hook = permission_hook(desk, endpoint.clone(), &asked, None).await;
@@ -3482,6 +3485,16 @@ fn survey_answers_once_in_one_card() {
             cut.notify_one();
             await_within(gone.notified(), WAIT_CAP).await;
             if parent.is_some() {
+                use crate::services::chat::questions::record::Row;
+                let pool = desk.rig.pool();
+                let mut row = Row::load(pool, &desk.nonce).await.unwrap().unwrap();
+                let rehashed = |kept: &mut Option<_>| {
+                    let mut old = serde_json::to_value(kept.as_ref().unwrap()).unwrap();
+                    old[2]["input"] = json!(old[2]["input"].as_u64().unwrap() ^ 1);
+                    *kept = Some(serde_json::from_value(old).unwrap());
+                };
+                let saved = row.change(pool, |card| rehashed(&mut card.prompt.kept));
+                assert!(saved.await.unwrap());
                 desk.serving = tokio::spawn(super::super::session_choice::follow(
                     Arc::downgrade(&desk.rig.shared),
                     ProviderKind::Claude,
@@ -3515,9 +3528,21 @@ fn survey_answers_once_in_one_card() {
             desk.core.world().sessions[0].report("working");
             desk.tick().await;
 
+            let mut clash = json!({"prompt_id":"turn","tool_name":tool,"tool_input":{"questions":[
+                {"question":"Which set?","multiSelect":true,
+                    "options":[{"label":"A"},{"label":"B"},{"label":"A, B"}]}]}});
+            desk.hook("PreToolUse", tool, Some("q0"), clash.clone())
+                .await;
+            let refused = permission_hook(desk, endpoint.clone(), &clash, None).await;
+            let refused = await_within(refused.wait_with_output(), WAIT_CAP).await;
+            assert_eq!(answered(&refused.unwrap()), [Value::Null; 0]);
+            desk.hook("PostToolUse", tool, Some("q0"), clash.take())
+                .await;
+
             let mut child = json!({"agent_id":"child","agent_type":"Review","prompt_id":"turn",
                 "tool_name":tool,"tool_input":{"questions":[
-                    {"question":"Which color?","options":[{"label":"Red"},{"label":"Blue"}]}]}});
+                    {"question":"Which color?","multiSelect":true,
+                        "options":[{"label":"A"},{"label":"B"},{"label":"A, A, B"}]}]}});
             desk.hook("PreToolUse", tool, Some("q2"), child.clone())
                 .await;
             let root = {
@@ -3528,19 +3553,37 @@ fn survey_answers_once_in_one_card() {
             };
             desk.hook("PreToolUse", tool, Some("q3"), root.clone())
                 .await;
-            let early = permission_hook(desk, endpoint.clone(), &root, None).await;
+            let mut asks = root.clone();
+            if parent.is_none() {
+                asks.as_object_mut().unwrap().remove("prompt_id");
+            }
+            let early = permission_hook(desk, endpoint.clone(), &asks, None).await;
             let card = desk.shown(2).await;
             assert!(card.to_string().contains("Which size?"), "{card}");
-            let other = permission_hook(desk, endpoint, &child, None).await;
-            desk.hook("PostToolUse", tool, Some("q3"), root).await;
+            let other = permission_hook(desk, endpoint.clone(), &child, None).await;
+            if parent.is_none() {
+                let mut next = root.clone();
+                next["prompt_id"] = json!("next");
+                next["tool_input"]["questions"][0]["question"] = json!("Next size?");
+                desk.hook("PreToolUse", tool, Some("q4"), next).await;
+            } else {
+                desk.hook("PostToolUse", tool, Some("q3"), root.clone())
+                    .await;
+            }
             let early = await_within(early.wait_with_output(), WAIT_CAP).await;
             assert_eq!(answered(&early.unwrap()), [Value::Null; 0]);
             assert!(!desk.press(2, &card, 0).await);
+            if parent.is_some() {
+                asks["tool_use_id"] = json!("q3");
+                let late = permission_hook(desk, endpoint, &asks, None).await;
+                let late = await_within(late.wait_with_output(), WAIT_CAP).await;
+                assert_eq!(answered(&late.unwrap()), [Value::Null; 0]);
+            }
             let card = desk.shown(3).await;
             assert!(card.to_string().contains("Which color?"), "{card}");
-            assert!(desk.press(3, &card, 1).await);
+            assert!(desk.choose(3, &card, &["2"]).await);
             let other = await_within(other.wait_with_output(), WAIT_CAP).await;
-            child["tool_input"]["answers"] = json!({"Which color?":"Blue"});
+            child["tool_input"]["answers"] = json!({"Which color?":"A, A, B"});
             assert_eq!(answered(&other.unwrap()), [child["tool_input"].take()]);
             assert!(desk.keys().is_empty());
             server.abort();

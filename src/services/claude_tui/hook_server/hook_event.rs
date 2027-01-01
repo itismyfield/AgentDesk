@@ -80,8 +80,15 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeptChoice(Value, String, Tool);
+
+impl PartialEq for KeptChoice {
+    fn eq(&self, other: &Self) -> bool {
+        let stable = |t: &Tool| (t.agent.clone(), t.agent_type.clone(), t.detail.clone());
+        (&self.0, &self.1, stable(&self.2)) == (&other.0, &other.1, stable(&other.2))
+    }
+}
 
 struct Waiting {
     id: String,
@@ -127,13 +134,23 @@ impl Execution {
         })
     }
 
-    fn bind(&mut self) {
-        for w in self.waiting.iter_mut().filter(|w| w.call.is_none()) {
+    fn bind(&mut self, nonce: &str) {
+        for w in &mut self.waiting {
             let same = |t: &Tool| t.agent == w.tool.agent && t.input == w.tool.input;
             let mut matching = self.calls.iter().filter(|(_, call)| same(call));
-            w.call = matching.next().map(|(id, _)| id.clone());
-            w.call.take_if(|_| matching.next().is_some());
+            if w.call.is_none() {
+                w.call = matching.next().map(|(id, _)| id.clone());
+                w.call.take_if(|_| matching.next().is_some());
+            }
+            let own = |(id, t): &(String, Tool)| w.call.as_ref() == Some(id) && same(t);
+            if w.prompt.is_null() && w.tool.agent.is_none() && self.calls.iter().any(own) {
+                w.prompt = self.prompt.clone();
+            }
         }
+        self.end(Utc::now(), |w| {
+            let over = |call| permission_stopped(&finished(nonce, w.tool.agent.as_deref(), call));
+            w.call.as_deref().is_some_and(over)
+        });
         let late = self.waiting.iter().map(|w| w.id.clone());
         let late = late.filter(|id| self.rivals(id).any(|w| w.claimed));
         stop_requests(&late.collect::<Vec<_>>(), Utc::now());
@@ -166,8 +183,8 @@ fn question_tool(payload: &Value) -> Option<Tool> {
     })
 }
 
-fn finished(nonce: &str, call: &str) -> String {
-    format!("{nonce}/{call}")
+fn finished(nonce: &str, agent: Option<&str>, call: &str) -> String {
+    format!("{nonce}/{}/{call}", agent.unwrap_or_default())
 }
 
 pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: DateTime<Utc>) {
@@ -220,7 +237,7 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
                 .retain(|(known, call)| known != id || call.agent.as_deref() != agent);
             let lost = keep(&mut execution.calls, (id.to_owned(), tool));
             execution.overflow.extend(lost.map(|(_, t)| t.agent));
-            execution.bind();
+            execution.bind(nonce);
         }
         (HookEventKind::PermissionRequest, _) => {
             let Some(tool) = tool().filter(|t| t.detail.is_some()) else {
@@ -232,10 +249,8 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
         }
         (HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure, Some(id)) => {
             if payload["tool_name"] == "AskUserQuestion" {
-                execution.end(at, |w| {
-                    w.call.as_deref() == Some(id) && w.tool.agent.as_deref() == agent
-                });
-                stop_requests(&[finished(nonce, id)], at);
+                stop_requests(&[finished(nonce, agent, id)], at);
+                execution.bind(nonce);
             }
             let same =
                 |(known, call): &(String, Tool)| known == id && call.agent.as_deref() == agent;
@@ -309,21 +324,24 @@ pub fn keep_choice_request(nonce: &str, id: &str) -> Option<KeptChoice> {
 }
 
 pub fn restore_question(nonce: &str, id: &str, kept: &KeptChoice) -> bool {
-    let KeptChoice(_, call, tool) = kept;
+    let KeptChoice(prompt, call, _) = kept;
     let mut executions = executions();
     let Some(execution) = executions.get_mut(nonce) else {
         return false;
     };
     let mut waiting = execution.waiting.iter_mut();
-    let Some(w) = waiting.find(|w| w.id == id && w.call.is_none()) else {
+    let known = |w: &&mut Waiting| w.id == id && w.call.as_ref().is_none_or(|c| c == call);
+    let Some(w) = waiting
+        .find(known)
+        .filter(|w| w.call.is_none() || w.prompt.is_null() && !prompt.is_null())
+    else {
         return false;
     };
-    if permission_stopped(&finished(nonce, call)) {
-        execution.end(Utc::now(), |w| w.id == id);
-        return false;
+    w.call = Some(call.clone());
+    if w.prompt.is_null() {
+        w.prompt = prompt.clone();
     }
-    (w.call, w.tool) = (Some(call.clone()), tool.clone());
-    execution.bind();
+    execution.bind(nonce);
     true
 }
 
@@ -337,7 +355,7 @@ fn claim_question(nonce: &str, id: &str) -> bool {
     }
     let own = execution.waiting.iter_mut().filter(|w| w.id == id);
     own.for_each(|w| w.claimed = true);
-    execution.bind();
+    execution.bind(nonce);
     true
 }
 
@@ -510,7 +528,7 @@ impl Permission {
             };
             keep(&mut execution.waiting, waiting);
         }
-        execution.bind();
+        execution.bind(nonce);
         true
     }
 
