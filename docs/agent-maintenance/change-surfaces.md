@@ -480,6 +480,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/chat/answer/agy/boot_recovery.rs`
 - `src/services/chat/answer/agy/live.rs`
 - `src/services/chat/answer/agy/producer.rs`
+- `src/services/chat/answer/agy/recovery.rs`
 - `src/services/chat/answer/agy/replay.rs`
 - `src/services/chat/finish/active_supply.rs`
 - `src/services/chat/input/start/intake_turn.rs`
