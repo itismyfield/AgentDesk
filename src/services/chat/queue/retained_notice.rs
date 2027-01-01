@@ -15,6 +15,9 @@ pub(crate) const NO_AUTO_RESEND: &str =
     "이미 시작한 일이 두 번 실행될 수 있어 자동으로 다시 보내지 않아요.";
 pub const HOST_CHANGE: &str = "대화를 시작한 컴퓨터와 지금 설정이 달라요. 관리자에게 이전 컴퓨터에서 대화를 끝낸 뒤 설정을 확인하고 다시 시작해 달라고 알려 주세요. 종료가 확인될 때까지 연결을 유지해 주세요.";
 
+pub const SOURCE: &str = "retained_input_notice";
+pub const RESEND: &str = "retained.resend";
+
 async fn enqueue_notice(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -30,7 +33,7 @@ async fn enqueue_notice(
             target: &format!("channel:{channel}"),
             content: &text,
             bot: provider,
-            source: "retained_input_notice",
+            source: SOURCE,
             reason_code: Some(reason_code),
             session_key: Some(session_key),
         },
@@ -157,6 +160,20 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     Some(detail)
 }
 
+fn resendable(entry: &Value) -> Option<u64> {
+    let original = &entry["input"]["original"];
+    let single = original["source_message_ids"]
+        .as_array()
+        .is_none_or(|ids| ids.len() <= 1);
+    (single
+        && entry["notice"]["kind"] == "retained_retry_required"
+        && entry["disposition"] == "known_not_sent"
+        && original["author_is_bot"] == false)
+        .then(|| original["message_id"].as_u64())
+        .flatten()
+        .filter(|id| is_real_discord_message_id_value(*id))
+}
+
 pub async fn enqueue(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -177,7 +194,7 @@ pub async fn enqueue(
         serde_json::to_vec(&(provider, channel, namespace, stable))
     }
     .map_err(|error| error.to_string())?;
-    let key = format!("retained:{:x}", Sha256::digest(bytes));
+    let digest = Sha256::digest(bytes);
     let refused = kind == Some("readiness_unproven");
     let reason = &entry["reason"]["reason"];
     let mut body = match kind {
@@ -197,10 +214,13 @@ pub async fn enqueue(
         Some("retained_retry_required") => "글을 전달하지 못해 원문을 보관했어요. 필요하면 다시 보내 주세요.".into(),
         _ => format!("{UNCONFIRMED_NOTICE} 원문은 보관했어요. {NO_AUTO_RESEND} 결과를 먼저 확인해 주세요."),
     };
-    let reason_code = if refused {
-        "refused.readiness_unproven"
+    let (reason_code, key) = if let Some(id) = resendable(entry) {
+        let claim = u64::from_be_bytes(digest[..8].try_into().expect("digest prefix"));
+        (RESEND, format!("{RESEND}:{id}:claim-{claim}"))
+    } else if refused {
+        ("refused.readiness_unproven", format!("retained:{digest:x}"))
     } else {
-        "retained.unconfirmed"
+        ("retained.unconfirmed", format!("retained:{digest:x}"))
     };
     if let Some(detail) = original_detail(input, channel, lookup).await {
         body.push_str(&detail);
