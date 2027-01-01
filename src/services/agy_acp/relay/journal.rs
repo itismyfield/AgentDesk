@@ -16,7 +16,9 @@ use crate::services::platform::private_file::private;
 #[cfg(windows)]
 use crate::services::platform::private_file::windows as private_windows;
 pub(super) use crate::services::platform::private_file::{check_directory, open_private};
-use crate::services::tui_o::store::{append_file_synced, replace_private};
+use crate::services::tui_o::store::{
+    append_file, append_file_synced, replace_private, sync_file, sync_replacement,
+};
 
 pub const LOG: &str = "relay.log";
 pub const SOCKET: &str = "control.sock";
@@ -382,6 +384,14 @@ struct TimedRecord<T> {
     record: T,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observed_ms: Option<i64>,
+    #[serde(flatten)]
+    streamed: Streamed,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Streamed {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    streamed: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -424,6 +434,7 @@ pub(super) struct Journal {
     path: PathBuf,
     frontier_path: PathBuf,
     committed: Frontier,
+    unsaved: bool,
     held: bool,
 }
 
@@ -442,6 +453,7 @@ impl Journal {
             path,
             frontier_path: dir.join(FRONTIER),
             committed: Frontier::empty(header.log_id),
+            unsaved: false,
             held: false,
         };
         journal.append(&Record::Header {
@@ -474,7 +486,7 @@ impl Journal {
         record: &Record,
         observed_ms: Option<i64>,
     ) -> io::Result<Span> {
-        let mut spans = self.append_all([(record, observed_ms)])?;
+        let mut spans = self.append_all([(record, observed_ms, false)])?;
         spans
             .pop()
             .ok_or_else(|| invalid("relay log append is empty"))
@@ -482,18 +494,21 @@ impl Journal {
 
     pub(super) fn append_all<'a>(
         &mut self,
-        records: impl IntoIterator<Item = (&'a Record, Option<i64>)>,
+        records: impl IntoIterator<Item = (&'a Record, Option<i64>, bool)>,
     ) -> io::Result<Vec<Span>> {
         if self.held {
             return Err(invalid("relay log is held"));
         }
         self.held = true;
         let (mut next, mut frames, mut spans) = (self.committed, Vec::new(), Vec::new());
-        for (record, observed_ms) in records {
-            let bytes = if observed_ms.is_some() {
+        let mut must_save = false;
+        for (record, observed_ms, streamed) in records {
+            must_save |= !streamed;
+            let bytes = if observed_ms.is_some() || streamed {
                 serde_json::to_vec(&TimedRecord {
                     record,
                     observed_ms,
+                    streamed: Streamed { streamed },
                 })?
             } else {
                 serde_json::to_vec(record)?
@@ -509,11 +524,34 @@ impl Journal {
                 end: next.end,
             });
         }
-        append_file_synced(&mut self.file, &self.path, &frames)?;
-        replace_private(&self.frontier_path, &serde_json::to_vec(&next)?)?;
+        if must_save {
+            append_file_synced(&mut self.file, &self.path, &frames)?;
+            replace_private(&self.frontier_path, &serde_json::to_vec(&next)?)?;
+        } else {
+            append_file(&mut self.file, &self.path, &frames)?;
+        }
+        self.unsaved = !must_save;
         self.committed = next;
         self.held = false;
         Ok(spans)
+    }
+
+    pub(super) fn unsaved(&self) -> bool {
+        self.unsaved
+    }
+
+    pub(super) fn save(&mut self) -> io::Result<()> {
+        if !self.unsaved {
+            return Ok(());
+        }
+        if self.held {
+            return Err(invalid("relay log is held"));
+        }
+        self.held = true;
+        sync_file(&self.file, &self.path)?;
+        self.unsaved = false;
+        self.held = false;
+        Ok(())
     }
 }
 
@@ -523,6 +561,7 @@ pub struct Prefix {
     file: File,
     frontier_path: PathBuf,
     cursor: Scan,
+    saved: Frontier,
     limit: Frontier,
 }
 
@@ -567,10 +606,11 @@ impl Prefix {
             file: open_private(&dir.join(LOG))?,
             frontier_path: dir.join(FRONTIER),
             cursor: Scan(cursor),
+            saved: cursor,
             limit: cursor,
         };
-        let end = reader.durable_end()?;
-        match reader.next_until(end)? {
+        reader.read_saved()?;
+        match reader.next_until(reader.limit.end)? {
             Some(Entry {
                 record: Record::Header { header },
                 ..
@@ -604,6 +644,7 @@ impl Prefix {
             file: self.file.try_clone()?,
             frontier_path: self.frontier_path.clone(),
             cursor: Scan(self.cursor.0),
+            saved: self.saved,
             limit: self.limit,
         })
     }
@@ -626,35 +667,52 @@ impl Prefix {
         self.cursor.0.end
     }
 
-    pub fn durable_end(&mut self) -> io::Result<u64> {
+    fn read_saved(&mut self) -> io::Result<()> {
         let next: Frontier = serde_json::from_reader(open_private(&self.frontier_path)?)
             .map_err(|_| invalid("invalid relay frontier"))?;
         if next.log_id != self.cursor.0.log_id
-            || next.end < self.limit.end
+            || next.end < self.saved.end
+            || (next.end == self.saved.end && next.digest != self.saved.digest)
             || (next.end == self.limit.end && next.digest != self.limit.digest)
             || next.end > self.file.metadata()?.len()
         {
             return Err(invalid("invalid relay frontier"));
         }
-        #[cfg(unix)]
-        fsync_parent_dir(&self.frontier_path)?;
-        self.limit = next;
-        Ok(next.end)
+        if next.end > self.saved.end {
+            sync_replacement(&self.frontier_path)?;
+            self.saved = next;
+        }
+        if next.end > self.limit.end {
+            self.limit = next;
+        }
+        Ok(())
     }
 
-    pub fn next_until(&mut self, end: u64) -> io::Result<Option<Entry>> {
-        if end > self.limit.end && end > self.durable_end()? {
-            return Err(invalid("beyond durable relay frontier"));
+    pub fn durable_end(&mut self) -> io::Result<u64> {
+        self.read_saved()?;
+        if self.position() > self.limit.end {
+            self.limit = self.cursor.0;
         }
-        let start = self.position();
-        if start == end {
-            return Ok(None);
+        let end = self.file.metadata()?.len();
+        while self.limit.end < end {
+            let (next, bytes) = match self.frame(self.limit, end) {
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => break,
+                frame => frame?,
+            };
+            if !serde_json::from_slice::<Streamed>(&bytes).is_ok_and(|record| record.streamed) {
+                break;
+            }
+            self.limit = next;
         }
+        Ok(self.limit.end)
+    }
+
+    fn frame(&mut self, at: Frontier, end: u64) -> io::Result<(Frontier, Vec<u8>)> {
         let room = end
-            .checked_sub(start)
+            .checked_sub(at.end)
             .and_then(|n| n.checked_sub((LENGTH + HASH) as u64))
             .ok_or_else(|| invalid("incomplete relay record"))?;
-        self.file.seek(SeekFrom::Start(start))?;
+        self.file.seek(SeekFrom::Start(at.end))?;
         let mut length = [0; LENGTH];
         self.file.read_exact(&mut length)?;
         let len = u64::from_be_bytes(length);
@@ -665,13 +723,29 @@ impl Prefix {
         (&mut self.file).take(len).read_to_end(&mut bytes)?;
         let mut digest = [0; HASH];
         self.file.read_exact(&mut digest)?;
-        let next = self.cursor.0.advance(&bytes)?;
-        if next.digest != digest || (next.end == self.limit.end && digest != self.limit.digest) {
+        let next = at.advance(&bytes)?;
+        if next.digest != digest {
+            return Err(invalid("damaged relay prefix"));
+        }
+        Ok((next, bytes))
+    }
+
+    pub fn next_until(&mut self, end: u64) -> io::Result<Option<Entry>> {
+        if end > self.limit.end && end > self.durable_end()? {
+            return Err(invalid("beyond durable relay frontier"));
+        }
+        let start = self.position();
+        if start == end {
+            return Ok(None);
+        }
+        let (next, bytes) = self.frame(self.cursor.0, end)?;
+        if next.end == self.limit.end && next.digest != self.limit.digest {
             return Err(invalid("damaged relay prefix"));
         }
         let TimedRecord {
             record,
             observed_ms,
+            ..
         } = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid relay record"))?;
         self.cursor.0 = next;
         Ok(Some(Entry {
