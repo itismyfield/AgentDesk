@@ -138,8 +138,6 @@ impl Runner {
         let mut cancelled = BTreeSet::new();
         let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
         let callable = runs::callable(&self.pool, &self.node).await?;
-        let unclaimed = callable.iter().any(|(run, _)| run.node_id.is_none());
-        let strained = unclaimed && node_strained(&self.pool, config, &self.node).await?;
         for (run, workspace) in callable {
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
@@ -162,8 +160,7 @@ impl Runner {
                     tracing::warn!(run = %run.id, %error, "missing project tool not noted");
                 }
             }
-            let held = rests || strained && !ours && run.evidence["cancel"] != true;
-            if stopped || !(ours || here) || halted(&run) || held || !called.insert(lock) {
+            if stopped || !(ours || here) || halted(&run) || rests || !called.insert(lock) {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
