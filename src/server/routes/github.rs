@@ -43,6 +43,8 @@ pub struct CreateIssueBody {
     pub dependencies: Option<Vec<IssueDependencyInput>>,
     pub risks: Option<Vec<String>>,
     pub hints: Option<Vec<String>>,
+    #[serde(default)]
+    pub target_files: Vec<String>,
     pub auto_dispatch: Option<bool>,
     pub block_on: Option<Vec<i64>>,
     pub announcement_channel_id: Option<String>,
@@ -192,6 +194,7 @@ pub async fn create_issue(
             ),
         ],
         labels,
+        target_files: body.target_files,
     }
     .prepare()
     .map_err(|errors| validation_warnings.extend(errors))
@@ -393,7 +396,8 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         let request = json!({
             "repo":"ADK", "title":"필터를 복원한다", "background":"매번 다시 설정한다",
             "content":["조건을 저장한다"], "dod":["가".repeat(95)], "dod_summaries":{"1":"저장한 조건이 표시된다."},
-            "agent_id":"project-agentdesk", "labels":["내 부탁","agent:project-agentdesk"], "block_on":[42,7,7]
+            "agent_id":"project-agentdesk", "labels":["내 부탁","agent:project-agentdesk"], "block_on":[42,7,7],
+            "target_files":["src/server/A.rs","Makefile","docs/설치 안내.md"]
         });
         let posted = temp.path().join("posted.md");
         let mut invalid = request.clone();
@@ -407,11 +411,44 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(response["error"].as_str().unwrap().contains("dod[0]"));
         assert!(!posted.exists());
+        for path in [
+            "../a.rs",
+            "/etc/hosts",
+            "src/*.rs",
+            "없음",
+            " src/a.rs",
+            "a`b.rs",
+            "",
+        ] {
+            for dry_run in [true, false] {
+                let mut invalid = request.clone();
+                invalid["target_files"] = json!(["src/a.rs", path]);
+                invalid["dry_run"] = json!(dry_run);
+                let invalid = serde_json::from_value(invalid).unwrap();
+                let (status, Json(response)) = create_issue(State(test_state()), Json(invalid))
+                    .await
+                    .unwrap();
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+                let error = response["error"].as_str().unwrap();
+                assert!(
+                    error.contains(&format!("target_files[1] {path:?}")),
+                    "{error}"
+                );
+            }
+        }
+        assert!(!posted.exists());
         let mut body: CreateIssueBody = serde_json::from_value(request.clone()).unwrap();
         body.dry_run = Some(true);
         let (status, Json(preview)) = create_issue(State(test_state()), Json(body)).await.unwrap();
         assert_eq!(status, StatusCode::OK);
         assert!(!posted.exists());
+        let rendered = preview["rendered_body"].as_str().unwrap();
+        let files = "\n\n## 대상 파일\n- `src/server/A.rs`\n- `Makefile`\n- `docs/설치 안내.md`";
+        assert!(rendered.ends_with(files), "{rendered}");
+        assert_eq!(
+            github::issue_format::target_files(rendered).unwrap(),
+            request["target_files"]
+        );
         let (status, Json(response)) = create_issue(
             State(test_state()),
             Json(serde_json::from_value(request).unwrap()),

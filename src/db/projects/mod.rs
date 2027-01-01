@@ -257,7 +257,7 @@ impl Project {
         if epoch.is_some_and(|epoch| self.control_epoch != epoch) {
             return Err(conflict(
                 "control_epoch_conflict",
-                "제어 세대가 바뀌었습니다.",
+                "그 사이 프로젝트 상태가 바뀌었어요. 새로고침한 뒤 다시 시도해 주세요.",
             ));
         }
         if let Some(expected) = definition {

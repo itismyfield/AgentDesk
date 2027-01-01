@@ -1833,7 +1833,7 @@
   },
   {
     "category": "agents",
-    "description": "Get active turn status",
+    "description": "Get active turn status For a running session, reports live tool activity and start times from the same transcript as the conversation view.",
     "method": "GET",
     "path": "/api/agents/{id}/turn"
   },
@@ -2456,6 +2456,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "target_files": {
+        "description": "Repository-relative file paths written last in the body under `## 대상 파일`. Items made from issues that list the same file start one after another. An invalid path returns 422 naming it. The other public fields still refuse paths.",
+        "location": "body",
+        "required": false,
+        "type": "array[string]"
       },
       "title": {
         "description": "One sentence describing the user-visible change, without category prefixes",
@@ -4615,7 +4621,7 @@
   },
   {
     "category": "ops",
-    "description": "Token dashboard analytics with daily trend, heatmap, and usage breakdowns. Cached 10 min per period; after that the last result returns at once (X-Token-Analytics-Cache: stale) while one background scan refreshes it, and only a period never scanned waits. `generated_at` (RFC 3339) is when the data was computed; fresh=1 rescans before answering.",
+    "description": "Token dashboard analytics with daily trend, heatmap, and usage breakdowns. Cached 10 min per period; after that the last result returns at once (X-Token-Analytics-Cache: stale) while one background scan refreshes it, and only a period never scanned waits. `generated_at` (RFC 3339) is when the data was computed; fresh=1 rescans before answering. Aggregates replies from registered computers. computers gives included and total counts, missing names, and local UTC offsets; an answer built from a scan older than 10 minutes, or one a slow computer could not redo in time, is marked stale and not cached. Forwarded requests return only that computer.",
     "example": {
       "request": {
         "query": {
@@ -7405,9 +7411,16 @@
   },
   {
     "category": "ops",
-    "description": "Whether this browser is a connected device of the owner or a registered member: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
+    "description": "Whether this browser is a connected device of the owner or a registered member: {authenticated, user: {id, name, role, color, home_start_views} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
     "method": "GET",
     "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Claim one of the first two home visits for this connected dashboard user. Returns the session response with show_start and the updated count; a browser without a connected device gets authenticated false and is not counted. It stops at two and is shared across devices. Requires the same origin.",
+    "method": "POST",
+    "path": "/api/user-session/home-start",
     "subcategory": "auth"
   },
   {
@@ -7764,6 +7777,26 @@
       }
     },
     "path": "/api/decision-inbox/{request_id}"
+  },
+  {
+    "category": "agents",
+    "description": "Read one static PNG or JPEG (up to 2 MiB) on the same seat and with the same viewer checks as the decision. Returns 404 when absent or unavailable.",
+    "method": "GET",
+    "params": {
+      "request_id": {
+        "description": "Decision request id (UUID)",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "index": {
+        "description": "Zero-based image number",
+        "location": "path",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/decision-inbox/{request_id}/images/{index}"
   },
   {
     "category": "agents",
@@ -8148,7 +8181,7 @@
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
+        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
         "location": "body",
         "required": true,
         "type": "object"
@@ -8292,7 +8325,7 @@
         "type": "string"
       },
       "input": {
-        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository whose paths overlap do not start making stages together. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
+        "description": "Free-form input for the stages. `target_files` lists repository-relative paths; items of one repository that both list the same path do not start making stages together, and an item without a list neither waits nor makes others wait. Items created from an issue take its `## 대상 파일` list and follow it until they start, unless `input` is written with its own `target_files`. When a deployed fix for the same issue left the same criterion open, `input.repeat_reason` must say why it failed before a new item starts, including its first design stage. After two such deployments, implementation requires a new design reviewed by another AI.",
         "location": "body",
         "required": false,
         "type": "object"
@@ -8904,7 +8937,7 @@
   },
   {
     "category": "queue",
-    "description": "Take or give back a resource registered under projects.resources for an agent session that has no run. Send X-Agent-Id; the session named by `execution` must be live and belong to that agent (409 `session_not_live`, 409 `session_mismatch`). The seat shares the limit and the line of `/api/project-runs/{run}/resource` and answers the same way. One session holds one resource at a time (409 `resource_occupied`). The seat is freed on `release`, when the session closes or is replaced, and after the session has had no turn or its node has been gone for 60 minutes while another asks; `acquire` by the holder restarts that time. 422 `resource_unknown` for an unregistered name. `agentdesk project run acquire <resource> --agent <id>` fills in `execution` and waits.",
+    "description": "Take or give back a resource registered under projects.resources for an agent session that has no run. Send X-Agent-Id; the session named by `execution` must be live and belong to that agent (409 `session_not_live`, 409 `session_mismatch`). The seat shares the limit and the line of `/api/project-runs/{run}/resource` and answers the same way, `reason` included; the computer is the one the session runs on. One session holds one resource at a time (409 `resource_occupied`). The seat is freed on `release`, when the session closes or is replaced, and after the session has had no turn or its node has been gone for 60 minutes while another asks; `acquire` by the holder restarts that time. 422 `resource_unknown` for an unregistered name. `agentdesk project run acquire <resource> --agent <id>` fills in `execution` and waits.",
     "method": "POST",
     "params": {
       "action": {
@@ -8931,7 +8964,7 @@
   },
   {
     "category": "queue",
-    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages, by runs and by agent sessions count together against the registered limit, and everyone waits in one line in the order they came. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds and names the current `holders`, so repeat it until taken (`agentdesk project run acquire` does). A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
+    "description": "Take or give back a resource registered under projects.resources for the session working on this run. Seats taken by stages, by runs and by agent sessions count together against the registered limit, and everyone waits in one line in the order they came. `acquire` answers `held: true` once taken; `held: false` keeps the session in line for 30 seconds and names the current `holders`, so repeat it until taken (`agentdesk project run acquire` does). Until taken, `reason` is `resource` if the seats are full or its turn has not arrived, and `node_strained` if its computer has less than 15% memory available; a session waiting for memory keeps its place but lets others pass. `reason` is null once taken or on release, and a seat already held stays held when memory runs short. A run holds one resource at a time (409 `resource_occupied`). `release` frees only what this session took and may be repeated. The seat is also freed when the run ends. 409 `token_mismatch` for anyone but the holder; 422 `resource_unknown` for an unregistered name.",
     "method": "POST",
     "params": {
       "action": {

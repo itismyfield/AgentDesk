@@ -230,8 +230,8 @@ const LIVE_SESSIONS: &str = "SELECT DISTINCT channel, provider, owner, active FR
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct LiveTranscriptQuery {
-    channel_id: Option<String>,
-    after: Option<u64>,
+    pub(super) channel_id: Option<String>,
+    pub(super) after: Option<u64>,
 }
 
 pub trait LiveTurns: Send + Sync + 'static {
@@ -298,8 +298,46 @@ pub async fn agent_live_transcripts(
     if let Err(refused) = session_forwarding::enforce_receiver_fence(&headers, local, local) {
         return Ok(refused.into_response());
     }
+    let (turns, error) = read_live_turns(&state, pool, &id, &params, &headers).await?;
+    let status = if error.is_some() { "unavailable" } else { "ok" };
+    revalidated_json(
+        &headers,
+        &json!({
+            "agent_id": id,
+            "turns": turns,
+            "sources": { "session_node": { "status": status, "as_of": null, "error": error } },
+        }),
+    )
+}
+
+pub(super) async fn show_current(
+    state: &AppState<impl LiveTurns>,
+    pool: &sqlx::PgPool,
+    id: &str,
+    headers: &HeaderMap,
+    status: &mut super::AgentTurnStatus,
+) {
+    if let Some(channel) = status.live_channel() {
+        let params = LiveTranscriptQuery {
+            channel_id: Some(channel.into()),
+            after: None,
+        };
+        if let Ok((turns, None)) = read_live_turns(state, pool, id, &params, headers).await {
+            status.show_live_tools(&turns);
+        }
+    }
+}
+
+pub(super) async fn read_live_turns(
+    state: &AppState<impl LiveTurns>,
+    pool: &sqlx::PgPool,
+    id: &str,
+    params: &LiveTranscriptQuery,
+    headers: &HeaderMap,
+) -> AppResult<(Vec<Value>, Option<String>)> {
+    let local = state.cluster_instance_id.as_deref();
     let sessions: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(LIVE_SESSIONS)
-        .bind(&id)
+        .bind(id)
         .bind(&params.channel_id)
         .fetch_all(pool)
         .await
@@ -310,7 +348,7 @@ pub async fn agent_live_transcripts(
             None => {
                 here.insert((channel, provider));
             }
-            Some(owner) if active && !is_forwarded_request(&headers) => {
+            Some(owner) if active && !is_forwarded_request(headers) => {
                 elsewhere.insert(owner);
             }
             Some(_) => {}
@@ -325,7 +363,7 @@ pub async fn agent_live_transcripts(
                 continue;
             };
             let (live, unreadable) = registry.live_turns(&provider, number, params.after).await;
-            let owned = |live: &LiveTranscriptView| live.turn.agent_id.as_ref() == Some(&id);
+            let owned = |live: &LiveTranscriptView| live.turn.agent_id.as_deref() == Some(id);
             local_turns.extend(live.into_iter().filter(owned));
             if let Some(detail) = unreadable {
                 tracing::warn!(channel_id = number, %detail, "running turn not readable");
@@ -337,9 +375,9 @@ pub async fn agent_live_transcripts(
         .await
         .map_err(|e| AppError::database(format!("live origins: {e}")))?;
     let mut turns: Vec<Value> = local_turns.iter().map(|live| json!(live)).collect();
-    let context = ForwardCallerContext::from(&state);
+    let context = ForwardCallerContext::from(state);
     let remote = futures::future::join_all(elsewhere.iter().map(|owner| {
-        let read = session_node_turns(&context, pool, owner, &id, &params);
+        let read = session_node_turns(&context, pool, owner, id, params);
         tokio::time::timeout(SESSION_NODE_TIMEOUT, read)
     }));
     for answer in remote.await {
@@ -351,13 +389,5 @@ pub async fn agent_live_transcripts(
             Err(code) => error = Some(code),
         }
     }
-    let status = if error.is_some() { "unavailable" } else { "ok" };
-    revalidated_json(
-        &headers,
-        &json!({
-            "agent_id": id,
-            "turns": turns,
-            "sources": { "session_node": { "status": status, "as_of": null, "error": error } },
-        }),
-    )
+    Ok((turns, error))
 }

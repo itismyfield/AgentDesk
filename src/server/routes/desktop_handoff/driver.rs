@@ -23,7 +23,19 @@ pub(super) struct Desktop {
     pub tailremote: PathBuf,
     pub creation_root: Option<PathBuf>,
     pub backend: Arc<dyn CaptureBackend>,
-    pub cards: tokio::sync::Mutex<Option<Opened>>,
+    pub cards: tokio::sync::Mutex<CardOpens>,
+}
+
+#[derive(Default)]
+pub(super) struct CardOpens {
+    pub last: Option<Opened>,
+    watcher: Option<String>,
+}
+
+struct Isolated {
+    id: String,
+    screen: u32,
+    size: (f64, f64),
 }
 
 pub(super) struct Opened {
@@ -310,7 +322,12 @@ impl Desktop {
         serde_json::from_str(receipt.split_once('\n')?.1).ok()
     }
 
-    pub async fn open(&self, hash: &str, limit: Instant) -> Result<Value, Reply> {
+    pub async fn open(
+        self: &Arc<Self>,
+        hash: &str,
+        limit: Instant,
+        cards: &mut CardOpens,
+    ) -> Result<Value, Reply> {
         let mut target = self
             .target(hash)
             .ok_or_else(|| HandoffError::Closed.reply())?;
@@ -327,7 +344,46 @@ impl Desktop {
             sleep_until(gone).await;
         }
         close(&self.driver_bin, &session).await;
-        result
+        let (link, isolated) = result?;
+        cards.watcher = isolated.map(|display| self.watch_display(hash, &target, display));
+        Ok(link)
+    }
+
+    fn watch_display(
+        self: &Arc<Self>,
+        owner: &str,
+        target: &Target,
+        mut display: Isolated,
+    ) -> String {
+        let session = new_session();
+        let key = session.clone();
+        let args = json!({"session":session,"pid":target.pid,"window_id":target.window_id});
+        let owner = owner.to_owned();
+        let desktop = Arc::downgrade(self);
+        let bin = self.driver_bin.clone();
+        let until = Instant::now() + 30 * SECOND;
+        tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_millis(500)).await;
+                let Some(desktop) = desktop.upgrade() else {
+                    break;
+                };
+                let Ok(cards) = tokio::time::timeout_at(until, desktop.cards.lock()).await else {
+                    break;
+                };
+                if cards.watcher.as_ref() != Some(&session)
+                    || Instant::now() >= until
+                    || display
+                        .refill(&desktop, &owner, &args, until)
+                        .await
+                        .is_none()
+                {
+                    break;
+                }
+            }
+            close(&bin, &session).await;
+        });
+        key
     }
 
     async fn arrange(
@@ -337,7 +393,7 @@ impl Desktop {
         space: Option<&mut Space>,
         limit: Instant,
         plate: &mut Option<Instant>,
-    ) -> Result<Value, Reply> {
+    ) -> Result<(Value, Option<Isolated>), Reply> {
         let no_remote = |_| {
             failed(
                 "TailRemote가 준비되지 않았어요.",
@@ -370,10 +426,10 @@ impl Desktop {
         args: &Value,
         url: &str,
         displays: &[Value],
-    ) -> Result<Value, Reply> {
+    ) -> Result<(Value, Option<Isolated>), Reply> {
         let own = if self.backend.macos() {
             match self.isolate(hash, url, displays, args).await {
-                Ok(id) => Some(id),
+                Ok(display) => Some(display),
                 Err(reason) => {
                     tracing::warn!(reason, "handoff using primary display");
                     let _ = self.restore(Some(hash)).await;
@@ -387,7 +443,10 @@ impl Desktop {
         };
         self.front(args).await?;
         match own {
-            Some(id) => display_link(url, Some(id), false),
+            Some(display) => Ok((
+                display_link(url, Some(display.id.clone()), false)?,
+                Some(display),
+            )),
             None => self.shared_link(args, url, displays).await,
         }
     }
@@ -397,9 +456,9 @@ impl Desktop {
         args: &Value,
         url: &str,
         displays: &[Value],
-    ) -> Result<Value, Reply> {
+    ) -> Result<(Value, Option<Isolated>), Reply> {
         let id = self.shared_display(args, displays).await;
-        display_link(url, id.map_err(screen_error)?, true)
+        Ok((display_link(url, id.map_err(screen_error)?, true)?, None))
     }
 
     async fn expand_on_main(&self, hash: &str, args: &Value) {
@@ -413,17 +472,15 @@ impl Desktop {
         if before["pid"] == args["pid"] && self.arrangement().is_none() {
             let _ = self.record(&json!({"owner":hash,"frame":before,"shared":true}));
         }
-        self.fill_display(&layout["main"], args).await;
+        let _ = self.fill_display(&layout["main"], args).await;
     }
 
-    async fn fill_display(&self, bounds: &Value, args: &Value) {
-        let Some(mut area) = bounds.as_object().cloned() else {
-            return;
-        };
+    async fn fill_display(&self, bounds: &Value, args: &Value) -> Option<()> {
+        let mut area = bounds.as_object()?.clone();
         for attr in ["pid", "window_id", "session"] {
             area.insert(attr.into(), args[attr].clone());
         }
-        self.put(&Value::Object(area)).await;
+        self.put(&Value::Object(area)).await
     }
 
     async fn shared_display(
@@ -521,7 +578,7 @@ impl Desktop {
         if !self.backend.macos() || info["shared"] == true {
             let _ = self.restore(Some(owner)).await;
         } else if info["frame"]["window_id"] != args["window_id"] {
-            self.put(&info["frame"]).await;
+            let _ = self.put(&info["frame"]).await;
         }
         Ok(())
     }
@@ -543,8 +600,11 @@ impl Desktop {
         })
     }
 
-    async fn put(&self, frame: &Value) {
-        let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
+    async fn put(&self, frame: &Value) -> Option<()> {
+        call(&self.driver_bin, "set_window_frame", frame.clone())
+            .await
+            .ok()
+            .map(drop)
     }
 
     async fn window(&self, args: &Value, front: bool) -> Result<Value, HandoffError> {
@@ -611,6 +671,37 @@ impl Desktop {
     }
 }
 
+impl Isolated {
+    async fn refill(
+        &mut self,
+        desktop: &Desktop,
+        owner: &str,
+        args: &Value,
+        until: Instant,
+    ) -> Option<()> {
+        let info = desktop.arrangement()?;
+        if info["owner"] != owner || info["id"] != self.id || !info["others"].is_null() {
+            return None;
+        }
+        let window = args["window_id"].as_u64()?;
+        let layout = desktop.backend.layout(Some(self.screen), window).ok()?;
+        (layout[window.to_string()]["pid"] == args["pid"]).then_some(())?;
+        let bounds = &layout["display"];
+        let size = display_size(bounds)?;
+        if self.size != size {
+            (Instant::now() < until).then_some(())?;
+            desktop.fill_display(bounds, args).await?;
+            self.size = size;
+        }
+        Some(())
+    }
+}
+
+fn display_size(bounds: &Value) -> Option<(f64, f64)> {
+    let size = (bounds["width"].as_f64()?, bounds["height"].as_f64()?);
+    (size.0 > 0. && size.1 > 0.).then_some(size)
+}
+
 fn virtual_id(displays: &[Value]) -> Option<&Value> {
     displays.iter().find(|d| d["name"] == VIRTUAL_DISPLAY)
 }
@@ -654,7 +745,7 @@ impl Desktop {
         for (window, frame) in frames.as_object().into_iter().flatten() {
             let listed = !frame["pid"].is_null() && now[window]["pid"] == frame["pid"];
             if window != except && listed && now[window] != *frame {
-                self.put(frame).await;
+                let _ = self.put(frame).await;
             }
         }
     }
@@ -665,7 +756,7 @@ impl Desktop {
         url: &str,
         displays: &[Value],
         args: &Value,
-    ) -> Result<String, &'static str> {
+    ) -> Result<Isolated, &'static str> {
         let window = args["window_id"]
             .as_u64()
             .filter(|w| *w > 0)
@@ -756,10 +847,11 @@ impl Desktop {
                 let mut frame = frame.clone();
                 frame["x"] = json!(0);
                 frame["y"] = json!(40);
-                self.put(&frame).await;
+                let _ = self.put(&frame).await;
             }
         }
-        self.fill_display(&current["display"], args).await;
+        let size = display_size(&current["display"]).ok_or("virtual display size unavailable")?;
+        let _ = self.fill_display(&current["display"], args).await;
         let checked = self
             .backend
             .layout(Some(screen), window)
@@ -770,7 +862,11 @@ impl Desktop {
         if checked["present"] != true || checked[&key]["pid"] != args["pid"] {
             return Err("target missing from virtual display");
         }
-        Ok(id.to_owned())
+        Ok(Isolated {
+            id: id.to_owned(),
+            screen,
+            size,
+        })
     }
 
     pub async fn restore(&self, hash: Option<&str>) -> Option<()> {
@@ -787,7 +883,7 @@ impl Desktop {
             return None;
         }
         if info["shared"] == true {
-            self.put(&info["frame"]).await;
+            let _ = self.put(&info["frame"]).await;
             return self.forget_arrangement();
         }
         if !info["pin"].is_null() {

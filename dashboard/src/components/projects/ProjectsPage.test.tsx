@@ -461,19 +461,20 @@ it("opens an earlier definition from the history without touching the current on
 });
 
 it.each([
-  ["en", ["To start", "구현", "Done"], "Starts when you turn on the project"],
-  ["ko", ["시작 전", "구현", "끝남"], "프로젝트를 켜면 시작해요"],
-] as const)("shows fixed board text in %s and leaves mixed or unknown text as sent (#13079)", async (language, names, planned) => {
+  ["en", ["To start", "구현", "Done"], "Starts when you turn on the project", "Waiting for free memory on a computer"],
+  ["ko", ["시작 전", "구현", "끝남"], "프로젝트를 켜면 시작해요", "컴퓨터의 메모리에 여유가 나기를 기다려요"],
+] as const)("shows fixed board text in %s and leaves mixed or unknown text as sent (#13079)", async (language, names, planned, memory) => {
   const todo = (id: string, reason: string, text: string) => projectItemFixture({ id, status: "ready", board_stage: "$todo", pending: { reason, stage: null, text } });
   const sent = [["needs", "앞선 일감을 기다려요 · #1"], ["result", "시험 결과를 기다려요"], ["new_reason", "새 이유예요"]];
-  server.items = [todo("planned", "planned", "프로젝트를 켜면 시작해요"), ...sent.map(([reason, text]) => todo(reason, reason, text)),
+  server.items = [todo("planned", "planned", "프로젝트를 켜면 시작해요"),
+    todo("memory", "node_strained", "컴퓨터의 메모리에 여유가 나기를 기다려요"), ...sent.map(([reason, text]) => todo(reason, reason, text)),
     projectItemFixture({ id: "b" }), projectItemFixture({ id: "c", status: "done", board_stage: "$done" })];
   await show(true, "/projects?id=p1", language);
   await act(async () => client.invalidateQueries());
   await settle();
   expect(Object.keys(columns())).toEqual(names);
   const why = (id: string) => container.querySelector(`[data-board-card="${id}"] span[title]`)?.textContent;
-  expect(["planned", ...sent.map(([reason]) => reason)].map(why)).toEqual([planned, ...sent.map(([, text]) => text)]);
+  expect(["planned", "memory", ...sent.map(([reason]) => reason)].map(why)).toEqual([planned, memory, ...sent.map(([, text]) => text)]);
   await act(async () => container.querySelector<HTMLElement>('[data-board-card="planned"]')!.click());
   await settle();
   expect(document.querySelector('[data-testid="item-why"]')?.textContent).toBe(planned);

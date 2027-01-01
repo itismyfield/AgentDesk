@@ -50,11 +50,7 @@ pub(super) fn manual_channel_mode(state: &mut Value) {
     clear_auto_assignment(state);
 }
 
-async fn locked(
-    db: &mut PgConnection,
-    id: u64,
-    parent: u64,
-) -> Result<(Value, Value, Option<ProviderKind>)> {
+async fn locked(db: &mut PgConnection, id: u64, parent: u64) -> Result<(Value, Value, Value)> {
     async fn read(db: &mut PgConnection, id: u64) -> Result<Value> {
         let raw = Setting("channel_ai", &id.to_string())
             .lock_preference(db)
@@ -72,7 +68,7 @@ async fn locked(
     } else {
         state["auto_mode"].clone()
     };
-    Ok((state, mode, channel_provider(&inherited, "provider")))
+    Ok((state, mode, inherited))
 }
 
 async fn store(db: &mut PgConnection, id: u64, state: Value) -> Result<()> {
@@ -203,6 +199,7 @@ pub struct AutoPick {
     parent: u64,
     mode: Value,
     generation: i64,
+    pub current: ProviderKind,
     pub provider: ProviderKind,
     pub agent: String,
     pub fixed: bool,
@@ -238,17 +235,27 @@ pub async fn prepare_auto_channel(
     let Some((agent, owner)) = owner(&mut tx, parent).await? else {
         return Ok(Ready(Current));
     };
+    let configured = owner
+        .configured_provider_for_channel(|channel| channel == parent.to_string())
+        .filter(ProviderKind::is_supported);
     let fixed = fixed_channel_provider(&[owner], parent, initial);
-    let provider = fixed
+    let parent_provider = channel_provider(&inherited, "provider");
+    let current = fixed
         .clone()
         .or_else(|| channel_provider(&state, "provider"))
-        .or(inherited)
+        .or_else(|| parent_provider.clone())
         .unwrap_or_else(|| initial.clone());
+    let provider = fixed
+        .clone()
+        .or(parent_provider.filter(|_| !inherited["auto_mode"].is_string()))
+        .or(configured)
+        .unwrap_or_else(|| current.clone());
     Ok(Pick(AutoPick {
         id,
         parent,
         mode,
         generation: auto_clear_generation(&mut tx, id).await?,
+        current,
         provider,
         agent,
         fixed: fixed.is_some(),
@@ -292,7 +299,7 @@ impl AutoPick {
         if self.parent != self.id {
             state["parent"] = self.parent.into();
         }
-        choose_channel_ai(&mut state, &self.provider, &choice.provider);
+        choose_channel_ai(&mut state, &self.current, &choice.provider);
         state["model"] = choice.model.clone().into();
         state["effort"] = choice.effort.clone().into();
         state["auto_reason"] = choice.reason.clone().into();

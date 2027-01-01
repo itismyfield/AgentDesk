@@ -238,7 +238,7 @@ where
 {
     use super::{finish_recorded, recovery::sealed_plans};
     use crate::services::agy_acp::relay::output::pending_timer;
-    use crate::services::tui_o::store::agy_delivery::journal_channels;
+    use crate::services::tui_o::store::agy_delivery::listed_channels;
 
     let RecoveryScope {
         root,
@@ -454,7 +454,7 @@ where
         return settled;
     }
     let journals = checked(
-        journal_channels(root),
+        listed_channels(root),
         None,
         "agy sealed custody destinations could not be read",
     )
@@ -808,6 +808,35 @@ where
     if cleared.is_empty() || mailbox_active(channel).await? {
         return Ok(());
     }
+    let archive_finished =
+        async |cleared: &[(super::replay::TurnLease, uuid::Uuid)]| -> Result<(), String> {
+            for (lease, execution) in cleared {
+                let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions
+                WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
+                  AND discord_token_hash=$3 AND (replace(active_turn_nonce,'-','')=$4
+                  OR replay_session_held(current_replay_receipt_id,active_dispatch_id)
+                  OR (replace(hosted_execution->>'execution_nonce','-','')=$5 AND hosted_execution->>'state' IN ('pending','bound'))))")
+                .bind(scope.provider.as_str()).bind(channel.to_string()).bind(scope.token_hash)
+                .bind(lease.key.nonce.simple().to_string()).bind(execution.simple().to_string())
+                .fetch_one(scope.pool).await.map_err(|e|e.to_string())?;
+                if !held && !mailbox_active(channel).await? {
+                    gate.admit(|current| {
+                        (current == epoch).then(|| {
+                            crate::services::tui_o::store::agy_delivery::finish_clear(
+                                scope.root,
+                                scope.provider.as_str(),
+                                *lease,
+                                *execution,
+                            )
+                        })
+                    })
+                    .flatten()
+                    .transpose()
+                    .map_err(|e| format!("{e:?}"))?;
+                }
+            }
+            Ok(())
+        };
     let channel_key = channel.to_string();
     let sql = "SELECT id, active_turn_nonce, hosted_execution
                 FROM sessions s WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
@@ -827,7 +856,7 @@ where
         .await
         .map_err(|error| error.to_string())?;
     let Some((row, turn_nonce, raw)) = candidate else {
-        return Ok(());
+        return archive_finished(&cleared).await;
     };
     let HostedRecord::Known(record) = HostedRecord::decode(Some(&raw)) else {
         return Ok(());
@@ -853,7 +882,7 @@ where
         .await
         .map_err(|error| format!("{error:?}"))?
         .map_err(|error| error.to_string())?;
-    Ok(())
+    archive_finished(&cleared).await
 }
 
 enum Unbound {

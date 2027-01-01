@@ -562,6 +562,16 @@ export function isRoutineRunning(routine: RoutineRecord): boolean {
   return Boolean(routine.in_flight_run_id) || routine.last_run?.status === "running";
 }
 
+export function routineOverdueAt(routine: RoutineRecord): number | null {
+  const due = parseTime(routine.next_due_at);
+  return routine.status === "enabled" && !isRoutineRunning(routine) && due !== null ? due + 60_001 : null;
+}
+
+export function isRoutineOverdue(routine: RoutineRecord, now: number): boolean {
+  const at = routineOverdueAt(routine);
+  return at !== null && at <= now;
+}
+
 const DAY = 86_400_000;
 
 export const KST_OFFSET_MS = 9 * 3_600_000;

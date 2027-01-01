@@ -1613,6 +1613,8 @@ async fn recorded_sealed_exit(
     };
     if completion_key.is_some() {
         verify().await;
+        let archived = path.with_file_name("done").join(path.file_name().unwrap());
+        std::fs::rename(archived, &path).unwrap();
         let mut state: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         state["ended"] = json!("Inflight");
@@ -2040,7 +2042,9 @@ async fn corrupt_delivery_journal_is_not_a_free_previous_turn_wait() {
 
 async fn check_capped_setup(failure: Option<&str>) {
     use crate::services::chat::discord_fixture::make_shared_data_for_tests;
-    use crate::services::chat::queue::{input_owner::ingress, retained_notice};
+    use crate::services::chat::queue::input_owner::{
+        ingress, notice::drain_synchronously_for_tests as drain,
+    };
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let mut shared = make_shared_data_for_tests();
     let provider = ProviderKind::Antigravity;
@@ -2066,7 +2070,7 @@ async fn check_capped_setup(failure: Option<&str>) {
     assert_eq!(ingress::adopt(&shared, &provider, channel).await, Ok(true));
     admit_fixture(&shared, channel, message, "preserved input").await;
     let mailbox = shared.mailbox(channel);
-    for attempt in 0..6 {
+    for attempt in 0..4 {
         let sent = attempt_owned(&shared, channel, message, async |state, cancel| {
             state.user_text = "preserved input".into();
             if let Some(failure) = failure {
@@ -2110,14 +2114,8 @@ async fn check_capped_setup(failure: Option<&str>) {
                 .expect("damaged journal must prevent handoff")
         })
         .await;
-        if failure.is_some_and(|why| why.starts_with("provider auth profile")) {
-            assert_eq!(sent.len(), usize::from(attempt == 0));
-            if let Some(body) = sent.first() {
-                assert!(body.contains("계정") && body.contains("다시 시도"));
-                assert!(!body.contains("private"));
-            }
-        }
-        if attempt < 5 {
+        assert!(sent.is_empty());
+        if attempt < 3 {
             mailbox
                 .v2_request(|slot| {
                     let owner = slot.as_mut().unwrap();
@@ -2128,47 +2126,14 @@ async fn check_capped_setup(failure: Option<&str>) {
                 .unwrap();
         }
     }
-    let retained = mailbox
-        .v2_request(|slot| {
-            let owner = slot.as_ref().unwrap();
-            assert!(owner.front().is_none());
-            assert!(owner.snapshot.items.is_empty());
-            Ok(owner.json()?["retained_inputs"].clone())
-        })
-        .await
-        .unwrap();
-    assert_eq!(retained.as_array().unwrap().len(), 1);
-    assert_eq!(retained[0]["input"]["original"]["text"], "preserved input");
-    assert_eq!(retained[0]["disposition"], "known_not_sent");
-    assert_eq!(
-        retained[0]["notice"],
-        serde_json::json!({"kind":"retained_retry_required","enqueued":false})
-    );
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let notice = retained_notice::enqueue(
-        &pool,
-        provider.as_str(),
-        channel.get(),
-        &namespace,
-        &retained[0],
-        None,
-    );
-    let id = notice.await.unwrap();
-    assert_eq!(
-        retained_notice::enqueue(
-            &pool,
-            provider.as_str(),
-            channel.get(),
-            &namespace,
-            &retained[0],
-            None
-        )
-        .await
-        .unwrap(),
-        id
-    );
+    for _ in 0..2 {
+        drain(&pool, &mailbox, provider.as_str(), channel.get())
+            .await
+            .unwrap();
+    }
+    assert_eq!(owned_inputs(&shared, channel).await, [message.get()]);
     let posted: Vec<String> =
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
             .bind(format!("channel:{channel}"))
@@ -2550,7 +2515,11 @@ fn official_setup_retry_preserves_the_same_front_pg() {
             let mailbox = shared.mailbox(channel);
             let due = mailbox.v2_request(|slot| {
                 let owner = slot.as_mut().unwrap();
-                owner.tick(owner.deadline_due().ok_or("retry due missing")?)
+                match owner.deadline_due() {
+                    Some(due) => owner.tick(due),
+                    None if owner.resume_waiting()? => Ok(()),
+                    None => Err("the front waits for nothing".into()),
+                }
             });
             due.await.unwrap();
         };
@@ -2631,21 +2600,50 @@ async fn check_owned_waiting_inputs() {
         let login = recorded_failure(ProduceFailure::Unsent(login_required.into()));
         attempt(waiting[0], login).await;
     }
-    for charged in 1..=6 {
+    let state = async || {
+        let read = mailbox.v2_request(|slot| {
+            let owner = slot.as_ref().unwrap();
+            let held = owner.retry_waiting(&owner.front().ok_or("no front")?);
+            Ok((held, owner.deadline_due()))
+        });
+        read.await.unwrap()
+    };
+    let mut previous = 0;
+    for _ in 0..3 {
         attempt(waiting[0], "session_mismatch".into()).await;
-        if charged < 6 {
-            attempt(waiting[0], "session_mismatch".into()).await;
-            let due = mailbox.v2_request(|slot| {
-                let owner = slot.as_mut().unwrap();
-                let due = owner.deadline_due().ok_or("no retry due")?;
-                owner.tick(due)
-            });
-            due.await.unwrap();
-        }
+        let (held, due) = state().await;
+        let due = due.expect("a failed setup is retried later");
+        assert!(held && due > previous, "{due} after {previous}");
+        previous = due;
+        let tick = mailbox.v2_request(move |slot| slot.as_mut().unwrap().tick(due));
+        tick.await.unwrap();
+        assert!(!state().await.0);
     }
-    let (next, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
-    assert_eq!(next.claim().front().1.message_id, waiting[1].get());
-    next.settle(OwnedEnd::HandOff).await;
+    attempt(waiting[0], "session_mismatch".into()).await;
+    assert_eq!(state().await, (true, None));
+    let order = waiting.map(MessageId::get);
+    assert_eq!(owned_inputs(&shared, channel).await, order);
+
+    let resumed = mailbox.v2_request(|slot| slot.as_mut().unwrap().resume_waiting());
+    assert_eq!(resumed.await, Ok(true));
+    assert!(!state().await.0);
+    attempt(waiting[0], "session_mismatch".into()).await;
+    assert_eq!(state().await, (true, None));
+
+    let arrived = MessageId::new(100_000_009_307_065);
+    let input = waiting_input(&shared, arrived, "a new input".into());
+    let kept = original(&provider, channel, None, &input).unwrap();
+    let admitted = kept.admit(&mailbox).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+    assert!(!state().await.0);
+    let mut delivered = Vec::new();
+    while !owned_inputs(&shared, channel).await.is_empty() {
+        let (next, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        delivered.push(next.claim().front().1.message_id);
+        delivered.extend(next.claim().followers().iter().map(|item| item.message_id));
+        next.settle(OwnedEnd::HandOff).await;
+    }
+    assert_eq!(delivered, [order[0], order[1], arrived.get()]);
     let kept = mailbox
         .v2_request(|slot| {
             let owner = slot.as_ref().unwrap();
@@ -2653,7 +2651,7 @@ async fn check_owned_waiting_inputs() {
             Ok((owner.snapshot.items.len(), kept))
         })
         .await;
-    assert_eq!(kept, Ok((0, 1)));
+    assert_eq!(kept, Ok((0, 0)));
     let handed = waiting[1].get();
     let held = mailbox
         .v2_request(move |slot| Ok(slot.as_ref().unwrap().decision_held(handed, "")))
@@ -2874,15 +2872,14 @@ async fn input_behind_a_capped_agy_setup_runs_next() {
     let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
     admit_fixture(&shared, channel, capped, "capped").await;
-    admit_fixture(&shared, channel, waiting, "next").await;
     let mailbox = shared.mailbox(channel);
     let (mut kicks, _hook) = kicks_at(channel);
-    for attempt in 0..6 {
+    for attempt in 0..4 {
         attempt_owned(&shared, channel, capped, async |_, _| {
             "session_mismatch".into()
         })
         .await;
-        if attempt < 5 {
+        if attempt < 3 {
             mailbox
                 .v2_request(|slot| {
                     let owner = slot.as_mut().unwrap();
@@ -2892,7 +2889,8 @@ async fn input_behind_a_capped_agy_setup_runs_next() {
                 .unwrap();
         }
     }
-    assert_eq!(owned_inputs(&shared, channel).await, [waiting.get()]);
+    assert_eq!(owned_inputs(&shared, channel).await, [capped.get()]);
+    admit_fixture(&shared, channel, waiting, "next").await;
     crate::services::chat::schedule_deferred_idle_queue_kickoff(
         shared.clone(),
         ProviderKind::Antigravity,
@@ -2901,11 +2899,16 @@ async fn input_behind_a_capped_agy_setup_runs_next() {
     );
     tokio::time::timeout(Duration::from_secs(1), kicks.recv())
         .await
-        .expect("the runnable input behind a capped one wakes");
-    let (next, result) = super::super::OwnerTurn::claimed_for_test(&shared, channel).await;
-    assert_eq!(next.claim().front().1.message_id, waiting.get());
-    next.settle(OwnedEnd::HandOff).await;
-    assert!(result.await.unwrap().is_ok());
+        .expect("a new input wakes the capped one");
+    let mut delivered = Vec::new();
+    while !owned_inputs(&shared, channel).await.is_empty() {
+        let (next, result) = super::super::OwnerTurn::claimed_for_test(&shared, channel).await;
+        delivered.push(next.claim().front().1.message_id);
+        delivered.extend(next.claim().followers().iter().map(|item| item.message_id));
+        next.settle(OwnedEnd::HandOff).await;
+        assert!(result.await.unwrap().is_ok());
+    }
+    assert_eq!(delivered, [capped.get(), waiting.get()]);
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -410,7 +410,7 @@ expected_closure_if = {
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate, "fake_e2e" => PrNextestWiring::PR_FAKE.fetch("if"),
-  "required_contexts" => "${{ always() && (#{label_gate}) }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
+  "required_contexts" => "${{ always() && !github.event.pull_request.draft && (#{label_gate}) }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 })
 %w[lint dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
@@ -458,16 +458,13 @@ pin_run = <<~SH
        scripts/check-ci-runner-hardening.sh
      SH
 expected_required_job = {
-  "name" => "${{ (#{label_gate}) && 'CI required' || 'CI required (label ignored)' }}",
+  "name" => "${{ !github.event.pull_request.draft && (#{label_gate}) && 'CI required' || 'CI required (not run)' }}",
   "needs" => expected_closure_if.keys - %w[required_contexts rust_scope],
   "if" => expected_closure_if.fetch("required_contexts"),
   "runs-on" => "ubuntu-24.04",
   "timeout-minutes" => 15,
   "permissions" => {"contents" => "read"},
   "steps" => [
-    {"name" => "Reject draft PR", "if" => "github.event.pull_request.draft",
-     "env" => {"BASH_ENV" => "/dev/null"}, "shell" => "bash",
-     "run" => "echo \"draft PR: CI runs when the PR is marked ready for review\"\nexit 1\n"},
     {"uses" => checkout_action, "with" => {"persist-credentials" => false}},
     {"name" => "Verify pinned judge and CI structure", "id" => "pins", "continue-on-error" => true,
      "env" => {"BASH_ENV" => "/dev/null"}, "shell" => "bash", "run" => pin_run},
@@ -489,7 +486,7 @@ required_source = if required_key_node
 end
 required_source = required_source&.sub(script_needs.map { |id| "      - #{id}\n" }.join, "      - <script-jobs>\n")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "827b35a1235689eb9d804e351f9b5a29765f08e3b2cfbf228a706aac375260fb"
+unless required_source_sha256 == "024df46156e4faa4a4e27d1d46c7b4922807551869ceb2dcadd5066bb86e476d"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -1059,7 +1056,7 @@ errors << "Windows must test the upstream commit" unless windows["runs-on"] == "
 errors << "nightly must retain only its complementary Windows lanes" unless !nightly_jobs.key?("full_windows") && %w[platform_compile windows_exact_targets].all? { |id| nightly_jobs.key?(id) }
 mac = nightly_jobs.fetch("macos_lib")
 crates = %w[adk-failure-policy adk-base adk-test-support adk-upper-relay adk-mobile adk-store adk-runtime adk-engine adk-discord adk-chat agentdesk]
-errors << "macOS libraries must run as bounded independent jobs" unless mac["strategy"] == {"max-parallel"=>2,"fail-fast"=>false,"matrix"=>{"crate"=>crates}} && mac["runs-on"] == "macos-latest" && mac["timeout-minutes"].to_i.positive? && !mac["continue-on-error"]
+errors << "macOS libraries must use one runner after the full macOS job" unless mac["needs"] == "full_macos" && mac["strategy"] == {"max-parallel"=>1,"fail-fast"=>false,"matrix"=>{"crate"=>crates}} && mac["runs-on"] == "macos-latest" && mac["timeout-minutes"].to_i.positive? && !mac["continue-on-error"]
 errors << "nightly must execute the macOS exact list and the crate matrix" unless nightly_jobs.dig("full_macos", "steps").any? { |s| s["run"] == "bash scripts/ci/macos-library.sh --exact" } && mac.fetch("steps").any? { |s| s["run"] == 'bash scripts/ci/macos-library.sh "$CRATE"' && !s["continue-on-error"] }
 errors.each { |message| warn "#{main_path}: #{message}" }
 exit(errors.empty? ? 0 : 1)

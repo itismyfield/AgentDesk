@@ -6,10 +6,10 @@ use uuid::Uuid;
 
 use super::error::Result;
 use super::runs::{
-    InLine, Open, Seats, change_open, free, hold_resource_line, holds_token, item_of, open,
+    InLine, Open, Seats, change_open, free, hold_resource_line, holds_token, item_of, one, open,
 };
 use super::{ProjectError, Workspaces, conflict, invalid, missing};
-use crate::domain::pipeline::{Run, State};
+use crate::domain::pipeline::{NODE_STRAINED, Run, State};
 
 const WAIT_SECONDS: i64 = 30;
 const STAGE_WAIT_SECONDS: i32 = 90;
@@ -44,6 +44,64 @@ pub struct SeatRequest<'a> {
     pub token: &'a str,
     pub resource: &'a str,
     pub action: SeatAction,
+    pub node_strained: bool,
+}
+
+pub enum SeatTarget {
+    Held,
+    Node(Option<String>),
+}
+
+fn already_held(run: &Run, name: &str) -> Result<bool> {
+    if !run.open()
+        || run.agent().is_none()
+        || run.state == State::Reserved
+        || run.evidence["cancel"] == true
+    {
+        let rule = "진행 중인 세션만 자원을 얻을 수 있습니다.";
+        return Err(conflict("run_not_ready", rule));
+    }
+    if run.resource_held {
+        if run.resource.as_deref() == Some(name) {
+            return Ok(true);
+        }
+        let rule = "이미 다른 자원을 차지했습니다. 먼저 놓고 얻으세요.";
+        return Err(conflict("resource_occupied", rule).with_context("resource", &run.resource));
+    }
+    Ok(false)
+}
+
+pub async fn target(
+    pool: &PgPool,
+    id: Uuid,
+    token: &str,
+    name: &str,
+    thread_alias: &str,
+) -> Result<SeatTarget> {
+    let mut conn = pool.acquire().await?;
+    let run = one(&mut conn, id).await?;
+    holds_token(&run, Some(token))?;
+    if already_held(&run, name)? {
+        return Ok(SeatTarget::Held);
+    }
+    if run.node_id.as_deref() != Some(thread_alias) {
+        return Ok(SeatTarget::Node(run.node_id));
+    }
+    let (Some(thread), Some(agent)) = (run.evidence["thread_id"].as_str(), run.agent()) else {
+        return Ok(SeatTarget::Node(None));
+    };
+    let host = sqlx::query_scalar::<_, String>(
+        "SELECT instance_id FROM sessions
+         WHERE thread_channel_id = $1 AND agent_id = $2 AND provider = $3
+           AND instance_id IS NOT NULL AND closed_at IS NULL
+         ORDER BY last_heartbeat DESC NULLS LAST, id DESC LIMIT 1",
+    )
+    .bind(thread)
+    .bind(&agent.agent)
+    .bind(&agent.provider)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(SeatTarget::Node(host))
 }
 
 pub async fn session_seat(
@@ -60,9 +118,7 @@ pub async fn session_seat(
     let run = run.cloned().ok_or_else(|| missing("run", request.run))?;
     holds_token(&run, Some(request.token))?;
     let held = match request.action {
-        SeatAction::Acquire => {
-            acquire(&mut tx, &mut open, seats, run, request.resource, actor).await?
-        }
+        SeatAction::Acquire => acquire(&mut tx, &mut open, seats, run, &request, actor).await?,
         SeatAction::Release => release(&mut tx, &mut open, run, request.resource, actor).await?,
     };
     tx.commit().await?;
@@ -74,23 +130,12 @@ async fn acquire(
     open: &mut Open,
     seats: &Seats,
     run: Run,
-    name: &str,
+    request: &SeatRequest<'_>,
     actor: &str,
 ) -> Result<bool> {
-    if !run.open()
-        || run.agent().is_none()
-        || run.state == State::Reserved
-        || run.evidence["cancel"] == true
-    {
-        let rule = "진행 중인 세션만 자원을 얻을 수 있습니다.";
-        return Err(conflict("run_not_ready", rule));
-    }
-    if run.resource_held {
-        if run.resource.as_deref() == Some(name) {
-            return Ok(true);
-        }
-        let rule = "이미 다른 자원을 차지했습니다. 먼저 놓고 얻으세요.";
-        return Err(conflict("resource_occupied", rule).with_context("resource", run.resource));
+    let name = request.resource;
+    if already_held(&run, name)? {
+        return Ok(true);
     }
     if !seats.contains_key(name) {
         return Err(invalid("resource_unknown", "등록되지 않은 자원입니다."));
@@ -106,9 +151,9 @@ async fn acquire(
         since,
         who: run.id.to_string(),
     };
-    if free(&mut *conn, seats, place).await? {
+    if !request.node_strained && free(&mut *conn, seats, place).await? {
         edit(conn, open, run.id, actor, |run| {
-            leave_line(run);
+            run.leave_session_line();
             run.resource = Some(name.to_owned());
             run.resource_held = true;
             run.evidence["called_at"] = json!(now);
@@ -118,7 +163,7 @@ async fn acquire(
         return Ok(true);
     }
     let until = now + Duration::seconds(WAIT_SECONDS);
-    if waiting {
+    if waiting && (run.evidence[NODE_STRAINED] == true) == request.node_strained {
         sqlx::query(
             "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{waiting_until}', $2) WHERE id = $1",
         )
@@ -131,6 +176,11 @@ async fn acquire(
             run.evidence["waiting_resource"] = json!(name);
             run.evidence["waiting_since"] = json!(since);
             run.evidence["waiting_until"] = json!(until);
+            if request.node_strained {
+                run.evidence[NODE_STRAINED] = json!(true);
+            } else if let Some(fields) = run.evidence.as_object_mut() {
+                fields.remove(NODE_STRAINED);
+            }
         })
         .await?;
     }
@@ -150,7 +200,7 @@ async fn release(
         run.evidence["waiting_until"].is_string() && run.evidence["waiting_resource"] == name;
     if run.open() && (taken || waiting) {
         edit(conn, open, run.id, actor, |run| {
-            leave_line(run);
+            run.leave_session_line();
             if taken {
                 run.resource = None;
                 run.resource_held = false;
@@ -179,14 +229,6 @@ async fn edit(
     Ok(())
 }
 
-fn leave_line(run: &mut Run) {
-    if let Some(fields) = run.evidence.as_object_mut() {
-        for name in ["waiting_resource", "waiting_since", "waiting_until"] {
-            fields.remove(name);
-        }
-    }
-}
-
 pub async fn keep_stage_place(pool: &PgPool, run: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{waiting_until}',
@@ -209,11 +251,12 @@ pub struct LiveSession {
     id: i64,
     pub key: String,
     pub channel: String,
+    pub node: Option<String>,
 }
 
 pub async fn live_session(pool: &PgPool, execution: &str) -> Result<LiveSession> {
-    let found: Option<(i64, String, String)> = sqlx::query_as(
-        "SELECT id, session_key, channel_id FROM sessions
+    let found: Option<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, session_key, channel_id, instance_id FROM sessions
          WHERE identity_kind = 'discord_channel' AND closed_at IS NULL
            AND hosted_execution->>'execution_nonce' = $1
            AND hosted_execution->>'state' IN ('pending', 'bound')",
@@ -221,8 +264,13 @@ pub async fn live_session(pool: &PgPool, execution: &str) -> Result<LiveSession>
     .bind(execution)
     .fetch_optional(pool)
     .await?;
-    let (id, key, channel) = found.ok_or_else(ended)?;
-    Ok(LiveSession { id, key, channel })
+    let (id, key, channel, node) = found.ok_or_else(ended)?;
+    Ok(LiveSession {
+        id,
+        key,
+        channel,
+        node,
+    })
 }
 
 fn ended() -> ProjectError {
@@ -236,6 +284,7 @@ pub struct AgentSeatRequest<'a> {
     pub agent: &'a str,
     pub resource: &'a str,
     pub action: SeatAction,
+    pub node_strained: bool,
 }
 
 pub async fn agent_seat(
@@ -286,8 +335,8 @@ pub async fn agent_seat(
                 since,
                 who: id.to_string(),
             };
-            let agent = request.agent;
-            Some(if free(&mut *tx, seats, place).await? {
+            let (agent, strained) = (request.agent, request.node_strained);
+            Some(if !strained && free(&mut *tx, seats, place).await? {
                 let mut seat = json!({"resource": name, "agent": agent, "held": true});
                 if !working {
                     seat["rested_at"] = json!(now);
@@ -295,7 +344,8 @@ pub async fn agent_seat(
                 seat
             } else {
                 let until = now + Duration::seconds(WAIT_SECONDS);
-                json!({"resource": name, "agent": agent, "held": false, "since": since, "until": until})
+                json!({"resource": name, "agent": agent, "held": false, "since": since,
+                    "until": until, NODE_STRAINED: strained})
             })
         }
     };

@@ -15,6 +15,7 @@ use crate::services::session_host::event_stream::{
     OscConnection, OscRawConnection, OscRawConnector,
 };
 use crate::services::session_host::model::{HostError, HostOscEvent, Osc7501Record};
+use crate::services::session_host::peer_read::limit_read_while_peer_open;
 
 pub(super) struct Connector {
     pub(super) cli: RexCli,
@@ -54,7 +55,7 @@ impl TimedSocket {
 
 impl Read for TimedSocket {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.left()?))?;
+        limit_read_while_peer_open(&self.stream, self.left()?)?;
         self.stream.read(buf)
     }
 }

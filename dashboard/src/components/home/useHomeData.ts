@@ -1,3 +1,4 @@
+import { useDeviceSession } from "../common/personalData";
 import { z } from "zod";
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getAgentTurn } from "../../api/agentActivity";
@@ -10,6 +11,7 @@ import { publicHealth, type RuntimeConfigResponse } from "../../api/settingsRunt
 import { FAILED_READ_RETRY_MS, onLiveSignal, paced, type Paced } from "../../lib/liveChanges";
 import type { Agent } from "../../types";
 import { auditAgents, defaultAuditProvider } from "../audit/auditModel";
+import { routineOverdueAt } from "../dashboard/routineModel";
 import type { HomeHealth, HomeMementoStatus, HomeTurn, RawUsageProvider } from "./homeModel";
 
 export interface Loaded<T> {
@@ -24,7 +26,9 @@ const TURN_READ_GAP_MS = 30_000;
 export const TURN_TOPICS: readonly string[] = ["turn", "agent"];
 export const NO_TOPICS: readonly string[] = [];
 
-export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[], enabled = true): Loaded<T> {
+export const useStartCardVisit = () => useDeviceSession().showStart;
+
+export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[], enabled = true, revision = 0, nextRead?: (data: T, now: number) => number): Loaded<T> {
   const [state, setState] = useState<Loaded<T>>({ data: null, failed: false, at: null });
   useEffect(() => {
     if (!enabled) return;
@@ -32,6 +36,7 @@ export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[]
     let generation = 0;
     let settled = 0;
     let readAt = 0;
+    let dueTimer: number | undefined;
     let missed = false;
     const run = () => {
       readAt = Date.now();
@@ -43,7 +48,15 @@ export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[]
         apply();
       };
       load()
-        .then((data) => finish(() => setState({ data, failed: false, at: Date.now() })))
+        .then((data) => finish(() => {
+          const at = Date.now();
+          setState({ data, failed: false, at });
+          if (nextRead) {
+            window.clearTimeout(dueTimer);
+            const due = nextRead(data, readAt);
+            if (Number.isFinite(due)) dueTimer = window.setTimeout(runIfVisible, Math.min(2_147_483_647, Math.max(0, due - at)));
+          }
+        }))
         .catch(() => finish(() => {
           setState((previous) => ({ ...previous, failed: true }));
           retry.request(FAILED_READ_RETRY_MS);
@@ -64,13 +77,14 @@ export function useLiveRead<T>(load: () => Promise<T>, topics: readonly string[]
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
+      window.clearTimeout(dueTimer);
       stop();
       reread.cancel();
       retry.cancel();
       recheck.cancel();
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [load, topics, enabled]);
+  }, [load, topics, enabled, revision, nextRead]);
   return state;
 }
 
@@ -125,6 +139,13 @@ export async function loadHealthDetailOnDemand(): Promise<HomeHealth> {
 export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
   const data = await request("/api/routines", { suppressErrorToast: true }, "RoutineListResponse");
   return data.routines ?? [];
+}
+
+export function nextRoutineRead(rows: RoutineRecord[], now: number): number {
+  return rows.reduce((next, row) => {
+    const at = routineOverdueAt(row);
+    return at !== null && at > now && !row.overdue_reason ? Math.min(next, at) : next;
+  }, Infinity);
 }
 
 const rateLimitsResponse = z.object({

@@ -136,7 +136,10 @@ pub fn configure_onboarding_core(
         .map(str::trim)
         .find(|id| !id.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        .unwrap_or_else(|| match config.cluster.enabled {
+            true => uuid::Uuid::new_v4().to_string(),
+            false => super::ClusterConfig::STANDALONE_NODE.to_owned(),
+        });
     let core = config
         .session_hosts
         .core_mut(kind)

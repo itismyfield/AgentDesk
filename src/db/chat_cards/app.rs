@@ -39,6 +39,10 @@ pub struct AppCard {
     pub after_turn_id: Option<String>,
     #[sqlx(skip)]
     pub tool_question: bool,
+    #[sqlx(skip)]
+    pub asks: Option<&'static str>,
+    #[sqlx(skip)]
+    pub ended_reason: Option<&'static str>,
 }
 
 impl AppCard {

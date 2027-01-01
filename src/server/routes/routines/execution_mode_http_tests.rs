@@ -1729,6 +1729,37 @@ async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_pat
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn overdue_routine_names_the_global_stop_until_it_is_lifted_pg() {
+    let scripts = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
+    let peer = "100.64.0.1:1";
+    let path = "/api/routines";
+    let body = r#"{"script_ref":"daily.js"}"#;
+    let (status, _, created) = conditional_request(&app, "POST", path, peer, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    sqlx::query("UPDATE routines SET next_due_at = NOW() - INTERVAL '2 minutes'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reason = async || {
+        let (status, _, listed) = conditional_request(&app, "GET", path, peer, "").await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        listed["routines"][0]["overdue_reason"].clone()
+    };
+    crate::db::global_stop::stop(&pool, None).await.unwrap();
+    assert_eq!(
+        reason().await,
+        "모두 멈춤 상태예요. 다시 시작하면 실행돼요."
+    );
+    crate::db::global_stop::resume(&pool).await.unwrap();
+    assert_eq!(reason().await, "컴퓨터가 예약을 시작하기를 기다려요.");
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn wake_check_timeout_rejects_registration_and_explains_a_failed_run_pg() {

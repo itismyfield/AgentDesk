@@ -1,7 +1,7 @@
 use super::{DiscordOutboundClient, HttpOutboundClient};
 use crate::services::chat::krx_tui_o_test_host::repost_io::{Mock, reply};
 use adk_runtime::services::image_format::{
-    MAX_IMAGE_BYTES, Rejected, check_bytes, encoded_fits, extension_matches,
+    MAX_IMAGE_BYTES, Rejected, check_bytes, encoded_fits, extension_matches, is_private_image,
 };
 use serde_json::{Value, json};
 
@@ -18,6 +18,38 @@ fn image_format_keeps_upload_boundaries() {
     ] {
         assert_eq!(extension_matches(filename, mime), matches, "{filename}");
     }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let private = adk_runtime::runtime_layout::private_images_dir(root);
+    let nested = private.join("nested");
+    let sibling = private.with_file_name("private_images2");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    let shot = nested.join("shot.png");
+    let copy = sibling.join("shot.png");
+    std::fs::write(&shot, b"fixture").unwrap();
+    std::fs::copy(&shot, &copy).unwrap();
+    assert!(is_private_image(root, &shot));
+    assert!(!is_private_image(root, &copy));
+    let dotted = sibling.join("../private_images/nested/shot.png");
+    assert!(is_private_image(root, &dotted));
+    #[cfg(unix)]
+    {
+        let link = sibling.join("linked");
+        std::os::unix::fs::symlink(&nested, &link).unwrap();
+        assert!(is_private_image(root, &link.join("shot.png")));
+        assert!(is_private_image(root, &link.join("../unlinked.png")));
+        let file_link = sibling.join("file-link");
+        std::os::unix::fs::symlink(&shot, &file_link).unwrap();
+        assert!(is_private_image(root, &file_link));
+        std::fs::remove_file(&shot).unwrap();
+        assert!(is_private_image(root, &file_link));
+        assert!(is_private_image(root, &link.join("shot.png")));
+    }
+    #[cfg(not(unix))]
+    std::fs::remove_file(&shot).unwrap();
+    assert!(is_private_image(root, &dotted));
+    assert!(!is_private_image(root, &copy));
     let edge = MAX_IMAGE_BYTES.div_ceil(3) * 4;
     assert!(encoded_fits(edge) && !encoded_fits(edge + 1));
 
