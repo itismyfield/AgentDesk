@@ -352,8 +352,11 @@ impl OutboundDelivery for SerenityOutboundClient {
             http: self.http.clone(),
             slots: self.slots.clone().filter(|_| policy.paced),
             reply_required: policy.reply_required,
-            resend_original: intent.idempotency.correlation_id
-                == crate::services::message_outbox::forward_exhausted::OWNER_LOSS_RESEND,
+            resend_original: [
+                crate::services::message_outbox::forward_exhausted::OWNER_LOSS_RESEND,
+                crate::services::chat::queue::retained_notice::RESEND,
+            ]
+            .contains(&intent.idempotency.correlation_id.as_str()),
             embed: intent.embed.take(),
             task_status: self.task_status,
         };
