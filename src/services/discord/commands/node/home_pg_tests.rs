@@ -321,6 +321,32 @@ mod movement_tests {
         assert!(crate::services::tui_o::cutover::record_thread_child(&other));
     }
 
+    async fn park_other_sessions(pool: &sqlx::PgPool, active: &str, channels: &[u64], node: &str) {
+        for provider in ["claude", "codex", "antigravity"] {
+            if provider == active {
+                continue;
+            }
+            for channel in channels {
+                sqlx::query("INSERT INTO sessions(session_key,provider,channel_id,instance_id,status,raw_provider_session_id)
+                    VALUES ($1,$2,$3,$4,'idle',$1)")
+                    .bind(format!("parked-{provider}-{channel}"))
+                    .bind(provider).bind(channel.to_string()).bind(node).execute(pool).await.unwrap();
+            }
+        }
+    }
+
+    async fn assert_parked(pool: &sqlx::PgPool, node: &str, count: i64) {
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sessions WHERE session_key LIKE 'parked-%'
+            AND raw_provider_session_id=session_key AND status='idle' AND instance_id=$1",
+        )
+        .bind(node)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, count);
+    }
+
     async fn assert_only_parent_cleared(pool: &sqlx::PgPool, parent: u64) {
         let cleared: Vec<String> = sqlx::query_scalar(
             "SELECT channel_id FROM channel_session_clear_boundaries WHERE clear_generation > 0",
@@ -727,6 +753,9 @@ mod movement_tests {
             record
         };
         test_support::insert_session(&pool, &bound(parent, NODE)).await;
+        if matches!(mode, Handback::Local) {
+            park_other_sessions(&pool, provider.as_str(), &[parent, child], NODE).await;
+        }
         let mut pick = NodePickerPending {
             owner: 42.into(),
             target_channel_id: parent.into(),
@@ -1162,6 +1191,9 @@ mod movement_tests {
                 "{result:?}, cleared={cleared}"
             );
             assert!(core.world().sessions.iter().all(|session| !session.live));
+            if matches!(mode, Handback::Local) {
+                assert_parked(&pool, NODE, 4).await;
+            }
             if remote {
                 let gate = shared.dispatch.admission_gate(parent);
                 let _released = tokio::time::timeout(Duration::from_secs(2), gate.read())
@@ -1650,6 +1682,11 @@ mod movement_tests {
                 .await
             );
         }
+        let parked = parent + 600;
+        if matches!(scenario, RoundTrip) {
+            register_thread(parent, parked);
+            park_other_sessions(&rig.pool, &pick.provider, &[parent, parked], "third").await;
+        }
         let gate = shared.dispatch.admission_gate(channel);
         let scope;
         {
@@ -1671,6 +1708,9 @@ mod movement_tests {
             assert!(matches!(moving.await.unwrap(), WriteOutcome::Applied(_)));
             let admitted = incoming.await;
             placement(&rig.pool, &pick, channel, B).await;
+            if matches!(scenario, RoundTrip) {
+                assert_parked(&rig.pool, "third", 4).await;
+            }
             if child.is_some() {
                 let owner: String = sqlx::query_scalar("SELECT owner_instance_id FROM intake_session_owners WHERE raw_channel_id=$1 AND status='active'")
                     .bind(busy.to_string()).fetch_one(&rig.pool).await.unwrap();
@@ -1690,6 +1730,9 @@ mod movement_tests {
             let delivery = post(&rig.pool, B, "811").await;
             config.cluster.instance_id = Some(B.into());
             let _b = boot(&config);
+            if matches!(scenario, RoundTrip) {
+                register_thread(parent, parked);
+            }
             let _id = local(B);
             execution::read_observation(&rig.pool, &pick.provider, channel, B)
                 .await
@@ -1750,6 +1793,7 @@ mod movement_tests {
             assert!(matches!(result.unwrap(), WriteOutcome::Applied(_)));
         }
         placement(&rig.pool, &pick, channel, NODE).await;
+        assert_parked(&rig.pool, "third", 4).await;
         let raw = channel.to_string();
         let stamp = scope.stamp();
         let stale = scope.acquire_for_test(&raw, "answer", stamp.as_ref());
@@ -2071,6 +2115,7 @@ mod movement_tests {
         acquire(pool, owned, "mac-a").await;
         let owned_key = format!("claude/{TOKEN}/{NODE}:owned");
         test_support::seed_session_row_keyed(pool, &owned_key, owned, None).await;
+        park_other_sessions(pool, "claude", &[empty], "mac-a").await;
         let result = move_node::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
             .await
             .unwrap();
@@ -2118,6 +2163,7 @@ mod movement_tests {
         };
         let moved = move_node::apply(runtime, &pick, Some("mac-a"), false, &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
+        assert_parked(pool, "mac-a", 2).await;
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
         let replay = chat::input::start::worker_replay_admission(&shared, &request, true);
         assert!(replay.await.is_some());
