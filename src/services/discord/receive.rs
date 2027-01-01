@@ -149,7 +149,7 @@ pub async fn handle_event(
     data: &Data,
 ) -> Result<(), Error> {
     let event_started = std::time::Instant::now();
-    let mut position = gate::IntakePosition::enter(ctx, data, event);
+    let mut position = gate::IntakePosition::enter(data, event);
     match event {
         serenity::FullEvent::ThreadUpdate { new: thread, .. }
         | serenity::FullEvent::ThreadCreate { thread } => {
@@ -243,6 +243,7 @@ pub async fn handle_event(
             Ok(())
         }).await,
         serenity::FullEvent::Message { new_message } => scope_intake_reads(true, Box::pin(async {
+            let mut routed = data.shared.clone();
             let route = async {
             intake_stage::mark(new_message.id.get(), "gate_enter", None);
             if new_message.guild_id.is_none() {
@@ -271,7 +272,7 @@ pub async fn handle_event(
                 if data.shared.restart.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                     return Ok(());
                 }
-                drop(position);
+                drop(position.take());
                 tokio::select! {
                     _ = changes.changed() => {}
                     next = async {
@@ -280,9 +281,15 @@ pub async fn handle_event(
                         session_runtime::observe_intake_channel(&turn_io(&ctx.http), channel_id).await
                     } => observation = next
                 }
-                position = gate::IntakePosition::enter(ctx, data, event);
+                position = gate::IntakePosition::enter(data, event);
             }
-            if !settings::receives(observation.effective_channel_id(),crate::services::channel_roles::config_projection::channel_name(observation.effective_channel_id().get()).as_deref(),&data.provider){return Ok(())}
+            let effective = observation.effective_channel_id();
+            let name = crate::services::channel_roles::config_projection::channel_name(effective.get());
+            let receives = position.as_ref().map_or_else(
+                || settings::receives(effective, name.as_deref(), &data.provider),
+                |position| position.receives(effective, name.as_deref(), &data.provider),
+            );
+            if !receives { return Ok(()); }
             let forum = (observation.effective_channel_id() != channel_id).then_some(observation.effective_channel_id());
             thread_read.finish(if forum.is_some() { "thread" } else { "no_thread_proof" });
             if forum.is_some() && let Some(pool) = &data.shared.pg_pool {
@@ -336,19 +343,22 @@ pub async fn handle_event(
             }
             if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
             let stop = actions::text_command_match::is_stop_command(new_message.content.trim());
+            if let Some(position) = position.as_mut() { position.route().await; }
             let mut selected = data.selected(channel_id, observation.effective_channel_id(), stop, Some(new_message.id.get())).await?;
             if matches!(&handoff, http::Handoff::Ordinary) && !stop {
                 let route = gate::resolve_automatic_input(
                     receiver_data, selected.as_ref().unwrap_or(receiver_data), ctx,
-                    &observation, &roles, new_message, position.as_ref(),
+                    &observation, &roles, new_message, position.as_mut(),
                 ).await?;
                 if let Some(route) = route {
                     use crate::services::chat::models::auto::ConversationRoute;
                     if matches!(route, ConversationRoute::Stale) { return Ok(()); }
+                    if let Some(position) = position.as_mut() { position.route().await; }
                     selected = receiver_data.selected(channel_id, observation.effective_channel_id(), false, Some(new_message.id.get())).await?;
                 }
             }
             let data=selected.as_ref().unwrap_or(data);
+            routed = data.shared.clone();
             let mut dispatch_ctx;
             let (ctx,current_bot_id)=if selected.is_some(){
                 if let Some(target)=crate::services::chat::outbound::bot_http::context(&data.shared.http){(target,target.cache.current_user().id)}else{
@@ -613,9 +623,6 @@ pub async fn handle_event(
                     Vec::new(),
                 );
                 let attachments = Span::start(message, "attachments_route");
-                if let Some(position) = &position {
-                    position.wait().await;
-                }
                 let admission = super::dispatch::admit_text_intake(&deps, &submission).await;
                 let placement = super::dispatch::attachment::resolve_attachment_admission(admission);
                 attachments.finish(if placement.is_ok() {
@@ -759,16 +766,8 @@ pub async fn handle_event(
                 Ok(false) => "not_owned",
                 Err(_) => "unreadable",
             });
-            let ordered = data.provider == crate::domain::provider::ProviderKind::Antigravity;
-            let preceding = position.as_ref().filter(|_| attachment_local_permit.is_none());
-            if ordered && let Some(position) = preceding {
-                position.wait().await;
-            }
             if busy_send::offered((receiver_data, data), &live).await {
                 return Ok(());
-            }
-            if !ordered && let Some(position) = preceding {
-                position.wait().await;
             }
 
             let direct = adoption == Ok(true)
@@ -786,7 +785,6 @@ pub async fn handle_event(
                     },
                 )
                 .await;
-                drop(position);
                 report_queue_save_failure(ctx, data, &commit).await?;
                 return Ok(());
             }
@@ -814,7 +812,6 @@ pub async fn handle_event(
                     },
                 )
                 .await;
-                drop(position);
 
                 if !commit.accepted() {
                     crate::services::chat::input::lost_notice::notify_if_lost(
@@ -849,7 +846,6 @@ pub async fn handle_event(
             let trace = crate::logging::intake_timing::begin(new_message.id.get(), event_started);
 
             let checkpoint = move || {
-                drop(position);
                 receiver_data.checkpoint(channel_id, original);
             };
             let preloaded_uploads = if upload_records_appended_to_session {
@@ -877,8 +873,14 @@ pub async fn handle_event(
             }
             Ok::<_, Error>(())
             };
-            Box::pin(route).await?;
-            Ok(())
+            let result = Box::pin(route).await;
+            if position.as_mut().is_some_and(gate::IntakePosition::release_route) {
+                let handoff = routed.transfer_waiting(ids::channel_id(new_message.channel_id)).await;
+                result?;
+                handoff?;
+                return Ok(());
+            }
+            result
         })).await,
         _ => Ok(()),
     }

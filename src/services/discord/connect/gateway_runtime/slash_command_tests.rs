@@ -2437,9 +2437,29 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
             assert!(
                 policy::reconcile_channels(&cancelled, |ids| idle_inputs(&registry, ids)).await
             );
-            assert!(old.ready_for_input(channel, true).await);
+            assert_eq!(
+                channel_selection(&pool, id).await.unwrap(),
+                Some((Claude, Some(Codex)))
+            );
+            assert!(!old.ready_for_input(channel, true).await);
             old.settings.write().await.owner_user_id = Some(7);
-            new.resume_switches(Some(id)).await;
+            let returning = Data {
+                shared: old.clone(),
+                provider: Claude,
+                token: "test-token".into(),
+            };
+            let source = returning
+                .selected(channel, channel, false, Some(first + 2))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(source.provider, Codex);
+            post_switch_input(&source.shared, channel, first + 2).await;
+            let return_gate = crate::services::tui_o::ownership::gate("claude");
+            return_gate.acquired();
+            old.resume_switches(Some(id)).await;
+            assert!(old.ready_for_input(channel, true).await);
+            return_gate.lost();
             assert!(
                 list_waiting_inputs(&new.mailbox(channel))
                     .await
@@ -2453,7 +2473,7 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
                     .rev()
                     .map(|m| m.message_id)
                     .collect::<Vec<_>>(),
-                [first, first + 1]
+                [first, first + 1, first + 2]
             );
             save_command_provider(&pool, &Codex).await;
         }
@@ -2496,10 +2516,10 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
             post_switch_input(&new, channel, first + 1).await;
         }
         let moved = list_waiting_inputs(&new.mailbox(channel)).await.unwrap();
-        let expected = if case == "empty" {
-            vec![first + 1]
-        } else {
-            vec![first, first + 1]
+        let mut expected = match case.as_str() {
+            "empty" => vec![first + 1],
+            "rollback" => vec![first, first + 1, first + 2],
+            _ => vec![first, first + 1],
         };
         assert_eq!(
             moved.iter().rev().map(|m| m.message_id).collect::<Vec<_>>(),
@@ -2545,7 +2565,9 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
             let wakes = owner_wakes(channel);
             old.resume_switches(Some(id)).await;
             assert_eq!(owner_wakes(channel), wakes + 1);
-            post_switch_input(&old, channel, first + 2).await;
+            let next = expected.last().unwrap() + 1;
+            post_switch_input(&old, channel, next).await;
+            expected.push(next);
             let inputs = list_waiting_inputs(&old.mailbox(channel)).await.unwrap();
             assert_eq!(
                 inputs
@@ -2553,7 +2575,7 @@ fn default_ai_reload_delivers_waiting_and_first_input_once_pg() {
                     .rev()
                     .map(|m| m.message_id)
                     .collect::<Vec<_>>(),
-                [first, first + 1, first + 2],
+                expected,
                 "{case}"
             );
             assert!(

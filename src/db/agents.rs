@@ -160,6 +160,13 @@ async fn change_channel_default(
     let current = selected.as_ref().map_or(&old, |s| &s.0);
     if current != &target {
         choose_channel_ai(&mut state, current, &target);
+        if selected
+            .as_ref()
+            .and_then(|(_, previous)| previous.as_ref())
+            == Some(&target)
+        {
+            state["previous"] = current.as_str().into();
+        }
         clear_auto_assignment(&mut state);
         address.put(&mut *db, &state.to_string(), true).await?;
         wake_switch_receiver(db, id).await?;
