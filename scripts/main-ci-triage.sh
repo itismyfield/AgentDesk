@@ -1072,12 +1072,11 @@ if [[ "$cmd" == "api" ]]; then
   endpoint="${2-}"
   if [[ -d "$scenario_dir/platform" ]]; then
     case "$endpoint" in
-      '/repos/test/repo/issues?state=all&per_page=100') cat "$scenario_dir/open-issues.json" ;;
+      '/repos/test/repo/issues?state=all&labels=ci-red&per_page=100') cat "$scenario_dir/open-issues.json" ;;
       '/repos/test/repo/issues/7/comments?per_page=100') echo '[]' ;;
       /repos/test/repo/actions/workflows/ci-platform.yml/runs\?*) cat "$scenario_dir/history.json" ;;
       /repos/test/repo/actions/runs/*/attempts/*/jobs\?*) id="${endpoint#*/runs/}"; cat "$scenario_dir/jobs-${id%%/*}.json" ;;
-      /repos/test/repo/compare/*) printf '{"commits":[{"sha":"%s"}],"total_commits":1}' "$(printf 'b%.0s' {1..40})" ;;
-      /repos/test/repo/commits/*/pulls\?*) echo '[{"number":17,"merged_at":"2027-01-01T00:00:00Z","base":{"ref":"main","repo":{"full_name":"test/repo"}}}]' ;;
+      /repos/test/repo/compare/*) id="${endpoint#*...}"; jq --arg head "${id%%\?*}" '.commits[-1].sha=$head' "$scenario_dir/compare.json" ;;
       *) echo "unexpected platform fixture: $endpoint" >&2; exit 1 ;;
     esac
     exit 0
@@ -2041,9 +2040,17 @@ scenario_platform_range_and_late_pass() {
   echo "$jobs" >"$dir/jobs-200.json"
   for run in 199 198; do jq '.jobs[0].conclusion="success"' <<<"$jobs" >"$dir/jobs-$run.json"; done
   jq -n --arg title "CI Platform $base" '{total_count:1,workflow_runs:[{id:198,run_attempt:1,display_title:$title,head_branch:"main",event:"workflow_run",conclusion:"success",head_repository:{full_name:"test/repo"}}]}' >"$dir/history.json"
+  jq -n --arg base "$base" '
+    def commit($sha; $parents; $message): {sha: $sha, parents: ($parents | map({sha: .})), commit: {message: $message}};
+    ("c" * 40) as $merge | ("d" * 40) as $inner | ("e" * 40) as $squash |
+    [commit($merge; [$base]; "Merge pull request #17 from test/one\n\nfixes (#99)"),
+     commit($inner; [$base]; "inner change (#98)"),
+     commit($squash; [$merge]; "squashed change (#18)"),
+     commit(""; [$squash, $inner]; "Merge pull request #19 from test/two")] |
+    {total_commits: length, commits: .}' >"$dir/compare.json"
   run_triage_fixture "$dir"
   assert_contains "$base...$head" "$dir/body-create.md"
-  assert_contains '#17' "$dir/body-create.md"
+  grep -Fxq -- '- 합쳐진 PR: #17, #18, #19' "$dir/body-create.md"
   jq -n --rawfile body "$dir/body-create.md" '[{number:7,state:"open",title:"배포 후보의 Windows 검사 실패를 해결한다",body:$body}]' >"$dir/open-issues.json"
   jq --arg title "CI Platform $base" '.workflow_run += {id:199,conclusion:"success",display_title:$title}' "$dir/event.json" >"$dir/older.json"
   cp "$dir/older.json" "$dir/event.json"
@@ -2054,6 +2061,17 @@ scenario_platform_range_and_late_pass() {
   run_triage_fixture "$dir"
   [[ ! -e "$dir/issue-comment.txt" ]]
   assert_contains ':latest:test/repo:201:1' "$dir/body-edit.md"
+  jq --arg title "CI Platform $(printf 'f%.0s' {1..40})" '.workflow_run += {id:202,conclusion:"failure",display_title:$title}' "$dir/older.json" >"$dir/event.json"
+  jq '.jobs[0] += {conclusion:"skipped",steps:[]}' <<<"$jobs" >"$dir/jobs-202.json"
+  run_triage_fixture "$dir"
+  assert_contains 'Windows 시험을 시작하지 못했습니다' "$dir/body-comment.md"
+  jq --arg head "$(printf '9%.0s' {1..40})" '.workflow_run += {id:203,conclusion:"startup_failure",display_title:"CI Platform",head_sha:$head}' "$dir/older.json" >"$dir/event.json"
+  echo '{"total_count":0,"jobs":[]}' >"$dir/jobs-203.json"
+  run_triage_fixture "$dir"
+  assert_contains ':test/repo:203:1 -->' "$dir/body-comment.md"
+  jq --arg title "CI Platform $head" '.workflow_run += {id:202,conclusion:"success",display_title:$title}' "$dir/older.json" >"$dir/event.json"
+  run_triage_fixture "$dir"
+  [[ ! -e "$dir/issue-close.txt" ]]
   jq '.workflow_run.conclusion="cancelled"' "$dir/older.json" >"$dir/event.json"
   : >"$dir/gh.log"
   run_triage_fixture "$dir"

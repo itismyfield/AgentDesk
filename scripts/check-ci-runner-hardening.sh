@@ -1052,7 +1052,9 @@ expected_commands = [
   "cargo test --bins --examples --test '*' -- --skip _pg --skip pg_ --skip postgres",
 ]
 errors << "platform must retain the Windows test sequence" unless commands.select { |cmd| cmd.include?("nextest-native") || cmd.start_with?("cargo ") } == expected_commands
-errors << "only eligible candidates enter the one Windows group" unless windows["needs"] == "candidate" && windows["if"] == "needs.candidate.outputs.eligible == 'true'" && windows["concurrency"] == {"group"=>"ci-platform-windows","cancel-in-progress"=>false}
+errors << "Windows commands must be bounded below the job limit" unless windows.fetch("steps").select { |s| expected_commands.include?(s["run"]&.strip) }.all? { |s| s["timeout-minutes"].to_i.between?(1, windows["timeout-minutes"].to_i - 1) }
+errors << "only eligible candidates enter the Windows group of their branch" unless windows["needs"] == "candidate" && windows["if"] == "needs.candidate.outputs.eligible == 'true'" && windows["concurrency"] == {"group"=>'ci-platform-windows-${{ github.ref }}',"cancel-in-progress"=>false}
+errors << "candidates of one branch must be decided in order" unless platform.dig("jobs", "candidate", "concurrency") == {"group"=>'ci-platform-candidate-${{ github.ref }}',"cancel-in-progress"=>false,"queue"=>"max"}
 errors << "Windows must test the upstream commit" unless windows["runs-on"] == "windows-latest" && windows.dig("steps", 0, "with", "ref") == '${{ github.event.workflow_run.head_sha || github.sha }}'
 errors << "nightly must retain only its complementary Windows lanes" unless !nightly_jobs.key?("full_windows") && %w[platform_compile windows_exact_targets].all? { |id| nightly_jobs.key?(id) }
 mac = nightly_jobs.fetch("macos_lib")

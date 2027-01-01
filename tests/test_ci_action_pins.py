@@ -36,6 +36,36 @@ class CiWorkflowTests(unittest.TestCase):
                         outputs["rust_compile"] = condition
                     self.assertEqual(nextest_ci.main(["required-gate", "--needs-json", json.dumps(needs)]), expected)
 
+    def test_macos_library_leaves_out_exactly_the_classified_postgres_tests(self):
+        needs_pg = "db::tests::restart_blocks_prior_pairs"
+        without_pg = ["config::tests::pg_url_is_parsed", f"{needs_pg}_offline", "plain::tests::adds"]
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            inventory = {"pg_by_binary": {"adk-engine": {needs_pg: "src/db.rs"}, "adk-base": {}}}
+            (root / "classified.json").write_text(json.dumps(inventory))
+            for name, body in {
+                "python3": 'cp "$FIXTURE/classified.json" "${@: -1}"',
+                "gtimeout": 'shift 2; exec "$@"',
+                "time": 'shift; "$@"; echo "  4096  maximum resident set size"',
+                "cargo": 'printf "%s\\n" "$@" > "$FIXTURE/args"',
+            }.items():
+                (root / name).write_text(f"#!/usr/bin/env bash\nset -e\n{body}\n")
+                (root / name).chmod(0o755)
+            script = Path("scripts/ci/macos-library.sh").read_text().replace("/usr/bin/time", str(root / "time"))
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FIXTURE": str(root),
+                   "RUNNER_TEMP": str(root), "GITHUB_STEP_SUMMARY": str(root / "summary")}
+            for crate, expected in [("adk-engine", without_pg), ("adk-base", [needs_pg, *without_pg])]:
+                with self.subTest(crate=crate):
+                    subprocess.run(["bash", "-c", script, "macos-library.sh", crate], env=env, check=True,
+                                   capture_output=True)
+                    args = (root / "args").read_text().splitlines()
+                    skipped = [value for flag, value in zip(args, args[1:]) if flag == "--skip"]
+                    hit = (lambda name, skip: name == skip) if "--exact" in args else (lambda name, skip: skip in name)
+                    self.assertEqual([name for name in [needs_pg, *without_pg]
+                                      if not any(hit(name, skip) for skip in skipped)], expected)
+            self.assertNotEqual(subprocess.run(["bash", "-c", script, "macos-library.sh", "absent"], env=env,
+                                               capture_output=True).returncode, 0)
+
 
 class MainBuildReuseTests(unittest.TestCase):
     repo = "org/repo"
