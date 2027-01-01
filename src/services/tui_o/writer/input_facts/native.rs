@@ -937,33 +937,7 @@ mod projection {
                     }
                 }
             }
-            let mut interrupted_tool = None;
-            if !boundaries.is_empty() {
-                let tool = self.last_tool.take();
-                if claude.kind == ClaudeKind::User && closed_as == Disposition::Cancelled {
-                    interrupted_tool = tool;
-                }
-            }
-            match claude.kind {
-                ClaudeKind::Assistant => {
-                    self.last_tool = (claude.assistant_reply()
-                        && claude
-                            .blocks_of("tool_use")
-                            .any(|b| b["id"].as_str().is_some_and(|id| !id.is_empty())))
-                    .then_some((range.1, u64::MAX));
-                }
-                ClaudeKind::User if claude.blocks_of("tool_result").next().is_some() => {
-                    if let Some((_, end)) = &mut self.last_tool {
-                        *end = (*end).min(range.0);
-                    }
-                }
-                ClaudeKind::Missing
-                | ClaudeKind::Other
-                | ClaudeKind::CompactBoundary
-                | ClaudeKind::Refusal
-                | ClaudeKind::Result => self.last_tool = None,
-                _ => {}
-            }
+            let interrupted_tool = self.observe_tool(claude, range, &boundaries);
             if !boundaries.is_empty()
                 || value["type"] == "Stop"
                 || value["data"]["hookEvent"] == "Stop"

@@ -5,6 +5,42 @@ use super::window::accepts_row;
 use super::*;
 use std::collections::HashMap;
 
+impl Projection {
+    pub(super) fn observe_tool(
+        &mut self,
+        claude: ClaudeRecord<'_>,
+        range: (u64, u64),
+        boundaries: &[Edge],
+    ) -> Option<(u64, u64)> {
+        let previous = if boundaries.is_empty() {
+            None
+        } else {
+            self.last_tool.take()
+        };
+        match claude.kind {
+            ClaudeKind::Assistant => {
+                self.last_tool = (claude.assistant_reply()
+                    && claude
+                        .blocks_of("tool_use")
+                        .any(|b| b["id"].as_str().is_some_and(|id| !id.is_empty())))
+                .then_some((range.1, u64::MAX));
+            }
+            ClaudeKind::User if claude.blocks_of("tool_result").next().is_some() => {
+                if let Some((_, end)) = &mut self.last_tool {
+                    *end = (*end).min(range.0);
+                }
+            }
+            ClaudeKind::Missing
+            | ClaudeKind::Other
+            | ClaudeKind::CompactBoundary
+            | ClaudeKind::Refusal
+            | ClaudeKind::Result => self.last_tool = None,
+            _ => {}
+        }
+        previous.filter(|_| claude.kind == ClaudeKind::User)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct BodyIndex {
     by_hash: HashMap<FrameHash, Vec<usize>>,
