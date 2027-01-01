@@ -28,6 +28,14 @@ fn dequeue_text(value: &Value) -> Option<String> {
 
 pub use native::{QueueRecord, classify as classify_queued_record};
 
+pub fn compact_end(done: bool, aborted: bool) -> &'static str {
+    match (done, aborted) {
+        (true, _) => "압축을 마쳤어요.",
+        (_, true) => "압축이 취소됐어요.",
+        _ => "압축하지 못했어요.",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnState {
     Unknown,
@@ -860,13 +868,9 @@ impl InputFacts {
                         _ => false,
                     };
                 let done = self.local && matches!(local, Some(LocalRow::Compact(true)));
-                let end = closing.or(done.then_some(true)).map(|done| {
-                    match (done, self.last_close_aborted) {
-                        (true, _) => "압축을 마쳤어요.",
-                        (_, Some(true)) => "압축이 취소됐어요.",
-                        _ => "압축하지 못했어요.",
-                    }
-                });
+                let end = closing
+                    .or(done.then_some(true))
+                    .map(|done| compact_end(done, self.last_close_aborted == Some(true)));
                 if let Some((at, end)) = time.zip(end) {
                     self.compact_ends.push((record.end, at, end));
                 }
