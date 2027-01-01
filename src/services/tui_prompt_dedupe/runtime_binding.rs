@@ -409,15 +409,6 @@ pub fn reset_state_for_tests() {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn runtime_binding_recorded_at_for_tests(tmux_session_name: &str) -> Option<Instant> {
-    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state
-        .runtime_by_tmux
-        .get(tmux_session_name)
-        .map(|entry| entry.recorded_at)
-}
-
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn adopt_claude_continuation_session(
     command_session_id: &str,
     payload_session_id: &str,

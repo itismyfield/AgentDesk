@@ -165,62 +165,6 @@ pub async fn mailbox_turn_active(shared: &SharedData, channel_id: ChannelId) -> 
     snapshot.active_user_message_id == Some(MessageId::new(channel_id.get() + 1))
 }
 
-pub async fn running_session(
-    shared: &SharedData,
-    pool: &PgPool,
-    channel_id: ChannelId,
-    tmux_name: &str,
-    busy: bool,
-    hosted: Option<&str>,
-) {
-    if busy {
-        busy_turn(shared, channel_id, tmux_name).await;
-    }
-    let base = tmux_name
-        .strip_prefix("AgentDesk-claude-")
-        .expect("a claude name");
-    let session = crate::services::chat::DiscordSession {
-        session_id: Some(format!("{base}-sid")),
-        memento_context_loaded: false,
-        selector_generation: 0,
-        memento_reflected: false,
-        current_path: None,
-        history: Vec::new(),
-        pending_uploads: Vec::new(),
-        cleared: false,
-        channel_id: Some(channel_id.get()),
-        channel_name: Some(base.to_string()),
-        category_name: None,
-        last_active: tokio::time::Instant::now(),
-        worktree: None,
-        born_generation: 0,
-    };
-    shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .insert(channel_id, session);
-    let Some(hosted) = hosted else {
-        return;
-    };
-    let (key, channel) = (channel_key(shared, hosted), channel_id.get());
-    let bound = wire(&record(
-        &owner(&channel.to_string()),
-        "n1",
-        HostedState::Bound,
-    ));
-    let hash = &shared.token_hash;
-    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
-        pool,
-        &key,
-        channel,
-        hash,
-        Some(bound),
-    )
-    .await;
-}
-
 pub async fn runtime_state(shared: &SharedData, channel_id: ChannelId) -> String {
     use std::sync::atomic::Ordering::SeqCst;
     let snapshot = crate::services::chat::mailbox_snapshot(shared, channel_id).await;
