@@ -302,3 +302,111 @@ fn a_definition_without_items_runs_exactly_as_before() {
     let skipped = stages.filter(|stage| flow.case.skipped(stage));
     assert!(skipped.map(|stage| &*stage.id).eq([""; 0]));
 }
+
+pub(super) fn game(bind: Value) -> Result<Value, Vec<Problem>> {
+    let source = yaml(FLOWS[0].2);
+    let picked = ["precheck", "review"].map(str::to_owned);
+    let shared = expand(&source, &picked, &serde_json::from_value(bind).unwrap())?;
+    let mut game = yaml(
+        r#"
+pipeline: game
+stages:
+  - {id: plan, name: 기획, run: {agent: designer, brief: 기획한다}, outputs: {doc: file}}
+  - {id: plan_ok, name: 기획 승인, judges: plan, run: {decision: {ask: 이대로 만들까요, options: [
+      {key: yes, label: 만들기, result: pass}, {key: no, label: 다시 기획, result: fail}]}}}
+  - {id: build, name: 제작, needs: [plan], run: {agent: implementer, brief: 만든다}, outputs: {commit: commit}}
+  - {id: editor, name: 편집기 확인, judges: build, needs: [precheck], run: {tool: devverify},
+     pass: [{measure: providers_failed, op: "==", value: 0}]}
+  - {id: art_review, name: 그림 확인, judges: build, needs: [editor],
+     run: {agent: reviewer, brief: 그림을 본다}, criteria: [{id: style, text: 화풍이 같다}]}
+  - {id: approve, name: 승인, judges: build, needs: [review, art_review], run: {decision: {ask: 제출할까요, options: [
+      {key: yes, label: 제출, result: pass}, {key: no, label: 다시 제작, result: fail}]}}}
+  - {id: submit, name: 제출, needs: [build], run: {tool: land_pr}, outputs: {pr: data}}
+"#,
+    );
+    game["roles"] = source["roles"].clone();
+    game["stages"].as_array_mut().unwrap().splice(3..3, shared);
+    Ok(game)
+}
+
+#[test]
+fn shared_stages_join_the_stages_they_are_bound_to_or_are_refused_in_place() {
+    let bind = json!({"implement": "build", "pre_devverify": "editor"});
+    let made = game(bind.clone()).unwrap();
+    assert_eq!(problems(&made, "agentdesk"), []);
+    let (precheck, review) = (&made["stages"][3], &made["stages"][4]);
+    assert_eq!(
+        (&precheck["id"], &precheck["judges"]),
+        (&json!("precheck"), &json!("build"))
+    );
+    assert_eq!(
+        (&review["judges"], &review["needs"]),
+        (&json!("build"), &json!(["editor"]))
+    );
+    let refused = |source: &Value, picked: &[&str], bind: Value| -> Found {
+        let picked: Vec<_> = picked.iter().map(|id| id.to_string()).collect();
+        let bind = serde_json::from_value(bind).unwrap();
+        let found = expand(source, &picked, &bind).unwrap_err().into_iter();
+        found.map(|by| (by.at, by.code.to_owned())).collect()
+    };
+    let mut source = yaml(FLOWS[0].2);
+    let at = |at: &str, code: &str| (at.to_owned(), code.to_owned());
+    let both = ["precheck", "review"];
+    for (picked, bind, found) in [
+        (
+            &both[..],
+            json!({"implement": "build"}),
+            at("stages.review.needs", "unknown_name"),
+        ),
+        (
+            &["absent"][..],
+            json!({}),
+            at("stages.absent", "unknown_name"),
+        ),
+        (
+            &["ci"][..],
+            json!({"land": "submit", "pre_devverify": "editor"}),
+            at("stages.ci.on_fail", "unknown_name"),
+        ),
+        (
+            &["precheck"][..],
+            json!({"implement": "build", "deploy": "submit"}),
+            at("bind.deploy", "unknown_name"),
+        ),
+        (
+            &both[..],
+            json!({"implement": "build", "pre_devverify": "editor", "review": "precheck"}),
+            at("stages.review.id", "duplicate_name"),
+        ),
+        (&[][..], json!({}), at("stages", "malformed")),
+    ] {
+        assert_eq!(refused(&source, picked, bind), [found]);
+    }
+
+    let candidates = json!([{"agent": "project-agentdesk", "provider": "claude", "model": "m", "effort": "high"},
+        {"agent": "ch-ad", "provider": "codex", "rework": false}]);
+    source["stages"][5]["run"]["candidates"] = candidates.clone();
+    let bind = serde_json::from_value(bind).unwrap();
+    let review = expand(&source, &["review".to_owned()], &bind)
+        .unwrap()
+        .remove(0);
+    for field in ["run", "criteria", "skip_if", "name", "timeout_min"] {
+        assert_eq!(review[field], source["stages"][5][field], "{field}");
+    }
+    assert_eq!(review["run"]["candidates"], candidates);
+    let each = json!({"stages": [{"id": "clip", "each": "story.scenes", "on_fail": {"default": "clip", "x": "story"}}]});
+    let bind = [("story".to_owned(), "plan".to_owned())].into();
+    let clip = expand(&each, &["clip".to_owned()], &bind).unwrap();
+    assert_eq!(
+        clip,
+        [json!({"id": "clip", "each": "plan.scenes", "on_fail": {"default": "clip", "x": "plan"}})]
+    );
+
+    assert_eq!(
+        content(&json!({"value": 5.0})),
+        content(&json!({"value": 5}))
+    );
+    let mut other = review.clone();
+    other["run"]["candidates"][0]["effort"] = json!("low");
+    assert_ne!(content(&review), content(&other));
+}

@@ -8036,17 +8036,17 @@
   },
   {
     "category": "queue",
-    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel inside a category; 422 `workspace_not_found`, `owner_not_found` or `repo_not_registered`; 409 `project_exists`, or `issue_in_other_project` with `context.project_id` when the umbrella issue belongs elsewhere; 409 `decision_target_unknown` when Discord cannot be asked. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel inside a category; 422 `workspace_not_found`, `owner_not_found` or `repo_not_registered`; 409 `project_exists`, or `issue_in_other_project` with `context.project_id` when the umbrella issue belongs elsewhere; 409 `decision_target_unknown` when Discord cannot be asked. When pipeline holds `use`, the answer also carries the expanded `definition` and `uses`. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "pipeline": {
-        "description": "Pipeline definition; give this or pipeline_from.",
+        "description": "Pipeline definition; give this or pipeline_from. A place in stages may hold {\"use\": {\"project\", \"revision\", \"name\", \"stages\", \"bind\"?}} instead of a stage: the server puts the named stages of that saved revision there. bind renames stage ids in id, needs, judges, on_fail targets and the stage part of each; every stage referred to but not taken needs an entry.",
         "location": "body",
         "required": false,
         "type": "object"
       },
       "pipeline_from": {
-        "description": "Copy the current definition of this project.",
+        "description": "Copy the current definition of this project, with the origin of its shared stages.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -8063,7 +8063,7 @@
   },
   {
     "category": "queue",
-    "description": "Optional goals list each target, latest measurement, run and status. Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Detail-only `controls` reports the latest event_seq, related sessions, unsettled, unknown and external runs, edit_denied and graph_denied reasons, can_start, can_resume and stop_modes. For each task it lists the issue `number`, `waiting` and `pending` as on the item card, dependencies, the sole predecessor whose release would make it ready (ready_after), run state and retry eligibility. Carries an ETag.",
+    "description": "Optional goals list each target, latest measurement, run and status. Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. A column of a shared stage carries its bundle name in `shared`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Detail-only `controls` reports the latest event_seq, related sessions, unsettled, unknown and external runs, edit_denied and graph_denied reasons, can_start, can_resume and stop_modes. For each task it lists the issue `number`, `waiting` and `pending` as on the item card, dependencies, the sole predecessor whose release would make it ready (ready_after), run state and retry eligibility. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
@@ -8180,7 +8180,7 @@
   },
   {
     "category": "queue",
-    "description": "Read the current pipeline definition and its revision.",
+    "description": "Read the current pipeline definition and its revision. `uses` lists each bundle of shared stages: name, source project and revision, bind, and per stage the source id, the id here and both content digests. `newer` is the source's current revision, present only when a stage taken from it changed or is gone. project and newer are left out when the source is private to another owner; uses is left out without shared stages.",
     "method": "GET",
     "params": {
       "id": {
@@ -8195,14 +8195,20 @@
   },
   {
     "category": "queue",
-    "description": "Save or preview a revision after validating registered tools, measures, and run.with or skip_if.with parameters. Unknown keys and disallowed values return 422 pipeline_invalid with the location, code and parameter name. Returns dry_run, revision (current for previews), new_definition_items (unpinned, not cancelled), and old_definition_items (pinned, not done or cancelled). Both counts exclude evaluations. No item is repinned by a save. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Save or preview a revision after validating registered tools, measures, and run.with or skip_if.with parameters. Unknown keys and disallowed values return 422 pipeline_invalid with the location, code and parameter name. Returns dry_run, revision (current for previews), new_definition_items (unpinned, not cancelled), and old_definition_items (pinned, not done or cancelled). Both counts exclude evaluations. A request with `use` or `detach` also answers with the expanded `definition` and `uses`. Without them shared stages keep their origin; changing or dropping only part of a bundle returns 422 shared_stage_changed with name, stages and source project, while dropping all of its stages drops the origin. Other refusals: 404 project_not_found (also for a source private to another owner) or revision_not_found, 422 shared_stage_self, and 422 shared_stage_nested naming the first source. No item is repinned by a save. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
+        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question. A place in stages may hold {\"use\": {\"project\", \"revision\", \"name\", \"stages\", \"bind\"?}} instead of a stage: the server puts the named stages of that saved revision there. bind renames stage ids in id, needs, judges, on_fail targets and the stage part of each; every stage referred to but not taken needs an entry. Using the name of a bundle already here replaces its origin.",
         "location": "body",
         "required": true,
         "type": "object"
+      },
+      "detach": {
+        "description": "Names of shared bundles to detach. Their stages stay as ordinary stages and only the origin is dropped. An unknown name returns 422 shared_stage_not_found.",
+        "location": "body",
+        "required": false,
+        "type": "array"
       },
       "dry_run": {
         "description": "Check only.",
@@ -8249,7 +8255,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one definition revision.",
+    "description": "Read one definition revision. Shared stages are listed in `uses` as in the current definition, without `newer`.",
     "method": "GET",
     "params": {
       "id": {

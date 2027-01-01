@@ -89,17 +89,7 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     lab.finish(uid, "make", "", made(json!({"doc": 1}))).await;
     let mut edited = lab.pipelines["checked"].clone();
     edited["stages"][1]["pass"][0]["value"] = json!(7);
-    pipelines::save(
-        &lab.pool,
-        "doc",
-        (1, false),
-        &edited,
-        ME,
-        "합격선",
-        &lab.workspaces,
-    )
-    .await
-    .unwrap();
+    lab.save("doc", 1, &edited).await;
     let body = json!({"body": "새 본문"}).as_object().unwrap().clone();
     let revision = lab.view("doc", "a").await.item.revision;
     control::patch(&lab.pool, &lab.workspaces, ("doc", "a"), revision, body, ME)
@@ -133,17 +123,7 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
     assert_eq!(makes.count(), 1);
     for revision in [2, 3] {
         edited["stages"][1]["pass"][0]["value"] = json!(revision + 10);
-        pipelines::save(
-            &lab.pool,
-            "doc",
-            (revision, false),
-            &edited,
-            ME,
-            "갱신",
-            &lab.workspaces,
-        )
-        .await
-        .unwrap();
+        lab.save("doc", revision, &edited).await;
     }
     let drop_rev =
         "DELETE FROM project_pipeline_revisions WHERE project_id = 'doc' AND revision = $1";
@@ -168,6 +148,47 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
         history
             .iter()
             .any(|r| r.id == run.id && r.pipeline_revision_id == old.pipeline_revision_id.unwrap())
+    );
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_newer_shared_check_reaches_a_running_item_only_when_it_is_repinned_pg() {
+    let lab = Lab::new().await;
+    lab.project("lib", "checked").await;
+    lab.project("doc", "checked").await;
+    let shared = |revision| {
+        let mut made = lab.pipelines["checked"].clone();
+        made["stages"][1] = json!({"use": {
+            "project": "lib", "revision": revision, "name": "검사", "stages": ["check"],
+            "bind": {"make": "make"}}});
+        made
+    };
+    lab.save("doc", 1, &shared(1)).await;
+    let uid = lab.add("doc", "a", &[]).await.unwrap().uid;
+    lab.finish(uid, "make", "", made(json!({"doc": 1}))).await;
+    let score = json!({"status": "ok", "measures": {"score": 5}});
+    lab.finish(uid, "check", "", score.clone()).await;
+    let pinned = lab.view("doc", "a").await.item.pipeline_revision_id;
+    let mut stricter = lab.pipelines["checked"].clone();
+    stricter["stages"][1]["pass"][0]["value"] = json!(7);
+    lab.save("lib", 1, &stricter).await;
+    lab.save("doc", 2, &shared(2)).await;
+    assert!(lab.start(uid, "ship", "").await.open());
+    let item = lab.view("doc", "a").await.item;
+    assert_eq!(item.pipeline_revision_id, pinned);
+    let at = ("doc", "a");
+    let plan = repin(&lab.pool, &lab.workspaces, at, None, ME, "새 검사").await;
+    plan.unwrap();
+    assert_ne!(lab.view("doc", "a").await.item.pipeline_revision_id, pinned);
+    let again = lab.start(uid, "check", "").await;
+    let runs = lab.runs(uid).await;
+    let times = |stage: &str| runs.iter().filter(|run| run.stage_id == stage).count();
+    assert_eq!((times("make"), times("check")), (1, 2));
+    assert!(lab.report(&again, score).await.0);
+    assert_eq!(
+        get(&lab.pool, again.id).await.unwrap().outcome,
+        Some(Outcome::Failed)
     );
     lab.close().await;
 }

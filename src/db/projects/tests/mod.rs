@@ -69,12 +69,30 @@ impl Lab {
         create(
             &self.pool,
             &input,
-            &self.pipelines[pipeline],
+            &pipelines::Expanded::plain(self.pipelines[pipeline].clone()),
             ME,
             &self.workspaces,
         )
         .await
         .unwrap()
+    }
+
+    async fn save(&self, project: &str, revision: i64, definition: &Value) {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let found = find(&mut conn, project).await.unwrap();
+        let (at, base) = ((project, &*found.owner_user_id), Some((&found, revision)));
+        let ready = pipelines::expand(&mut conn, at, base, definition, &[]).await;
+        let (ready, wanted) = (ready.unwrap(), (revision, false));
+        let saved = pipelines::save(
+            &self.pool,
+            project,
+            wanted,
+            &ready,
+            ME,
+            "갱신",
+            &self.workspaces,
+        );
+        saved.await.unwrap();
     }
 
     async fn add(&self, project: &str, id: &str, needs: &[&str]) -> Result<Item> {

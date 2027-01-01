@@ -744,6 +744,7 @@ mod leader_takeover_tests {
         let stage = serde_json::json!({
             "id": "land", "name": "착지", "run": {"tool": "land"}, "outputs": {"main": "data"}});
         let pipeline = serde_json::json!({"pipeline": "code", "stages": [stage]});
+        let pipeline = crate::db::projects::pipelines::Expanded::plain(pipeline);
         create(&pool, &project, &pipeline, "tester", &Default::default())
             .await
             .unwrap();

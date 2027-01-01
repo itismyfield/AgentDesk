@@ -238,6 +238,56 @@ async fn self_rule_save_refuses_weakened_gate_or_missing_owner_approval_pg() {
     world.site.close().await;
 }
 
+#[tokio::test]
+async fn self_rule_leaves_shared_stages_to_their_origin_pg() {
+    let mut world = setup(false, false).await;
+    let mut definition = world.site.now("code").await["definition"].take();
+    world.site.made("origin", &definition).await;
+    definition["stages"][1] = json!({"use": {"project": "origin", "revision": 1, "name": "검사 묶음",
+        "stages": ["check"], "bind": {"make": "make"}}});
+    world.site.put("code", 1, &definition, &[]).await;
+    let before = world.site.now("code").await;
+    world.add("code", "one", "첫째").await;
+    for doc in ["a", "b"] {
+        attempt(&world, "one", doc, marks(false)).await;
+    }
+    tick(&world).await;
+    let turn = world.rules.try_recv().unwrap();
+    let changes = json!([{"path":"/stages/1/run/brief","value":"새 설명","reason":"설명 보충"},
+        {"path":"/stages/1","value":null,"reason":"검사 삭제"},
+        {"path":"/stages/0/limit","value":9,"reason":"더 시도"}]);
+    let (status, body) = send(&world, &turn, json!({"proposals":changes})).await;
+    assert_eq!(status, 409, "{body}");
+    let left = body["context"]["proposals"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["path"], "/stages/0/limit");
+    let pool = &world.site.pool;
+    let declined = events::list(pool, "code", Some("rule_declined"), 0)
+        .await
+        .unwrap();
+    assert_eq!(declined.len(), 2);
+    for (event, why) in declined.iter().zip(["설명 보충", "검사 삭제"]) {
+        assert_eq!(event.payload["shared"]["project"], "origin");
+        assert_eq!(event.payload["shared"]["stages"], json!(["check"]));
+        let reason = event.payload["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("원본(origin)에서 고치거나") && reason.contains(why),
+            "{reason}"
+        );
+    }
+    for kind in ["eval_asked", "rule_trial"] {
+        assert!(
+            events::list(pool, "code", Some(kind), 0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    silent(&world).await;
+    assert_eq!(world.site.now("code").await, before);
+    world.site.close().await;
+}
+
 async fn mixed() -> (World, Value) {
     let mut world = setup(true, true).await;
     for (id, score, choice) in [("bad", 1, "no"), ("good", 3, "yes")] {
@@ -291,7 +341,7 @@ async fn self_rule_save_rejects_stale_revision_and_preserves_pins_pg() {
         &other.site.pool,
         "code",
         (1, false),
-        &definition,
+        &pipelines::Expanded::plain(definition),
         "main",
         "수동",
         &other.site.config.workspaces,

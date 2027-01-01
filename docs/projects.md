@@ -128,6 +128,37 @@ item that repeats a criterion already deployed also needs `repeat_reason` in its
 
 Without an `items` output, nothing about your stages changes.
 
+## Share stages between projects
+
+To use the same review in several projects, save a `use` entry in place of a
+stage. Send it with `PUT /api/projects/{id}/pipeline`, or in `pipeline` when you
+create a project:
+
+```json
+{"use": {"project": "agentdesk", "revision": 12, "name": "Code check",
+         "stages": ["precheck", "review"],
+         "bind": {"implement": "build", "pre_devverify": "editor"}}}
+```
+
+AgentDesk copies those stages from that revision into your definition and
+remembers where they came from. `bind` renames stages. Use it to point at your own
+stages and to avoid two stages with the same ID. Instructions, pass conditions and
+candidates come as they are; roles and the budget stay yours. Send `dry_run: true`
+first to read the result in `definition`.
+
+- **Keep**: a change in the source project does not reach yours. Save your other
+  stages as usual. A change to a shared stage is refused; edit it in the source
+  project or detach it.
+- **Upgrade**: `GET /api/projects/{id}/pipeline` shows `newer` in `uses` when a
+  stage you took has changed. Replace the bundle's stages with the same `use` entry
+  and the new revision. Tasks already running keep their definition until you repin
+  them.
+- **Detach**: send `"detach": ["Code check"]` with the definition. The stages stay
+  and become ordinary ones you can edit.
+
+You cannot share stages that were themselves shared; take them from the first
+project. A private project shares only with projects of the same owner.
+
 ## Check progress
 
 To see where each task is, run `agentdesk project status <project-id>`.

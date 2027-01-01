@@ -32,6 +32,7 @@ pub use error::{Cause, ProjectError, conflict, invalid, missing};
 use events::{Place, record};
 
 use crate::domain::pipeline::{ProjectInput, ProjectStatus, StopMode};
+use pipelines::Expanded;
 
 pub type Workspaces = BTreeMap<String, WorkspaceConfig>;
 
@@ -276,6 +277,10 @@ impl Project {
         }
     }
 
+    fn shows_to(&self, owner: &str) -> bool {
+        !self.private || self.owner_user_id == owner
+    }
+
     pub fn live(&self) -> bool {
         self.status == ProjectStatus::Active && self.control == Control::Running
     }
@@ -428,20 +433,21 @@ async fn write_transition(conn: &mut PgConnection, project: &Project) -> Result<
 async fn revise(
     conn: &mut PgConnection,
     project: &Project,
-    definition: &Value,
+    ready: &Expanded,
     actor: &str,
     reason: &str,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason, uses)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(Uuid::new_v4())
     .bind(&project.id)
     .bind(project.pipeline_revision)
-    .bind(definition)
+    .bind(&ready.definition)
     .bind(actor)
     .bind(reason)
+    .bind(ready.stored())
     .execute(conn)
     .await?;
     Ok(())
@@ -539,7 +545,7 @@ fn valid(input: &ProjectInput) -> Result<()> {
 pub async fn create(
     pool: &PgPool,
     input: &ProjectInput,
-    definition: &Value,
+    ready: &Expanded,
     actor: &str,
     workspaces: &Workspaces,
 ) -> Result<Project> {
@@ -567,7 +573,7 @@ pub async fn create(
     };
     let mut tx = pool.begin().await?;
     if !project.goals.is_empty() {
-        project.check_goals(workspaces, &parse_definition(definition)?)?;
+        project.check_goals(workspaces, &parse_definition(&ready.definition)?)?;
     }
     admit(pool, &mut tx, &project, None).await?;
     sqlx::query(concat!(
@@ -580,7 +586,7 @@ pub async fn create(
     .bind(Json(&project))
     .execute(&mut *tx)
     .await?;
-    revise(&mut tx, &project, definition, actor, "create").await?;
+    revise(&mut tx, &project, ready, actor, "create").await?;
     record(
         &mut tx,
         project.at(),

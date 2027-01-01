@@ -341,6 +341,100 @@ pub struct Catalog<'a> {
     pub threads: &'a BTreeMap<(String, String), Result<(), String>>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Use {
+    pub project: String,
+    pub revision: i64,
+    pub name: String,
+    pub stages: Vec<String>,
+    #[serde(default)]
+    pub bind: BTreeMap<String, String>,
+}
+
+impl Use {
+    pub fn read(index: usize, written: &Value) -> Result<Option<Self>, Problem> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Entry {
+            r#use: Use,
+        }
+        if written.get("use").is_none() {
+            return Ok(None);
+        }
+        let at = format!("stages[{index}].use");
+        let entry = Entry::deserialize(written).map_err(|error| malformed(at.clone(), error))?;
+        if (1..=100).contains(&entry.r#use.name.trim().chars().count()) {
+            return Ok(Some(entry.r#use));
+        }
+        Err(Problem {
+            at: format!("{at}.name"),
+            code: "malformed",
+            detail: "묶음 이름은 1자에서 100자까지 적어 주세요.".to_owned(),
+        })
+    }
+}
+
+pub fn expand(
+    source: &Value,
+    picked: &[String],
+    bind: &BTreeMap<String, String>,
+) -> Result<Vec<Value>, Vec<Problem>> {
+    let mut problems = Vec::new();
+    let mut flag = |at: String, code, detail: String| problems.push(Problem { at, code, detail });
+    let mut named = BTreeSet::new();
+    let mut expanded: Vec<Value> = Vec::new();
+    if picked.is_empty() {
+        let rule = "가져올 단계를 하나 이상 적어 주세요.";
+        flag("stages".to_owned(), "malformed", rule.to_owned());
+    }
+    for id in picked {
+        let mut stages = source["stages"].as_array().into_iter().flatten();
+        let Some(mut stage) = stages.find(|stage| stage["id"] == **id).cloned() else {
+            let rule = format!("원본 정의에 {id} 단계가 없으니 있는 단계로 바꿔 주세요.");
+            flag(format!("stages.{id}"), UNKNOWN, rule);
+            continue;
+        };
+        for field in ["id", "needs", "judges", "on_fail", "each"] {
+            let written: Vec<&mut Value> = match stage.get_mut(field) {
+                Some(Value::Array(listed)) => listed.iter_mut().collect(),
+                Some(Value::Object(by_class)) => by_class.values_mut().collect(),
+                Some(one) => vec![one],
+                None => Vec::new(),
+            };
+            for target in written {
+                let Some(text) = target.as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let (name, output) = text.split_at(text.find('.').unwrap_or(text.len()));
+                named.insert(name.to_owned());
+                if let Some(to) = bind.get(name) {
+                    *target = json!(format!("{to}{output}"));
+                } else if !picked.iter().any(|by| by == name) {
+                    let rule = format!(
+                        "{name} 단계는 함께 가져오지 않으니 bind에 이을 단계를 적어 주세요."
+                    );
+                    flag(format!("stages.{id}.{field}"), UNKNOWN, rule);
+                }
+            }
+        }
+        if expanded.iter().any(|by| by["id"] == stage["id"]) {
+            let rule = "가져온 단계의 id가 겹치니 bind로 서로 다르게 바꿔 주세요.";
+            flag(format!("stages.{id}.id"), "duplicate_name", rule.to_owned());
+        }
+        expanded.push(stage);
+    }
+    for name in bind.keys().filter(|name| !named.contains(*name)) {
+        let rule = format!("가져온 단계가 {name} 단계를 쓰지 않으니 bind에서 빼 주세요.");
+        flag(format!("bind.{name}"), UNKNOWN, rule);
+    }
+    if problems.is_empty() {
+        Ok(expanded)
+    } else {
+        Err(problems)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Problem {
     pub at: String,
@@ -350,6 +444,26 @@ pub struct Problem {
 
 pub fn digest(value: &impl Serialize) -> String {
     hex::encode(Sha256::digest(json!(value).to_string()))
+}
+
+pub fn content(stage: &Value) -> String {
+    fn plain(value: &Value) -> Value {
+        match value {
+            Value::Array(listed) => listed.iter().map(plain).collect(),
+            Value::Object(fields) => {
+                let fields = fields.iter().map(|(key, by)| (key.clone(), plain(by)));
+                Value::Object(fields.collect())
+            }
+            Value::Number(number) => match number.as_f64() {
+                Some(whole) if number.is_f64() && whole.fract() == 0.0 && whole.abs() < 1e15 => {
+                    json!(whole as i64)
+                }
+                _ => value.clone(),
+            },
+            _ => value.clone(),
+        }
+    }
+    digest(&plain(stage))
 }
 
 fn stages<'de, D: Deserializer<'de>>(source: D) -> Result<Vec<Stage>, D::Error> {

@@ -746,6 +746,7 @@ async fn project_stage(pool: &sqlx::PgPool, channel: u64) -> uuid::Uuid {
         status: ProjectStatus::Active,
         ..Default::default()
     };
+    let pipeline = projects::pipelines::Expanded::plain(pipeline);
     projects::create(pool, &project, &pipeline, "test", &Default::default())
         .await
         .unwrap();

@@ -1297,6 +1297,38 @@ async fn board_lists_parallel_review_and_ci_once_after_implementation_pg() {
 }
 
 #[tokio::test]
+async fn board_names_shared_columns_and_only_a_changed_shared_stage_is_newer_pg() {
+    let site = Site::open().await;
+    site.project("origin", "checked").await;
+    site.project("code", "checked").await;
+    site.add("fix").await;
+    let before = site.get("/projects/code").await["project"].take();
+    let mut definition = pipeline("checked");
+    definition["stages"][1] = json!({"use": {"project": "origin", "revision": 1, "name": "검사 묶음",
+        "stages": ["check"], "bind": {"make": "make"}}});
+    site.put("code", 1, &definition, &[]).await;
+    let after = site.get("/projects/code").await["project"].take();
+    let mut board = after["board"].clone();
+    let named = board[2].as_object_mut().unwrap().remove("shared");
+    assert_eq!(named, Some(json!("검사 묶음")));
+    for field in ["counts", "stage_counts"] {
+        assert_eq!(after[field], before[field]);
+    }
+    assert_eq!(board, before["board"]);
+
+    let mut origin = pipeline("checked");
+    origin["stages"][2]["name"] = json!("다른 단계");
+    site.put("origin", 1, &origin, &[]).await;
+    let uses = site.now("code").await["uses"].take();
+    assert_eq!(uses[0]["name"], "검사 묶음");
+    assert!(uses[0].get("newer").is_none());
+    origin["stages"].as_array_mut().unwrap().remove(1);
+    site.put("origin", 2, &origin, &[]).await;
+    assert_eq!(site.now("code").await["uses"][0]["newer"], 3);
+    site.close().await;
+}
+
+#[tokio::test]
 async fn board_stage_follows_each_engine_transition_pg() {
     let site = Site::open().await;
     site.project("code", "checked").await;

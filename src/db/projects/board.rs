@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::error::{Result as ProjectResult, read_unavailable};
 use super::phases::{listed, progress};
+use super::pipelines::Shared;
 use super::{Activity, Control, Workspaces, missing, runs};
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
@@ -72,6 +73,9 @@ pub struct Column {
     name: String,
     #[serde(default)]
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    shared: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -459,8 +463,9 @@ pub async fn project(
         .await?
         .pop()
         .ok_or_else(|| missing("project", id))?;
-    let (description, Json(stages)): (String, Json<Vec<Column>>) = sqlx::query_as(
-        "SELECT p.description, r.definition->'stages' FROM projects p
+    type Shape = (String, Json<Vec<Column>>, Option<Json<Vec<Shared>>>);
+    let (description, Json(stages), uses): Shape = sqlx::query_as(
+        "SELECT p.description, r.definition->'stages', r.uses FROM projects p
          JOIN project_pipeline_revisions r ON r.project_id = p.id AND r.revision = p.pipeline_revision
          WHERE p.id = $1",
     )
@@ -473,9 +478,19 @@ pub async fn project(
         id: id.to_owned(),
         name: name.to_owned(),
         kind: kind.to_owned(),
+        shared: None,
+    };
+    let uses = uses.map_or_else(Vec::new, |uses| uses.0);
+    let bundle = |id: &str| {
+        let mut uses = uses.iter();
+        uses.find(|shared| shared.stages.iter().any(|by| by.id == id))
+            .map(|shared| shared.name.clone())
     };
     let mut board = vec![column(TODO, "시작 전", "todo")];
-    board.extend(stages.iter().map(|by| column(&by.id, &by.name, "active")));
+    board.extend(stages.iter().map(|by| Column {
+        shared: bundle(&by.id),
+        ..column(&by.id, &by.name, "active")
+    }));
     board.push(column(DONE, "끝남", "done"));
     for StageCount { board_stage, .. } in &card.stage_counts {
         if !board.iter().any(|by| by.id == *board_stage) {

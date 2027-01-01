@@ -1217,6 +1217,338 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
     site.close().await;
 }
 
+fn shared(revision: i64) -> Value {
+    json!({"use": {
+        "project": "origin", "revision": revision, "name": "리뷰와 머지",
+        "stages": ["review", "merge"], "bind": {"make": "build"}}})
+}
+
+fn game(shared: &[Value]) -> Value {
+    let build = json!({"id": "build", "name": "제작", "run": {"tool": "write"}, "outputs": {"doc": "data"}});
+    let stages = [&[build][..], shared].concat();
+    json!({"pipeline": "game", "stages": stages})
+}
+
+impl Site {
+    async fn origin(&self) -> Value {
+        let mut origin = pipeline("reviewed");
+        origin["stages"][1]["run"]["candidates"] =
+            json!([{"agent": "lab-agent", "provider": "claude"}]);
+        self.made("origin", &origin).await;
+        origin
+    }
+
+    async fn made(&self, id: &str, definition: &Value) -> Value {
+        let project = json!({"id": id, "workspace_id": "lab", "name": id, "status": "active"});
+        let body = json!({"project": project, "pipeline": definition});
+        self.done("POST", "/projects", body).await
+    }
+
+    async fn put(&self, id: &str, revision: i64, definition: &Value, detach: &[&str]) -> Reply {
+        let mut save =
+            json!({"definition": definition, "expected_revision": revision, "reason": "시험"});
+        if !detach.is_empty() {
+            save["detach"] = json!(detach);
+        }
+        self.send("PUT", &format!("/projects/{id}/pipeline"), save)
+            .await
+    }
+
+    async fn now(&self, id: &str) -> Value {
+        self.get(&format!("/projects/{id}/pipeline")).await["pipeline"].take()
+    }
+}
+
+#[tokio::test]
+async fn shared_stages_are_imported_upgraded_kept_whole_and_detached_pg() {
+    let site = Site::open().await;
+    let mut origin = site.origin().await;
+    site.made("game", &game(&[])).await;
+    let path = "/projects/game/pipeline";
+    let mut save = json!({"definition": game(&[shared(1)]), "expected_revision": 1, "reason": "가져오기", "dry_run": true});
+    let mut preview = site.done("PUT", path, save.clone()).await;
+    assert!(site.now("game").await.get("uses").is_none());
+    save["dry_run"] = json!(false);
+    let saved = site.done("PUT", path, save).await;
+    assert_eq!(
+        (&preview["revision"], &saved["revision"]),
+        (&json!(1), &json!(2))
+    );
+    (preview["revision"], preview["dry_run"]) = (json!(2), json!(false));
+    assert_eq!(preview, saved);
+
+    let mut review = origin["stages"][1].clone();
+    review["judges"] = json!("build");
+    let mut merge = origin["stages"][2].clone();
+    merge["needs"] = json!(["build"]);
+    merge["on_fail"]["conflict"] = json!("build");
+    let first = game(&[review, merge]);
+    let now = site.now("game").await;
+    assert_eq!((&now["definition"], &saved["definition"]), (&first, &first));
+    assert_eq!(now["uses"], saved["uses"]);
+    let from = &now["uses"][0];
+    assert_eq!(
+        (&from["project"], &from["revision"], &from["name"]),
+        (&json!("origin"), &json!(1), &json!("리뷰와 머지"))
+    );
+    assert_eq!(from["bind"], json!({"make": "build"}));
+    assert_eq!(
+        (&from["stages"][1]["source"], &from["stages"][1]["id"]),
+        (&json!("merge"), &json!("merge"))
+    );
+
+    origin["stages"][1]["run"]["brief"] = json!("더 꼼꼼히 읽는다");
+    site.put("origin", 1, &origin, &[]).await;
+    let now = site.now("game").await;
+    assert_eq!(
+        (&now["definition"], &now["uses"][0]["newer"]),
+        (&first, &json!(2))
+    );
+    let edits: [(&str, Value); 3] = [
+        ("/stages/1/run/brief", json!("대충 읽는다")),
+        ("/stages/1/run/candidates/0/agent", json!("loose")),
+        ("/stages/2/id", json!("combine")),
+    ];
+    let edited = |(path, value): &(&str, Value), from: &Value| {
+        let mut made = from.clone();
+        let (at, field) = path.rsplit_once('/').unwrap();
+        made.pointer_mut(at).unwrap()[field] = value.clone();
+        made
+    };
+    for edit in &edits {
+        let refused = site.put("game", 2, &edited(edit, &first), &[]).await;
+        let refused = refused.refused(422, "shared_stage_changed");
+        let context = &refused["context"];
+        let stage = if edit.0.starts_with("/stages/1") {
+            "review"
+        } else {
+            "merge"
+        };
+        assert_eq!(
+            (&context["name"], &context["project"], &context["stages"]),
+            (&json!("리뷰와 머지"), &json!("origin"), &json!([stage]))
+        );
+        for said in ["원본(origin)에서 고치거나", "떼어 내세요"] {
+            assert!(refused.to_string().contains(said), "{refused}");
+        }
+    }
+    let stale = site.put("game", 1, &edited(&edits[0], &first), &[]).await;
+    stale.refused(409, "pipeline_revision_conflict");
+
+    let mut moved = first.clone();
+    moved["stages"].as_array_mut().unwrap().swap(1, 2);
+    let plain = site.put("game", 2, &moved, &[]).await.json();
+    assert_eq!(
+        plain,
+        json!({"dry_run": false, "revision": 3, "new_definition_items": 0, "old_definition_items": 0})
+    );
+    assert_eq!(site.now("game").await["uses"], now["uses"]);
+
+    let raised = site.put("game", 3, &game(&[shared(2)]), &[]).await.json();
+    assert_eq!(
+        raised["definition"]["stages"][1]["run"]["brief"],
+        "더 꼼꼼히 읽는다"
+    );
+    let now = site.now("game").await;
+    assert_eq!(
+        (
+            now["uses"].as_array().unwrap().len(),
+            &now["uses"][0]["revision"]
+        ),
+        (1, &json!(2))
+    );
+    assert!(now["uses"][0].get("newer").is_none());
+    let old = site.get(&format!("{path}/revisions/3")).await;
+    assert_eq!(old["pipeline"]["uses"][0]["revision"], 1);
+    let history = site.get(&format!("{path}/revisions")).await;
+    assert!(!history.to_string().contains("uses"));
+
+    let copy = json!({"id": "copy", "workspace_id": "lab", "name": "복사"});
+    site.done(
+        "POST",
+        "/projects",
+        json!({"project": copy, "pipeline_from": "game"}),
+    )
+    .await;
+    assert_eq!(site.now("copy").await["uses"], now["uses"]);
+
+    let second = &now["definition"];
+    let unknown = site.put("game", 4, second, &["없는 묶음"]).await;
+    unknown.refused(422, "shared_stage_not_found");
+    let detached = site
+        .put("game", 4, &edited(&edits[0], second), &["리뷰와 머지"])
+        .await
+        .json();
+    assert_eq!(
+        (&detached["revision"], &detached["uses"]),
+        (&json!(5), &json!([]))
+    );
+    let after = site.now("game").await;
+    assert!(after.get("uses").is_none());
+    assert_eq!(after["definition"], edited(&edits[0], second));
+    let free = site.put("game", 5, &edited(&edits[1], second), &[]).await;
+    assert_eq!(free.status, StatusCode::OK, "{}", free.json());
+
+    let gone = site.put("copy", 1, &game(&[]), &[]).await;
+    assert_eq!(gone.status, StatusCode::OK, "{}", gone.json());
+    assert!(site.now("copy").await.get("uses").is_none());
+    site.close().await;
+}
+
+#[tokio::test]
+async fn only_first_hand_stages_of_a_visible_saved_revision_are_shared_pg() {
+    let site = Site::open().await;
+    site.origin().await;
+    let made = site.made("game", &game(&[shared(1)])).await;
+    assert_eq!(made["definition"], site.now("game").await["definition"]);
+    assert_eq!(made["uses"][0]["project"], "origin");
+    let wrong = |fields: Value| {
+        let mut wrong = shared(1);
+        for (field, value) in fields.as_object().unwrap() {
+            wrong["use"][field] = value.clone();
+        }
+        game(&[wrong])
+    };
+    let nested = json!({"project": "game", "bind": {"build": "build"}});
+    for (fields, status, reason) in [
+        (json!({"revision": 9}), 404, "revision_not_found"),
+        (json!({"project": "nobody"}), 404, "project_not_found"),
+        (json!({"project": "other"}), 422, "shared_stage_self"),
+        (
+            json!({"stages": ["absent"], "bind": {}}),
+            422,
+            "pipeline_invalid",
+        ),
+        (json!({"bind": {}}), 422, "pipeline_invalid"),
+        (json!({"extra": 1}), 422, "pipeline_invalid"),
+        (nested, 422, "shared_stage_nested"),
+    ] {
+        let project = json!({"id": "other", "workspace_id": "lab", "name": "other"});
+        let body = json!({"project": project, "pipeline": wrong(fields)});
+        let refused = site
+            .send("POST", "/projects", body)
+            .await
+            .refused(status, reason);
+        if reason == "shared_stage_nested" {
+            assert_eq!(refused["context"]["project"], "origin");
+        }
+    }
+    let twice = site
+        .put("game", 1, &game(&[shared(1), shared(1)]), &[])
+        .await;
+    let twice = twice.refused(422, "pipeline_invalid");
+    assert_eq!(twice["context"]["problems"][0]["code"], "duplicate_name");
+
+    sqlx::query("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#000000', 'member', '43')")
+        .execute(&site.pool).await.unwrap();
+    sqlx::query("UPDATE projects SET private = true WHERE id = 'origin'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let game_now = site.now("game").await;
+    assert_eq!(game_now["uses"][0]["project"], "origin");
+    site.made("mine", &game(&[shared(1)])).await;
+    sqlx::query("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'origin'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let hidden = site.put("game", 1, &game(&[shared(1)]), &[]).await;
+    let hidden = hidden.refused(404, "project_not_found").to_string();
+    let absent = site
+        .put("game", 1, &wrong(json!({"project": "nobody"})), &[])
+        .await;
+    let absent = absent.refused(404, "project_not_found").to_string();
+    assert_eq!(hidden.replace("origin", "nobody"), absent);
+    let kept = site.put("game", 1, &game_now["definition"], &[]).await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.json());
+    sqlx::query("UPDATE project_pipeline_revisions SET definition = jsonb_set(definition, '{stages,1,run,brief}', '\"새 글\"') WHERE project_id = 'origin'")
+        .execute(&site.pool).await.unwrap();
+    for path in [
+        "/projects/game/pipeline",
+        "/projects/game/pipeline/revisions/2",
+    ] {
+        let shown = site.get(path).await["pipeline"].take();
+        assert_eq!(shown["uses"][0]["name"], "리뷰와 머지");
+        for field in ["project", "newer"] {
+            assert!(shown["uses"][0].get(field).is_none(), "{path} {field}");
+        }
+    }
+    let mut edited = game_now["definition"].clone();
+    edited["stages"][1]["name"] = json!("다른 이름");
+    let refused = site.put("game", 2, &edited, &[]).await;
+    let refused = refused.refused(422, "shared_stage_changed");
+    assert!(!refused.to_string().contains("origin"), "{refused}");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_project_without_shared_stages_keeps_its_definition_and_answers_pg() {
+    let mut source: Value = serde_yaml::from_str(include_str!(
+        "../../../../../tests/fixtures/pipeline/workspaces.yaml"
+    ))
+    .unwrap();
+    source["workspaces"]["lab"] =
+        serde_yaml::from_str::<Value>(FIXTURE).unwrap()["workspaces"]["lab"].clone();
+    let site = Site::of(&source).await;
+    sqlx::query(
+        r#"INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc, discord_channel_cdx, provider_channels)
+           SELECT id, id, 'claude', at || '1', at || '1', at || '2', jsonb_build_object('claude', at || '1', 'codex', at || '2', 'antigravity', at || '3')
+           FROM (VALUES ('project-agentdesk', '77'), ('ch-ad', '88')) v(id, at)"#,
+    )
+    .execute(&site.pool)
+    .await
+    .unwrap();
+    for (workspace, text) in [
+        (
+            "agentdesk",
+            include_str!("../../../../../tests/fixtures/pipeline/code.yaml"),
+        ),
+        (
+            "cookingheart",
+            include_str!("../../../../../tests/fixtures/pipeline/concept_art.yaml"),
+        ),
+    ] {
+        let definition: Value = serde_yaml::from_str(text).unwrap();
+        let project = json!({"id": workspace, "workspace_id": workspace, "name": workspace});
+        let body = json!({"project": project, "pipeline": definition});
+        let made = site.done("POST", "/projects", body).await;
+        assert!(made.get("definition").is_none() && made.get("uses").is_none());
+        let before = site.now(workspace).await;
+        assert_eq!(before["definition"], definition);
+        let saved = site
+            .put(workspace, 1, &before["definition"], &[])
+            .await
+            .json();
+        assert_eq!(
+            saved,
+            json!({"dry_run": false, "revision": 2, "new_definition_items": 0, "old_definition_items": 0})
+        );
+        let after = site.now(workspace).await;
+        assert_eq!(
+            after["definition"].to_string(),
+            before["definition"].to_string()
+        );
+        let fields: Vec<_> = after.as_object().unwrap().keys().collect();
+        assert_eq!(
+            fields,
+            [
+                "actor",
+                "created_at",
+                "definition",
+                "id",
+                "project_id",
+                "reason",
+                "revision"
+            ]
+        );
+        let board = site.get(&format!("/projects/{workspace}")).await;
+        for column in board["project"]["board"].as_array().unwrap() {
+            assert!(column.get("shared").is_none());
+        }
+    }
+    site.close().await;
+}
+
 #[tokio::test]
 async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
     let mut site = Site::open().await;

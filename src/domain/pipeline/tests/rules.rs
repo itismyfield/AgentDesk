@@ -707,3 +707,17 @@ fn a_cloud_run_keeps_its_deadline_seat_and_stop_boundary() {
     assert_eq!(flow.run(id).evidence["cancel"], true);
     assert!(flow.run(id).open());
 }
+
+#[test]
+fn a_failed_shared_review_sends_the_work_back_to_the_stage_it_is_bound_to() {
+    let bind = json!({"implement": "build", "pre_devverify": "editor"});
+    let game = super::definition::game(bind).unwrap();
+    let mut flow = until(Flow::of(game, "agentdesk", 0), "editor");
+    flow.pass("editor");
+    flow.pass("review");
+    flow.miss("review", "default", &[]);
+    let mut flow = until(flow, "build");
+    assert_eq!((flow.works("build"), flow.works("plan")), (2, 1));
+    flow.pass("build");
+    assert_eq!(flow.run(flow.only("precheck")).outcome, None);
+}

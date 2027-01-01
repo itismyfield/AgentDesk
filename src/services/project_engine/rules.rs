@@ -318,7 +318,9 @@ async fn save(
     why: &str,
 ) -> Result<()> {
     let at = (p.pipeline_revision, false);
-    save_locked(tx, p, at, def, change, why, &config.workspaces).await?;
+    let base = Some((&*p, at.0));
+    let ready = pipelines::expand(tx, (&p.id, &p.owner_user_id), base, def, &[]).await?;
+    save_locked(tx, p, at, &ready, change, why, &config.workspaces).await?;
     Ok(())
 }
 
@@ -364,6 +366,13 @@ pub async fn prepare(
             (edit, def, _) = revised.pop().ok_or_else(bad)?;
         }
         if def == base.definition {
+            continue;
+        }
+        if let Some(refused) = pipelines::touched(tx, &p.owner_user_id, &base, &def).await? {
+            let why = edit["reason"].as_str().ok_or_else(bad)?;
+            let note = json!({"revision":p.pipeline_revision,"edit":edit,"shared":refused.context,
+                "reason":format!("{} · {why}", refused.message)});
+            events::record(tx, p.at(), "rule_declined", "server", note).await?;
             continue;
         }
         check(pool, ws, &config.projects.resources, &def).await?;
