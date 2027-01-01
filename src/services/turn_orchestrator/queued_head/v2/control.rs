@@ -368,7 +368,7 @@ impl Owner {
                     source_admission::settle_handed_off(&mut next, taken, at);
                 }
                 let members: Vec<_> = next.items[..taken].iter().map(sources::identity).collect();
-                if matches!(end, ClaimEnd::Joined(_)) {
+                if !matches!(end, ClaimEnd::Transfer) {
                     next.deliver_setup_members(&members);
                 }
                 next.deliver_hold_notices(&members);

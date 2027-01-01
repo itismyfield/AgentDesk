@@ -260,34 +260,6 @@ impl Owner {
         self.commit(next)
     }
 
-    pub fn watched_setup_inputs(&self) -> impl Iterator<Item = u64> + '_ {
-        self.snapshot
-            .setup_notices
-            .iter()
-            .filter(|n| !n.delivered)
-            .map(|n| n.watching)
-    }
-
-    pub fn setup_inputs_delivered(&mut self, messages: &[u64]) -> Result<bool, String> {
-        let mut notices = self
-            .snapshot
-            .setup_notices
-            .iter()
-            .filter(|n| messages.contains(&n.watching))
-            .peekable();
-        if notices.peek().is_none() {
-            return Ok(false);
-        }
-        if notices.any(|n| !n.delivered) {
-            let mut next = self.snapshot.clone();
-            for &message in messages {
-                next.deliver_setup_input(message);
-            }
-            self.commit(next)?;
-        }
-        Ok(true)
-    }
-
     pub fn has_delivered_setup_notice(&self) -> bool {
         self.snapshot.setup_notices.iter().any(|n| n.delivered)
     }

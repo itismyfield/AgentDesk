@@ -205,7 +205,6 @@ pub struct RecordedPrompt {
     pub unproven: BTreeMap<u64, String>,
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
-    pub input_written: bool,
     launched_ms: Option<i64>,
     pub parent_action: Option<String>,
     pub unconfirmed: bool,
@@ -315,7 +314,6 @@ impl RecordedPrompt {
             unproven: BTreeMap::new(),
             declined: BTreeMap::new(),
             accepted_ms: None,
-            input_written: false,
             launched_ms: None,
             parent_action: None,
             unconfirmed: false,
@@ -673,7 +671,6 @@ impl PromptReader {
                 (None, Some(ended)) => Some((ended, RecordedTerminal::Exited)),
                 _ => None,
             };
-            prompt.input_written = fold.written == Some(true);
             reader.ready = prompt.key == key
                 && match (&prompt.terminal, fold.written) {
                     _ if fold.unsent && !relay_ended => return Err(invalid(UNSENT)),

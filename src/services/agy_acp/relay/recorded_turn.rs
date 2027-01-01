@@ -1375,7 +1375,6 @@ impl Screen {
                 for step in steps {
                     turn.apply(step, &mut prompt.output, &mut prompt.steered);
                 }
-                prompt.input_written |= turn.started;
             }
             let request = cancel
                 .and_then(cancel_kind)

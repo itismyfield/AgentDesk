@@ -171,8 +171,6 @@ pub struct Receipt {
 #[serde(deny_unknown_fields)]
 pub struct TranscriptSource {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub queue_sources: Vec<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resumed: Vec<(u64, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typing_bot: Option<String>,
@@ -193,8 +191,6 @@ pub struct TranscriptSource {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Live {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub setup_submitted: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub screen_inputs: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,13 +202,6 @@ pub struct Live {
     pub hidden_through: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
-}
-
-impl Live {
-    pub fn submitted_setup_sources(&self) -> Option<&[u64]> {
-        self.setup_submitted
-            .then_some(self.transcript.as_ref()?.queue_sources.as_slice())
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -589,7 +578,6 @@ impl<'a> Journal<'a> {
             reposted: Vec::new(),
             ended: None,
             live: Some(Live {
-                setup_submitted: false,
                 screen_inputs: Vec::new(),
                 execution_nonce,
                 origin: origin.cloned(),
@@ -697,14 +685,13 @@ impl<'a> Journal<'a> {
     }
 
     pub fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
-        self.seal_with_inputs(plan, &[], false)
+        self.seal_with_inputs(plan, &[])
     }
 
     pub fn seal_with_inputs(
         &mut self,
         plan: PlanStamp<'_>,
         inputs: &[u64],
-        submitted: bool,
     ) -> Result<(), StoreError> {
         if self.state.sealed() {
             return self.state.validate_plan(plan);
@@ -725,11 +712,6 @@ impl<'a> Journal<'a> {
         }
         self.commit(|state| {
             if let Some(live) = &mut state.live {
-                live.setup_submitted = submitted
-                    && live
-                        .transcript
-                        .as_ref()
-                        .is_some_and(|s| !s.queue_sources.is_empty());
                 live.screen_inputs = inputs.to_vec();
                 use crate::services::turn_summary_line::quota::legacy_started;
                 if let Some(source) = &mut live.transcript

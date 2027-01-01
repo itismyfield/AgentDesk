@@ -289,10 +289,6 @@ pub enum Entry {
 pub type EntryPlace<'a> = (&'a std::path::Path, Option<&'a std::path::Path>);
 
 pub trait Projection {
-    fn input_written(&self, _: TurnKey, _: &[u64]) -> Option<tokio::task::JoinHandle<bool>> {
-        None
-    }
-
     fn enter_conversation(
         &self,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
@@ -573,21 +569,7 @@ impl<'a> Replay<'a> {
             }
             Some(Stage::Queue) => match projection.wake_queue(lease).await {
                 Ok(QueueEvidence::CheckedEmpty | QueueEvidence::DurableHandoff) => {
-                    let submitted = state
-                        .live
-                        .as_ref()
-                        .and_then(|live| live.submitted_setup_sources());
-                    let recorded =
-                        match submitted.and_then(|ids| projection.input_written(lease.key, ids)) {
-                            Some(mark) => mark.await.unwrap_or(false),
-                            None => true,
-                        };
-                    self.commit(|state| {
-                        state.ended = Some(Stage::Complete);
-                        if recorded && let Some(live) = &mut state.live {
-                            live.setup_submitted = false;
-                        }
-                    })
+                    self.commit(|state| state.ended = Some(Stage::Complete))
                 }
                 Err(reason) => Ok(Progress::Held(reason)),
             },

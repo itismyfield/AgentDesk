@@ -20,7 +20,7 @@ use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 use adk_runtime::services::observability::ops_alerts;
 
 pub type Front = (Option<String>, PendingQueueItem);
-pub struct FrontClaim(Front, Vec<PendingQueueItem>, u64, Vec<u64>);
+pub struct FrontClaim(Front, Vec<PendingQueueItem>, u64);
 
 impl FrontClaim {
     pub fn front(&self) -> &Front {
@@ -29,10 +29,6 @@ impl FrontClaim {
 
     pub fn followers(&self) -> &[PendingQueueItem] {
         &self.1
-    }
-
-    pub fn setup_sources(&self) -> &[u64] {
-        &self.3
     }
 
     pub fn number(&self) -> u64 {
@@ -50,20 +46,15 @@ pub async fn claim_turn(
         let owner = slot.as_mut().ok_or("V2 not adopted")?;
         let claimed = owner.claim_turn(message, &front);
         Ok(claimed.map(|front| {
-            let followers = if cfg!(windows) {
-                Vec::new()
-            } else {
-                owner.followers()
-            };
-            let watched = owner
-                .watched_setup_inputs()
-                .filter(|message| {
-                    std::iter::once(&front.1).chain(&followers).any(|item| {
-                        item.message_id == *message || item.source_message_ids.contains(message)
-                    })
-                })
-                .collect();
-            FrontClaim(front, followers, owner.claim_number(), watched)
+            FrontClaim(
+                front,
+                if cfg!(windows) {
+                    Vec::new()
+                } else {
+                    owner.followers()
+                },
+                owner.claim_number(),
+            )
         }))
     });
     claimed.await

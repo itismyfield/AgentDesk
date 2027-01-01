@@ -190,14 +190,6 @@ pub(super) async fn recover(
     };
     for state in states {
         if state.autonomous() || state.is_terminal() {
-            if state.is_terminal()
-                && let Some(ids) = state
-                    .live
-                    .as_ref()
-                    .and_then(|live| live.submitted_setup_sources())
-            {
-                drop(projection.input_written(state.lease().key, ids));
-            }
             continue;
         }
         if let Recovery::Screen(screen) = source
@@ -219,10 +211,6 @@ pub(super) async fn recover(
         };
         if plan.is_none() {
             let key = state.lease().key;
-            let queue_sources = live
-                .transcript
-                .as_ref()
-                .map_or(&[][..], |s| s.queue_sources.as_slice());
             let (mut prompt, unsent, attached) = match source {
                 Recovery::Relay(dir, header, access, _) => {
                     let check_exit = matches!(
@@ -251,10 +239,6 @@ pub(super) async fn recover(
             let translations = Translations::of((key, execution));
             let mut translations = translations.lock().await;
             let open = prompt.as_ref().filter(|prompt| prompt.terminal.is_none());
-            let confirmed_queue = prompt.as_ref().is_some_and(|p| p.input_written);
-            if confirmed_queue {
-                drop(projection.input_written(key, queue_sources));
-            }
             let follow = attached.zip(open);
             let screen = match source {
                 Recovery::Screen(screen) => Some(screen),
@@ -311,9 +295,6 @@ pub(super) async fn recover(
                 };
             }
             if let Some(prompt) = prompt {
-                if prompt.input_written && !confirmed_queue {
-                    drop(projection.input_written(key, queue_sources));
-                }
                 if prompt.terminal.is_none() {
                     activity
                         .capture(root, &prompt.output, None)

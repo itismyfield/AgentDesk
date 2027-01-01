@@ -1048,13 +1048,7 @@ impl<'a> LiveReplay<'a> {
         let inputs = output.map_or(&[][..], |o| o.screen_inputs.as_slice());
         self.gate
             .admit(|now| {
-                (now == self.epoch).then(|| {
-                    self.journal.seal_with_inputs(
-                        plan.stamp(),
-                        inputs,
-                        prompt.is_some_and(|p| p.input_written),
-                    )
-                })
+                (now == self.epoch).then(|| self.journal.seal_with_inputs(plan.stamp(), inputs))
             })
             .flatten()
             .ok_or(Error::Authority)??;

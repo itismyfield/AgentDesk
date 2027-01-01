@@ -621,7 +621,6 @@ mod tests {
             .unwrap();
         };
         let source = TranscriptSource {
-            queue_sources: Vec::new(),
             resumed: vec![(
                 stopped,
                 crate::services::tui_input::human_frame::idle("user", "7", "resumed question"),
@@ -1386,7 +1385,6 @@ mod tests {
         let provider = ProviderKind::Antigravity;
         let channel = 8_340;
         let source = TranscriptSource {
-            queue_sources: Vec::new(),
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "acp-cut".into(),

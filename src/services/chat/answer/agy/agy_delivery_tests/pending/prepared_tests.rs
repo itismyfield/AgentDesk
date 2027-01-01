@@ -395,7 +395,6 @@ impl Rig {
         let lease = turn_lease(self.channel, message);
         let execution = placement.nonce();
         let transcript = TranscriptSource {
-            queue_sources: Vec::new(),
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: self.session_key(),
