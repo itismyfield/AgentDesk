@@ -3632,6 +3632,7 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
             let call = tool.map(|name| serde_json::json!({"name":name,"args":{}}));
             let row = serde_json::json!({"step_index":index,"type":kind,"content":text,
                 "created_at":chrono::Utc::now(),"tool_calls":Vec::from_iter(call),
+                "source":if kind == "SYSTEM_MESSAGE" { "SYSTEM" } else { "" },
                 "status":if kind == "GENERIC" { "RUNNING" } else { "DONE" }});
             writeln!(log, "{row}").unwrap();
         };
@@ -3709,6 +3710,10 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
             )
             .await
             .unwrap();
+            if busy == Busy::Subagents {
+                let ended = "<SYSTEM_MESSAGE>\n[Message] sender=child content=Task id \"child\" has completed:\nCommand exited with code 7.\n</SYSTEM_MESSAGE>";
+                step(3, "SYSTEM_MESSAGE", ended, None);
+            }
             let asked = typed()[1..].join("\n");
             let asked = format!("<USER_REQUEST>\n{asked}\n</USER_REQUEST>");
             step(4, "USER_INPUT", &asked, None);
@@ -3745,6 +3750,8 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
             (posts_of(rig, "first card"), posts_of(rig, "joined answer")),
             (1, 1)
         );
+        let child_ended = usize::from(busy == Busy::Subagents);
+        assert_eq!(posts_of(rig, "✗"), child_ended, "the child's end is shown");
         assert_eq!(queue(&shared.mailbox(target)).await, waits);
         assert!(unfinished(&rig.root, CHANNEL).unwrap().is_empty());
         rig.gate.lost();
