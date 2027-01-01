@@ -1468,6 +1468,57 @@ async fn remote_delegation(stop: bool) {
         }
         control.abort();
     }
+    if !stop {
+        use crate::services::cluster::attachment_transfer as files;
+        let identity = files::AttachmentMessageIdentity {
+            provider: "codex".into(),
+            channel_id: "7340822".into(),
+            user_msg_id: "90777".into(),
+        };
+        let entry = files::AttachmentEntryV1 {
+            filename: "note.txt".into(),
+            bytes: b"remote note".to_vec(),
+            sha256: files::attachment_sha256_hex(b"remote note"),
+        };
+        let bundle = files::AttachmentBundleV1 {
+            version: files::ATTACHMENT_BUNDLE_V1,
+            identity: identity.clone(),
+            source_attachment_count: 1,
+            entries: vec![entry],
+        };
+        let bundle = files::validate_attachment_bundle_v1(bundle, &identity).unwrap();
+        let reference = files::store::put_checked(&pool, &bundle).await.unwrap();
+        let (name, secret) = crate::services::chat::local_api::human_press();
+        for pressed in [false, true] {
+            let mut headers = axum::http::HeaderMap::new();
+            if pressed {
+                headers.insert(name, secret.parse().unwrap());
+            }
+            let body = json!({
+                "from_agent_id":"work", "requester_channel_id":"7340822", "delegation":true,
+                "origin_id":"menu-90777",
+                "resend":{"uploads":[reference.clone()],"prompt":"attached request"}
+            });
+            let (status, axum::Json(answer)) = Box::pin(super::super::agents::agent_handoff(
+                axum::extract::State(gateway.clone()),
+                axum::extract::Path("ask".into()),
+                headers,
+                axum::Json(serde_json::from_value(body).unwrap()),
+            ))
+            .await;
+            let expected = if pressed { 200 } else { 400 };
+            assert_eq!(status.as_u16(), expected, "{answer}");
+        }
+        let queued = queue_texts(&shared, channel).await;
+        let attached: Vec<_> = queued
+            .iter()
+            .filter(|line| line.contains("attached request"))
+            .collect();
+        assert_eq!(attached.len(), 1, "{queued:?}");
+        let (_, path) = attached[0].split_once(" → /").unwrap();
+        let (path, _) = path.split_once(" (11 bytes)").unwrap();
+        assert_eq!(std::fs::read(format!("/{path}")).unwrap(), b"remote note");
+    }
     server.abort();
     mock.abort();
     let card = &response["accept_card"]["message_id"];

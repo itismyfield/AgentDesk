@@ -84,6 +84,18 @@ impl ChannelOwners {
         self.channel(channel).await.map(Some)
     }
 
+    pub async fn owes_answer(&self, channel: u64, message: u64) -> Result<bool, String> {
+        let Some(owner) = self.existing(channel).await? else {
+            return Ok(false);
+        };
+        let store = owner.lock().await;
+        Ok(store.settlement().attempts().any(|(_, attempt)| {
+            attempt.phase.holds_turn()
+                && (attempt.attribution.as_ref())
+                    .is_some_and(|input| input.originals().any(|id| id == message))
+        }))
+    }
+
     pub fn knows(&self, channel: u64) -> bool {
         self.recovered.contains(&channel) || self.channels.contains_key(&channel)
     }
