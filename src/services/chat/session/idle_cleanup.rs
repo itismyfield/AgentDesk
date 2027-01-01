@@ -4,11 +4,15 @@ use crate::db::dispatched_sessions::termination;
 use crate::domain::ids::ChannelId;
 use crate::services::chat::session_canonical_identity::lookup_hosted;
 use crate::services::{
-    agy_acp::{self, IdleRelay, Outdated},
-    chat::agy_delivery::autonomous,
+    agy_acp::{
+        self, IdleRelay, Outdated,
+        relay::{Header, output::Segments},
+    },
     session_host::registry,
+    tui_o::store::agy_delivery::survey,
 };
 use sqlx::PgPool;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -217,7 +221,7 @@ pub(super) async fn cleanup_idle_agy(
         };
         let mut outdated = agy_acp::outdated_rest(&candidate).await.unwrap_or(None);
         if let Some(found) = &outdated
-            && !autonomous::all_posted(root, id.get(), &found.relay)
+            && !all_posted(root, id.get(), &found.relay)
                 .await
                 .unwrap_or(false)
         {
@@ -242,6 +246,30 @@ pub(super) async fn cleanup_idle_agy(
             tracing::debug!(channel_id = id.get(), %error, "recorded ACP idle execution preserved");
         }
     }
+}
+
+async fn all_posted(
+    root: &Path,
+    channel: u64,
+    (dir, header): &(PathBuf, Header),
+) -> Result<bool, String> {
+    let (dir, header) = (dir.clone(), header.clone());
+    let read = move || {
+        let mut segments = Segments::open(&dir, &header)?;
+        segments.advance(false).map(|()| segments)
+    };
+    let segments = tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    let states = survey(root, channel).map_err(|error| format!("{error:?}"))?;
+    Ok(segments.current.is_none()
+        && segments.closed.iter().all(|segment| {
+            let key = segment.ownership().0;
+            states
+                .iter()
+                .any(|state| state.is_terminal() && state.lease().key == key)
+        }))
 }
 
 pub(super) async fn announce(bot: Arc<poise::serenity_prelude::Http>, channel: ChannelId) -> bool {

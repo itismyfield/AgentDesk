@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::num::NonZeroU64;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -268,7 +268,12 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
         let (dir, header) = &relay;
         let authority = (self.gate.as_ref(), self.epoch);
         let mut owner = self.gate.subscribe();
-        let settled = settled_answers(&self.root, self.seat.channel)?;
+        let settled: HashSet<_> = survey(&self.root, self.seat.channel)
+            .map_err(|error| format!("{error:?}"))?
+            .iter()
+            .filter(|state| state.is_terminal())
+            .map(|state| state.lease().key)
+            .collect();
         let mut segments = open(&relay).await?;
         let mut observed_ms = None;
         let (mut held, mut shown, mut started, mut gone) = (None, None, None, false);
@@ -459,22 +464,6 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
         let settle = finish_live_recorded(live, &plan, port, delivery, projection);
         Ok(settle.await?)
     }
-}
-
-fn settled_answers(root: &Path, channel: u64) -> Result<HashSet<TurnKey>, String> {
-    let states = survey(root, channel).map_err(|error| format!("{error:?}"))?;
-    let settled = states.iter().filter(|state| state.is_terminal());
-    Ok(settled.map(|state| state.lease().key).collect())
-}
-
-pub async fn all_posted(root: &Path, channel: u64, relay: &Relay) -> Result<bool, String> {
-    let segments = read(open(relay).await?, false, None).await?;
-    let settled = settled_answers(root, channel)?;
-    let mut closed = segments.closed.iter();
-    Ok(
-        segments.current.is_none()
-            && closed.all(|segment| settled.contains(&segment.ownership().0)),
-    )
 }
 
 async fn open((dir, header): &Relay) -> Result<Segments, String> {
