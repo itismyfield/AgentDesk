@@ -1612,7 +1612,7 @@ async fn cards_saved_with_other_ordinals_stay_put_while_the_answer_continues() {
         json!({"sessionUpdate":"agent_thought_chunk","messageId":"m0",
             "content":{"type":"text","text":text}})
     };
-    for stopped_at_line in [false, true] {
+    for stopped_at in ["line", "tool", "text"] {
         within(async {
             let mut stream = Stream::start(Dialect::Claude).await;
             let (dir, header) = stream.source();
@@ -1649,17 +1649,25 @@ async fn cards_saved_with_other_ordinals_stay_put_while_the_answer_continues() {
                             "asyncTaskId":job,"state":"completed"}))
                         .await;
                 }
-                if !stopped_at_line {
+                if stopped_at == "text" {
+                    agent.say("중간 글.").await;
+                    agent
+                        .update(json!({"sessionUpdate":"tool_call","toolCallId":"unnamed",
+                            "title":"","status":"pending"}))
+                        .await;
+                    expected.push("중간 글.");
+                }
+                if stopped_at == "tool" {
                     agent.update(thought("생각 둘")).await;
                     agent.update(call("b", "도구 둘")).await;
                     agent.say("첫 글.").await;
                     agent.update(call("c", "도구 셋")).await;
                     expected.extend(["생각 둘", "도구 둘", "첫 글.", "도구 셋"]);
                 }
-                let last = if stopped_at_line {
-                    "job-2"
-                } else {
-                    "도구 셋"
+                let last = match stopped_at {
+                    "line" => "job-2",
+                    "tool" => "도구 셋",
+                    _ => "unnamed",
                 };
                 Stream::wait_for_record(relay, last).await;
                 until(|| snapshot(relay, key).output.completion_cards().count() == 2).await;
@@ -1691,7 +1699,12 @@ async fn cards_saved_with_other_ordinals_stay_put_while_the_answer_continues() {
                 let reopen =
                     || LiveReplay::open_recorded(root, gate, epoch, lease, execution, None);
 
-                agent.update(call("d", "도구 넷")).await;
+                let mut next = call("d", "도구 넷");
+                if stopped_at == "text" {
+                    next["sessionUpdate"] = "tool_call_update".into();
+                    next["toolCallId"] = "unnamed".into();
+                }
+                agent.update(next).await;
                 agent.update(thought("생각 셋")).await;
                 agent.say("둘째 글.").await;
                 agent.update(call("e", "도구 다섯")).await;
@@ -1725,7 +1738,7 @@ async fn cards_saved_with_other_ordinals_stay_put_while_the_answer_continues() {
                 "-#",
             ]);
             let posted = contents(&wire);
-            assert_eq!(posted.len(), expected.len(), "{posted:?}");
+            assert_eq!(posted.len(), expected.len(), "{stopped_at}: {posted:?}");
             for (post, text) in posted.iter().zip(expected) {
                 assert!(post.contains(text), "{text}: {posted:?}");
             }
