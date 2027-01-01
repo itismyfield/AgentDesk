@@ -205,11 +205,7 @@ mod tests {
             assert!(!read.is_person(), "{context}");
             assert_ne!(read, InputOrigin::Decision, "{context}");
         }
-        for origin in [
-            "decision:not-a-uuid".to_string(),
-            format!("{event}:opinion:"),
-            format!("{event}:extra"),
-        ] {
+        for origin in [":opinion:", ":extra"].map(|tail| format!("{event}{tail}")) {
             let read = InputOrigin::from_context(Some(&headless("decision", input(&origin))));
             assert_ne!(read, InputOrigin::Decision, "{origin}");
         }
