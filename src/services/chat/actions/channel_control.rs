@@ -58,17 +58,11 @@ pub(super) fn local_node() -> String {
 }
 
 async fn local_login(kind: ProviderKind, channel: ChannelId) -> Option<bool> {
-    use adk_runtime::services::{claude_command::ClaudeBinary, org_schema, platform};
+    use adk_runtime::services::{org_schema, platform, provider::registry};
     let probe = async {
         let (resolution, overlay) = tokio::task::spawn_blocking(move || {
             let overlay = org_schema::preview_channel_launch_overlay(&kind, channel).ok()?;
-            let binary = match kind {
-                ProviderKind::Claude => ClaudeBinary::resolve().ok()?.1,
-                ProviderKind::Codex => platform::resolve_provider_binary("codex"),
-                ProviderKind::Antigravity => platform::resolve_agy_binary(),
-                ProviderKind::Unsupported(_) => return None,
-            };
-            Some((binary, overlay))
+            Some((registry::resolve_login_binary(&kind)?, overlay))
         })
         .await
         .ok()??;

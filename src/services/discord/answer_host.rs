@@ -392,16 +392,12 @@ impl HostIo for GatewayHost {
         );
     }
 
-    fn pane_adopted(&self, channel: u64, provider: host::PaneAdoptionProvider) {
-        let kind = match provider {
-            host::PaneAdoptionProvider::Claude => ProviderKind::Claude,
-            host::PaneAdoptionProvider::Codex => ProviderKind::Codex,
-        };
+    fn pane_adopted(&self, channel: u64, provider: ShadowProvider) {
         let confirmed =
             super::super::turn_retirement::confirm_turn_channels(Some(&self.turn), || {
                 vec![channel]
             });
-        super::super::watch::supervisor::register(&kind, &confirmed);
+        super::super::watch::supervisor::register(provider.provider(), &confirmed);
     }
 }
 

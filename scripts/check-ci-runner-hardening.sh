@@ -34,7 +34,7 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb 4fe69684d365a6cda3bfd65f26499bdfb60b93d7d710e7b646a3cc59c0bc1165 || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb 3cd6eecf8efd30f8cb1700656b56e1a0bda61d350f47fccb50ae601f95f25398 || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 682955f0c5347641eb0255c7e028d538961659bb6df7bc6324d59b1bcf79b4f5 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 32d90f76589c27a595f1dd48b4faff44b07b404d8f44aef56a00005b3a6260c8 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py df4e0cc36fb7a81282fb64b59a2a4e8f419e00b786961abfd18ea65357c81791 || exit 1
@@ -1040,6 +1040,27 @@ errors << "main rust_build must upload the plan as nextest-baseline for 14 days,
 errors << "only rust_build, rust_tests and test_evidence may run the main lib tests" unless main_jobs.none? { |job_id, job| !%w[rust_build rust_tests test_evidence].include?(job_id) && Array(job.is_a?(Hash) && job["steps"]).any? { |step| step.is_a?(Hash) && step["run"].to_s.match?(/cargo nextest|test-postgres|cargo test --lib(?! --no-run)/) } }
 lib_run = /cargo nextest|test-postgres|cargo test --lib(?! --no-run)/
 errors << "nightly lib tests run only in rust_build, rust_tests, test_evidence and the native nextest-native.sh steps" unless nightly_jobs.none? { |job_id, job| !%w[rust_build rust_tests test_evidence].include?(job_id) && Array(job.is_a?(Hash) && job["steps"]).any? { |step| step.is_a?(Hash) && step["run"].to_s.match?(lib_run) } }
+platform = cached_yaml(".github/workflows/ci-platform.yml")
+events = platform["on"] || platform[true]
+expected_event = {"workflows" => ["CI Main"], "branches" => ["main"], "types" => ["requested"]}
+errors << "platform must listen for main candidates and manual runs only" unless events == {"workflow_run" => expected_event, "workflow_dispatch" => nil}
+windows = platform.fetch("jobs").fetch("full_windows")
+commands = windows.fetch("steps").filter_map { |s| s["run"]&.strip }
+expected_commands = [
+  "bash scripts/ci/nextest-native.sh windows windows-lib pg-classifier prepare",
+  "bash scripts/ci/nextest-native.sh windows windows-lib pg-classifier run",
+  "cargo test --bins --examples --test '*' -- --skip _pg --skip pg_ --skip postgres",
+]
+errors << "platform must retain the Windows test sequence" unless commands.select { |cmd| cmd.include?("nextest-native") || cmd.start_with?("cargo ") } == expected_commands
+errors << "Windows commands must be bounded below the job limit" unless windows.fetch("steps").select { |s| expected_commands.include?(s["run"]&.strip) }.all? { |s| s["timeout-minutes"].to_i.between?(1, windows["timeout-minutes"].to_i - 1) }
+errors << "only eligible candidates enter the Windows group of their branch" unless windows["needs"] == "candidate" && windows["if"] == "needs.candidate.outputs.eligible == 'true'" && windows["concurrency"] == {"group"=>'ci-platform-windows-${{ github.ref }}',"cancel-in-progress"=>false}
+errors << "candidates of one branch must be decided in order" unless platform.dig("jobs", "candidate", "concurrency") == {"group"=>'ci-platform-candidate-${{ github.ref }}',"cancel-in-progress"=>false,"queue"=>"max"}
+errors << "Windows must test the upstream commit" unless windows["runs-on"] == "windows-latest" && windows.dig("steps", 0, "with", "ref") == '${{ github.event.workflow_run.head_sha || github.sha }}'
+errors << "nightly must retain only its complementary Windows lanes" unless !nightly_jobs.key?("full_windows") && %w[platform_compile windows_exact_targets].all? { |id| nightly_jobs.key?(id) }
+mac = nightly_jobs.fetch("macos_lib")
+crates = %w[adk-failure-policy adk-base adk-test-support adk-upper-relay adk-mobile adk-store adk-runtime adk-engine adk-discord adk-chat agentdesk]
+errors << "macOS libraries must run as bounded independent jobs" unless mac["strategy"] == {"max-parallel"=>2,"fail-fast"=>false,"matrix"=>{"crate"=>crates}} && mac["runs-on"] == "macos-latest" && mac["timeout-minutes"].to_i.positive? && !mac["continue-on-error"]
+errors << "nightly must execute the macOS exact list and the crate matrix" unless nightly_jobs.dig("full_macos", "steps").any? { |s| s["run"] == "bash scripts/ci/macos-library.sh --exact" } && mac.fetch("steps").any? { |s| s["run"] == 'bash scripts/ci/macos-library.sh "$CRATE"' && !s["continue-on-error"] }
 errors.each { |message| warn "#{main_path}: #{message}" }
 exit(errors.empty? ? 0 : 1)
 end

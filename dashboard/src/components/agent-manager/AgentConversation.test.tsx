@@ -48,12 +48,12 @@ let client: QueryClient;
 let container: HTMLDivElement;
 let intersect: Array<() => void>;
 
-function Conversation() {
+function Conversation({ isKo }: { isKo: boolean }) {
   const [spot, setSpot] = useState<ConversationSpot | null>(null);
-  return <AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} spot={spot} onSpot={setSpot} locale="ko" isKo tr={ko} />;
+  return <AgentConversation agent={agent} sessions={mocks.sessions.current?.live ?? null} spot={spot} onSpot={setSpot} locale={isKo ? "ko" : "en"} isKo={isKo} tr={isKo ? ko : (_, en) => en} />;
 }
-const render = () => act(async () => {
-  root.render(<QueryClientProvider client={client}><Conversation /></QueryClientProvider>);
+const render = (isKo = true) => act(async () => {
+  root.render(<QueryClientProvider client={client}><Conversation isKo={isKo} /></QueryClientProvider>);
 });
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const requests = () => container.querySelectorAll("[data-turn]").length;
@@ -298,6 +298,15 @@ describe("following the agent's sessions", () => {
     await notifyTurn();
     await settle(1);
     expect(order().at(-1)).toBe(13);
+  });
+
+  it("counts one tool without a plural in English (#13079)", async () => {
+    const used = (id: number, tools: number) => turn(id, { event_summary: { tools, errors: 0, thinking: 0 } });
+    mocks.page.mockResolvedValue(page([used(2, 2), used(1, 1)]));
+    await render(false);
+    await settle();
+    expect(button(/^1 tool ·/)).toBeTruthy();
+    expect(button(/^2 tools ·/)).toBeTruthy();
   });
 
   it("appends tool deltas, replaces snapshots and swaps in the saved answer by turn id", async () => {

@@ -1992,7 +1992,7 @@ fn agy_answer_after_restart_reaches_discord_once_pg() {
 use joined_turn::{Busy, screen_turn_takes_people, switch_ai, wait_behind};
 
 mod joined_turn {
-    use super::{Arc, Path, TestPostgresDb, Value, json};
+    use super::{Arc, Path, TestPostgresDb, Value, admit_phone, json};
     use crate::config::session_hosts::force_config_for_test;
     use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
     use crate::domain::human_input::native_source::Source;
@@ -2081,7 +2081,7 @@ mod joined_turn {
         channel: u64,
         first: u64,
         busy: Busy,
-    ) -> (Vec<(u64, String)>, Vec<u64>) {
+    ) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
         let target = ChannelId::new(channel);
         let provider = &shared.provider;
         let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
@@ -2104,9 +2104,16 @@ mod joined_turn {
                 .await
                 .unwrap();
         }
-        let people: Vec<u64> = (first + 4..first + 11).collect();
-        let texts = people.iter().map(|id| (*id, format!("person {id}")));
+        let texts = (first + 4..first + 11).map(|id| (id, format!("person {id}")));
+        let mut people = Vec::new();
         for (id, text) in waits.iter().skip(2).cloned().chain(texts) {
+            if id > first + 3 && id % 2 == 0 {
+                people.push((admit_phone(shared, channel, &text).await, text));
+                continue;
+            }
+            if id > first + 3 {
+                people.push((id, text.clone()));
+            }
             let input = chat::mailbox_ops::soft_input(
                 id.into(),
                 7.into(),
@@ -2362,10 +2369,9 @@ mod joined_turn {
                 let left = queue(&shared.mailbox(target)).await;
                 let places: Vec<_> = people
                     .iter()
-                    .map(|id| {
-                        let name = format!("person {id}");
-                        let at = typed.find(&name)?;
-                        (typed.rfind(&name) == Some(at)).then_some(at)
+                    .map(|(_, text)| {
+                        let at = typed.find(text)?;
+                        (typed.rfind(text) == Some(at)).then_some(at)
                     })
                     .collect();
                 (left == waits
@@ -2438,6 +2444,32 @@ enum Restart {
     Adopt,
     AgyQuestion,
     Woken,
+}
+
+async fn admit_phone(
+    shared: &Arc<crate::services::chat::SharedData>,
+    channel: u64,
+    text: &str,
+) -> u64 {
+    use crate::services::chat::queue::input_owner::{
+        admission::{Admission, admit_with_context},
+        start::{HeadlessProvenance, original},
+    };
+    let mailbox = shared.mailbox(channel.into());
+    let mut context = HeadlessProvenance {
+        owner: (7, "phone:7"),
+        source: Some("phone"),
+        metadata: Some(json!({"human_input":{"source":"phone","origin_id":text}})),
+        channel_hint: None,
+        dm: None,
+    }
+    .json("");
+    let (item, ticket) = original(&mailbox, ("", channel, text), &mut context)
+        .await
+        .unwrap();
+    let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+    item.message_id
 }
 
 fn restarted_turns(restart: Restart) {
@@ -2639,17 +2671,14 @@ fn restarted_turns(restart: Restart) {
                                   prompt: u64| {
                 let mut open = vec![prompt];
                 let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
-                for id in &people {
+                for (id, text) in &people {
                     let steer = tokio::select! {
                         biased;
                         frame = agent.frame() => frame,
                         early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
                     };
                     assert_eq!(steer["method"], steering);
-                    assert!(
-                        steer.to_string().contains(&format!("person {id}")),
-                        "{steer}"
-                    );
+                    assert!(steer.to_string().contains(text.as_str()), "{steer}");
                     if dialect == Dialect::Agy {
                         open.push(steer["id"].as_u64().unwrap());
                     } else {
@@ -2825,7 +2854,12 @@ fn restarted_turns(restart: Restart) {
                     target,
                     routine.into(),
                 );
-                assert!(cancelled.await.removed.is_some());
+                let cancelled = cancelled.await;
+                assert!(
+                    cancelled.removed.is_some(),
+                    "{:?}",
+                    cancelled.persistence_error
+                );
             };
             let (queue_file, _) = v2_queue(&persistence(), target).unwrap();
             let before_join = std::fs::read(&queue_file).unwrap();
@@ -2918,7 +2952,9 @@ fn restarted_turns(restart: Restart) {
             for pass in 0..2 {
                 if replace || pass == 1 {
                     stream.restart().await;
+                    let previous = Arc::downgrade(&shared);
                     drop(shared);
+                    until(|| previous.strong_count() == 0).await;
                     shared = open();
                 }
                 let mailbox = shared.mailbox(target);

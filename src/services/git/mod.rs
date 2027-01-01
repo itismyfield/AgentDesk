@@ -34,6 +34,12 @@ fn git_stdout_trimmed(dir: impl AsRef<Path>, args: &[&str]) -> Option<String> {
 
 pub struct ProjectRepo(String);
 
+impl ProjectRepo {
+    pub fn path(&self) -> &str {
+        &self.0
+    }
+}
+
 pub async fn project_repo(config: &Config, id: String) -> Result<ProjectRepo, String> {
     let path = repo_resolver::mapped_path(config, id.trim());
     tokio::task::spawn_blocking(move || {
