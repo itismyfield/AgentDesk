@@ -24,10 +24,8 @@ pub(crate) fn observer_binding_published(
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    let provider = match published.runtime_kind {
-        RuntimeHandoffKind::ClaudeTui => ProviderKind::Claude,
-        RuntimeHandoffKind::CodexTui => ProviderKind::Codex,
-        _ => return,
+    let Some(provider) = published.runtime_kind.provider() else {
+        return;
     };
     runtime.spawn(async move {
         let attached = tokio::task::spawn_blocking(move || {
@@ -45,9 +43,9 @@ pub(crate) fn observer_binding_published(
         let Ok(Some((tmux, channel, binding))) = attached else {
             return;
         };
-        let shared = registry.shared_for_provider_on_channel(&provider, ChannelId::new(channel)).await;
+        let shared = registry.shared_for_provider_on_channel(provider, ChannelId::new(channel)).await;
         if let Some(shared) = shared
-            && let Some(wake) = wake_observed_source(&shared, &provider, tmux, channel, binding,
+            && let Some(wake) = wake_observed_source(&shared, provider, tmux, channel, binding,
                 binding_root,
             )
         {

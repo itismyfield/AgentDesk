@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::adoption_retry::reset_deferred_adoptions_for_tests;
 use crate::services::tui_prompt_dedupe::{
     TEST_LOCK, adopt_claude_continuation_session, claude_session_rotation_for_tmux,
