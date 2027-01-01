@@ -112,9 +112,9 @@ stateDiagram-v2
         Ordered --> Ordered: 읽기 중단 때 자리를 놓고 기존 재조회 때 다시 등록
         Ordered --> Routing: 같은 채널의 앞선 원문과 진행 중 이관이 끝나면 담당 확인
         Routing --> Routing: 이관이 요청되면 원문 접수가 끝날 때까지 완료 보류
-        %% src/services/cluster/intake_router_hook/owner_record/snapshot.rs:198, src/services/cluster/intake_worker_capabilities.rs:219
+        %% src/services/cluster/intake_router_hook/owner_record/snapshot.rs:208, src/services/cluster/intake_worker_capabilities.rs:219
         Routing --> Routing: 화면 목록에 채널이 있으면 아직 이전 AI로 적혀 있어도 배정
-        %% src/services/cluster/intake_router_hook/owner_record/snapshot.rs:213
+        %% src/services/cluster/intake_router_hook/owner_record/snapshot.rs:214
         Routing --> [*]: 윈도우이거나 화면 목록에 채널이 없으면 거절
         Routing --> SavedInput: 합류 확인 또는 대기열 저장
         SavedInput --> Transferred: 보류한 이관은 기존 대기열과 실행 권한을 따라 처리
