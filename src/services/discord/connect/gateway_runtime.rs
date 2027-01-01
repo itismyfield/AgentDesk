@@ -475,19 +475,12 @@ impl CommandBot {
         let here = gateway_holder::gateway_instance_tag(self.cluster.instance_id());
         if let Some(opener) = picker.filter(|target| *target != here) {
             if name == message_menu::NAME && self.leader() {
-                let receiving = async {
-                    match self.receiving(event, opener).await {
-                        Ok(receiving) => receiving,
-                        Err(error) => {
-                            tracing::warn!(%error, "menu opener lookup failed");
-                            std::future::pending().await
-                        }
-                    }
-                };
-                if tokio::time::timeout_at(deadline.into(), receiving).await != Ok(true) {
-                    self.answer_interaction(ctx, event, message_menu::PRESS_AGAIN)
-                        .await;
+                let receiving = self.receiving(event, opener);
+                if tokio::time::timeout_at(deadline.into(), receiving).await != Ok(Ok(false)) {
+                    tokio::time::sleep_until(deadline.into()).await;
                 }
+                self.answer_interaction(ctx, event, message_menu::PRESS_AGAIN)
+                    .await;
             }
             return;
         }
