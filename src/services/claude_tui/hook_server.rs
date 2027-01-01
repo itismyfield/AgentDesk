@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 mod hook_event;
+pub use crate::services::agent_protocol::choice::stop_requests;
 pub use hook_event::HookEvent;
 pub use hook_event::HookFanout;
 pub use hook_event::{
     CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request, keep_choice_request,
-    note_choice_hook, restore_choice_request, settle_choice_request,
+    note_choice_hook, restore_choice_request, restore_question, settle_choice_request,
 };
 pub use hook_event::{
     decide, permission, permission_channels, permission_open, permission_stopped,
