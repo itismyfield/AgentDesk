@@ -13,6 +13,7 @@ import { answerLatency } from './record.ts'
 import { leftover, pendingRequests, snowflake, type Api, type Job } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { googleSpeech } from './tts.ts'
+import type { PlayedClip } from './player.ts'
 
 const lingerMs = 2 * 3_600_000
 
@@ -99,6 +100,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
   let stopped = false, departed = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
   let checking = 0, denied = false, watching: Promise<number> | undefined
+  const clips: PlayedClip[] = []
   const jobs: Job[] = []
   const recovery = { owner: ownerId, channel: channelId }
   let authorizeRecovery: (room?: string) => Promise<void>
@@ -259,7 +261,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
         }
         session = connectVoice({ ...binding, generation: event.generation }, {
           budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction, speech: speak, jobs,
-          prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
+          prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed, clip: entry => clips.push(entry),
         })
       }
       void session?.receive(event).catch(fatal)
@@ -292,7 +294,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
         const pauses = db.prepare('SELECT start_ms,stop_ms,reason,paused_ms,resumed_ms FROM voice_pauses WHERE call=? ORDER BY rowid').all(budget.callId)
         owed = departed && !denied && pendingRequests(db, 'none', recovery).length > 0
-        return { failures, limitReached, connection, totals: budget.totals(), usage: budget.usage(), timing, pauses, latency: answerLatency(timing), missingTaskNames: jobs.filter(job => job.nameMissing).length }
+        return { failures, limitReached, connection, totals: budget.totals(), usage: budget.usage(), timing, pauses, clips, latency: answerLatency(timing), missingTaskNames: jobs.filter(job => job.nameMissing).length }
       } finally { db.close() }
     })
     void finished.then(async () => {
