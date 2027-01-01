@@ -1259,7 +1259,7 @@ async fn recording_thread(
     (http, server, posts)
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 async fn serve_discord_api(
     app: axum::Router,
 ) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
