@@ -3739,6 +3739,9 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) result='{"protocolVersion":1,"agentInfo":{"name":"'"$1"'"},"agentCapabilities":{"sessionCapabilities":{"systemPrompt":{}}}}' ;;
     *'"method":"session/new"'*) result='{"sessionId":"'"$2"'","configOptions":[{"id":"mode","currentValue":"'"$3"'"}]}' ;;
+    *'"method":"session/set_config_option"'*'"configId":"agentdesk-session-presence"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"unknown config option"}}\n' "$id"
+      continue ;;
     *'"method":"session/prompt"'*interrupt*) result='{"stopReason":"cancelled"}' ;;
     *'"method":"session/prompt"'*) result='{"stopReason":"end_turn"}' ;;
     *) exit 2 ;;
@@ -3769,7 +3772,7 @@ done"#;
             let mut relay = TestRelay::start_approved(root.path(), &agent, plan, None);
             let gate = OwnershipGate::default();
             let authority = (&gate, gate.acquired());
-            for (i, (system, message, delta)) in [
+            let turns = [
                 (&initial, "[User: first (ID: 10)] one", None),
                 (&initial, "[User: second (ID: 20)] two", None),
                 (&initial, "[User: relay-bot (ID: 30)] three", None),
@@ -3785,10 +3788,8 @@ done"#;
                     Some("[Shared Agent Knowledge] 안내를 더 이상 적용하지 않는다."),
                 ),
                 (&reassigned, "done", None),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            ];
+            for (i, (system, message, delta)) in turns.into_iter().enumerate() {
                 let mut request = relay.request(None);
                 request.key.id = NonZeroU64::new(19 + i as u64).unwrap();
                 request.key.nonce = Uuid::new_v4();
@@ -3802,7 +3803,7 @@ done"#;
                     &mut Observation::default(),
                 )
                 .await
-                .unwrap();
+                .unwrap_or_else(|err| panic!("{dialect:?} {message}: {err:?}"));
                 let expected = if i == 0 && !dialect.streams() {
                     compose_envelope(system, message)
                 } else if let Some(section) = delta {
@@ -3822,6 +3823,16 @@ done"#;
                 );
                 relay.reattach();
             }
+            let probe = json!({"sessionId": session, "configId": "agentdesk-session-presence", "value": "check"});
+            let count = if dialect.streams() {
+                turns.len() - 1
+            } else {
+                0
+            };
+            assert_eq!(
+                relay.params("session/set_config_option"),
+                vec![probe; count]
+            );
             assert_eq!(relay.accepted("session/new"), 1);
             assert_eq!(
                 dialect.opened_system(&relay.params("session/new")[0]),
