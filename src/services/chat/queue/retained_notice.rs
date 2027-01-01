@@ -2,7 +2,6 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::SharedData;
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_with_persistent_identity};
 use crate::services::tui_input::input_key::{is_discord_key, is_real_discord_message_id_value};
-use crate::services::turn_orchestrator::queued_head::v2_types::RetainedInput;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::{PendingQueueItem, pending_queue_item_to_intervention};
 use serde_json::Value;
@@ -173,27 +172,6 @@ fn resendable(entry: &Value) -> Option<u64> {
         .then(|| original["message_id"].as_u64())
         .flatten()
         .filter(|id| is_real_discord_message_id_value(*id))
-}
-
-pub(crate) async fn held(
-    pool: &sqlx::PgPool,
-    provider: &str,
-    channel: u64,
-    namespace: &str,
-    input: &RetainedInput,
-    shared: &SharedData,
-) -> Result<i64, String> {
-    let entry = serde_json::to_value(input).map_err(|error| error.to_string())?;
-    let until = Instant::now() + std::time::Duration::from_secs(2);
-    enqueue(
-        pool,
-        provider,
-        channel,
-        namespace,
-        &entry,
-        Some((shared, until)),
-    )
-    .await
 }
 
 pub async fn enqueue(

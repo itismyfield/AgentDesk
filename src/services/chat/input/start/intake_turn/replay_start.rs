@@ -7,6 +7,7 @@ use crate::services::chat::queue::retained_notice;
 use crate::services::chat::shared_state::ReplayIo;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::turn_orchestrator::HeadlessTurnStartError;
+use tokio::time::{Duration, Instant};
 
 pub enum OwnedEnd {
     HandOff,
@@ -224,13 +225,13 @@ pub async fn settle_owner_setup(
         SetupError::Failed(why) => {
             if let Some((namespace, held)) = owner.setup_failed(why).await
                 && let Some(pool) = shared.pg_pool.as_ref()
-                && let Err(error) = retained_notice::held(
+                && let Err(error) = retained_notice::enqueue(
                     pool,
                     shared.provider.as_str(),
                     channel.get(),
                     &namespace,
                     &held,
-                    shared,
+                    Some((shared, Instant::now() + Duration::from_secs(2))),
                 )
                 .await
             {

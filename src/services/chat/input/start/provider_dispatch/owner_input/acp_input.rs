@@ -5,7 +5,6 @@ use crate::services::chat::input::start::intake_turn::replay_start::OwnedEnd;
 use crate::services::imsg_reply::agy_input::{
     ClaimedInput, RestoreError, bound_row, restore_bound,
 };
-use crate::services::turn_orchestrator::queued_head::v2_types::RetainedInput;
 
 #[cfg(unix)]
 pub(super) async fn recheck_join(
@@ -279,7 +278,7 @@ impl OwnerTurn {
         let _ = self.settled.send(result);
     }
 
-    pub async fn setup_failed(self, reason: String) -> Option<(String, RetainedInput)> {
+    pub async fn setup_failed(self, reason: String) -> Option<(String, serde_json::Value)> {
         use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
         let (front, number) = (self.claim.front().clone(), self.claim.number());
         let problem = match reason.as_str() {
@@ -302,7 +301,11 @@ impl OwnerTurn {
         let held = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             let stopped = owner.retry_setup_claimed((&front, number), now, problem)?;
-            Ok(stopped.then(|| owner.setup_notice(problem)).flatten())
+            if stopped {
+                owner.setup_notice(problem)
+            } else {
+                Ok(None)
+            }
         });
         let notice = held.await.unwrap_or_else(|error| {
             tracing::warn!(

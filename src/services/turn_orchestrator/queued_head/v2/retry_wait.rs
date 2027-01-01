@@ -196,17 +196,20 @@ impl Owner {
             .is_some_and(|wait| !wait.armed && wait.cause == RetryCause::AcpSetup)
     }
 
-    pub fn setup_notice(&self, reason: Option<&'static str>) -> Option<(String, RetainedInput)> {
-        let namespace = self.snapshot.namespace.clone()?;
-        let newest = (0..self.snapshot.items.len())
-            .rev()
-            .find(|index| self.person_at(*index))?;
+    pub fn setup_notice(
+        &self,
+        reason: Option<&'static str>,
+    ) -> Result<Option<(String, serde_json::Value)>, String> {
+        let people = (0..self.snapshot.items.len()).filter(|index| self.person_at(*index));
+        let (Some(namespace), Some(newest)) = (self.snapshot.namespace.clone(), people.last())
+        else {
+            return Ok(None);
+        };
         let reason = format!("readiness_cap: {}", reason.unwrap_or("setup_failed"));
         let input = &self.snapshot.items[newest];
-        Some((
-            namespace,
-            RetainedInput::unattempted(input, reason, None, false),
-        ))
+        serde_json::to_value(RetainedInput::unattempted(input, reason, None, false))
+            .map(|entry| Some((namespace, entry)))
+            .map_err(|error| error.to_string())
     }
 
     pub(super) fn retry_setup_after_restart(&mut self) -> Result<(), String> {
