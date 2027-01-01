@@ -30,8 +30,9 @@ const STOPPED_BEFORE_START: &str = "시작하기 전에 멈췄어요.";
 const SUBAGENT_CARDS_CLOSED: &str = "하위 작업 응답 카드를 닫았어요. 중지 키는 보내지 않았어요. 계속 기다리면 터미널을 확인해 주세요.";
 pub const TEXT_STOP: &str = "!stop";
 
-const OFFLINE: &str = "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요.";
-const UPGRADE: &str = "담당 컴퓨터에서 AgentDesk를 업데이트한 뒤 다시 시도해 주세요.";
+pub(super) const OFFLINE: &str =
+    "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요.";
+pub(super) const UPGRADE: &str = "담당 컴퓨터에서 AgentDesk를 업데이트한 뒤 다시 시도해 주세요.";
 
 pub(super) async fn discord_stop(
     data: &Data,

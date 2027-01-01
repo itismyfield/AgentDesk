@@ -155,7 +155,12 @@ fn channel_limit(
     profiles.iter().map(reset).min().flatten()
 }
 
-async fn workspace(open: &Open, run: &Run, stage: &Stage, repo: ProjectRepo) -> Result<String> {
+async fn workspace(
+    open: &Open,
+    run: &Run,
+    stage: &Stage,
+    repo: ProjectRepo,
+) -> Result<(String, Option<String>)> {
     use crate::services::git::worktree_resolver::project_tree;
     let lane = open.case.spec.input.get("lane");
     let writes = lane.map_or_else(|| stage.commits(), |l| l["role"] != "review");
@@ -170,10 +175,23 @@ async fn workspace(open: &Open, run: &Run, stage: &Stage, repo: ProjectRepo) -> 
         (None, None) => (name, work::base(&open.case, run)),
     };
     let base = base.map(str::to_owned);
-    tokio::task::spawn_blocking(move || {
+    let source = if base.is_some() {
+        "기준 커밋"
+    } else {
+        "main"
+    };
+    let (path, conflict) = tokio::task::spawn_blocking(move || {
         project_tree(repo, &name, branch.as_deref(), base.as_deref())
     })
-    .await?
+    .await??;
+    let notice = conflict.map(|by| {
+        format!(
+            "이 가지는 {source}({})과 아래 파일에서 충돌합니다. 먼저 그 커밋을 합치고 충돌을 풀어 커밋한 뒤 맡은 일을 이어 가세요.\n{}",
+            by.revision,
+            by.files.join("\n")
+        )
+    });
+    Ok((path, notice))
 }
 
 async fn opened(
@@ -651,7 +669,7 @@ impl Engine {
         open: &Open,
         run: &Run,
         by: &Candidate,
-        (slots, danger): (&mut usize, Option<u64>),
+        (slots, danger, strained): (&mut usize, Option<u64>, bool),
     ) -> Result<()> {
         let evidence = &run.evidence;
         if evidence["cancel"] == true {
@@ -665,7 +683,7 @@ impl Engine {
         }
         if run.excused()
             || run.waiting_resource().is_some()
-            || (run.state == State::Reserved && *slots == 0)
+            || (run.state == State::Reserved && (*slots == 0 || strained))
         {
             return Ok(());
         }
@@ -758,6 +776,9 @@ impl Engine {
         if fresh && *slots == 0 {
             return Ok(());
         }
+        if fresh && strained {
+            return self.stalled(config, run, W::NodeStrained.label()).await;
+        }
         *slots -= usize::from(fresh);
         mark(&self.pool, config, run, |next, _| {
             if next != run {
@@ -824,8 +845,7 @@ impl Engine {
             && let Some(node) = run.node_id.as_ref()
         {
             anyhow::ensure!(
-                open.workspace()
-                    .is_some_and(|w| w.nodes.first() == Some(node)),
+                open.workspace().is_some_and(|w| w.nodes.contains(node)),
                 "실행 노드의 작업 공간 설정이 배정과 다릅니다."
             );
         }
@@ -912,9 +932,15 @@ impl Engine {
             *slots -= 1;
             run = taken;
         }
-        let cwd = match tree {
-            Some((stage, repo)) => Some(workspace(open, &run, stage, repo).await?),
-            None => None,
+        let (cwd, conflict) = match tree {
+            Some((stage, repo)) => {
+                let (cwd, conflict) = workspace(open, &run, stage, repo).await?;
+                (Some(cwd), conflict)
+            }
+            None => {
+                let kept = run.evidence["merge_conflict"].as_str();
+                (None, kept.map(str::to_owned))
+            }
         };
         let known = matching_thread(open, &run, by)
             .filter(|r| {
@@ -944,6 +970,9 @@ impl Engine {
                 }
                 if let Some(cwd) = cwd {
                     run.evidence["cwd"] = json!(cwd);
+                }
+                if let Some(notice) = &conflict {
+                    run.evidence["merge_conflict"] = json!(notice);
                 }
             })
             .await?;
@@ -1003,6 +1032,12 @@ impl Engine {
             }
             return Ok(());
         }
+        let mut prompt = work::prompt(open, &run, agent);
+        if run.evidence["say"].is_null()
+            && let Some(notice) = conflict
+        {
+            prompt = format!("{prompt}\n\n{notice}");
+        }
         let request = RoutineTurnStartRequest {
             interrupt_policy: run.evidence["recheck_at"]
                 .as_str()
@@ -1019,7 +1054,7 @@ impl Engine {
             provider,
             parent_channel_id: parent,
             channel_id: thread,
-            prompt: work::prompt(open, &run, agent),
+            prompt,
             origin_id: origin(&run),
         };
         let turn = match bots.start_agent_turn(&target, request).await {
@@ -1063,6 +1098,9 @@ impl Engine {
     }
 
     pub(super) async fn refused(&self, config: &Config, run: &Run, error: AnyError) -> Result<()> {
+        if run.node_id.is_some() && runs::get(&self.pool, run.id).await?.node_id != run.node_id {
+            return Err(error);
+        }
         let since = run.evidence["error_at"].as_str();
         let since = since.and_then(|at| at.parse::<DateTime<Utc>>().ok());
         let why = error.to_string();
