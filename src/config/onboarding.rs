@@ -84,12 +84,12 @@ impl OnboardingConfig {
             .as_deref()
             .and_then(ProviderKind::from_str_or_retired)
             .or_else(|| {
-                let mut registered = registered.into_iter();
-                match (registered.next(), registered.next()) {
-                    (Some(only), None) => Some(only),
-                    _ => catalog_default_provider(),
-                }
+                provider_catalog()
+                    .iter()
+                    .filter_map(|entry| entry.kind())
+                    .find(|provider| registered.contains(provider))
             })
+            .or_else(catalog_default_provider)
     }
 
     pub(crate) fn rule_warnings(&self) -> Vec<String> {

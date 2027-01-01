@@ -342,16 +342,21 @@ async fn device_pairing_dm_comes_from_the_default_ai_bot_without_an_ops_alert_wo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn device_pairing_dm_comes_from_the_only_registered_ai_when_no_default_is_written_pg() {
+async fn device_pairing_dm_comes_from_the_first_registered_ai_when_no_default_is_written_pg() {
     use crate::config::DiscordConfig;
 
-    let rig = Rig::new().await;
-    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let rig = Rig::with_env_lock().await;
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let (_, server) = rig.servers(false);
-    for (registered, sender) in [
-        (&["codex"][..], "codex"),
-        (&["antigravity"][..], "antigravity"),
-        (&["codex", "antigravity", "claude"][..], "claude"),
+    for (registered, switchable, sender) in [
+        (&["codex"][..], &[][..], "codex"),
+        (&["antigravity"][..], &[][..], "antigravity"),
+        (&["antigravity", "codex"][..], &[][..], "codex"),
+        (
+            &["codex", "antigravity", "claude"][..],
+            &["asker"][..],
+            "claude",
+        ),
     ] {
         let channels: serde_json::Map<_, _> = registered
             .iter()
@@ -364,7 +369,7 @@ async fn device_pairing_dm_comes_from_the_only_registered_ai_when_no_default_is_
             .collect();
         let config = serde_json::from_value(json!({
             "server": {},
-            "discord": {"bots": slots, "channel_ai_switch": ["asker"]},
+            "discord": {"bots": slots, "channel_ai_switch": switchable},
             "agents": [{"id": "asker", "name": "Asker", "channels": channels}],
         }));
         crate::config_live_reload::install(config.unwrap());
@@ -387,6 +392,7 @@ async fn device_pairing_dm_comes_from_the_only_registered_ai_when_no_default_is_
             assert_eq!(sent, usize::from(*ai == sender), "{registered:?} {ai}");
         }
     }
+    drop(live);
     rig.close().await;
 }
 
