@@ -50,9 +50,15 @@ pub(super) async fn deliver(
         store.validate_agent_input_checkpoint(checkpoint)?;
         let bot_http = bot_http.ok_or_else(|| anyhow!("routine Discord input unavailable"))?;
         let state = store.check_state(&claimed.routine_id).await?;
-        let mut requested = (state["input_thread_id"].as_str())
-            .and_then(channel_snowflake)
-            .filter(|_| !thread);
+        let mut requested = if thread {
+            store
+                .previous_watch_thread(&claimed.routine_id, checkpoint)
+                .await?
+        } else {
+            state["input_thread_id"]
+                .as_str()
+                .and_then(channel_snowflake)
+        };
         let (agent_id, mut route, parent) = agent_channel(store, claimed, requested).await?;
         let mut reader = None;
         if let Some(id) = requested {
@@ -87,15 +93,16 @@ pub(super) async fn deliver(
         result = json!({"agent_id":agent_id, "provider":provider, "delivery":"turn_start"});
         let (name, script) = (&claimed.display_name, &claimed.script_ref);
         let name = super::execution_mode::shown_name(name, script, post_prompt);
-        let channel = if thread {
-            let thread = target.open_thread(parent, name).await?;
-            result["input_thread_id"] = json!(thread.to_string());
-            thread
-        } else {
-            requested.unwrap_or(parent)
+        let channel = match requested {
+            Some(id) => id,
+            None if thread => target.open_thread(parent, name).await?,
+            None => parent,
         };
+        if thread {
+            result["input_thread_id"] = json!(channel.to_string());
+        }
         let origin_id = store
-            .input_origin(claimed, provider, parent, channel)
+            .input_origin(claimed, provider, parent, channel, checkpoint)
             .await?;
         let prompt = match source_message_url {
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),

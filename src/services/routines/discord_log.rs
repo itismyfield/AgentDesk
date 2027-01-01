@@ -543,6 +543,11 @@ fn routine_log_bot_candidates(provider_bot: Option<&str>, agent_id: Option<&str>
 fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEvent) -> String {
     let name = compact(presentation::public_name(routine), 80);
     let summary = match event {
+        RoutineLifecycleEvent::Attached
+            if routine.last_result.as_deref() == Some(super::builtin_check::WEB_UNREACHABLE) =>
+        {
+            "만들었어요. 지금은 접속되지 않아요."
+        }
         RoutineLifecycleEvent::Attached => "만들었어요.",
         RoutineLifecycleEvent::Resumed => "다시 시작했어요.",
         RoutineLifecycleEvent::Detached => "지웠어요.",

@@ -42,6 +42,7 @@ pub fn render_claude_hook_settings(config: &HookBundleConfig) -> Value {
     let claude_only = [
         "StopFailure",
         "PostToolUseFailure",
+        "PermissionDenied",
         "Notification",
         "SubagentStop",
     ];
@@ -54,7 +55,11 @@ pub fn render_claude_hook_settings(config: &HookBundleConfig) -> Value {
         let mut matcher = json!({"hooks": [hook]});
         if matches!(
             event,
-            "PreToolUse" | "PermissionRequest" | "PostToolUse" | "PostToolUseFailure"
+            "PreToolUse"
+                | "PermissionRequest"
+                | "PermissionDenied"
+                | "PostToolUse"
+                | "PostToolUseFailure"
         ) {
             matcher["matcher"] = json!("*");
         }

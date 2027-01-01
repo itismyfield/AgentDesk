@@ -2,6 +2,31 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub const PROMPT: &str = "builtin/prompt";
+pub(super) const WEB: &str = "builtin/watch-web";
+pub(super) const BUILD: &str = "builtin/watch-build";
+pub(super) const MAIL: &str = "builtin/watch-mail";
+
+pub(super) fn next_sequence(
+    script: &str,
+    once: bool,
+    checkpoint: Option<&Value>,
+) -> anyhow::Result<Option<u64>> {
+    if once || !matches!(script, WEB | BUILD | MAIL) {
+        return Ok(None);
+    }
+    let seq = checkpoint
+        .and_then(|c| c.get("seq"))
+        .map(|v| {
+            v.as_u64()
+                .ok_or_else(|| anyhow::anyhow!("invalid watch sequence"))
+        })
+        .transpose()?
+        .unwrap_or(0);
+    Ok(Some(seq.checked_add(1).ok_or_else(|| {
+        anyhow::anyhow!("watch sequence exhausted")
+    })?))
+}
+
 pub const DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT: i32 = 3;
 const RUN_SPEC_VERSION: i64 = 1;
 
