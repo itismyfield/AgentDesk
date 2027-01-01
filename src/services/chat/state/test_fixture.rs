@@ -36,13 +36,13 @@ pub(in crate::services::chat) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     start_observing: || {},
     #[cfg(unix)]
     observe: |_, _, _| {},
-    auto_continue: |cache, _| Box::pin(async move { offline(cache, "auto_continue", None) }),
     messenger: |_| MESSENGER,
 };
 
 pub(in crate::services::chat) const MESSENGER: Messenger = Messenger {
     fallback_notice: |cache| offline(cache, "fallback_notice", None),
     deliver_card: |_, _, _, _| unexpected_port("deliver_card"),
+    draw_card: |cache, _, _, _| Box::pin(async move { offline(cache, "draw_card", Ok(())) }),
     provider_sender: |shared, _, _| {
         if shared.health_registry().is_some() {
             unexpected_port("provider_sender");

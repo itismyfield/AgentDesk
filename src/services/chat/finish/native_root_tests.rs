@@ -2351,6 +2351,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
         AfterCompact,
         AfterCompactThread,
         Numbered,
+        Unspoken,
     }
 
     #[test]
@@ -2431,6 +2432,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
             &[
                 (HerdrCore, Claude, Reply::Numbered),
                 (HerdrCore, Codex, Reply::Numbered),
+                (HerdrCore, Claude, Reply::Unspoken),
             ],
         );
     }
@@ -2568,7 +2570,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 .restart
                 .current_generation = 1;
             let count = match reply {
-                Reply::Submitted => 0,
+                Reply::Submitted | Reply::Unspoken => 0,
                 Reply::First => 1,
                 _ => 4,
             };
@@ -2840,7 +2842,11 @@ pub(in crate::services::chat) mod restarted_stop_tests {
             if compact {
                 runtime.block_on(input_during_compact(&before, &case, dir, &record));
             }
-            let shared = runtime.block_on(stored.restart(before));
+            let mut shared = runtime.block_on(stored.restart(before));
+            if matches!(reply, Reply::Unspoken) {
+                let next = Arc::get_mut(&mut shared).unwrap();
+                next.restart.current_generation = 2;
+            }
             activity::forget_for_tests(&case.owner.logical_key);
             if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
                 case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
@@ -2893,14 +2899,24 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 "content":[{"type":"tool_use","id":"asked","name":name,"input":input}]}}));
             }
             let (logs, _capture) = capture_stop_events();
-            let stop = if matches!(reply, Reply::Numbered) {
-                let seen = runtime.block_on(async {
-                    let registry = crate::services::chat::outbound::registry::new_registry();
-                    let name = provider.as_str().to_owned();
-                    registry.register(name, shared.clone()).await;
-                    let seen = registry.snapshot_watcher_state(channel).await;
+            let stop = if matches!(reply, Reply::Numbered | Reply::Unspoken) {
+                use crate::services::automation::list::{LiveInputKind, LiveInputs};
+                let registry = crate::services::chat::outbound::registry::new_registry();
+                let name = provider.as_str().to_owned();
+                runtime.block_on(registry.register(name, shared.clone()));
+                let watch = || {
+                    let seen = runtime.block_on(registry.snapshot_watcher_state(channel));
                     serde_json::to_value(seen).unwrap()
-                });
+                };
+                let seen = watch();
+                let listed = runtime
+                    .block_on(registry.live_inputs(Some(channel)))
+                    .unwrap();
+                assert!(
+                    matches!(&*listed, [input] if input.kind == LiveInputKind::Turn
+                        && input.message_id == channel + 1),
+                    "the running turn is missing from the stoppable inputs"
+                );
                 assert_eq!(
                     seen["mailbox_active_user_msg_id"],
                     (channel + 1).to_string(),
@@ -2917,7 +2933,22 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 };
                 assert!(by_message(channel + 9).is_none());
                 assert!(core.world().sessions[0].keys.is_empty());
-                by_message(channel + 1).expect("the running turn takes its own stop")
+                let stop = by_message(channel + 1).expect("the running turn takes its own stop");
+                if matches!(reply, Reply::Unspoken) {
+                    assert_eq!(watch()["relay_health"]["active_turn"], "foreground");
+                    core.world().sessions[0].report("idle");
+                    let started = std::time::Instant::now();
+                    while watch()["relay_health"]["active_turn"] == "foreground" {
+                        assert!(
+                            started.elapsed() < Duration::from_secs(5),
+                            "a turn stopped before its first word stays running"
+                        );
+                        runtime.block_on(async {
+                            tokio::time::sleep(Duration::from_millis(50)).await
+                        });
+                    }
+                }
+                stop
             } else {
                 let stop = begin_slash_stop(&shared, provider, case.channel, 7);
                 runtime.block_on(stop).0
@@ -2967,6 +2998,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 Reply::Ended | Reply::Retired => {
                     matches!(stop, CommandStop::NoActiveTurn) && keys.is_empty()
                 }
+                Reply::Unspoken => sent && matches!(&*keys[0], "esc" | "escape"),
                 _ => sent && matches!(keys.as_slice(), [key] if key == "esc" || key == "escape"),
             };
             if !ok {
