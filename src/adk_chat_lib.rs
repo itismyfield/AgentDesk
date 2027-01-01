@@ -553,8 +553,6 @@ pub mod services {
         use poise::serenity_prelude as serenity;
         pub use prompt::DispatchProfile;
         pub use queue::decision_drain;
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        pub use queue::input_owner::claude_handoff::observe_busy as observe_owned_claude_busy_for_test;
         pub(in crate::services::chat) use queue::{
             schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
         };
