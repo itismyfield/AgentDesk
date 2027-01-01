@@ -8,6 +8,7 @@ use serde_json::json;
 use std::net::SocketAddr;
 
 use super::AppState;
+use super::request_actor::DeviceUser;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::services::session_forwarding::is_forwarded_request;
 
@@ -52,11 +53,16 @@ pub async fn get_session(
     )
 }
 
-pub(crate) async fn issue_ws_ticket(
+pub(in crate::server) async fn issue_ws_ticket(
     axum::Extension(access): axum::Extension<crate::server::dashboard_auth::DashboardAccess>,
+    device: Option<axum::Extension<DeviceUser>>,
     headers: HeaderMap,
 ) -> Response {
-    match access.issue(&headers) {
+    let issued = match device {
+        Some(axum::Extension(device)) => access.issue_to_device(device),
+        None => access.issue(&headers),
+    };
+    match issued {
         Ok((ticket, expires_in)) => (
             [("cache-control", "no-store")],
             Json(DashboardSocketTicket { ticket, expires_in }),
