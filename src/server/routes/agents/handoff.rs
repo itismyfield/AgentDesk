@@ -105,14 +105,18 @@ fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
         .collect::<Vec<_>>()
         .join(r"[\s_-]*");
     let name = format!(r"{spoken}\s*(?:님|씨)?");
-    let end = r"(?:\s*(?:줘|줄래|주세요))?[\s.!?？]*$";
-    let order = format!(r"[^.!?？]*라고\s*(?:해|전해){end}");
-    let recipient = format!(r"{name}(?:한테|에게|께)");
+    static ORDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"라고\s*(?:해|전해)(?:\s*(?:줘|줄래|주세요))?\s*$").unwrap()
+    });
+    static DELEGATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?:맡겨|맡길게|부탁해|부탁할게|물어봐|시켜)(?:\s*(?:줘|줄래|주세요))?\s*$",
+        )
+        .unwrap()
+    });
     let pattern = [
         format!(r"^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]"),
-        format!(r"(?:^|[^\pL\pN]){name}(?:더러\s*|보고\s+){order}"),
-        format!(r"(?:^|[^\pL\pN]){recipient}(?:{order}|[^.!?？]*(?:맡겨|물어봐|시켜){end})"),
-        format!(r"^\s*{recipient}\s+[^.!?？]*[가-힣][아어해]\s*(?:줘|줄래|주세요)[\s.!?？]*$"),
+        format!(r"(?:^|[^\pL\pN]){name}(?:(한테|에게|께)|(더러|보고\s+))"),
         format!(
             r"(?:^|[^\pL\pN]){name}\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)"
         ),
@@ -121,7 +125,24 @@ fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
     regex::RegexBuilder::new(&pattern)
         .case_insensitive(true)
         .build()
-        .is_ok_and(|pattern| pattern.is_match(text))
+        .is_ok_and(|pattern| {
+            pattern.captures_iter(text).any(|hit| {
+                if hit.get(1).is_none() && hit.get(2).is_none() {
+                    return true;
+                }
+                let clause = text[hit.get(0).unwrap().end()..]
+                    .split(['.', '!', '?', '？'])
+                    .next()
+                    .unwrap_or_default();
+                if ["한테", "에게", "께", "더러"]
+                    .iter()
+                    .any(|marker| clause.contains(*marker))
+                {
+                    return false;
+                }
+                ORDER.is_match(clause) || hit.get(1).is_some() && DELEGATION.is_match(clause)
+            })
+        })
         .then_some(key)
 }
 

@@ -172,18 +172,23 @@ export function namesOf(agent: Agent) {
   return [agent.name_ko, agent.name, agent.id, ...aliases].filter((s): s is string => !!s)
 }
 
-function addressPattern(spoken: string) {
+const order = /라고\s*(?:해|전해)(?:\s*(?:줘|줄래|주세요))?\s*$/
+const delegation = /(?:맡겨|맡길게|부탁해|부탁할게|물어봐|시켜)(?:\s*(?:줘|줄래|주세요))?\s*$/
+
+function addressed(text: string, spoken: string) {
   const name = String.raw`${spoken}\s*(?:님|씨)?`
-  const end = String.raw`(?:\s*(?:줘|줄래|주세요))?[\s.!?？]*$`
-  const order = String.raw`[^.!?？]*라고\s*(?:해|전해)${end}`
-  const recipient = String.raw`${name}(?:한테|에게|께)`
-  return new RegExp([
+  const pattern = new RegExp([
     String.raw`^\s*${spoken}(?:님|씨|야|아)?\s*[.,!?]`,
-    String.raw`${name}(?:더러\s*|보고\s+)${order}`,
-    String.raw`${recipient}(?:${order}|[^.!?？]*(?:맡겨|물어봐|시켜)${end})`,
-    String.raw`^\s*${recipient}\s+[^.!?？]*[가-힣][아어해]\s*(?:줘|줄래|주세요)[\s.!?？]*$`,
     String.raw`${name}\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\p{L}\p{N}])`,
-  ].join('|'), 'u')
+    String.raw`${name}(?:(한테|에게|께)|(더러|보고\s+))`,
+  ].join('|'), 'gu')
+  for (const match of text.matchAll(pattern)) {
+    if (!match[1] && !match[2]) return true
+    const clause = text.slice(match.index + match[0].length).split(/[.!?？]/, 1)[0]
+    if (/한테|에게|께|더러/.test(clause)) continue
+    if (order.test(clause) || match[1] && delegation.test(clause)) return true
+  }
+  return false
 }
 
 export function called(text: string, agents: Agent[], answering = false) {
@@ -191,8 +196,8 @@ export function called(text: string, agents: Agent[], answering = false) {
   const heard = text.normalize('NFKC').toLowerCase()
   const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
     const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
-    const address = answering ? recipientPattern(spoken) : addressPattern(spoken)
-    return (key.length > 1 || key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name)) && address.test(heard) ? [{ agent, key }] : []
+    const matches = answering ? recipientPattern(spoken).test(heard) : addressed(heard, spoken)
+    return (key.length > 1 || key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name)) && matches ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
   return [...new Set(longest.map(hit => hit.agent))]

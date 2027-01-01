@@ -253,16 +253,19 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     let before = crate::services::decision_gate::usage()["calls"].clone();
     for (text, expected) in [
         (
-            "달연못한테 찾아 줘",
+            "달연못한테 찾아달라고 해 줘",
             json!({"ok":true,"to_agent_id":"expert"}),
         ),
         (
-            "푸른 섬한테 찾아 줘",
+            "푸른 섬한테 찾아달라고 해 줘",
             json!({"ok":true,"to_agent_id":"expert"}),
         ),
-        ("별한테 찾아 줘", json!({"ok":true,"to_agent_id":"expert"})),
         (
-            "모래한테 찾아 줘",
+            "별한테 찾아달라고 해 줘",
+            json!({"ok":true,"to_agent_id":"expert"}),
+        ),
+        (
+            "모래한테 찾아달라고 해 줘",
             json!({"ok":false,"reason":"unlisted","ambiguous":true}),
         ),
     ] {
