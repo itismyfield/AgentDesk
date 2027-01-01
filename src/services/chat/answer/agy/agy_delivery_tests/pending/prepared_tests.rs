@@ -88,6 +88,12 @@ while IFS= read -r line; do
           done
           printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
           continue ;;
+        *footer-line*)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"gemini-3.8-pro","options":[{"value":"gemini-3.8-pro","name":"Gemini 3.8 Pro"}]}]}}}\n' "$sid"
+          say 'asked for'
+          done_with "$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
+          say 'on its own'
+          continue ;;
         *runs-silently*)
           printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call","toolCallId":"call","title":"pwd","kind":"execute","status":"in_progress"}}}\n' "$sid"
           while [ -s "${0%/*}/hold" ]; do sleep 0.01; done
@@ -158,6 +164,16 @@ def answer(text):
             time.sleep(0.01)
         update("tool_call_update", toolCallId="call", status="completed")
         say("after the pause")
+    elif text == "footer-line":
+        model = {"value": "gpt-5", "name": "GPT-5"} if codex else {
+            "value": "default", "name": "Default (recommended)", "description": "Opus 5.6"}
+        update("config_option_update", configOptions=[
+            {"id": "model", "type": "select", "currentValue": model["value"], "options": [model]}])
+        if not codex:
+            reset = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 172800))
+            send(method="quota/status_update", params={"pools": [{"poolId": "plan", "meters": [
+                {"meterId": "seven_day", "usedPercent": 37, "resetsAt": reset}]}]})
+        say("asked for")
     elif text.startswith("indents"):
         say("pondering", "agent_thought_chunk")
         say("x" * 1900 + "\n    " + "y" * 300)
@@ -206,6 +222,12 @@ while line := stdin.readline():
     if fault == "deaf":
         os.close(0)
     send(id=frame["id"], result=result)
+    if method == "session/prompt" and text == "footer-line":
+        say("on its own")
+        if codex:
+            update("session_info_update", _meta={"codex": {"threadStatus": {"type": "idle"}}})
+        else:
+            update("usage_update", used=1, size=100, cost={"amount": 0.1, "currency": "USD"})
     if fault == "torn":
         os.read(0, 1000)
     while fault == "deaf" and order("fault"):
@@ -1478,6 +1500,132 @@ fn prepare_recorded_passes_an_open_autonomous_journal_pg() {
         texts.sort();
         assert_eq!(texts, ["delivered", "initial", "on its own"]);
     });
+}
+
+struct Collected(sqlx::PgPool);
+
+impl Projection for Collected {
+    fn usage_pool(&self) -> Option<&sqlx::PgPool> {
+        Some(&self.0)
+    }
+
+    async fn apply(&self, _: TurnLease, _: Effect) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+        Ok(QueueEvidence::CheckedEmpty)
+    }
+}
+
+#[test]
+fn asked_recovered_and_spontaneous_answers_end_with_the_same_footer_pg() {
+    for (dialect, model) in [
+        (Dialect::Agy, "Gemini 3.8 Pro"),
+        (Dialect::Claude, "Opus 5.6"),
+        (Dialect::Codex, "gpt-5"),
+    ] {
+        settled_turn(dialect, "one", async |rig: &mut Rig, log: Log| {
+            let now = chrono::Utc::now().timestamp();
+            let window = if dialect == Dialect::Agy {
+                "7d Gemini"
+            } else {
+                "7d"
+            };
+            let usage = serde_json::json!({"buckets": [
+                {"name": window, "used": 37, "limit": 100, "reset": now + 172_800}
+            ]})
+            .to_string();
+            if dialect == Dialect::Codex {
+                use crate::services::turn_summary_line::quota;
+                quota::publish(dialect.id(), "default", &usage, now);
+            }
+            sqlx::query(
+                "INSERT INTO rate_limit_cache(provider, profile_id, data, fetched_at)
+                 VALUES ($1, 'default', $2, $3)",
+            )
+            .bind(dialect.id())
+            .bind(&usage)
+            .bind(now)
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+            let projection = || Collected(rig.pool.clone());
+            let request = rig.request("footer-line");
+            let placement = rig.prepare(&request).await.unwrap();
+            assert!(placement.reattach);
+            let message = rig.channel + 11;
+            let plan = rig.produce_with(&request, placement, message, &projection());
+            let plan = plan.await.unwrap();
+            assert!(rig.finish(&plan).await);
+            log.holds("on its own").await;
+            rig.send("two", rig.channel + 12).await.1.unwrap();
+
+            let find = |root: &Path, pick: &dyn Fn(&TurnKey) -> bool| {
+                let mut states = survey(root, rig.channel).unwrap().into_iter();
+                states.find(|state| state.is_terminal() && pick(&state.lease().key))
+            };
+            let footer = |state: &State| {
+                let state = serde_json::to_value(state).unwrap();
+                state["recorded"]["footer"].as_str().unwrap().to_owned()
+            };
+            let asked = find(&rig.root, &|key| key.id.get() == message).unwrap();
+            let live = asked.live.as_ref().unwrap();
+
+            let other = tempfile::tempdir().unwrap();
+            let reserved = LiveReplay::reserve_recorded(
+                other.path(),
+                &rig.gate,
+                rig.epoch,
+                asked.lease(),
+                (live.execution_nonce, &[], live.transcript.as_ref()),
+                None,
+            );
+            drop(reserved.unwrap());
+            record_custody_scan(other.path(), [rig.channel]);
+            let recovered = recover_custody(
+                other.path(),
+                rig.channel,
+                (&log.0, &log.1, None, None),
+                &rig.gate,
+                &Wire::default(),
+                &Delivery,
+                &projection(),
+            );
+            assert!(Box::pin(recovered).await.unwrap());
+            let recovered = find(other.path(), &|_| true).unwrap();
+
+            autonomous::watch(
+                rig.root.clone(),
+                (log.0.clone(), log.1.clone()),
+                rig.gate.clone(),
+                dialect.id(),
+                (recovery_tests::share(&rig.wire), Delivery, projection()),
+            );
+            let execution = log.1.execution_nonce;
+            let spontaneous = loop {
+                if let Some(state) = find(&rig.root, &|key| key.is_autonomous(execution)) {
+                    break state;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            for (path, state) in [
+                ("asked", &asked),
+                ("recovered", &recovered),
+                ("spontaneous", &spontaneous),
+            ] {
+                let footer = footer(state);
+                let (summary, usage) = footer.split_once('\n').unwrap_or((&footer, ""));
+                assert!(
+                    summary.starts_with("-# ⏱️ ")
+                        && summary.contains("초 (")
+                        && summary.contains(&format!(") · {model}"))
+                        && usage.starts_with("-# 7d 37% ("),
+                    "{dialect:?} {path}: {footer}"
+                );
+            }
+        });
+    }
 }
 
 #[test]

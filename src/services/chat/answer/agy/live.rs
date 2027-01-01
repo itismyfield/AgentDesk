@@ -12,14 +12,16 @@ use super::plan::{
     DONE_SPLIT_VERSION, LOST_NOTICE, Piece, Plan, STEERING_NOTICE, UNCONFIRMED_NOTICE,
     UNREAD_NOTICE, hash,
 };
+use super::recovery::recorded_quota;
 use super::replay::{
-    self, Error, Evidence, Post, Progress, Replay, SteeredInputs, Transport, abandon_image,
-    guarded, post_recorded,
+    self, Error, Evidence, Post, Progress, Projection, Replay, SteeredInputs, Transport,
+    abandon_image, guarded, post_recorded,
 };
 use super::translate::{ThoughtPiece, Translations};
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
+    prompt_action,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::provider::CancelToken;
@@ -27,7 +29,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, Card, CardImage, CardWrite, Hash, Journal, Receipt, SPEECH_PIECE, Seal, Stage, State,
-    Terminal, TranscriptSource, TurnKey, TurnLease,
+    Terminal, TranscriptSource, TurnKey, TurnLease, survey,
 };
 use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
 use crate::services::tui_o::store::{StoreError, damage};
@@ -670,15 +672,42 @@ impl<'a> LiveReplay<'a> {
 
     pub(super) async fn seal_answer(
         &mut self,
+        root: &Path,
         prompt: &RecordedPrompt,
-        times: Option<(DateTime<Utc>, DateTime<Utc>)>,
-        steering: SteeredInputs,
-        quota: Option<Quota>,
+        projection: &impl Projection,
         port: &impl LiveTransport,
     ) -> Result<Plan, Error> {
+        if self.sealed() {
+            return self.seal(prompt, None, SteeredInputs::default(), None);
+        }
+        let channel = self.lease.key.destination.get();
+        let live = self.journal.state().live.as_ref();
+        let own = live.and_then(|live| live.transcript.clone());
+        let started = own
+            .as_ref()
+            .and_then(replay::transcript_start)
+            .or_else(|| DateTime::from_timestamp_millis(prompt.accepted_ms?));
+        let ended = prompt
+            .terminal_at
+            .or_else(|| own.as_ref().map(|_| Utc::now()));
+        let times = started.zip(ended).filter(|(start, end)| start <= end);
+        let parent = prompt.parent_action.as_ref();
+        let source = match own {
+            None => survey(root, channel)?
+                .into_iter()
+                .filter(|state| parent.is_none_or(|id| *id == prompt_action(state.lease().key)))
+                .filter_map(|state| state.live)
+                .filter(|live| live.execution_nonce == self.execution)
+                .find_map(|live| live.transcript),
+            own => own,
+        };
+        let quota = recorded_quota(prompt, source.as_ref(), projection).await;
+        let steering = projection.steering(prompt).await;
+        let steering = steering.map_err(|error| {
+            StoreError::Io(std::io::Error::new(std::io::ErrorKind::WouldBlock, error))
+        })?;
         let full = &prompt.output.body;
-        if self.journal.state().sealed()
-            || prompt.failure.is_some()
+        if prompt.failure.is_some()
             || !matches!(
                 &prompt.terminal,
                 Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
@@ -700,7 +729,7 @@ impl<'a> LiveReplay<'a> {
                     end.timestamp_millis(),
                 )
             });
-            port.answer_display(self.lease.key.destination.get(), turn, &raw)
+            port.answer_display(channel, turn, &raw)
                 .await
                 .map(|display| (raw, display))
         };
@@ -783,8 +812,7 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 답이 길이 한도에서 잘렸어요.)"));
         }
-        let spontaneous = prompt.compact && self.lease.key.is_autonomous(self.execution);
-        if prompt.compact && !spontaneous && !unconfirmed {
+        if prompt.compact && !unconfirmed {
             let aborted =
                 *stop == StopReason::Cancelled || prompt.interruption() == Some(Outcome::Cancelled);
             let done = !aborted
@@ -809,14 +837,13 @@ impl<'a> LiveReplay<'a> {
                 stop,
                 StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
             );
-        if !spontaneous
-            && body.trim().is_empty()
-            && (dialect.streams()
-                || cancelled
+        if body.trim().is_empty()
+            && (cancelled && !dialect.streams()
                 || !prompt.followup
-                    && completed
-                    && (stripped
+                    && (dialect.streams()
+                        || completed && stripped
                         || *stop == StopReason::EndTurn
+                            && completed
                             && prompt
                                 .output
                                 .activity
@@ -826,7 +853,7 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = (spontaneous || prompt.followup)
+        let silent = prompt.followup
             && failure.is_none()
             && prompt.output.screen_error.is_none()
             && body.trim().is_empty();

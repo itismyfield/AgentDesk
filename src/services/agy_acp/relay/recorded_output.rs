@@ -1282,7 +1282,7 @@ impl Segments {
                             .filter(|_| wire::starts_compaction(update))
                             .map(str::to_owned);
                         if let Some(segment) = &mut self.current {
-                            segment.compact = self.compaction.is_some();
+                            segment.followup = self.compaction.is_some();
                         }
                     }
                     over = match dialect.turn_task(update) {

@@ -296,17 +296,16 @@ pub(super) async fn recover(
                     if let Some((dir, header)) = attached {
                         prompt.recover_display(dir, header, (gate, epoch));
                     }
+                    let terminal = prompt.terminal.as_ref();
+                    let thoughts = activity
+                        .capture(root, &prompt.output, terminal)
+                        .map_err(failed("activity capture held"))?;
+                    translations.start(thoughts);
                     plan = Some(
-                        seal_resumed(
-                            port,
-                            root,
-                            &prompt,
-                            live.transcript.as_ref(),
-                            &mut activity,
-                            &mut translations,
-                            projection,
-                        )
-                        .await?,
+                        activity
+                            .seal_answer(root, &prompt, projection, port)
+                            .await
+                            .map_err(failed("source seal held"))?,
                     );
                 }
             } else if let Recovery::Screen(screen) = source {
@@ -356,38 +355,6 @@ pub(super) async fn recover(
         settled &= done;
     }
     Ok(settled && matches!(source, Recovery::Relay(..)))
-}
-
-async fn seal_resumed(
-    port: &impl LiveTransport,
-    root: &Path,
-    prompt: &RecordedPrompt,
-    source: Option<&super::TranscriptSource>,
-    activity: &mut LiveReplay<'_>,
-    translations: &mut Translations,
-    projection: &impl Projection,
-) -> Result<Plan, StoreError> {
-    let channel = prompt.ownership().0.destination.get();
-    let (cards, thoughts) = resumed_cards(root, channel, prompt, &mut activity.changes());
-    activity
-        .record(cards)
-        .map_err(failed("activity capture held"))?;
-    translations.start(thoughts);
-    let times = source
-        .and_then(replay::transcript_start)
-        .zip(Some(prompt.terminal_at.unwrap_or_else(chrono::Utc::now)))
-        .filter(|(started, ended)| started <= ended);
-    let quota = if times.is_some() {
-        recorded_quota(prompt, source, projection).await
-    } else {
-        None
-    };
-    let steering = projection.steering(prompt).await;
-    let steering = steering.map_err(StoreError::Rejected)?;
-    activity
-        .seal_answer(prompt, times, steering, quota, port)
-        .await
-        .map_err(failed("source seal held"))
 }
 
 pub(super) async fn recorded_quota(
