@@ -32,6 +32,17 @@ impl WaitingInput {
         }
     }
 
+    pub fn from_wire(value: &serde_json::Value) -> Option<Self> {
+        let id = |key: &str| value[key].as_str()?.parse().ok();
+        Some(Self::new(
+            id("author_id")?,
+            id("message_id")?,
+            value["queued_at_ms"].as_u64(),
+            value["text"].as_str()?.to_owned(),
+            value["source"] == "retained",
+        ))
+    }
+
     pub fn retained(&self) -> bool {
         self.source == "retained"
     }

@@ -66,6 +66,7 @@ pub struct WaitingCancelReport {
     pub unconfirmed_reservations: Vec<String>,
     pub remaining: Option<usize>,
     pub kept: usize,
+    pub uncertain: usize,
     pub error: Option<String>,
 }
 
@@ -310,6 +311,7 @@ impl HealthRegistry {
                     .chain(cleared.retained.into_iter().map(|item| input(item, true)))
                     .collect();
                 report.kept = cleared.kept;
+                report.uncertain = cleared.uncertain;
                 report.audit_missing = cleared.audit_missing.iter().map(u64::to_string).collect();
                 report.continuation_cancelled = cleared.continuation_cancelled;
                 report.unconfirmed_reservations = cleared

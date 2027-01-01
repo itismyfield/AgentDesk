@@ -109,6 +109,7 @@ pub mod tui_passthrough;
 pub(in crate::services::chat) mod tuimode;
 #[path = "../../discord/commands/usage_footer.rs"]
 mod usage_footer;
+pub mod waiting_owner;
 
 pub mod channel_settings {
     pub mod notices {
