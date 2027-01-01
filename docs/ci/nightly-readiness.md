@@ -75,7 +75,8 @@ This aligns their debug-information settings with Main/PR, reducing build/link
 work at the cost of native backtrace detail. Panic/assertion text remains.
 The native Windows lib tests run through `scripts/ci/nextest-native.sh`.
 The macOS job runs non-PG, non-lib targets while its lib build is paused for
-hosted-runner memory pressure (#6082).
+hosted-runner memory pressure (#6082). The one exception is the `adk-runtime`
+test `mac_reads_the_start_of_another_users_process`, run by exact name.
 macOS installs tmux and prints `tmux -V`; three historical failures directly
 reported missing tmux, two were inferred. Inspect all five, not a promised 55→50.
 
