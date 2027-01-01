@@ -1494,16 +1494,25 @@ async fn a_stop_committed_before_tool_start_never_starts_the_claimed_command_pg(
 async fn a_tool_lost_in_a_restart_lets_the_project_stop_and_asks_before_it_runs_again_pg() {
     let world = World::open().await;
     let mut server = world.serve(SOON);
-    for mode in ["finish", "immediate"] {
-        let (path, land) = (format!("/projects/{mode}"), format!("land-{mode}"));
-        let hold = format!("{land}.hold");
+    for (mode, lost) in [
+        ("finish", true),
+        ("immediate", true),
+        ("finish", false),
+        ("immediate", false),
+    ] {
+        let id = &format!("{mode}-{lost}");
+        let (path, land) = (format!("/projects/{id}"), format!("land-{id}"));
+        let (hold, broken) = (format!("{land}.hold"), format!("{land}.broken"));
         world.flag(&hold);
-        world.project(mode, headless()).await;
-        world.add(mode, mode, "초안").await;
+        world.project(id, headless()).await;
+        world.add(id, id, "초안").await;
         world.called(&land, 1).await;
         drop(server);
         let stop = json!({"mode": mode, "reason": "점검"});
         world.site.done("POST", &format!("{path}/stop"), stop).await;
+        if lost {
+            world.flag(&broken);
+        }
         world.lift(&hold);
         server = world.serve(SOON);
         let stopped = |project: &Value| project["control"] == "stopped";
@@ -1515,11 +1524,23 @@ async fn a_tool_lost_in_a_restart_lets_the_project_stop_and_asks_before_it_runs_
             .site
             .done("POST", &format!("{path}/resume"), resume)
             .await;
-        let question = world.question(mode, mode).await;
-        world.called(&land, 1).await;
-        world.decide(&question, Some("retry")).await;
-        world.status(mode, mode, "done").await;
-        world.called(&land, 2).await;
+        if lost {
+            let question = world.question(id, id).await;
+            world.called(&land, 1).await;
+            let item = world.site.get(&format!("{path}/items/{id}")).await;
+            let mut runs = world.runs(&item["item"]).await;
+            runs.retain(|run| run["stage_id"] == "land");
+            let log = format!("{}.log", runs[0]["id"].as_str().unwrap());
+            let log = std::fs::read_to_string(world.runner().dir.join(log)).unwrap();
+            assert!(!log.contains("다시 부릅니다"), "{id}: {log}");
+            world.lift(&broken);
+            world.decide(&question, Some("retry")).await;
+            world.status(id, id, "done").await;
+            world.called(&land, 2).await;
+        } else {
+            assert_eq!(world.steps(id, id).await, PASSED);
+            world.called(&land, 1).await;
+        }
     }
     world.close(server).await;
 }
