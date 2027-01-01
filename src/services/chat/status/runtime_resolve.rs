@@ -623,9 +623,9 @@ mod direct_channel_candidate_tests {
         };
         let outside: &[(u64, Option<&str>)] = &[(ELSEWHERE, None)];
         let mut wrong = Vec::new();
-        let mut check = |case: String, found: [Option<usize>; 5], expected: Option<usize>| {
-            if found != [expected; 5] {
-                wrong.push((case, found, [expected; 5]));
+        let mut check = |case: String, found: [Option<usize>; 5], expected: [Option<usize>; 5]| {
+            if found != expected {
+                wrong.push((case, found, expected));
             }
         };
         for provider in [Claude, Codex, Antigravity] {
@@ -638,32 +638,36 @@ mod direct_channel_candidate_tests {
             ] {
                 let owner = chosen.contains(&provider).then_some(0);
                 let (parent, channel) = place;
+                let listed = |position: usize| {
+                    let any = Some(position);
+                    [any, owner.and(any), any, any, any]
+                };
                 for online in [false, true] {
                     let case = format!("{provider:?} {channel} online={online}");
                     let found = answers(&provider, place, online, outside).await;
-                    check(format!("{case} outside"), found, owner);
+                    check(format!("{case} outside"), found, [owner; 5]);
                     let other = [(ELSEWHERE, Some("other"))];
                     let found = answers(&provider, place, online, &other).await;
-                    check(format!("{case} other agent"), found, None);
+                    check(format!("{case} other agent"), found, [None; 5]);
                 }
                 let case = format!("{provider:?} {channel}");
                 let found = answers(&provider, place, false, &[(parent, None)]).await;
-                check(format!("{case} listed"), found, Some(0));
+                check(format!("{case} listed"), found, listed(0));
                 let two = [(ELSEWHERE, None), (parent, None)];
                 let found = answers(&provider, place, false, &two).await;
-                check(format!("{case} one of two listed"), found, Some(1));
+                check(format!("{case} one of two listed"), found, listed(1));
                 let two = [(ELSEWHERE, None), (ELSEWHERE, None)];
                 let found = answers(&provider, place, false, &two).await;
-                check(format!("{case} two outside"), found, None);
+                check(format!("{case} two outside"), found, [None; 5]);
                 let two = [(parent, None), (parent, None)];
                 let found = answers(&provider, place, false, &two).await;
-                check(format!("{case} two listed"), found, None);
+                check(format!("{case} two listed"), found, [None; 5]);
                 let other = [(parent, Some("other"))];
                 let found = answers(&provider, place, false, &other).await;
-                check(format!("{case} listed by another agent"), found, None);
+                check(format!("{case} listed by another agent"), found, [None; 5]);
                 let two = [(parent, Some("other")), (parent, None)];
                 let found = answers(&provider, place, false, &two).await;
-                check(format!("{case} listed by two agents"), found, Some(1));
+                check(format!("{case} listed by two agents"), found, listed(1));
             }
             for (place, online) in [
                 ((NEVER_CHOSEN, NEVER_CHOSEN), false),
@@ -674,8 +678,14 @@ mod direct_channel_candidate_tests {
             ] {
                 let found = answers(&provider, place, online, outside).await;
                 let case = format!("{provider:?} {} online={online} unchosen", place.1);
-                check(case, found, None);
+                check(case, found, [None; 5]);
             }
+        }
+        let bots = [(ON_AGY, Some("other")), (ON_AGY, None)];
+        for (provider, worker) in [(Codex, None), (Antigravity, Some(1))] {
+            let found = answers(&provider, (ON_AGY, ON_AGY), false, &bots).await;
+            let case = format!("{provider:?} parent after its switch finished");
+            check(case, found, [Some(1), worker, Some(1), Some(1), Some(1)]);
         }
         select(ON_AGY, &Antigravity, &Codex).await;
         finish_switch(&pool, ON_AGY, &Antigravity, &Codex)
