@@ -120,8 +120,7 @@ pub async fn save_locked(
     reason: &str,
     workspaces: &super::Workspaces,
 ) -> Result<Saved> {
-    let promotion = matches!(change, Change::Promotion);
-    project.edit_at(tx, !promotion).await?;
+    project.edit_at(tx, false).await?;
     if expected != project.pipeline_revision {
         let current = get(tx, &project.id, project.pipeline_revision).await?;
         let changed = conflict(
@@ -154,7 +153,9 @@ pub async fn save_locked(
             let rule = "검토 수정안은 사용자가 선택해야 합니다.";
             return Err(conflict("rule_approval_required", rule));
         }
-        if !promotion && let Some(trial) = active_trial(tx, id, expected).await? {
+        if !matches!(change, Change::Promotion)
+            && let Some(trial) = active_trial(tx, id, expected).await?
+        {
             let note = json!({"revision":expected, "trial":trial["trial"],
                 "reason":format!("단계 정의가 바뀌어 구현 설명 시험 종료 · {reason}")});
             record(tx, project.at(), "rule_declined", actor, note).await?;

@@ -151,7 +151,7 @@ export default function PipelineEditor({ project, locked, isKo, tr }: { project:
   const changed = shown.revision !== query.data.revision;
   const latest = changed && stagesOf(query.data);
   const blocked = locked || query.isError || query.isStale || query.isFetching || changed
-    || project.controls?.graph_denied !== null || shown.revision !== project.pipeline_revision || project.status === "archived";
+    || project.controls?.edit_denied !== null || shown.revision !== project.pipeline_revision || project.status === "archived";
   const options = draft?.generated ?? shown.options;
   if (!stagesOf(shown)) return <Cap>{tr("이 정의에서 단계를 읽지 못했어요.", "The stages of this definition could not be read.")}</Cap>;
   if (!options) return <Cap>{tr("작업 공간의 선택 목록을 불러올 수 없어요.", "Workspace options are unavailable.")}</Cap>;
