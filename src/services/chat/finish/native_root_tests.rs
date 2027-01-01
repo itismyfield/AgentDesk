@@ -2842,7 +2842,11 @@ pub(in crate::services::chat) mod restarted_stop_tests {
             if compact {
                 runtime.block_on(input_during_compact(&before, &case, dir, &record));
             }
-            let shared = runtime.block_on(stored.restart(before));
+            let mut shared = runtime.block_on(stored.restart(before));
+            if matches!(reply, Reply::Unspoken) {
+                let next = Arc::get_mut(&mut shared).unwrap();
+                next.restart.current_generation = 2;
+            }
             activity::forget_for_tests(&case.owner.logical_key);
             if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
                 case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
@@ -2939,7 +2943,9 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                             started.elapsed() < Duration::from_secs(5),
                             "a turn stopped before its first word stays running"
                         );
-                        runtime.block_on(tokio::time::sleep(Duration::from_millis(50)));
+                        runtime.block_on(async {
+                            tokio::time::sleep(Duration::from_millis(50)).await
+                        });
                     }
                 }
                 stop
