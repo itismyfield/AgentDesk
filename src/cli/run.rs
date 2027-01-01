@@ -22,7 +22,6 @@ fn routine_body(
         execution_mode,
         provider,
         model,
-        difficulty,
         name,
         description,
         test,
@@ -50,8 +49,7 @@ fn routine_body(
         "requester_channel_id": requester_channel_id,
         "execution_mode": execution_mode,
         "provider": provider,
-        "model": model,
-        "difficulty": difficulty
+        "model": model
     }))
 }
 
@@ -538,7 +536,6 @@ mod exit_json_tests {
             execution_mode: "script".into(),
             provider: None,
             model: None,
-            difficulty: None,
             name: None,
             description: None,
             test: true,

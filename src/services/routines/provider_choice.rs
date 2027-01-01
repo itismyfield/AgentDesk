@@ -32,42 +32,28 @@ pub enum RunPick {
     Auto { same_provider_only: bool },
 }
 
-#[derive(Clone, Copy)]
-pub struct AiNames {
-    pub model: fn(&ProviderKind, &str) -> Option<String>,
-    pub difficulty: fn(&str) -> bool,
-}
+pub type KnownModel = fn(&ProviderKind, &str) -> Option<String>;
 
 pub fn requested_choice(
-    names: AiNames,
+    known_model: KnownModel,
     provider: Option<&str>,
     model: Option<&str>,
-    difficulty: Option<&str>,
 ) -> Result<ProviderChoice, String> {
     let given = |value: Option<&str>| {
         value
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
-    let (provider, model, difficulty) = (given(provider), given(model), given(difficulty));
+    let (provider, model) = (given(provider), given(model));
     let auto = |value: &str| value.eq_ignore_ascii_case(ProviderChoice::AUTO);
     if provider.as_deref().is_some_and(auto) {
         if let Some(model) = model.filter(|model| !auto(model)) {
             return Err(format!("model '{model}' requires a fixed provider"));
         }
-        if let Some(level) = difficulty
-            .as_deref()
-            .filter(|level| !(names.difficulty)(level))
-        {
-            return Err(format!("unknown difficulty '{level}'"));
-        }
         return Ok(ProviderChoice {
             provider: Some(ProviderChoice::AUTO.into()),
-            model: difficulty,
+            model: None,
         });
-    }
-    if difficulty.is_some() {
-        return Err("difficulty requires provider auto".into());
     }
     let Some(provider) = provider else {
         return match model {
@@ -78,7 +64,7 @@ pub fn requested_choice(
     let provider = parse_provider(&provider)?;
     let model = model
         .map(|model| {
-            (names.model)(&provider, &model)
+            known_model(&provider, &model)
                 .filter(|known| !auto(known))
                 .ok_or_else(|| format!("unknown {} model '{model}'", provider.as_str()))
         })
@@ -212,6 +198,7 @@ impl AgentProviderChannels {
             && let Some(configured) = self
                 .bindings
                 .configured_provider_for_channel(|id| id == route.channel)
+                .or_else(|| self.bindings.configured_provider_kind())
         {
             route.provider = configured;
         }

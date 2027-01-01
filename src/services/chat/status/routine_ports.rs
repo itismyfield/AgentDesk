@@ -200,17 +200,14 @@ impl RoutineBotHttpPort for HealthRegistry {
     fn choose_ai<'a>(&'a self, request: RoutineAiRequest<'a>) -> BoxFuture<'a, Result<RunAi>> {
         use crate::services::chat::models::auto::{ConversationInput, Opener, choose_for_run};
         Box::pin(async move {
-            let channel = ChannelId::new(request.channel);
             let input = ConversationInput {
-                channel,
-                parent: channel,
+                channel: ChannelId::new(request.channel),
+                parent: ChannelId::new(request.parent),
                 usual: request.usual,
                 agent: request.agent,
-                text: request.prompt,
+                text: request.text,
                 same_provider_only: request.same_provider_only,
-                opener: Opener::Routine {
-                    difficulty: request.difficulty,
-                },
+                opener: Opener::Routine,
             };
             let chosen = choose_for_run(request.pool, self, input).await;
             let named = |value: String| (value != "default").then_some(value);

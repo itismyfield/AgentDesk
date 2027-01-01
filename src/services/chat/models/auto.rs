@@ -117,9 +117,13 @@ fn work_channel(agent: &str) -> bool {
 }
 
 fn readable(agent: &str, opener: &Opener<'_>, allowed: &[String], owner: Option<u64>) -> bool {
-    work_channel(agent)
-        || allowed.iter().any(|id| id == agent)
-            && matches!(opener, Opener::Person { actor, .. } if owner == Some(actor.get()))
+    match opener {
+        Opener::Routine => true,
+        Opener::Person { actor, .. } => {
+            work_channel(agent)
+                || owner == Some(actor.get()) && allowed.iter().any(|id| id == agent)
+        }
+    }
 }
 
 fn first_message(readable: bool, text: &str) -> Option<String> {
@@ -246,16 +250,10 @@ async fn judged_difficulty(
 
 async fn difficulty(
     gate: Option<&DecisionGate>,
-    opener: &Opener<'_>,
     (agent, readable): (&str, bool),
     text: &str,
     deadline: Instant,
 ) -> String {
-    if let Opener::Routine { difficulty } = opener
-        && (difficulty.is_some() || !readable)
-    {
-        return difficulty.unwrap_or(AUTO_USUAL_DIFFICULTY).into();
-    }
     let judged = async { judged_difficulty(gate?, (agent, readable), text).await };
     timeout_at(deadline, judged)
         .await
@@ -280,9 +278,7 @@ pub(in crate::services::chat) enum Opener<'a> {
         message_id: u64,
         receiver_epoch: (&'a crate::services::tui_o::ownership::OwnershipGate, u64),
     },
-    Routine {
-        difficulty: Option<&'a str>,
-    },
+    Routine,
 }
 
 async fn usual_assignment(
@@ -511,13 +507,7 @@ async fn choose(
             .then_some((p, profile))
     }));
     let (level, verified) = tokio::join!(
-        difficulty(
-            gate,
-            &input.opener,
-            (input.agent, readable),
-            input.text,
-            settle
-        ),
+        difficulty(gate, (input.agent, readable), input.text, settle),
         recheck
     );
     let judged_ms = started.elapsed().as_millis();
@@ -607,7 +597,7 @@ pub(in crate::services::chat) async fn resolve_conversation(
     let (channel, parent) = (input.channel.get(), input.parent.get());
     let message = match input.opener {
         Opener::Person { message_id, .. } => Some(message_id),
-        Opener::Routine { .. } => None,
+        Opener::Routine => None,
     };
     let resolve = async {
         if !receiver_owned(&input) {

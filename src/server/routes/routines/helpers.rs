@@ -3,13 +3,13 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::chat::models::{canonical_known_model, is_auto_difficulty};
+use crate::services::chat::models::canonical_known_model;
 use crate::services::chat::status::routine_ports::{
     RoutineTarget, build_routine_discord_logger, routine_bot_http_port, routine_target,
 };
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
-use crate::services::routines::provider_choice::{AiNames, ProviderChoice};
+use crate::services::routines::provider_choice::ProviderChoice;
 use crate::services::routines::runtime::RoutineRunOutcome;
 use crate::services::routines::store::RunPlacement;
 use crate::services::routines::{
@@ -55,10 +55,7 @@ pub(super) fn routines(state: &AppState) -> AppResult<Routines<'_>> {
         &state.config.routines,
         routine_bot_http(state),
         state.cluster_instance_id.as_deref(),
-        AiNames {
-            model: canonical_known_model,
-            difficulty: is_auto_difficulty,
-        },
+        canonical_known_model,
     ))
 }
 

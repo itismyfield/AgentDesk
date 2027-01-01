@@ -109,7 +109,6 @@ pub struct ExecutionProjection {
     pub runner: Value,
     pub provider: Option<String>,
     pub model: Option<String>,
-    pub difficulty: Option<String>,
 }
 
 impl StoredExecutionDefinition {
@@ -140,7 +139,6 @@ impl StoredExecutionDefinition {
             execution_compatibility: compatibility,
             provider: self.choice.provider.clone(),
             model: self.choice.fixed_model().map(str::to_owned),
-            difficulty: self.choice.difficulty().map(str::to_owned),
             runner: self
                 .runner
                 .clone()

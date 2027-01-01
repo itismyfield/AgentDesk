@@ -5,6 +5,7 @@ import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import type { TFunction } from "./model";
 import type { RoutineLanguage } from "./routineBoard";
+import { AI_NAMES } from "./RoutineRunAi";
 import { describeRoutineSchedule, routineEditRefusal, storedRoutineName } from "./routineModel";
 
 interface Props {
@@ -42,7 +43,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
   }));
   const [schedule, setSchedule] = useState("");
   const [ai, setAi] = useState(routine?.provider ?? "");
-  const savedAi = { provider: routine?.provider ?? null, model: routine?.model ?? null, difficulty: routine?.difficulty ?? null };
+  const savedAi = { provider: routine?.provider ?? null, model: routine?.model ?? null };
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const save = async (event: FormEvent<HTMLFormElement>) => {
@@ -63,7 +64,6 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     const chosenAi = {
       provider: ai || null,
       model: ai && ai !== "auto" ? text("model") || null : null,
-      difficulty: ai === "auto" ? text("difficulty") || null : null,
     };
     setSaving(true);
     setError("");
@@ -74,7 +74,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
         if (description !== initial.description) changes.description = description || null;
         if (is_test !== initial.is_test) changes.is_test = is_test;
         if (execution_mode && execution_mode !== initial.execution_mode) changes.execution_mode = execution_mode;
-        if (chosenAi.provider !== savedAi.provider || chosenAi.model !== savedAi.model || chosenAi.difficulty !== savedAi.difficulty) Object.assign(changes, chosenAi);
+        if (chosenAi.provider !== savedAi.provider || chosenAi.model !== savedAi.model) Object.assign(changes, chosenAi);
         if (!Object.keys(changes).length) return onCancel();
         onSaved(await editRoutine(routine.id, changes));
       } else {
@@ -152,21 +152,9 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
           <select id={`${id}-ai`} className={field} name="provider" value={ai} onChange={e => setAi(e.target.value)}>
             <option value="">{m("채널 설정대로", "Same as the channel")}</option>
             <option value="auto">{m("오토 · 실행할 때마다 고르기", "Auto · choose each run")}</option>
-            <option value="claude">Claude</option>
-            <option value="codex">Codex</option>
-            <option value="antigravity">Antigravity</option>
+            {Object.entries(AI_NAMES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
         </div>
-        {ai === "auto" && <div>
-          <label htmlFor={`${id}-difficulty`} className="block">{m("일의 난이도", "Difficulty")}</label>
-          <select id={`${id}-difficulty`} className={field} name="difficulty" defaultValue={savedAi.difficulty ?? ""}>
-            <option value="">{m("정하지 않음", "Not set")}</option>
-            <option value="하">{m("쉬움", "Easy")}</option>
-            <option value="중">{m("보통", "Normal")}</option>
-            <option value="상">{m("어려움", "Hard")}</option>
-            <option value="극상">{m("아주 어려움", "Very hard")}</option>
-          </select>
-        </div>}
         {ai !== "" && ai !== "auto" && <div key={ai}>
           <label htmlFor={`${id}-model`} className="block">{m("모델 · 비우면 채널 설정대로", "Model · blank uses the channel setting")}</label>
           <input id={`${id}-model`} className={field} name="model" defaultValue={ai === savedAi.provider ? savedAi.model ?? "" : ""} />

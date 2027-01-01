@@ -181,9 +181,9 @@ pub struct RoutineAiRequest<'a> {
     pub pool: &'a sqlx::PgPool,
     pub usual: &'a ProviderKind,
     pub channel: u64,
+    pub parent: u64,
     pub agent: &'a str,
-    pub prompt: &'a str,
-    pub difficulty: Option<&'a str>,
+    pub text: &'a str,
     pub same_provider_only: bool,
 }
 

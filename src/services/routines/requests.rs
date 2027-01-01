@@ -15,7 +15,7 @@ use super::execution_mode::{
 };
 use super::loader::{LoadedRoutineScript, RoutineScriptLoader, declares_wake};
 use super::provider_choice::{
-    AgentProviderChannels, AiNames, ProviderChoice, ProviderRouteError, requested_choice,
+    AgentProviderChannels, KnownModel, ProviderChoice, ProviderRouteError, requested_choice,
 };
 use super::run_diagnostics::{self, RunEntryPath};
 use super::runtime::{RoutineRunOutcome, execute_claimed_script_run};
@@ -40,7 +40,6 @@ pub struct AttachRoutineBody {
     pub prompt: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
-    pub difficulty: Option<String>,
     #[serde(default, deserialize_with = "optional_line")]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "optional_line")]
@@ -95,8 +94,6 @@ pub struct PatchRoutineBody {
     provider: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     model: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_patch_field")]
-    difficulty: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     post_prompt: Option<Option<bool>>,
 }
@@ -316,7 +313,7 @@ pub struct Routines<'a> {
     config: &'a RoutinesConfig,
     bot_http: Option<&'a dyn RoutineBotHttpPort>,
     node: Option<&'a str>,
-    names: AiNames,
+    known_model: KnownModel,
 }
 
 impl<'a> Routines<'a> {
@@ -325,7 +322,7 @@ impl<'a> Routines<'a> {
         config: &'a RoutinesConfig,
         bot_http: Option<&'a dyn RoutineBotHttpPort>,
         node: Option<&'a str>,
-        names: AiNames,
+        known_model: KnownModel,
     ) -> Self {
         Self {
             store: RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -336,7 +333,7 @@ impl<'a> Routines<'a> {
             config,
             bot_http,
             node,
-            names,
+            known_model,
         }
     }
 
@@ -558,10 +555,9 @@ impl<'a> Routines<'a> {
         validate_post_prompt(body.post_prompt)?;
         let prompt = body.prompt.take();
         let mut choice = requested_choice(
-            self.names,
+            self.known_model,
             body.provider.as_deref(),
             body.model.as_deref(),
-            body.difficulty.as_deref(),
         )
         .map_err(invalid)?;
         if let Some(prompt) = &prompt {
@@ -798,29 +794,21 @@ impl<'a> Routines<'a> {
         let (wake, script) = self
             .resolve_wake(name, requested, Some(current.wake_on_check))
             .await?;
-        let check = requested.is_some() || execution_definition.is_some() || agent_id.is_some();
         let agent = agent_id.as_deref().or(current.agent_id.as_deref());
         let mode = mode.flatten().or(current.execution_mode.as_deref());
-        let provider_choice = match (&body.provider, &body.model, &body.difficulty) {
-            (None, None, None) => None,
-            (provider, model, difficulty) => {
-                let kept =
-                    |value: Option<&str>| value.filter(|_| provider.is_none()).map(str::to_owned);
+        let provider_choice = match (&body.provider, &body.model) {
+            (None, None) => None,
+            (provider, model) => {
                 let saved = &current.choice;
+                let kept =
+                    || (saved.fixed_model().filter(|_| provider.is_none())).map(str::to_owned);
                 let choice = requested_choice(
-                    self.names,
+                    self.known_model,
                     provider
                         .clone()
                         .unwrap_or(saved.provider.clone())
                         .as_deref(),
-                    model
-                        .clone()
-                        .unwrap_or(kept(saved.fixed_model()))
-                        .as_deref(),
-                    difficulty
-                        .clone()
-                        .unwrap_or(kept(saved.difficulty()))
-                        .as_deref(),
+                    model.clone().unwrap_or_else(kept).as_deref(),
                 )
                 .map_err(invalid)?;
                 if choice.provider.is_some() {
@@ -833,6 +821,10 @@ impl<'a> Routines<'a> {
                 Some(choice)
             }
         };
+        let check = requested.is_some()
+            || execution_definition.is_some()
+            || agent_id.is_some()
+            || provider_choice.is_some();
         let placed = provider_choice.as_ref().unwrap_or(&current.choice);
         let state = current.runner.as_ref().and_then(|r| r.get("$adk"));
         let trial = (wake && check).then(|| local(agent, mode, placed));

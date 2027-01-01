@@ -8,9 +8,9 @@ use super::discord_port::{
     RoutineAiRequest, RoutineBotHttpPort, RoutineCardNotice, RoutineInputClaim, RoutineInputTarget,
     RoutineNotice, RoutineTurnStartOutcome, RoutineTurnStartRequest,
 };
-use super::execution_mode::RoutineExecutionMode;
+use super::execution_mode::{PROMPT, RoutineExecutionMode};
 use super::provider_choice::{
-    ProviderChoice, ProviderRoute, RunAi, RunAiMode, RunPick, channel_snowflake, parse_provider,
+    ProviderRoute, RunAi, RunAiMode, RunPick, channel_snowflake, parse_provider,
     routine_thread_route,
 };
 use super::store::{ClaimedRoutineRun, RoutineStore};
@@ -49,16 +49,15 @@ pub(super) async fn deliver(
         };
         store.validate_agent_input_checkpoint(checkpoint)?;
         let bot_http = bot_http.ok_or_else(|| anyhow!("routine Discord input unavailable"))?;
-        let (agent_id, choice, route, parent) = agent_channel(store, claimed).await?;
-        let ai = run_ai(store, bot_http, claimed, (&choice, &route), (agent_id, parent), &prompt)
-            .await?;
-        let provider = ai.provider.as_str();
-        let target = bot_http.input_target(provider, parent, thread).await?;
+        let (agent_id, route, parent) = agent_channel(store, claimed).await?;
+        let usual = route.provider.as_str();
         let state = store.check_state(&claimed.routine_id).await?;
         let mut requested = (state["input_thread_id"].as_str())
             .and_then(channel_snowflake)
             .filter(|_| !thread);
+        let mut reader = None;
         if let Some(id) = requested {
+            let target = bot_http.input_target(usual, parent, thread).await?;
             match target.read_parent(id).await {
                 Ok(Some(owner)) if owner == parent => {}
                 Ok(_) | Err((404, _)) => requested = None,
@@ -68,7 +67,15 @@ pub(super) async fn deliver(
                     bail!("requested routine thread {id} lookup failed under {parent} (status {status})");
                 }
             }
+            reader = Some(target);
         }
+        let place = (agent_id, parent, requested.unwrap_or(parent));
+        let ai = run_ai(store, bot_http, claimed, &route, &state, place).await?;
+        let provider = ai.provider.as_str();
+        let target = match reader.filter(|_| provider == usual) {
+            Some(target) => target,
+            None => bot_http.input_target(provider, parent, thread).await?,
+        };
         if !store.claim_agent_input(&claimed.run_id).await? {
             return Ok(None);
         }
@@ -152,9 +159,9 @@ async fn run_ai(
     store: &RoutineStore,
     bot_http: &dyn RoutineBotHttpPort,
     claimed: &ClaimedRoutineRun,
-    (choice, route): (&ProviderChoice, &ProviderRoute),
-    (agent_id, channel): (&str, u64),
-    prompt: &str,
+    route: &ProviderRoute,
+    state: &Value,
+    (agent, parent, channel): (&str, u64, u64),
 ) -> Result<RunAi> {
     let settled = |mode| RunAi {
         mode,
@@ -169,14 +176,23 @@ async fn run_ai(
         RunPick::Auto { same_provider_only } => match store.chosen_run_ai(&claimed.run_id).await? {
             Some(chosen) => chosen,
             None => {
-                let prompt = format!("{}\n{prompt}", claimed.display_name);
+                let (description, _) = store.run_card_details(claimed).await?;
+                let registered = state["check_input"]["prompt"]
+                    .as_str()
+                    .filter(|_| claimed.script_ref == PROMPT);
+                let text = [
+                    Some(claimed.display_name.as_str()),
+                    description.as_deref(),
+                    registered,
+                ];
+                let text = text.into_iter().flatten().collect::<Vec<_>>().join("\n");
                 let request = RoutineAiRequest {
                     pool: store.pool(),
                     usual: &route.provider,
                     channel,
-                    agent: agent_id,
-                    prompt: &prompt,
-                    difficulty: choice.difficulty(),
+                    parent,
+                    agent,
+                    text: &text,
                     same_provider_only,
                 };
                 bot_http.choose_ai(request).await?
@@ -191,16 +207,15 @@ async fn run_ai(
 pub(super) async fn agent_channel<'a>(
     store: &RoutineStore,
     claimed: &'a ClaimedRoutineRun,
-) -> Result<(&'a str, ProviderChoice, ProviderRoute, u64)> {
+) -> Result<(&'a str, ProviderRoute, u64)> {
     let agent_id = claimed
         .agent_id
         .as_deref()
         .ok_or_else(|| anyhow!("routine agent is required"))?;
-    let (choice, route, _) =
-        routine_thread_route(store.pool(), &claimed.routine_id, agent_id).await?;
+    let (_, route, _) = routine_thread_route(store.pool(), &claimed.routine_id, agent_id).await?;
     let parent = channel_snowflake(&route.channel)
         .ok_or_else(|| anyhow!("invalid routine input channel"))?;
-    Ok((agent_id, choice, route, parent))
+    Ok((agent_id, route, parent))
 }
 
 async fn post_routine_card(

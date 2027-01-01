@@ -37,8 +37,4 @@ impl ProviderChoice {
     pub fn fixed_model(&self) -> Option<&str> {
         self.model.as_deref().filter(|_| !self.is_auto())
     }
-
-    pub fn difficulty(&self) -> Option<&str> {
-        self.model.as_deref().filter(|_| self.is_auto())
-    }
 }

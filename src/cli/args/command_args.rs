@@ -216,8 +216,6 @@ pub(crate) enum RoutineAction {
         provider: Option<String>,
         #[arg(long, requires = "provider", help = "고정한 AI의 모델")]
         model: Option<String>,
-        #[arg(long, requires = "provider", value_parser = ["하", "중", "상", "극상"], help = "auto일 때 작업 난이도")]
-        difficulty: Option<String>,
         #[arg(long, help = "이름")]
         name: Option<String>,
         #[arg(long, help = "언제 무엇을 해 주는지 한 줄로 입력하세요")]

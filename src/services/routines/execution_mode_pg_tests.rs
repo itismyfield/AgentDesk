@@ -718,7 +718,7 @@ impl RoutineBotHttpPort for InputBotHttp {
     ) -> BoxFuture<'a, anyhow::Result<RunAi>> {
         Box::pin(async move {
             assert_eq!(request.usual.as_str(), "claude");
-            assert_eq!(request.difficulty, Some("상"));
+            assert_eq!(request.text, "brief\n매일 용어를 정리해요.");
             let provider = self.choices.lock().unwrap().remove(0);
             Ok(RunAi {
                 mode: RunAiMode::Auto,
@@ -1309,10 +1309,14 @@ async fn auto_routine_keeps_one_choice_across_a_restart_pg() {
     insert_boot_agent(&pool).await;
     let store = store(&pool);
     let temp = tempfile::tempdir().unwrap();
-    let (loader, script_ref) = input_script(temp.path(), "brief");
+    let (loader, script_ref) = input_script(temp.path(), "collected-mail");
     let row = store
         .attach_routine_with_choice(
-            routine(&script_ref, "fresh", None),
+            NewRoutine {
+                name: "brief".into(),
+                description: Some("매일 용어를 정리해요.".into()),
+                ..routine(&script_ref, "fresh", None)
+            },
             Some(&ExecutionDefinition {
                 mode: RoutineExecutionMode::Channel,
                 runner: RunnerSpec::quickjs(&script_ref),
@@ -1320,7 +1324,7 @@ async fn auto_routine_keeps_one_choice_across_a_restart_pg() {
             3,
             &ProviderChoice {
                 provider: Some(ProviderChoice::AUTO.into()),
-                model: Some("상".into()),
+                model: None,
             },
             None,
             RoutineLifecycle {

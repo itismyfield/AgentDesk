@@ -68,7 +68,7 @@ fn operation(topic: &str) -> Option<String> {
 - 지금 실행은 `agentdesk api --agent ID POST '/api/routines/{id}/run-now?agent_id=ID&caller_channel_id=123'`을 쓴다. 사용자가 멈춘 뒤 새로 쓴 글로 시작한 턴에서는 쉬는 중에도 다시 시작할 수 있다.
 - 멈춤·일시중지는 `agentdesk api POST '/api/routines/{id}/pause?agent_id=ID&caller_channel_id=123'`로 다음 시각을 남긴다.
 - 다시 켜기는 `agentdesk api POST '/api/routines/{id}/resume?agent_id=ID&caller_channel_id=123' '{}'`를 쓴다. 반복 일정과 다음 시각이 모두 없으면 사용자에게 시각을 확인하고 본문을 `'{"next_due_at":"2027-01-15T09:00:00+09:00"}'`처럼 보낸다.
-- 답할 AI는 등록 본문이나 `agentdesk api PATCH /api/routines/{id}` 본문으로 정한다. `"provider":"auto"`는 실행할 때마다 고르고 `"difficulty":"상"`(하·중·상·극상)을 더할 수 있다. `"provider":"codex"`처럼 고정하면 `"model"`도 정할 수 있다. `"provider":null`은 채널 설정을 따른다.
+- 답할 AI는 등록 본문이나 `agentdesk api PATCH /api/routines/{id}` 본문으로 정한다. `"provider":"auto"`는 실행할 때마다 고른다. `"provider":"codex"`처럼 고정하면 `"model"`도 정할 수 있다. `"provider":null`은 채널 설정을 따른다.
 거절되면 범위를 빼거나 다른 동작으로 대신하지 말고 실패를 알린다.
 
 내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 웹 변경·빌드·메일 및 첫 감지로 끝내는 요청은 `one_shot`을 true로, 종료 시각이 있으면 `expires_at`으로 지정한다.

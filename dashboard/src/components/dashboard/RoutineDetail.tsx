@@ -26,7 +26,7 @@ import {
   summarizeRoutineRunResult,
   DOT_TONE,
 } from "./routineModel";
-import { RoutineRunAi } from "./RoutineRunAi";
+import { RoutineRunAi, routineAiSetting } from "./RoutineRunAi";
 import { RoutineSkipReason } from "./RoutineSkipReason";
 import { cx } from "./ui";
 
@@ -263,6 +263,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
           <DetailField label={t({ ko: "최근 실행", en: "Last run", ja: "前回実行", zh: "上次运行" })} value={formatDateTime(routine.last_run_at, localeTag)} />
           <DetailField label={t({ ko: "담당", en: "Agent", ja: "担当", zh: "负责" })} value={agentName ?? routine.agent_id} />
           <DetailField label={t({ ko: "실행 방식", en: "Input target", ja: "入力先", zh: "输入目标" })} value={language === "ko" && mode ? modes[mode] ?? "확인 중" : mode} />
+          {mode !== "script" && <DetailField label={t({ ko: "답할 AI", en: "AI", ja: "AI", zh: "AI" })} value={routineAiSetting(routine, t)} />}
           {routine.pause_reason ? (
             <DetailField label={t({ ko: "멈춘 이유", en: "Why paused", ja: "停止理由", zh: "暂停原因" })} value={language === "ko" ? reasons[routine.pause_reason] ?? "확인 중" : routine.pause_reason} />
           ) : null}

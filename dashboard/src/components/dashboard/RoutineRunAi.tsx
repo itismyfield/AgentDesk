@@ -1,8 +1,8 @@
-import type { RoutineRunRecord } from "../../api";
+import type { RoutineRecord, RoutineRunRecord } from "../../api";
 import type { TFunction } from "./model";
 
 const MODES: Record<string, [string, string]> = { auto: ["오토", "Auto"], fixed: ["고정", "Fixed"], channel: ["채널 설정", "Channel setting"] };
-const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+export const AI_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 const BASES: Record<string, [string, string]> = {
   most: ["남은 사용량이 가장 많음", "most usage left"],
   usual: ["남은 사용량이 비슷해 평소 AI 사용", "usage is similar, so the usual AI ran"],
@@ -13,6 +13,13 @@ const FALLBACKS: Record<string, [string, string]> = {
   no_candidates: ["쓸 수 있는 AI가 없어 평소 AI로 실행", "no AI was available, so the usual AI ran"],
   deadline: ["고르는 데 오래 걸려 평소 AI로 실행", "choosing took too long, so the usual AI ran"],
 };
+
+export function routineAiSetting(routine: RoutineRecord, t: TFunction): string {
+  const { provider, model } = routine;
+  if (!provider) return t({ ko: "채널 설정대로", en: "Same as the channel", ja: "Same as the channel", zh: "Same as the channel" });
+  if (provider === "auto") return t({ ko: "오토 · 실행할 때마다 고르기", en: "Auto · choose each run", ja: "Auto · choose each run", zh: "Auto · choose each run" });
+  return [t({ ko: "고정", en: "Fixed", ja: "Fixed", zh: "Fixed" }), AI_NAMES[provider] ?? provider, model].filter(Boolean).join(" · ");
+}
 
 export function RoutineRunAi({ run, t }: { run: RoutineRunRecord; t: TFunction }) {
   const spec = run.run_spec;
@@ -27,7 +34,7 @@ export function RoutineRunAi({ run, t }: { run: RoutineRunRecord; t: TFunction }
   const mode = MODES[String(ai.mode)];
   return (
     <p data-testid="routine-run-ai" className="m-0 mt-1 text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">
-      {[mode && say(mode), NAMES[ai.provider] ?? ai.provider, ai.model, ...why].filter(Boolean).join(" · ")}
+      {[mode && say(mode), AI_NAMES[ai.provider] ?? ai.provider, ai.model, ...why].filter(Boolean).join(" · ")}
     </p>
   );
 }
