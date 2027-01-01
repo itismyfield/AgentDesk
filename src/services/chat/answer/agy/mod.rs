@@ -13,10 +13,10 @@ mod producer;
 #[cfg(unix)]
 pub(in crate::services::chat) use producer::resident_ready;
 pub use producer::{
-    ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
-    for_discord_turn, keeps_own_conversation, number_conversation, official_ready, open_recorded,
-    prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
-    replace_quiet, retire_recorded, stop_screen,
+    ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, for_discord_turn,
+    keeps_own_conversation, number_conversation, official_ready, open_recorded, prepare_recorded,
+    produce_recorded, recorded_conversation, recorded_resume_selector, replace_quiet,
+    retire_recorded, stop_screen,
 };
 
 #[cfg(all(unix, any(test, feature = "test-support")))]

@@ -348,9 +348,6 @@ fn fresh_launch<T: CodexSeat>(
             .block_on(resume_plan::load_operator_target_pg(turn.pool, observed))
             .map_err(|error| error.to_string())?
     {
-        if child.is_some() {
-            return Err("operator resume cannot create a fresh child".into());
-        }
         let root = home.join("sessions");
         let start =
             restart_intent::operator_resume(turn, &overlay.profile_id, &root, &operator.target)?;
@@ -376,7 +373,7 @@ fn fresh_launch<T: CodexSeat>(
             },
         };
         let launch = HostedLaunchRequest {
-            child: None,
+            child,
             endpoint: Some(turn.endpoint.clone()),
             owner: turn.owner.clone(),
             channel_id: Some(turn.channel_id),

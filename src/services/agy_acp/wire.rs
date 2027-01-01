@@ -3,6 +3,10 @@ use std::collections::BTreeMap;
 
 use super::dialect::Dialect;
 use crate::domain::memory::{ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_START};
+use crate::domain::message_split::discord_message_units;
+use crate::domain::tool_summary::CardText;
+use crate::domain::tool_text::CardChanges;
+use crate::services::agent_protocol::choice::ChoiceRequest;
 use crate::services::response_sanitizer::PromptSection;
 
 pub(super) const PROTOCOL_VERSION: u64 = 1;
@@ -205,6 +209,8 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
     }
 }
 
+const LINK_BYTES: usize = 900;
+const SCOPE_UNITS: usize = 300;
 pub(super) const COMMAND_KEYS: [&str; 4] =
     ["CommandLine", "command_line", "commandLine", "command"];
 pub(super) const CWD_KEYS: [&str; 5] = [
@@ -269,6 +275,10 @@ pub(super) fn starts_compaction(update: &Value) -> bool {
         || update["kind"] == "think" && update["title"] == "Compact conversation"
 }
 
+pub(super) fn launches_subagent(update: &Value) -> bool {
+    update["_meta"]["claudeCode"]["toolResponse"]["status"] == "async_launched"
+}
+
 pub(super) fn tool_open(new_call: bool, status: Option<&str>) -> Option<bool> {
     match status {
         Some("completed" | "failed" | "cancelled" | "canceled") => Some(false),
@@ -323,7 +333,126 @@ pub(super) fn permission_outcome(option: Option<&str>) -> Value {
     }
 }
 
-pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::ChoiceRequest {
+pub(super) fn opens_link(p: &Value) -> bool {
+    p["mode"] == "url"
+}
+
+pub(super) fn asks_permission(method: &str, p: &Value) -> bool {
+    method == "session/request_permission" || method == "elicitation/create" && opens_link(p)
+}
+
+pub(super) fn approval_outcome(p: &Value, option: Option<&str>) -> Value {
+    if opens_link(p) {
+        json!({"action": option.unwrap_or("cancel")})
+    } else {
+        permission_outcome(option)
+    }
+}
+
+fn shown_whole(text: &str) -> bool {
+    let mut changes = CardChanges::default();
+    let shown = CardText::Permission.render(text, &mut changes);
+    changes.unchanged_except_home()
+        && shown.split_whitespace().collect::<Vec<_>>().join(" ") == shown
+        && discord_message_units(&shown) <= SCOPE_UNITS
+}
+
+fn link_approval(
+    (server, url, message): (Option<&str>, &str, Option<&str>),
+    allow: Option<String>,
+    deny: Option<String>,
+) -> ChoiceRequest {
+    let server = server.map_or_else(
+        || "연결 프로그램이 알려 주지 않음".to_owned(),
+        |name| name.chars().take(80).collect(),
+    );
+    let whole = server.chars().all(|c| !c.is_control())
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && url.len() <= LINK_BYTES
+        && url.bytes().all(|byte| byte.is_ascii_graphic())
+        && CardText::Permission.render(url, &mut CardChanges::default()) == url;
+    let message = message.unwrap_or_default();
+    ChoiceRequest::Approval {
+        detail: format!("서버 이름: {server}\n{url}"),
+        description: Some(format!(
+            "링크 열기. 아래 주소를 복사해 직접 열어 주세요. {message}"
+        )),
+        reason: None,
+        directory: None,
+        private: false,
+        allow: allow.filter(|_| whole),
+        deny,
+    }
+}
+
+fn permission_scope(asked: &Value) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for (key, value) in asked.as_object()?.iter().filter(|(_, v)| !v.is_null()) {
+        match key.as_str() {
+            "network" => {
+                for (key, value) in value.as_object()?.iter().filter(|(_, v)| !v.is_null()) {
+                    match (key.as_str(), value.as_bool()) {
+                        ("enabled", Some(true)) => parts.push("네트워크 연결".into()),
+                        ("enabled", Some(false)) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            "fileSystem" => {
+                for (access, paths) in value.as_object()?.iter().filter(|(_, v)| !v.is_null()) {
+                    if access == "globScanMaxDepth" {
+                        continue;
+                    }
+                    for entry in paths.as_array()? {
+                        let (access, path) = match access.as_str() {
+                            "read" | "write" => (access.as_str(), entry.as_str()?.to_owned()),
+                            "entries" => {
+                                let path = &entry["path"];
+                                let path = match path["type"].as_str()? {
+                                    "path" => path["path"].as_str()?.to_owned(),
+                                    "glob_pattern" => path["pattern"].as_str()?.to_owned(),
+                                    "special" => path.get("value")?.to_string(),
+                                    _ => return None,
+                                };
+                                (entry["access"].as_str()?, path)
+                            }
+                            _ => return None,
+                        };
+                        let access = match access {
+                            "read" => "읽기",
+                            "write" => "쓰기",
+                            other => other,
+                        };
+                        let part = format!("{access} {path}");
+                        if !parts.contains(&part) {
+                            parts.push(part);
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+pub(super) fn with_deadline(mut params: Value, observed_ms: Option<i64>) -> Value {
+    if let Some(limit) = params["_meta"]["codex"]["autoResolutionMs"].as_i64() {
+        params["_meta"]["codex"]["answerBy"] =
+            observed_ms.map(|at| at.saturating_add(limit)).into();
+    }
+    params
+}
+
+pub(super) fn approval(p: &Value) -> ChoiceRequest {
+    if opens_link(p) {
+        let link = (
+            None,
+            p["url"].as_str().unwrap_or_default(),
+            p["message"].as_str(),
+        );
+        return link_approval(link, Some("accept".into()), Some("decline".into()));
+    }
     let call = &p["toolCall"];
     let options = p["options"]
         .as_array()
@@ -339,7 +468,28 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
             && options.iter().filter(|o| o["optionId"] == id).count() == 1)
             .then(|| id.to_owned())
     };
+    let identified = call["toolCallId"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty());
     let raw = &call["rawInput"];
+    let allow = once("allow_once", Some("allow_permissions_turn"))
+        .or_else(|| once("allow_once", None))
+        .filter(|_| identified);
+    let deny = once("reject_once", Some("decline")).or_else(|| once("reject_once", None));
+    if call["kind"] == "fetch"
+        && let (Some(server), Some(url)) = (raw["serverName"].as_str(), raw["url"].as_str())
+    {
+        return link_approval(
+            (Some(server), url, raw["description"].as_str()),
+            allow,
+            deny,
+        );
+    }
+    let asks_scope = raw.get("permissions").is_some()
+        || allow
+            .as_deref()
+            .is_some_and(|id| id.starts_with("allow_permissions"));
+    let scope = permission_scope(&raw["permissions"]);
     let unique = |keys: &[&str]| {
         let mut values = keys.iter().filter_map(|key| raw.get(*key));
         let first = values.next()?;
@@ -348,7 +498,7 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
     let input = json!({
         "command":unique(&COMMAND_KEYS),
         "file_path":unique(&PATH_KEYS),
-        "description":unique(&["description", "toolSummary"]),
+        "description":scope.as_deref().map(Value::from).or_else(|| unique(&["description", "toolSummary"]).cloned()),
         "cwd":unique(&CWD_KEYS)
     });
     let kind = call["kind"].as_str().unwrap_or_default();
@@ -357,19 +507,25 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
         .filter(|name| kind != "execute" || *name == "Bash")
         .unwrap_or(kind);
-    let identified = call["toolCallId"]
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty());
-    crate::services::agent_protocol::choice::ChoiceRequest::approval(
+    let mut request = ChoiceRequest::approval(
         name,
         &input,
         "",
         raw["justification"]
             .as_str()
             .or_else(|| p["permission_reason"].as_str()),
-        once("allow_once", None).filter(|_| identified),
-        once("reject_once", Some("decline")).or_else(|| once("reject_once", None)),
-    )
+        allow,
+        deny,
+    );
+    if let ChoiceRequest::Approval {
+        description, allow, ..
+    } = &mut request
+        && asks_scope
+        && (scope.is_none() || !description.as_deref().is_some_and(shown_whole))
+    {
+        *allow = None;
+    }
+    request
 }
 
 #[cfg(test)]

@@ -249,12 +249,24 @@ impl Candidate {
     ) -> Result<(Handoff<P>, TurnHost), SetupError> {
         let provider = shared.provider.clone();
         let channel = self.destination.get();
-        if let Some(claim) = crate::services::imsg_reply::agy_input::claimed()
-            && (!super::agy_claim::matches(state, &claim)
-                || claim.selection.generation != self.channel.epoch
-                || claim.selection.root != self.channel.root)
-        {
-            return Err("agy iMessage custody changed before handoff".into());
+        if let Some(claim) = crate::services::imsg_reply::agy_input::claimed() {
+            let changed: Vec<_> = [
+                ("input", !super::agy_claim::matches(state, &claim)),
+                (
+                    "generation",
+                    claim.selection.generation != self.channel.epoch,
+                ),
+                ("root", claim.selection.root != self.channel.root),
+            ]
+            .into_iter()
+            .filter_map(|(name, differs)| differs.then_some(name))
+            .collect();
+            if !changed.is_empty() {
+                let changed = changed.join(", ");
+                return Err(
+                    format!("agy iMessage custody changed before handoff: {changed}").into(),
+                );
+            }
         }
         if state.channel_id != channel
             || state.user_msg_id != self.message.get()

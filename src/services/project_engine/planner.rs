@@ -258,6 +258,7 @@ impl Room {
 
     fn parked(&self, run: &Run) -> bool {
         self.resting.contains(&run.id)
+            || run.waiting_resource().is_some()
             || self.capped.contains(&run.id)
             || run.state == State::Reserved
                 && run.agent().is_some()

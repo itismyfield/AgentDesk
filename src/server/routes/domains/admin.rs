@@ -127,6 +127,7 @@ fn project_router() -> Router<Site> {
         .route("/projects/{id}/resume", post(projects::resume))
         .route_layer(from_fn(count_own_writes))
         .route_layer(from_fn(seat_own_writes))
+        .route("/projects/pipeline/draft", post(projects::generate_draft))
 }
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
