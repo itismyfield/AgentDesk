@@ -66,6 +66,43 @@ impl World {
 }
 
 #[tokio::test]
+async fn a_session_command_waits_across_an_engine_restart_until_the_resource_is_free_pg() {
+    use super::{SOON, thread};
+
+    let mut world = World::with(|source| {
+        source["projects"]["max_agent_runs"] = json!(2);
+        source["projects"]["resources"]["land"] = json!(1);
+    })
+    .await;
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "one", "초안").await;
+    let one = world.turn().await;
+    world.add("code", "two", "초안").await;
+    let two = world.turn().await;
+    let command = |turn: &Turn, action: &str| {
+        let submit = turn.told("run submit").replace("run submit", action);
+        submit.replace("<JSON 파일>", "land")
+    };
+    for turn in [&one, &two] {
+        let begun = |run: &Value| run["state"] == "started";
+        world.until(&turn.run(), "run", begun).await;
+    }
+    let (status, taken) = world.cli(&command(&one, "run acquire")).await;
+    assert_eq!((status, &taken["held"]), (200, &json!(true)), "{taken}");
+    let (waited, server) = tokio::join!(world.cli(&command(&two, "run acquire")), async {
+        world.waits("code", "two", "resource").await;
+        drop(server);
+        let server = world.serve(SOON);
+        let (status, freed) = world.cli(&command(&one, "run release")).await;
+        assert_eq!((status, &freed["held"]), (200, &json!(false)), "{freed}");
+        server
+    });
+    assert_eq!((waited.0, &waited.1["held"]), (200, &json!(true)));
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn project_status_reads_one_board_with_waiting_links_and_elapsed_time_pg() {
     use super::thread;
     use crate::cli::project::format_status;
