@@ -403,11 +403,7 @@ pub(crate) fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             "안내를 확인해 주세요.",
         ),
     };
-    let provider = match window.owner.provider.as_str() {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        _ => "agy",
-    };
+    let provider = ProviderKind::canonical_short_name(&window.owner.provider).unwrap_or("agy");
     let mut prompt = Prompt {
         first_screen: window.first_screen,
         nonblocking: window.reads_screen()

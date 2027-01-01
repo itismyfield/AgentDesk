@@ -441,12 +441,12 @@ async fn agy_card_origin_delivers_once_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn agy_old_card_releases_next_input_and_reopens_only_that_press_pg() {
-    use crate::services::chat::button_cards::{fixtures::pressed, settle};
     use crate::services::chat::queue::input_owner::{
         admission::{Admission, admit},
         drive::grant_stalled_for_tests,
         routine::synthetic_original,
     };
+    use crate::services::chat::{button_cards::fixtures::pressed, cards::receipt::settle};
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
     use adk_chat::services::chat::input::start::start_idle_for_test;
     for (id, source, notice) in [

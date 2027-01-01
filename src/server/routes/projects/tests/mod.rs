@@ -542,6 +542,27 @@ fn tick_engine(
 }
 
 #[cfg(unix)]
+async fn item_lines(world: &world::World) -> Vec<String> {
+    for _ in 0..3 {
+        tick_engine(world, Some(world.bots()))
+            .tick(&world.site.config)
+            .await
+            .unwrap();
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, content FROM message_outbox WHERE reason_code = 'project_item' ORDER BY id",
+    )
+    .fetch_all(&world.site.pool)
+    .await
+    .unwrap();
+    assert!(
+        rows.iter().all(|(target, _)| target == "channel:4242"),
+        "{rows:?}"
+    );
+    rows.into_iter().map(|(_, content)| content).collect()
+}
+
+#[cfg(unix)]
 fn observes(body: &mut Value) {
     body["pipeline"]["stages"]
         .as_array_mut()

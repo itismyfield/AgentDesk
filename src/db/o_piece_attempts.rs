@@ -25,7 +25,6 @@ crate::db::stored_labels!(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     AutoReconfirm,
-    OperatorResume { approval_id: String },
 }
 
 crate::db::stored_labels!(
@@ -134,21 +133,19 @@ pub async fn grant(pool: &PgPool, request: GrantRequest<'_>) -> Result<GrantOutc
     if slot >= SLOTS {
         return Ok(GrantOutcome::CapReached);
     }
-    let (kind, approval_id) = match request.intent {
-        Intent::AutoReconfirm => (AttemptKind::AutoReconfirm, None),
-        Intent::OperatorResume { approval_id } => (AttemptKind::OperatorResume, Some(approval_id)),
+    let kind = match request.intent {
+        Intent::AutoReconfirm => AttemptKind::AutoReconfirm,
     };
     let grant_id = Uuid::new_v4();
     let insert = format!(
-        "INSERT INTO o_piece_attempts ({KEY_COLUMNS}, slot, grant_id, intent, approval_id, owner, \
-         run_id, deadline) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, \
-         NOW() + make_interval(secs => $12))"
+        "INSERT INTO o_piece_attempts ({KEY_COLUMNS}, slot, grant_id, intent, owner, \
+         run_id, deadline) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+         NOW() + make_interval(secs => $11))"
     );
     key.bind(sqlx::query(AssertSqlSafe(insert)))
         .bind(i16::from(slot))
         .bind(grant_id)
         .bind(kind.as_str())
-        .bind(approval_id)
         .bind(request.owner)
         .bind(request.run_id)
         .bind(request.ttl.as_secs_f64())

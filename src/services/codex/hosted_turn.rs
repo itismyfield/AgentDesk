@@ -590,11 +590,6 @@ pub fn pane_command_for_test(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn logged_source_for_test(turn: &CodexHostedTurn<'_>, nonce: &str) -> Option<SourceId> {
-    logged_source(turn, nonce)
-}
-
-#[cfg(any(test, feature = "test-support"))]
 pub fn record_launch_for_test(
     logical: &str,
     nonce: &str,

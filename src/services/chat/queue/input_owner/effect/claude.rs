@@ -55,8 +55,6 @@ impl BusyClaude {
                 text: &text,
             };
             let host = operation.host_tag();
-            #[cfg(any(test, feature = "test-support"))]
-            capture_gate(channel);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 operation.submit(&request)
             }));
@@ -118,46 +116,5 @@ impl BusyClaude {
                 }
             })
         })
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-type CaptureGate = (
-    tokio::sync::oneshot::Sender<()>,
-    std::sync::mpsc::Receiver<()>,
-);
-#[cfg(any(test, feature = "test-support"))]
-static CAPTURE_GATES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<u64, CaptureGate>>,
-> = std::sync::LazyLock::new(Default::default);
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn pause_capture(
-    channel: u64,
-) -> (
-    tokio::sync::oneshot::Receiver<()>,
-    std::sync::mpsc::Sender<()>,
-) {
-    let (entered, observed) = tokio::sync::oneshot::channel();
-    let (release, resumed) = std::sync::mpsc::channel();
-    assert!(
-        CAPTURE_GATES
-            .lock()
-            .unwrap()
-            .insert(channel, (entered, resumed))
-            .is_none()
-    );
-    (observed, release)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn capture_gate(channel: u64) {
-    let gate = CAPTURE_GATES.lock().unwrap().remove(&channel);
-    if let Some((entered, resumed)) = gate {
-        let _ = entered.send(());
-        adk_test_support::test_support::wait::recv_within(
-            &resumed,
-            std::time::Duration::from_secs(30),
-        );
     }
 }

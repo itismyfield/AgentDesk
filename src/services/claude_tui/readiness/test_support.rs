@@ -1,10 +1,4 @@
 use super::*;
-use crate::services::tui_prompt_dedupe;
-use std::fs;
-
-pub fn lose_resume_record(nonce: &str) {
-    fs::remove_file(resume_record::record_path(nonce).unwrap()).unwrap();
-}
 
 pub fn daemon_restart(session: &str) {
     let mut state = ledger();
@@ -35,39 +29,4 @@ pub fn forget_session(session: &str) {
     state.entries.retain(|source, _| source.session != session);
     state.starts.retain(|(logical, _), _| logical != session);
     state.dialogs.remove(session);
-}
-
-pub fn restore_bound_start(session: &str, at: DateTime<Utc>) {
-    let binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(session).unwrap();
-    let nonce = source::nonce(session).flatten().unwrap();
-    let bound = Source {
-        session: session.into(),
-        nonce: Some(nonce.clone()),
-        native: binding.session_id.unwrap(),
-        path: binding.output_path.into(),
-    };
-    let mut state = ledger();
-    state.entries.entry(bound.clone()).or_default();
-    state.starts.insert((session.into(), nonce), (at, bound));
-}
-
-pub fn retained_sources(session: &str) -> usize {
-    let nonce = source::nonce(session).flatten();
-    ledger()
-        .entries
-        .keys()
-        .filter(|source| source.session == session && source.nonce == nonce)
-        .count()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn revisions_for_session(session: &str) -> Vec<u64> {
-    let mut revisions: Vec<_> = super::ledger()
-        .entries
-        .iter()
-        .filter(|(source, _)| source.session == session)
-        .map(|(_, entry)| entry.revision)
-        .collect();
-    revisions.sort_unstable();
-    revisions
 }

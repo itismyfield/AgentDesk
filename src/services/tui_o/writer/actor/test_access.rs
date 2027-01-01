@@ -5,16 +5,6 @@ use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub const WAIT_LIMIT_FOR_TEST: Duration = WAIT_LIMIT;
 
-#[cfg(unix)]
-impl<B: BindingEvents> Sources<B> {
-    pub fn native_reply_for_test(&self, coord: super::super::reply_anchor::Coord) -> Option<u64> {
-        match self.reply_anchors()?.resolve(&coord) {
-            super::super::reply_anchor::Reply::To { binding, .. } => Some(binding.anchor),
-            _ => None,
-        }
-    }
-}
-
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     pub fn new_for_test(
         writer: ChannelWriter<P, L, A>,

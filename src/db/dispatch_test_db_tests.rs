@@ -145,15 +145,3 @@ pub fn postgres_admin_database_url() -> String {
         .unwrap_or_else(|| "postgres".to_string());
     format!("{}/{}", postgres_base_database_url(), admin_db)
 }
-
-pub async fn seed_pg_dispatch(pool: &sqlx::PgPool, dispatch_id: &str, title: &str) {
-    sqlx::query(
-        "INSERT INTO task_dispatches (id, status, title, created_at, updated_at)
-         VALUES ($1, 'pending', $2, NOW(), NOW())",
-    )
-    .bind(dispatch_id)
-    .bind(title)
-    .execute(pool)
-    .await
-    .unwrap_or_else(|err| panic!("seed postgres dispatch {dispatch_id}: {err}"));
-}
