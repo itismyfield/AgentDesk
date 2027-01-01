@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Project, ProjectItem, TaskState } from "../../api/projects";
+import type { Candidate, Project, ProjectItem, TaskState } from "../../api/projects";
 import { useOfflineRecheck } from "../../lib/liveChanges";
 import { ItemProgress } from "./ProjectBoard";
 import ProjectsPage from "./ProjectsPage";
@@ -31,7 +31,7 @@ const roles = { writer: [
   { agent: "build", provider: "agy", model: "c", level: "small" },
 ] };
 const choice = (value: string, label: string) => ({ value, label, description: label + " 설명" });
-const models = [...roles.writer, { agent: "spare", provider: "codex", model: "d", effort: "low" }].map(({ agent, provider, model, effort }) => {
+const models = [...roles.writer, { agent: "build", provider: "codex", model: "e", effort: "low" }, { agent: "spare", provider: "codex", model: "d" }].map(({ agent, provider, model, effort }: Candidate) => {
   const name = { claude: "Claude", codex: "Codex" }[provider] ?? provider;
   return { ...choice([agent, provider, model, effort].join("/"), `${name} · ${model}`), provider: name, by: { agent, provider, model, effort } };
 });
@@ -280,10 +280,10 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(combo("맡을 역할").textContent).toContain("제작");
   expect(combo("하는 일").textContent).toContain("에이전트에게 맡기기");
   expect([...container.querySelectorAll('[role="combobox"][aria-label^="모델"]')].map(el => [el.getAttribute("aria-label"), el.textContent]))
-    .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b"], ["모델 · small", "agy · c"]]);
-  expect(await pick("모델 · 기본", "Codex · d")).toEqual(models.map(({ label, description }) => label + description));
-  expect(combo("모델 · 기본").textContent).toBe("Codex · d");
-  expect(card("implement").textContent).toContain("buildspare");
+    .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b · high"], ["모델 · small", "agy · c"]]);
+  expect(combo("에이전트").textContent).toContain("build");
+  expect(await pick("모델 · 기본", "Codex · e")).toEqual(["Claude · a", "Codex · b · high", "agy · c", "Codex · e · low"]);
+  expect(combo("모델 · 기본").textContent).toBe("Codex · e · low");
   await fill("표시 이름", "만들기");
   await fill("지시문", "바꾸고 확인해요");
   await click(card("review"));
@@ -310,6 +310,31 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(Object.keys(columns())).toEqual(["만들기"]);
   await click(button("빈 단계 3개 보기"));
   expect(Object.keys(columns())).toEqual(["시작 전", "만들기", "리뷰", "끝남"]);
+});
+
+it("gives one stage its own agent without moving the others that share its role", async () => {
+  const [make, check] = stages();
+  server.stages = [make, { ...check, run: { agent: "writer", brief: "살펴봐요" }, pass: undefined }];
+  await openGraph();
+  await click(card("review"));
+  expect(container.textContent).toContain("에이전트를 바꾸면 이 단계만 바뀌어요. 모델을 바꾸면 같은 역할의 다른 단계 1개에도 적용돼요.");
+  expect(await pick("에이전트", "spare")).toEqual(["build", "spare"]);
+  expect(card("review").textContent).toContain("spare");
+  expect(card("implement").textContent).not.toContain("spare");
+  expect(container.textContent).not.toContain("에이전트를 바꾸면");
+  expect(combo("맡을 역할").textContent).toContain("제작");
+  expect(combo("모델 · 기본").textContent).toBe("Codex · b · high");
+  await click(button("역할 기본값으로"));
+  expect(card("review").textContent).not.toContain("spare");
+  expect(button("저장").disabled).toBe(true);
+  await pick("에이전트", "spare");
+  await pick("모델 · small", "b · high");
+  await click(button("저장"));
+  await settle();
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  const high = { ...spare, model: "b", effort: "high" };
+  expect(savedDefinition()).toEqual({ release_after: "implement", roles, stages: [make, { ...check, pass: undefined,
+    run: { agent: "writer", brief: "살펴봐요", candidates: [{ ...spare, level: "top" }, high, { ...high, level: "small" }] } }] });
 });
 
 it("closes the stage settings with Escape right after picking a stage", async () => {

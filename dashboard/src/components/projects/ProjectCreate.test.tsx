@@ -231,7 +231,8 @@ it.each([["빈 초안", 0], ["PABCD 예제 복제", pabcd.stages.length]] as con
       await settle();
       for (const id of ["p", "a", "b", "d"]) {
         await click(stage(id));
-        await pick("담당 후보 추가", id === "a" ? "codex" : "claude");
+        await pick("에이전트", "owner");
+        if (id === "a") await pick("모델", "codex · 기본 모델");
         if (id === "a") await stageText("승인 조건 1", "복제본에서만 바꾼 승인 기준");
         await click(byLabel("설정 닫기"));
       }
