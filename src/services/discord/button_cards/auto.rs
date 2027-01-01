@@ -262,6 +262,7 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
     let lists = lists.map(|list| list.iter().map(|(_, (_, item))| item.clone()).collect());
     let lists: Vec<Group> = lists.collect();
     let mut found = lists.clone();
+    let mut spoken = Vec::new();
     found.extend(lists.iter().cloned().map(|mut list| {
         list.retain(|(text, _)| !REPORT.is_match(text));
         list
@@ -279,9 +280,10 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
         let titles = lines.iter().filter(same).filter_map(|s| TITLE.captures(s));
         let titles = titles.filter_map(|m| m.get(1).or(m.get(2)));
         let titles: Group = titles.map(|m| choice(m.as_str().trim())).collect();
-        let listed = titles.iter().filter(|(text, _)| ITEM.is_match(text));
-        let listed = listed.cloned().collect();
-        found.extend([titles, listed]);
+        let runs = (2..=5).rev().flat_map(|size| titles.windows(size));
+        let runs = runs.map(<[Item]>::to_vec).filter(sound).enumerate();
+        spoken.extend(runs.map(|(nth, run)| ((true, false), nth, run)));
+        found.push(titles);
     }
     for table in lines.chunk_by(|a, b| a.starts_with('|') && b.starts_with('|')) {
         if let [head, _, body @ ..] = table
@@ -294,7 +296,6 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
             found.push(first.map(cell).collect());
         }
     }
-    let mut spoken = Vec::new();
     let prose = |s: &&&str| !BULLET.is_match(s) && !s.starts_with('|') && item(s).is_none();
     for sentence in lines.iter().filter(prose).flat_map(|s| SENTENCE.split(s)) {
         for clause in sentence.split_inclusive(['?', '？']) {
