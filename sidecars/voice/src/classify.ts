@@ -43,7 +43,7 @@ export type AgentWork = 'active' | 'ended' | 'none'
 export type Said = { role: 'user' | 'assistant'; text: string }
 export type Scene = { opening?: boolean; recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean; agents?: string[] }
 const options = [['status', '이 통화나 이 방에서 이미 맡긴 작업의 진행이나 결과를 묻는 말'],
-  ['agent_status', 'agents에 있거나 이름을 부른 에이전트가 지금 무엇을 하는지, 무슨 일을 맡고 있는지 묻는 말. 이 통화에서 맡긴 작업을 가리키면 status다'],
+  ['agent_status', 'agents에 있거나 이름을 부른 에이전트, 또는 이름을 부른 프로젝트가 지금 무엇을 하는지, 어디까지 됐는지 묻는 말. 이 통화에서 맡긴 작업을 가리키면 status다'],
   ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청. 조사나 확인, 창작을 누구한테 맡기거나 시키거나 물어보라고 비서에게 한 말도 포함하며, 그 이름이 agents에 없거나 이름 없이 다른 담당이라고만 해도 된다. 다른 사람이 부탁했다는 이야기는 대화다'], ['stop', '방금 맡긴 일이나 도는 작업을 멈추거나 취소하라는 요청'],
   ['recall', '사용자와 사용자 주변의 사람, 물건, 장소, 약속, 전에 정한 것에 관한 사실을 묻거나 확인하는 질문. 기억에서 찾으라고 하지 않은 짧은 물음도 여기에 속한다. 새로 기억하라는 부탁과 이번 대화에서 방금 한 말은 제외한다'],
   ['stop_speaking', '비서가 지금 하는 말만 그만하라는 요청. 작업은 그대로 둔다'],
@@ -75,7 +75,7 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     if (!scope.accepts(u) || !value || !options.some(([key]) => key === value.answer)) return fallback()
     const choice = scene?.assistant_asked && value.answer === 'backchannel' ? 'not_for_me' : value.answer as Choice
     const work = choice === 'agent_status' || choice === 'status' || choice === 'research' ? agentWork?.() : undefined
-    const intent = choice === 'side_talk' || choice === 'backchannel' ? 'not_for_me' : choice === 'agent_status' ? work === 'active' ? 'status' : 'research' : choice
+    const intent = choice === 'side_talk' || choice === 'backchannel' ? 'not_for_me' : choice === 'agent_status' ? 'status' : choice
     const { confidence, probabilities: p } = value
     if (typeof confidence !== 'number' || !(confidence >= 0 && confidence <= 1)) return fallback(intent)
     if (scene?.opening && intent === 'not_for_me' && !(choice === 'side_talk' && confidence >= minimum.side_talk)) return fallback(intent)
@@ -87,7 +87,7 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     const unsure = confidence < minimum[choice]
     const askedAgent = choice === 'status' || unsure && !entrusted && p && p.research + p.status + p.agent_status >= minimum.research
     if (choice === 'agent_status' && (work || !unsure) || work === 'none' && askedAgent)
-      return work === 'active' ? { intent: 'status', route: 'direct' } : { intent: 'research', route: 'direct', agentStatus: true }
+      return { intent: 'status', route: 'direct', ...(work === 'active' ? {} : { agentStatus: true }) }
     if (unsure && !quiet && !entrusted) return fallback(intent)
     return { intent, route: routes[intent] ?? 'direct', ...(intent === 'not_for_me' ? { silence: value.answer === 'backchannel' ? 'backchannel' : 'notForMe' } : {}), ...(entrusted && unsure ? { mixed: true } : {}) }
   } catch { return fallback() }

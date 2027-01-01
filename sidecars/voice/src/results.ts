@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { absent, handed, running } from './fillers.ts'
+import { absent, handed, running, stillWorking } from './fillers.ts'
 import type { SpeechDecision } from './player.ts'
 import { maxTextBytes } from './tts.ts'
 
@@ -17,7 +17,7 @@ interface Outcome {
 export type Receipts = Map<Job, Outcome | undefined>
 export interface Decision { ok: boolean; publication?: string; forum_thread_id?: string; forum_id?: string; delivery?: string | null; delivery_detail?: string | null }
 export interface Job extends Input, Outcome {
-  ref: string; to: string; request?: string; name?: string; nameMissing?: boolean; nameFrozen?: boolean; acknowledged?: boolean; started?: boolean; content: string; direct?: boolean; agentStatus?: boolean; askedAgain?: boolean
+  ref: string; to: string; request?: string; name?: string; nameMissing?: boolean; nameFrozen?: boolean; acknowledged?: boolean; started?: boolean; content: string; direct?: boolean; since?: number; reminded?: boolean; askedAgain?: boolean
   message?: string; decision?: (action?: 'close') => Promise<Decision | null>; deferred?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Pick<Job, 'state' | 'name' | 'result' | 'terminal' | 'retained'> & { to?: string; heard?: boolean; unconfirmed?: boolean }
@@ -52,7 +52,28 @@ const batchim = (name: string) => {
   return code >= 0 && code < 11172 && code % 28 > 0
 }
 
-const lead = /^(?:(?:내가 맡은|.+?한테 맡긴|맡기려던) [가-힣0-9 ]+ (?:끝났어|실패했어|일부 완료됐어)|일부 완료됐어)\.(?: |$)(?:.+, 하고 부탁한 일이야\.$)?/
+type Verb = { ask: string; did: string; doing: string; not: string; will: string }
+const doing = (noun: string): Verb => ({ ask: noun + '해', did: noun + '했', doing: noun + '하는', not: noun + '하지', will: noun + '할게' })
+const verbs: Record<string, Verb> = { 검색: { ask: '찾아봐', did: '찾아봤', doing: '찾아보는', not: '찾아보지', will: '찾아볼게' },
+  조사: { ask: '알아봐', did: '알아봤', doing: '알아보는', not: '알아보지', will: '알아볼게' },
+  생성: { ask: '만들어', did: '만들었', doing: '만드는', not: '만들지', will: '만들게' },
+  확인: doing('확인'), 점검: doing('점검'), 비교: doing('비교'), 정리: doing('정리'), 작업: doing('처리') }
+const look: Verb = { ask: '봐', did: '봤', doing: '보는', not: '보지', will: '볼게' }
+const who = (to: string) => to === self ? '내가' : to + (batchim(to) ? '이' : '가')
+function deed(name = '') {
+  const plain = name.replace(/ ?\d+번$/, ''), at = plain.lastIndexOf(' '), verb = verbs[plain.slice(at + 1)]
+  const thing = (verb ? plain.slice(0, Math.max(at, 0)) : plain) || '그 일'
+  return { thing: thing + (batchim(thing) ? '을' : '를'), ...verb ?? (plain ? look : verbs.작업) }
+}
+const progress = ({ name, to = '' }: Pick<Task, 'name' | 'to'>) => `${who(to)} ${deed(name).thing} 아직 ${deed(name).doing} 중이야.`
+export function accepted({ name, to, decision, state }: Job) {
+  const { thing, ask, not, will } = deed(name)
+  if (!decision) return to === self ? `${thing} 내가 ${will}.` : `${to}한테 ${thing} ${ask} 달라고 했어.`
+  return state === 'sent' ? `${who(to)} ${thing} ${ask} 달라는 부탁을 받았어. 아직 시작은 확인 못 했어.`
+    : state === 'done' ? `${who(to)} ${thing} ${ask} 달라는 부탁을 받았어.` : `${who(to)} ${thing} ${not.slice(0, -1)}기 시작했어.`
+}
+const ends = Object.values({ ...verbs, look }).flatMap(({ did, not }) => [did + '어', not + ' 못했어']).join('|')
+const lead = new RegExp(`^(?:(?:내가|[^.]+?[이가]) [^.]+?[을를] (?:일부만 )?(?:${ends})|[^.]+? 일은 맡기지 못했어|일부 완료됐어)\\.(?: |$)`)
 export const unled = (text: string) => text.replace(lead, '')
 
 const awaitingRecord = (end: Outcome) => end.state === 'sent' && end.terminal?.answer_absence_reason === 'record_missing'
@@ -64,19 +85,21 @@ export function report(job: Task) {
   const { state, to = '', name, result } = job
   const anonymous = !to && name === undefined
   if (anonymous && job.terminal?.answer_absence_reason === 'no_reply') return ''
-  const subject = anonymous ? '' : held(to, name || (state === 'failed' ? '일은' : '일이')) + ' '
-  if (awaitingRecord(job)) return subject + '끝났는데 답을 아직 못 받았어.'
+  const { thing, did, doing, not } = deed(name), subject = who(to) + ' ' + thing + ' '
+  if (awaitingRecord(job)) return anonymous ? '끝났는데 답을 아직 못 받았어.' : subject + did + '는데 답을 아직 못 받았어.'
   const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment(aloud(result ?? '', to).slice(0, 400))
   const text = Array.from(sentences, s => s.segment).slice(0, 2).join('').trim()
   if (anonymous && !partial(job)) return state === 'done' ? text : ''
-  return `${subject}${verdict(job)}. ${text || (state === 'failed' ? '' : noAnswer(job))}`.trimEnd()
+  const head = anonymous ? verdict(job) : state !== 'failed' ? subject + (partial(job) ? '일부만 ' : '') + did + '어'
+    : to ? subject + not + ' 못했어' : `${thing} ${doing} 일은 맡기지 못했어`
+  return `${head}. ${text || (state === 'failed' ? '' : noAnswer(job))}`.trimEnd()
 }
 
 export function statusText(tasks: Task[]) {
   const last = tasks.at(-1)
   if (!last) return absent
   const current = tasks.findLast(task => task.state === 'running' && task.to !== undefined)
-  if (current?.name) return `${current.name}${batchim(current.name) ? '은' : '는'} 아직 하는 중이야.`
+  if (current?.name) return progress(current)
   if (tasks.some(task => task.state === 'running')) return running
   if (last.state === 'waiting') return '아직 시작한 건 확인 못 했어. 결정 글을 봐 줘.'
   if (last.unconfirmed || last.state === 'sending') return '진행 여부는 아직 몰라. 접수를 확인 중이야.'
@@ -196,16 +219,44 @@ export function called(text: string, agents: Agent[], answering = false) {
 
 export const mentioned = (text: string, agents: Agent[]) => agentsMatching(text, agents, mentionPattern)
 
+const unfinished = (job: Job) => job.state !== 'done' && job.state !== 'failed'
 const spokenPattern = (name: string) => new RegExp(
   `${name}(?:\\s*(?:님|씨))?(?:이?가|[은는도의야아]|이야|이?랑|한테|에게)?(?![\\p{L}\\p{N}])`, 'u')
 export function agentWork(text: string, agents: Agent[], jobs: Job[], own: string) {
   const spoken = agentsMatching(text, agents, spokenPattern).filter(agent => agent.id !== own)
-  if (!spoken.length) return
-  const live = (job: Job) => job.state !== 'done' && job.state !== 'failed'
-  const theirs = jobs.filter(job => job.request && spoken.some(agent => job.agent === agent.id
-    || job.agentStatus && live(job) && agentsMatching(job.request!, [agent], spokenPattern).length))
-  if (theirs.some(live)) return 'active'
+  if (!spoken.length) return agentsMatching(text, agents, spokenPattern).length ? 'active' : undefined
+  const theirs = jobs.filter(job => job.request && spoken.some(agent => job.agent === agent.id))
+  if (theirs.some(unfinished)) return 'active'
   return theirs.length ? 'ended' : 'none'
+}
+
+type Turn = { status: string }
+type Project = { id: string; name: string; private: boolean }
+type Board = { project: { board?: { id: string; name: string }[] } }
+type Items = { items: { title: string; stage: string; status: string }[] }
+const turns: Record<string, string> = { turn_active: '일하는 중이야.', awaiting_user: '답을 기다리는 중이야.', awaiting_bg: '돌려 둔 일이 끝나기를 기다리는 중이야.' }
+const titled = (title: string) => title.replace(/https?:\/\/\S+|\S*[\\/]\S*/g, ' ').replace(/#?\d{3,}/g, ' ').replace(/[#*`|_()[\]{}<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
+
+export async function currentStatus(text: string, agents: Agent[], jobs: Job[], own: string, get: <T>(path: string) => Promise<T>) {
+  const spoken = agentsMatching(text, agents, spokenPattern).filter(agent => agent.id !== own)
+  if (spoken.length) return (await Promise.all(spoken.map(async agent => {
+    const { status } = await get<Turn>(agentPath(agent.id) + '/turn'), name = label(agents, agent.id)
+    const job = jobs.find(job => job.request && job.agent === agent.id && job.state === 'running')
+    return job ? progress(job) : `${name}${batchim(name) ? '은' : '는'} 지금 ${turns[status] ?? '하는 일이 없어.'}`
+  }))).join(' ')
+  const { projects } = await get<{ projects: Project[] }>('/api/projects?limit=200'), query = letters(text)
+  const found = projects.filter(({ name }) => letters(name).length > 1 && query.includes(letters(name)))
+  const project = found.sort((a, b) => b.name.length - a.name.length)[0]
+  if (!project || project.private) return
+  const path = '/api/projects/' + encodeURIComponent(project.id)
+  const [{ items }, { project: { board } }] = await Promise.all([get<Items>(path + '/status'), get<Board>(path)])
+  const going = items.filter(({ status }) => ['running', 'needs_decision'].includes(status)), { name } = project
+  if (!going.length) return `${name}${batchim(name) ? '은' : '는'} 지금 ${items.some(({ status }) => ['waiting', 'ready'].includes(status)) ? '시작을 기다리는 일만 있어.' : '진행 중인 일이 없어.'}`
+  const told = going.slice(0, 2).map(({ title, stage, status }) => {
+    const step = board?.find(column => column.id === stage)?.name
+    return `${titled(title) || '이름을 읽기 어려운 일'}${status === 'needs_decision' ? '은 결정을 기다리고 있어.' : step ? `, 지금 ${step} 단계야.` : ', 지금 진행 중이야.'}`
+  })
+  return `${name}에서 ${told.join(' ')}${going.length > 2 ? ` 그 밖에 ${going.length - 2}개가 더 돌고 있어.` : ''}`
 }
 
 export function namedRequest(text: string, agents: Agent[], action: boolean) {
@@ -240,7 +291,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   function stage(job: Job, state: 'held' | 'sent') {
     job.state = state
     store(job, state === 'sent' ? 'accepted' : state)
-    if (state === 'sent') nextStatus = Date.now() + 30_000
+    if (state === 'sent') { job.since = Date.now(); nextStatus = job.since + 30_000 }
   }
   function fail(job: Job, result: string, state: string) {
     Object.assign(job, { state: 'failed', result, told: 'full' })
@@ -462,7 +513,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     for (const [index, task] of tasks.entries()) {
       const job = selected[index], ended = task.state === 'done' || task.state === 'failed'
       const status = ended ? report(job) : statusText([task])
-      const part = !ended && task.name && task.state !== 'running' && !awaitingRecord(task) ? task.name + '. ' + status : status
+      const part = !ended && task.name && task.state !== 'running' && !awaitingRecord(task) ? `${deed(task.name).thing} ${deed(task.name).doing} 일은, ${status}` : status
       if (Buffer.byteLength(text + ' ' + part) > maxTextBytes) flush()
       text = text ? text + ' ' + part : part
       if (ended && job.told === 'no') { job.told = 'queued'; refs.push(job.ref) }
@@ -477,7 +528,16 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     for (const job of jobs.filter(live)) await outcome(read, job, id => assign(job, id)).then(end => update(job, end)).catch(failed)
     for (const job of jobs) if (job.message && live(job) && !job.terminal) job.state = job.message === id ? 'running' : 'sent'
     tell()
-    if (progressPaused || Date.now() < nextStatus || busy() || !idle() || !jobs.some(job => live(job) && job.state === 'running')) return
+    const going = jobs.filter(job => live(job) && job.state === 'running')
+    for (const job of going) job.since ??= Date.now()
+    if (progressPaused || busy() || !idle()) return
+    const waited = going.filter(job => job.request && !job.reminded && Date.now() - job.since! >= 10_000)
+    if (waited.length) {
+      for (const job of waited) job.reminded = true
+      return say(stillWorking, 'progress')
+    }
+    const handedOver = new Set(jobs.filter(job => job.request).map(job => job.turn))
+    if (Date.now() < nextStatus || !going.some(job => !job.request && !handedOver.has(prefix + job.message))) return
     nextStatus = Date.now() + 30_000
     say(running, 'progress')
   }

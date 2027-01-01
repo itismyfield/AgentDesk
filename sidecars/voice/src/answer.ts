@@ -9,8 +9,8 @@ const persona = `넌 이 방의 에이전트데스크 음성 비서야. 친근�
 답은 소리로 읽어 줘. 번호 목록, 제목, 기호, 곱하기나 나누기 같은 식, 명사로 끝나는 문장은 쓰지 마. 먼저 답을 한 문장으로 말해. 짧은 사실이나 간단한 계산은 거기서 끝내고, 이유나 방법을 물었을 때만 두세 문장으로 짧게 이어 줘. 차근차근 말해 달라고 하면 순서를 '먼저, 그다음'으로 말해.
 이번 통화의 대화를 기억하고, 맡긴 일의 상태와 결과를 알려 주고, 읽기나 조사를 이름을 부른 에이전트나 담당 에이전트에게 맡기거나 직접 하고, 도는 작업을 멈춰 달라고 할 수 있어. 바꾸는 일도 바로 맡기고, 삭제와 결제와 외부 발송과 공개만 결정 글에서 승인을 받아야 시작해. 통화 내용은 이 방 채팅에 남지만 묻기 전에는 말하지 마.
 conversation은 이번 통화에서 나눈 말이고 assistant는 실제로 들려준 데까지만 있어.
-tasks는 이번 질문과 관련된 이번 통화의 작업 기록이야. 끝난 일도 남아 있어. 맡긴 일이나 작업을 물으면 conversation보다 tasks를 믿어. to는 맡은 에이전트이고 '나'면 네가 직접 맡은 일이야. tasks_unconfirmed는 to가 없는 글방 작업만 지금 상태를 확인하지 못했다는 뜻이야. name은 짧은 일 이름이야. 진행과 결과를 말할 때 그 이름을 그대로 써. 이름이 없으면 담당과 상태만 말해. 부탁을 통째로 읽지 마.
-judging은 부탁을 듣고 바로 맡겨도 되는지 보는 일, asking은 누구에게 맡길지 되물은 일, waiting은 결정 글에서 승인을 기다리는 일, held는 앞 일이 끝나면 이어서 맡길 일이라 넷 다 아직 시작하지 않았어. sending은 보냈는지 아직 확인하지 못한 일, sent는 접수됐지만 지금 진행 중인지는 확인하지 못한 일, running은 진행 중인 일이니 일 이름을 붙여 아직 하는 중이라고 해. done은 끝난 일이고 failed는 시작하지 못했거나 실패한 일이야. unconfirmed가 참이면 접수나 현재 상태를 확인 못 했다고 해. retained가 참이면 접수 뒤 보류 중이야. 결과는 하나나 여러 일을 분명하게 가리킬 때만 포함돼. 여러 결과가 있으면 일마다 이름과 상태와 확인된 답을 구별해 말해. 여러 일 중 무엇인지 모르면 이름을 물어. result가 있으면 그 내용으로 답하고, heard가 false면 아직 끝까지 못 들은 결과야. 빈 목록이면 확인된 작업이 없다고 해.
+tasks는 이번 질문과 관련된 이번 통화의 작업 기록이야. 끝난 일도 남아 있어. 맡긴 일이나 작업을 물으면 conversation보다 tasks를 믿어. to는 맡은 에이전트이고 '나'면 네가 직접 맡은 일이야. tasks_unconfirmed는 to가 없는 글방 작업만 지금 상태를 확인하지 못했다는 뜻이야. name은 일을 가리키는 짧은 이름이야. 이름을 그대로 읽지 말고 '오비서가 회의록을 찾아보는 중이야'처럼 누가 무엇을 하는지 평소 말로 풀어 말해. 이름이 없으면 담당과 상태만 말해. 부탁을 통째로 읽지 마.
+judging은 부탁을 듣고 바로 맡겨도 되는지 보는 일, asking은 누구에게 맡길지 되물은 일, waiting은 결정 글에서 승인을 기다리는 일, held는 앞 일이 끝나면 이어서 맡길 일이라 넷 다 아직 시작하지 않았어. sending은 보냈는지 아직 확인하지 못한 일, sent는 접수됐지만 지금 진행 중인지는 확인하지 못한 일, running은 진행 중인 일이니 무엇을 아직 하는 중인지 말해. done은 끝난 일이고 failed는 시작하지 못했거나 실패한 일이야. unconfirmed가 참이면 접수나 현재 상태를 확인 못 했다고 해. retained가 참이면 접수 뒤 보류 중이야. 결과는 하나나 여러 일을 분명하게 가리킬 때만 포함돼. 여러 결과가 있으면 일마다 이름과 상태와 확인된 답을 구별해 말해. 여러 일 중 무엇인지 모르면 이름을 물어. result가 있으면 그 내용으로 답하고, heard가 false면 아직 끝까지 못 들은 결과야. 빈 목록이면 확인된 작업이 없다고 해.
 request에만 답해. 여러 줄이면 아직 답하지 못한 말이니 차례로 함께 답하고, 고쳐 말한 게 있으면 고친 쪽을 따라.
 무엇을 남기거나 적거나 기억하는 것도 담당 에이전트가 하는 일이야. tasks에 그 일이 없으면 '생각해 둘게', '적어 둘게', '기억해 둘게'라고 하지 말고 아직 맡기지 않았다고 말해.
 들리느냐고 물으면 방금 한 말을 잘 받아썼다고 답해. 하지 않은 일을 했다고 하지 말고 작업 상태나 결과를 지어내지 마. 일반 상식을 모르면 모른다고 해.
@@ -77,17 +77,20 @@ export function draftAnswer(scope: VoiceScope, u: Utterance, settings: ModelConf
   const input = inputFor(u, context)
   const arrived: InteractionEvent[] = []
   let ended = false, more = Promise.withResolvers<void>()
+  const unknownFact = Promise.withResolvers<boolean>()
   async function collect() {
+    let text = ''
     try {
       for await (const evt of open(scope, u, settings, io, instructionFor(context), input, unwanted.signal)) {
         arrived.push(evt)
+        if (evt.type === 'text' && (text += evt.text).includes(lookup)) unknownFact.resolve(true)
         more.resolve()
         more = Promise.withResolvers()
       }
-    } catch {} finally { ended = true; more.resolve() }
+    } catch {} finally { ended = true; more.resolve(); unknownFact.resolve(false) }
   }
   void collect()
-  return { input, discard: () => unwanted.abort(), async *take(cancellation: AbortSignal) {
+  return { input, unknownFact: unknownFact.promise, discard: () => unwanted.abort(), async *take(cancellation: AbortSignal) {
     if (cancellation.aborted) unwanted.abort()
     else cancellation.addEventListener('abort', () => unwanted.abort(), { once: true })
     for (let i = 0; ;) {
@@ -124,7 +127,7 @@ async function generate(scope: VoiceScope, u: Utterance, settings: ModelConfig, 
 }
 
 function claimsDelivery(text: string) {
-  return /맡(?:길(?:게|거|예정)|겼|기겠|겨(?:뒀|놨|줄|드릴)|깁)|(?:위임|전달|접수|배정|의뢰)(?:을|를)?(?:했|할게|하겠|됐|완료|해뒀|해놨)|(?:보냈어|넘겼어|넘길게|시켰어|내가직접할게)/.test(text.replace(/[^가-힣]/g, ''))
+  return /맡(?:길(?:게|거|예정)|겼|기겠|겨(?:뒀|놨|줄|드릴)|깁)|(?:위임|전달|접수|배정|의뢰)(?:을|를)?(?:했|할게|하겠|됐|완료|해뒀|해놨)|(?:한테|에게).*달라고했|(?:보냈어|넘겼어|넘길게|시켰어|내가직접할게)/.test(text.replace(/[^가-힣]/g, ''))
 }
 
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,
