@@ -8,19 +8,20 @@ use futures::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::tool::{Runner, pause_restricted};
+use super::tool::{Runner, TOOL_MISSING, pause_restricted};
+use super::triage::Held;
 use super::{ACTOR, Engine, agent, cancel, decision, end};
-use crate::config::Config;
+use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::events::record;
 use crate::db::projects::runs::{self, Open, Seat};
 use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{
-    Candidate, Executor, ItemStatus, Outcome, PickOrder, PickRequest, Priority, Run, Stage, State,
-    StopMode, WaitReason as W,
+    Candidate, Executor, ItemStatus, Kind, Outcome, PickOrder, PickRequest, Picked, Priority, Run,
+    Stage, State, StopMode, WaitReason as W,
 };
-use crate::services::cluster::node_registry::list_worker_nodes;
+use crate::services::cluster::{machine_resources::strained, node_registry::list_worker_nodes};
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::org_schema::{project_account, project_accounts_enabled};
 use crate::services::provider_usage::{policy, snapshots::refresh_provider_pressure_from_db};
@@ -41,13 +42,10 @@ pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      ORDER BY e.seq DESC LIMIT 1";
 
 const PICK_TIMEOUT: Duration = Duration::from_secs(5);
-type Picks = BTreeMap<PickRequest, Option<crate::domain::provider::ProviderKind>>;
+const PICK_REASON_LIMIT: usize = 500;
+type Picks = BTreeMap<PickRequest, Option<Picked>>;
 
-async fn pick_provider(
-    argv: &[String],
-    item: &str,
-    ask: &PickRequest,
-) -> Option<crate::domain::provider::ProviderKind> {
+async fn pick_provider(argv: &[String], item: &str, ask: &PickRequest) -> Option<Picked> {
     use crate::domain::provider::ProviderKind;
     if item.starts_with('-') {
         return None;
@@ -57,8 +55,15 @@ async fn pick_provider(
         args.extend(["--writer", writer.as_str()]);
     }
     let out = pick_order_command(argv, &args).await?;
-    let line = out.split(|byte| *byte == b'\n').next()?;
-    ProviderKind::from_str(String::from_utf8_lossy(line).split_whitespace().next()?)
+    let out = String::from_utf8_lossy(&out);
+    let mut lines = out.lines();
+    let provider = ProviderKind::from_str(lines.next()?.split_whitespace().next()?)?;
+    let reason = lines.map(str::trim).find(|line| !line.is_empty());
+    let reason = reason.map(|line| {
+        let line = crate::utils::redact::redact_known_secrets(line);
+        line.chars().take(PICK_REASON_LIMIT).collect()
+    });
+    Some(Picked { provider, reason })
 }
 
 async fn pick_order_command(argv: &[String], request: &[&str]) -> Option<Vec<u8>> {
@@ -127,9 +132,44 @@ async fn pick_order_command(argv: &[String], request: &[&str]) -> Option<Vec<u8>
 }
 
 #[derive(Default)]
+struct Slots {
+    each: usize,
+    left: BTreeMap<String, usize>,
+    strained: BTreeSet<String>,
+}
+
+impl Slots {
+    fn on(&mut self, node: &str) -> &mut usize {
+        self.left.entry(node.to_owned()).or_insert(self.each)
+    }
+
+    fn free(&self, node: &str) -> usize {
+        self.left.get(node).copied().unwrap_or(self.each)
+    }
+
+    fn startable(&self, node: &str) -> usize {
+        if self.strained.contains(node) {
+            0
+        } else {
+            self.free(node)
+        }
+    }
+
+    fn take(&mut self, node: &str) {
+        let left = self.on(node);
+        *left = left.saturating_sub(1);
+    }
+
+    fn roomiest<'a>(&self, nodes: &'a [String]) -> Option<&'a String> {
+        let free = nodes.iter().filter(|node| self.startable(node) > 0);
+        free.min_by_key(|node| std::cmp::Reverse(self.startable(node)))
+    }
+}
+
+#[derive(Default)]
 struct Room {
     next_wake: Option<DateTime<Utc>>,
-    slots: usize,
+    slots: Slots,
     reviews: usize,
     open: Vec<Run>,
     trusted: BTreeSet<String>,
@@ -137,12 +177,14 @@ struct Room {
     credentials: BTreeMap<(String, String), Result<BTreeSet<String>, W>>,
     project_accounts: BTreeMap<bool, Result<(), W>>,
     leader: String,
-    picking: usize,
+    picking: BTreeMap<Uuid, usize>,
+    homes: BTreeMap<Uuid, Vec<String>>,
     danger: Option<u64>,
     paused: Vec<String>,
     resting: BTreeSet<Uuid>,
     capped: BTreeSet<Uuid>,
     online: BTreeSet<String>,
+    strained: BTreeSet<String>,
 }
 
 pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
@@ -260,11 +302,7 @@ impl Room {
         let all_paused = if config.cluster.enabled && !workspace.nodes.is_empty() {
             workspace.nodes.iter().all(|node| paused.contains(node))
         } else {
-            let mut eligible = self
-                .online
-                .iter()
-                .filter(|node| workspace.nodes.is_empty() || workspace.nodes.contains(*node))
-                .peekable();
+            let mut eligible = self.eligible(workspace).peekable();
             eligible.peek().is_some() && eligible.all(|node| paused.contains(node))
         };
         all_paused
@@ -278,12 +316,43 @@ impl Room {
             && pause_restricted(run, Some(workspace))
     }
 
+    fn eligible<'a>(&'a self, by: &'a WorkspaceConfig) -> impl Iterator<Item = &'a String> {
+        let listed = |node: &&String| by.nodes.is_empty() || by.nodes.contains(*node);
+        self.online.iter().filter(listed)
+    }
+
+    fn held_by_load(&self, config: &Config, open: &Open, run: &Run, homes: &[String]) -> bool {
+        if run.state != State::Reserved || run.node_id.is_some() {
+            return false;
+        }
+        let strained = |node: &String| self.strained.contains(node);
+        if run.agent().is_some() {
+            return self.slots.roomiest(homes).is_none() && homes.iter().any(strained);
+        }
+        let Some(workspace) = open.workspace() else {
+            return false;
+        };
+        let restricted = pause_restricted(run, Some(workspace));
+        let paused = &config.projects.paused_build_nodes;
+        let mut able = self
+            .eligible(workspace)
+            .filter(|node| !(restricted && paused.contains(*node)))
+            .filter(|node| !run.evidence[TOOL_MISSING][node.as_str()].is_string())
+            .peekable();
+        able.peek().is_some() && able.all(strained)
+    }
+
     fn add(&mut self, config: &Config, open: &Open, reserved: impl IntoIterator<Item = Run>) {
         for run in reserved {
             if self.rests(config, open, &run) {
                 self.resting.insert(run.id);
             }
             self.reviews += usize::from(reviewing(&run));
+            if run.agent().is_some() && !assigned(&run) {
+                let homes = self.homes(open, &run);
+                let homes = homes.unwrap_or_else(|_| self.hosts(open));
+                self.homes.insert(run.id, homes);
+            }
             self.open.push(run);
         }
     }
@@ -312,23 +381,77 @@ impl Room {
     }
 
     fn admit_review(&mut self, name: &str, needed: usize) -> bool {
-        if self.slots < needed || self.provider(name, None).is_err() {
+        if self.slots.startable(&self.leader) < needed || self.provider(name, None).is_err() {
             return false;
         }
-        self.slots -= needed;
+        *self.slots.on(&self.leader) -= needed;
         self.reviews += needed;
         true
     }
 
-    fn free_agents(&self, config: &Config) -> usize {
-        let used = self
-            .open
-            .iter()
-            .filter(|run| run.occupies_item_seat() && !self.parked(run))
-            .count()
-            + self.reviews
-            + self.picking;
-        (config.projects.max_agent_runs as usize).saturating_sub(used)
+    fn spare(&self, config: &Config, planned: bool) -> Slots {
+        let mut slots = Slots {
+            each: config.projects.max_agent_runs as usize,
+            strained: self.strained.clone(),
+            ..Slots::default()
+        };
+        let busy = |run: &&Run| run.agent().is_some() && self.active(run);
+        let (settled, waiting): (Vec<_>, Vec<_>) =
+            self.open.iter().filter(busy).partition(|run| assigned(run));
+        for run in settled {
+            let node = run.node_id.as_deref();
+            let node = node.filter(|node| *node != agent::THREADS);
+            slots.take(node.unwrap_or(&self.leader));
+        }
+        for _ in 0..self.reviews {
+            slots.take(&self.leader);
+        }
+        if planned {
+            let waiting = waiting.into_iter().map(|run| (&run.id, 1));
+            let picking = self.picking.iter().map(|(item, count)| (item, *count));
+            for (id, count) in waiting.chain(picking) {
+                let homes = self.homes.get(id).map_or(&[][..], Vec::as_slice);
+                for _ in 0..count {
+                    if let Some(node) = slots.roomiest(homes) {
+                        slots.take(node);
+                    }
+                }
+            }
+        }
+        slots
+    }
+
+    fn hosts(&self, open: &Open) -> Vec<String> {
+        let listed = open.workspace().map_or(&[][..], |by| &by.nodes);
+        if listed.is_empty() {
+            return vec![self.leader.clone()];
+        }
+        let online = listed.iter().filter(|node| self.online.contains(*node));
+        let online: Vec<_> = online.cloned().collect();
+        if online.is_empty() {
+            listed.to_vec()
+        } else {
+            online
+        }
+    }
+
+    fn homes(&self, open: &Open, run: &Run) -> Result<Vec<String>, W> {
+        let listed = open.workspace().map_or(0, |by| by.nodes.len());
+        let Some(by) = run.agent().filter(|_| listed > 1) else {
+            return Ok(self.hosts(open));
+        };
+        let stage = open.case.definition.stage(&run.stage_id);
+        let makes = run.kind == Kind::Work && stage.is_some_and(|stage| stage.judges().is_none());
+        Ok(self.login(open, by, makes)?.0)
+    }
+
+    fn settle(&mut self, run: Uuid, node: Option<String>) {
+        if let Some(node) = &node {
+            self.slots.take(node);
+        }
+        if let Some(run) = self.open.iter_mut().find(|by| by.id == run) {
+            run.node_id = node;
+        }
     }
 
     fn load(
@@ -350,16 +473,21 @@ impl Room {
         if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
             return Err(W::JudgeNotEvaluated);
         }
-        self.login(open, by, makes)?;
+        let (homes, _) = self.login(open, by, makes)?;
         self.provider(&by.provider, Some((code, makes)))?;
-        if self.free_agents(config) == 0 {
-            return Err(W::AgentRunsFull);
+        if self.spare(config, true).roomiest(&homes).is_none() {
+            let strained = homes.iter().any(|node| self.strained.contains(node));
+            return Err(if strained {
+                W::NodeStrained
+            } else {
+                W::AgentRunsFull
+            });
         }
         let taken = self.open.iter().filter(|run| !self.parked(run));
         Ok(taken.filter(|run| run.agent() == Some(by)).count())
     }
 
-    fn login(&self, open: &Open, by: &Candidate, makes: bool) -> Result<bool, W> {
+    fn login(&self, open: &Open, by: &Candidate, makes: bool) -> Result<(Vec<String>, bool), W> {
         let (agent, provider) = by.subject();
         let profiles = self
             .routes
@@ -367,12 +495,35 @@ impl Room {
             .ok_or(W::NoCandidate)?
             .as_ref()
             .map_err(|why| *why)?;
-        let node = open
-            .workspace()
-            .and_then(|ws| ws.nodes.first())
-            .map(String::as_str)
-            .filter(|node| *node != agent::THREADS)
-            .unwrap_or(&self.leader);
+        let (mut ready, mut known, mut refused) = (Vec::new(), false, W::NoCandidate);
+        for node in self.hosts(open) {
+            match self.login_on(&node, provider, profiles.as_deref(), makes) {
+                Ok(checked) => {
+                    known |= checked;
+                    ready.push(node);
+                }
+                Err(why) => refused = refused.min(why),
+            }
+        }
+        if ready.is_empty() {
+            Err(refused)
+        } else {
+            Ok((ready, known))
+        }
+    }
+
+    fn login_on(
+        &self,
+        node: &str,
+        provider: &str,
+        profiles: Option<&[String]>,
+        makes: bool,
+    ) -> Result<bool, W> {
+        let node = if node == agent::THREADS {
+            &self.leader
+        } else {
+            node
+        };
         if provider == "claude"
             && node == self.leader
             && let Some(ready) = self.project_accounts.get(&makes)
@@ -380,7 +531,7 @@ impl Room {
             (*ready)?;
         } else if let Some(evidence) = self.credentials.get(&(node.into(), provider.into())) {
             let found = evidence.as_ref().map_err(|why| *why)?;
-            if profiles.as_ref().map_or(!found.contains("default"), |ids| {
+            if profiles.map_or(!found.contains("default"), |ids| {
                 ids.iter().all(|id| !found.contains(id))
             }) {
                 return Err(W::ProviderLogin);
@@ -407,12 +558,15 @@ impl Engine {
         .bind(&self.node)
         .fetch_all(&self.pool)
         .await?;
-        if ids.is_empty()
-            || crate::db::global_stop::current(&self.pool).await?.is_some()
-            || !self.nodes(config).await?.1.contains(&self.node)
-        {
+        if ids.is_empty() || crate::db::global_stop::current(&self.pool).await?.is_some() {
             return Ok(());
         }
+        let (_, online, nodes) = self.nodes(config).await?;
+        if !online.contains(&self.node) {
+            return Ok(());
+        }
+        let mine = nodes.iter().find(|node| node["instance_id"] == self.node);
+        let strained = mine.is_some_and(strained);
         refresh_provider_pressure_from_db(&self.pool).await;
         let danger = policy::effective_danger_pct_pg(&self.pool).await;
         for id in ids {
@@ -428,7 +582,8 @@ impl Engine {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
-                    Box::pin(self.tend_thread(config, &open, run, by, (&mut 1, danger))).await?;
+                    let room = (&mut 1, danger, strained);
+                    Box::pin(self.tend_thread(config, &open, run, by, room)).await?;
                 }
                 Ok::<_, Error>(())
             };
@@ -505,9 +660,7 @@ impl Engine {
             if reviews {
                 next = self.plan(config, &opened, &mut room).await;
             }
-            let busy = |r: &&Run| (reviews || assigned(r)) && room.active(r) && r.agent().is_some();
-            let used = room.open.iter().filter(busy).count() + room.reviews;
-            room.slots = (config.projects.max_agent_runs as usize).saturating_sub(used);
+            room.slots = room.spare(config, reviews);
             for open in &opened {
                 for run in open.case.runs.iter().filter(|run| run.open()) {
                     let deferred =
@@ -636,6 +789,13 @@ impl Engine {
         let rule = &config.projects.judge_eval;
         let mut room = Room {
             leader: self.node.clone(),
+            strained: nodes
+                .iter()
+                .filter(|node| strained(node))
+                .filter_map(|node| node["instance_id"].as_str())
+                .filter(|node| online.contains(*node))
+                .map(str::to_owned)
+                .collect(),
             online,
             danger: policy::effective_danger_pct_pg(&self.pool).await,
             paused: config.projects.paused_providers.clone(),
@@ -672,8 +832,6 @@ impl Engine {
                     }
                 }
             }
-            let active = open.case.runs.iter().filter(|run| run.open());
-            room.add(config, open, active.cloned());
         }
         for mut node in nodes
             .into_iter()
@@ -716,6 +874,10 @@ impl Engine {
                 room.project_accounts.insert(makes, ready);
             }
         }
+        for open in opened {
+            let active = open.case.runs.iter().filter(|run| run.open());
+            room.add(config, open, active.cloned());
+        }
         if let Err(error) = self.login_notices(&room, opened).await {
             tracing::warn!(%error, "project login recovery not saved");
         }
@@ -754,7 +916,7 @@ impl Engine {
                     let key = (&open.project.id, &by.provider);
                     let missing = match room.login(open, by, makes) {
                         Err(W::ProviderLogin) => Some(by),
-                        Ok(true) | Err(W::ProviderLimited) => None,
+                        Ok((_, true)) | Err(W::ProviderLimited) => None,
                         _ => continue,
                     };
                     let (_, candidate, _) = logins.entry(key).or_insert(initial);
@@ -819,15 +981,48 @@ impl Engine {
             .node_id
             .as_deref()
             .filter(|node| *node != agent::THREADS && run.agent().is_some());
-        let wanted = if run.state == State::Reserved && run.node_id.is_none() {
-            open.workspace().and_then(|ws| {
-                if run.agent().is_some() || ws.nodes.iter().all(|node| !room.online.contains(node))
-                {
-                    ws.nodes.first().map(String::as_str)
-                } else {
-                    None
+        let cancelling = run.evidence["cancel"] == true;
+        let homes = if run.state == State::Reserved && run.agent().is_some() {
+            room.homes(open, run)
+        } else {
+            Ok(room.hosts(open))
+        };
+        let ready = |nodes: &[String]| nodes.iter().any(|node| room.online.contains(node));
+        if run.state == State::Reserved
+            && let Some(node) = worker
+            && (!room.online.contains(node) || !cancelling && room.strained.contains(node))
+            && let Ok(homes) = homes.as_deref()
+            && ready(homes)
+        {
+            let next = room.slots.roomiest(homes).cloned();
+            let mut moved = false;
+            super::mark(&self.pool, config, run, |r, _| {
+                if r.state == State::Reserved && r.node_id == run.node_id {
+                    r.node_id.clone_from(&next);
+                    if let Some(fields) = r.evidence.as_object_mut() {
+                        for field in [
+                            "error",
+                            "error_at",
+                            "recheck_block",
+                            "node_offline",
+                            "waiting_node",
+                        ] {
+                            fields.remove(field);
+                        }
+                    }
+                    moved = true;
                 }
             })
+            .await?;
+            if moved {
+                room.settle(run.id, next);
+            }
+            return Ok(());
+        }
+        let wanted = if run.state == State::Reserved && run.node_id.is_none() {
+            let nodes = open.workspace().map_or(&[][..], |ws| &ws.nodes);
+            let nodes = Some(nodes).filter(|nodes| !ready(nodes));
+            nodes.and_then(|nodes| nodes.first().map(String::as_str))
         } else {
             worker
         };
@@ -858,15 +1053,30 @@ impl Engine {
             }
             return Ok(());
         }
-        let full = room.slots == 0 && worker.is_none() && run.agent().is_some()
-            || room.capped.contains(&run.id);
-        let resting = room.resting.contains(&run.id);
-        let watched = self.watch(config, open, run, offline, full, resting);
-        if watched.await? {
+        let homes = match homes {
+            Err(why) if worker.is_none() && !cancelling => {
+                let withdraw = |latest: &mut Open| {
+                    latest.case.withdraw(run, latest.case.now, why);
+                    Ok(())
+                };
+                let ws = &config.workspaces;
+                runs::change(&self.pool, ws, run.item_uid, false, ACTOR, withdraw).await?;
+                return Ok(());
+            }
+            homes => homes.unwrap_or_default(),
+        };
+        let full =
+            room.slots.roomiest(&homes).is_none() && worker.is_none() && run.agent().is_some()
+                || room.capped.contains(&run.id);
+        let held = Held {
+            full,
+            resting: room.resting.contains(&run.id),
+            strained: !cancelling && room.held_by_load(config, open, run, &homes),
+        };
+        if self.watch(config, open, run, offline, &held).await? || held.strained {
             return Ok(());
         }
         let Some(by) = run.agent() else { return Ok(()) };
-        let cancelling = run.evidence["cancel"] == true;
         if worker.is_some() && (run.started_at.is_none() || worker_handles(run)) {
             return Ok(());
         }
@@ -874,20 +1084,29 @@ impl Engine {
             let Some(workspace) = open.workspace() else {
                 return Ok(());
             };
-            if let Some(node) = workspace.nodes.first() {
-                if !full && node != agent::THREADS && room.online.contains(node) {
+            if !workspace.nodes.is_empty() {
+                let node = room.slots.roomiest(&homes);
+                if let Some(node) = node.filter(|node| !full && room.online.contains(*node)) {
+                    let mut placed = false;
                     super::mark(&self.pool, config, run, |r, _| {
                         if r.state == State::Reserved && r.node_id.is_none() {
                             r.node_id = Some(node.clone());
-                            room.slots -= 1;
+                            placed = true;
                         }
                     })
                     .await?;
+                    if placed {
+                        room.settle(run.id, Some(node.clone()));
+                    }
                 }
                 return Ok(());
             }
         }
-        self.tend_thread(config, open, run, by, (&mut room.slots, room.danger))
+        let danger = room.danger;
+        let node = worker.unwrap_or(&room.leader);
+        let strained = room.strained.contains(node);
+        let slots = room.slots.on(node);
+        self.tend_thread(config, open, run, by, (slots, danger, strained))
             .await
     }
 
@@ -975,7 +1194,7 @@ impl Engine {
             return room.next_wake;
         }
         for (open, answers) in answers {
-            room.picking = room.picking.saturating_sub(answers.len());
+            room.picking.remove(&open.item.uid);
             let pick = |request| answers.get(&request).cloned().ok_or(W::Seat);
             let _ = self
                 .plan_one(config, open, None, true, room, Some(&pick))
@@ -1006,7 +1225,9 @@ impl Engine {
                 .unwrap_or(false);
         }
         let requests = Mutex::new(BTreeSet::new());
-        let remaining = room.free_agents(config);
+        let spare = room.spare(config, true);
+        let hosts = room.hosts(open);
+        let remaining = hosts.iter().map(|node| spare.startable(node)).sum();
         let pick = |request| {
             let mut asks = requests.lock().map_err(|_| W::Seat)?;
             if asks.len() < remaining {
@@ -1024,7 +1245,8 @@ impl Engine {
         if requests.is_empty() {
             active
         } else {
-            room.picking += requests.len();
+            room.picking.insert(open.item.uid, requests.len());
+            room.homes.insert(open.item.uid, hosts);
             pending.push((open, requests));
             true
         }

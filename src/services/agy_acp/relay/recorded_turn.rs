@@ -581,7 +581,7 @@ impl TurnDisplay {
                 }
                 let (id, notify) = match picked {
                     Some((label, notify)) if label == "allow" => {
-                        if header.lane_review.is_some() && p["toolCall"]["kind"] == "switch_mode" {
+                        if header.lane_review.is_some() && wire::changes_mode(p) {
                             return None;
                         }
                         (allow.as_deref()?, Some(notify))

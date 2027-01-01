@@ -364,21 +364,26 @@ pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
             "{role} 레인입니다. 사용자를 추가하거나 멘션하지 마세요.\n\n{task}\n\n결과는 파일 경로 대신 첫 줄 표지를 포함한 전문을 최종 답변으로 보내세요."
         );
     }
+    let stage = open.case.definition.stage(&run.stage_id);
+    let several = open.workspace().is_some_and(|by| by.nodes.len() > 1);
+    let push = if run.kind == Kind::Work && several && stage.is_some_and(Stage::commits) {
+        format!(
+            "\n다음 단계가 다른 컴퓨터에서 이어받을 수 있게, 결과를 내기 전에 커밋을 `git push origin HEAD:refs/heads/{}`로 올리세요.\n",
+            item_branch(&open.item)
+        )
+    } else {
+        String::new()
+    };
     let (id, token) = (run.id, run.evidence["token"].as_str().unwrap_or_default());
     let round = open.case.round(run);
     let head = say.unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
-    let setup = if open
-        .case
-        .definition
-        .stage(&run.stage_id)
-        .is_some_and(|stage| verifies(stage, run))
-    {
+    let setup = if stage.is_some_and(|stage| verifies(stage, run)) {
         "\nverification.setup에 따라 확인할 상황을 직접 만드세요. 만들 수 없으면 실패나 구현 반송으로 처리하지 말고 verification.blocked의 question에 실제 이유를 넣어 제출하세요.\n"
     } else {
         ""
     };
     format!(
-        "{head}\n\n{} ({round}회차)\n{setup}\n\
+        "{head}\n\n{} ({round}회차)\n{setup}{push}\n\
          1. `agentdesk project run show {id}`로 할 일, 완료 기준, 입력, 떨어진 이유, 제출 형식을 읽으세요.\n\
          2. 파일 산출물은 `agentdesk project artifact put --agent {agent} <파일>`로 올리고 받은 해시를 적으세요.\n\
          3. 끝나면 결과 JSON을 `agentdesk project run submit {id} --agent {agent} --token {token} <JSON 파일>`로 내세요.\n\n\

@@ -113,10 +113,12 @@ it("opens only the selected stage and reads its commit and public events without
 
 it("shows the saved assignment reason only for the selected run", async () => {
   const why = "배정 규칙이 Codex를 골랐어요";
-  respond = (id) => ({ ...run(id), evidence: id === "make" ? { assignment_reason: why } : {} });
+  const picked = "ROUTE engine=codex why=agy_off(limit)";
+  respond = (id) => ({ ...run(id), evidence: id === "make" ? { assignment_reason: why, pick_reason: picked } : {} });
   await show("make");
   await expand();
   expect(container.textContent).toContain(why);
+  expect(container.textContent).toContain(`고른 이유${picked}`);
   await show("verify");
   await expand();
   expect(container.textContent).not.toContain(why);
