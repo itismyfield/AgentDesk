@@ -269,6 +269,11 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(container.querySelectorAll("[data-return]")).toHaveLength(1);
   expect(field("지시문").value).toBe("설계대로 고쳐요");
   expect(field("시간 제한 (분)").value).toBe("90");
+  await fill("자원 이름", "tablet");
+  expect(field("자원 이름").value).toBe("tablet");
+  await fill("자원 이름", "");
+  expect(field("자원 이름").value).toBe("");
+  await fill("자원 이름", "tablet");
   expect(combo("맡을 역할").textContent).toContain("제작");
   expect(combo("하는 일").textContent).toContain("에이전트에게 맡기기");
   expect([...container.querySelectorAll('[role="combobox"][aria-label^="모델"]')].map(el => [el.getAttribute("aria-label"), el.textContent]))
@@ -279,6 +284,7 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   await fill("지시문", "바꾸고 확인해요");
   await click(card("review"));
   expect(combo("하는 일").textContent).toContain("결과 검사");
+  expect(field("자원 이름")).toBeNull();
   expect(combo("검사할 결과를 내는 단계").textContent).toContain("만들기");
   expect(combo("돌아갈 단계").textContent).toContain("만들기");
   expect(combo("비교").textContent).toContain("이하");
@@ -291,7 +297,7 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   const [top, , small] = roles.writer;
   expect(calls.find(c => c.method === "PUT")?.body.expected_revision).toBe(3);
   expect(savedDefinition()).toEqual({ release_after: "implement", roles: { writer: [top, models[3].by, small] }, stages: [
-    { ...make, name: "만들기", run: { agent: "writer", brief: "바꾸고 확인해요" } },
+    { ...make, name: "만들기", resource: "tablet", run: { agent: "writer", brief: "바꾸고 확인해요" } },
     { ...check, pass: [{ measure: "errors", op: "<=", value: 2 }] },
   ] });
   expect(container.textContent).toContain("4번째 정의");
