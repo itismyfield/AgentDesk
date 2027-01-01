@@ -2772,7 +2772,7 @@ async fn compaction_reports_done_cancelled_or_failed() {
                 let key = request.key;
                 let (done, _) = stream
                     .turn(request, async |agent: &mut Agent| {
-                        let id = agent.peer.request("session/prompt").await;
+                        let id = agent.followup().await;
                         if let Some(update) = update {
                             agent.update(update.clone()).await;
                         }
