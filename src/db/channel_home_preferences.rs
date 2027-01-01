@@ -41,6 +41,19 @@ pub async fn read<'a>(
         .bind(identity.raw_channel_id()).fetch_optional(pool).await
 }
 
+pub async fn merged_choices(pool: &sqlx::PgPool) -> Result<(i64, String), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT count(*), COALESCE(string_agg(channel||'='||picked[1]||' ('||saved||')', '; ' ORDER BY channel) FILTER (WHERE differs), '')
+         FROM (SELECT raw_channel_id AS channel,
+                array_agg(COALESCE(home_instance_id,'auto') ORDER BY updated_at DESC, revision DESC) AS picked,
+                string_agg(provider||'='||COALESCE(home_instance_id,'auto'), ', ' ORDER BY provider) AS saved,
+                count(DISTINCT COALESCE(home_instance_id,'auto'))>1 AS differs
+               FROM channel_home_preferences GROUP BY raw_channel_id HAVING count(*)>1) c",
+    )
+    .fetch_one(pool)
+    .await
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub async fn write(
     pool: &PgPool,

@@ -270,6 +270,10 @@ async fn switching_ai_places_and_starts_input_on_the_node_picked_for_the_channel
             }
         }
     }
+    assert_eq!(
+        homes::merged_choices(&pool).await.unwrap(),
+        (1, format!("{parent}=mac (claude=linux, codex=mac)"))
+    );
     pool.close().await;
     db.drop().await;
 }
