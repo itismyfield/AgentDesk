@@ -479,7 +479,8 @@ impl CommandBot {
                 && tokio::time::timeout_at(deadline.into(), self.receiving(event, opener)).await
                     == Ok(false)
             {
-                self.reply(ctx, event, message_menu::PRESS_AGAIN).await;
+                self.answer_interaction(ctx, event, message_menu::PRESS_AGAIN)
+                    .await;
             }
             return;
         }
@@ -526,7 +527,7 @@ impl CommandBot {
             Err(_) => (UNAVAILABLE, "routing_deadline"),
         };
         tracing::warn!(%channel, command = name, component = event.as_message_component().is_some(), reason, "Command interaction refused");
-        self.reply(ctx, event, notice).await;
+        self.answer_interaction(ctx, event, notice).await;
     }
 
     async fn receiving(&self, event: &Interaction, opener: &str) -> bool {
@@ -540,7 +541,7 @@ impl CommandBot {
             .any(|id| gateway_holder::gateway_instance_tag(id) == opener)
     }
 
-    async fn reply(&self, ctx: &serenity::Context, event: &Interaction, notice: &str) {
+    async fn answer_interaction(&self, ctx: &serenity::Context, event: &Interaction, notice: &str) {
         let reply = if event.as_autocomplete().is_some() {
             Response::Autocomplete(serenity::CreateAutocompleteResponse::new())
         } else {
