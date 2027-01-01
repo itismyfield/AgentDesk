@@ -988,7 +988,6 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     use crate::services::chat::input::queue_effects::{
         Arrival, admit_message_id, parent_owns_message,
     };
-    use dashmap::try_result::TryResult;
     use std::future::{pending, ready};
     use tokio::sync::{Barrier, mpsc, oneshot};
 
@@ -1032,7 +1031,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false, None)),
+        matches!(entries.try_get(&key).try_unwrap(), Some(stamp) if *stamp == (first, false, None)),
         "an unfinished mailbox probe must not pin its DashMap shard"
     );
     let right = promote();
