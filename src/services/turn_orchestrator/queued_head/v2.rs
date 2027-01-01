@@ -109,7 +109,7 @@ impl ChannelMailboxHandle {
         context.is_none_or(|context| {
             context["origin"] == "imessage"
                 || (context["origin"] == "headless"
-                    && crate::domain::human_input::from_person(
+                    && crate::domain::agent_handoff::is_person_input(
                         context["source"].as_str(),
                         context.get("metadata"),
                     ))

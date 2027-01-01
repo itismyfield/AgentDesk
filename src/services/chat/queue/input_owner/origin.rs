@@ -97,7 +97,7 @@ impl InputOrigin {
         source: Option<&str>,
         metadata: Option<&serde_json::Value>,
     ) -> Option<(u64, String)> {
-        crate::domain::human_input::from_person(source, metadata)
+        crate::domain::agent_handoff::is_person_input(source, metadata)
             .then(|| Self::stable_identity(channel, source, metadata))
             .flatten()
     }

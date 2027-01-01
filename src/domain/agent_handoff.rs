@@ -10,6 +10,15 @@ pub fn is_routine_input(source: Option<&str>, metadata: Option<&serde_json::Valu
         })
 }
 
+pub fn is_person_input(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
+    source.is_some()
+        && !is_routine_input(source, metadata)
+        && metadata
+            .and_then(|fields| fields.pointer("/human_input/source"))
+            .and_then(serde_json::Value::as_str)
+            == source
+}
+
 pub fn is_ops_origin(id: &str) -> bool {
     id.strip_prefix(OPS_ORIGIN_PREFIX).is_some_and(|hash| {
         hash.len() == 64

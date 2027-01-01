@@ -187,7 +187,7 @@ impl HealthRegistry {
                 Some(thread) => {
                     let unavailable =
                         |detail: &str| HumanInputError::RuntimeUnavailable(detail.to_owned());
-                    let starts_cold = crate::domain::human_input::from_person(
+                    let starts_cold = crate::domain::agent_handoff::is_person_input(
                         Some(&request.source),
                         request.metadata.as_ref(),
                     );
