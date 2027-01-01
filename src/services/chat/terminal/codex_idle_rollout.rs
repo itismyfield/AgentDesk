@@ -155,6 +155,7 @@ pub(super) fn spawn_codex_idle_rollout_relay(shared: Arc<SharedData>) {
     *CODEX_RELAY_TARGET
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&shared);
+    (shared.runtime_ports.start_observing)();
     drop(shared);
     if CODEX_IDLE_ROLLOUT_RELAY_STARTED.swap(true, Ordering::AcqRel) {
         return;

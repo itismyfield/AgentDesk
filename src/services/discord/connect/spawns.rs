@@ -44,7 +44,6 @@ fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &Provid
             let cleared = crate::services::chat::status_panel_orphan_store::drain(
                 &http,
                 &shared,
-                &provider,
                 &shared.token_hash,
             )
             .await;
