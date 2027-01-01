@@ -1316,6 +1316,12 @@ async fn pipeline_save_keeps_running_work_on_its_revision_and_starts_new_work_on
         );
     }
 
+    idle_session(&world, &turn).await;
+    let controls = &world.site.get("/projects/code").await["project"]["controls"];
+    assert_eq!(controls["sessions"], 1);
+    assert!(controls["graph_denied"].is_null());
+    world.site.done("PUT", path, save(2, true)).await;
+
     world.add("code", "last", "초안").await;
     let turn = world.turn().await;
     world
