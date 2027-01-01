@@ -1067,6 +1067,7 @@ pub struct Segments {
     session: SessionOutput<'static>,
     pub requests: BTreeSet<u64>,
     turn_task: bool,
+    compaction: Option<String>,
     stopping: bool,
     pub unanswered: PermissionFrames,
     replies: Replies,
@@ -1087,6 +1088,7 @@ impl Segments {
             session: SessionOutput::default(),
             requests: BTreeSet::new(),
             turn_task: false,
+            compaction: None,
             stopping: false,
             unanswered: PermissionFrames::new(),
             replies: Replies::new(),
@@ -1261,10 +1263,17 @@ impl Segments {
                         && (self.session.turn.dialect != Dialect::Codex
                             || params["sessionId"] == self.session()) =>
                 {
+                    let (dialect, update) = (self.session.turn.dialect, &params["update"]);
+                    let call = update["toolCallId"].as_str();
                     if self.opens(&params) {
                         self.start(entry);
+                        self.compaction = call
+                            .filter(|_| wire::starts_compaction(update))
+                            .map(str::to_owned);
+                        if let Some(segment) = &mut self.current {
+                            segment.compact = self.compaction.is_some();
+                        }
                     }
-                    let (dialect, update) = (self.session.turn.dialect, &params["update"]);
                     over = match dialect.turn_task(update) {
                         Some(open) => {
                             self.turn_task = open;
@@ -1272,6 +1281,9 @@ impl Segments {
                         }
                         None => !self.turn_task && dialect.turn_over(update),
                     };
+                    over |= self.compaction.is_some()
+                        && self.compaction.as_deref() == call
+                        && wire::tool_open(false, update["status"].as_str()) == Some(false);
                 }
                 _ => {}
             },

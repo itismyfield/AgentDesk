@@ -2748,6 +2748,152 @@ async fn agy_compact_posts_confirmation_after_empty_end_turn() {
     .await;
 }
 
+#[tokio::test]
+async fn tool_photo_is_attached_once_whether_inline_or_by_path() {
+    use crate::domain::outbound::outbox::MAX_IMAGE_BYTES;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let photo = b"\x89PNG\r\n\x1a\nphoto".to_vec();
+    let mut large = photo.clone();
+    large.resize(MAX_IMAGE_BYTES + 1, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.png");
+    std::fs::write(&path, &photo).unwrap();
+    let inline = |bytes: &[u8]| {
+        json!([{"type": "content", "content": {"type": "image", "mimeType": "image/png",
+            "data": STANDARD.encode(bytes)}}])
+    };
+    let located = json!([{"path": path}]);
+    let none = json!([]);
+    for dialect in Dialect::ALL {
+        for (content, locations, expected) in [
+            (inline(&photo), &none, 1),
+            (none.clone(), &located, 1),
+            (inline(&photo), &located, 1),
+            (inline(&large), &none, 0),
+        ] {
+            let read = json!({"sessionUpdate": "tool_call", "toolCallId": "photo", "kind": "read",
+                "title": "Read photo", "status": "in_progress"});
+            let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "photo",
+                "status": "completed", "content": content, "locations": locations});
+            let ended = json!({"stopReason": "end_turn"});
+            let (_, journal, _) = sealed(dialect, &[read, done, text("answer")], ended, None).await;
+            let cards = journal["live"]["cards"].as_array().unwrap();
+            let sent: Vec<_> = cards
+                .iter()
+                .filter_map(|card| card["image"]["data"].as_str())
+                .collect();
+            assert_eq!(sent, vec![STANDARD.encode(&photo); expected], "{dialect:?}");
+        }
+    }
+}
+
+fn compaction_started() -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": "compaction", "kind": "think",
+        "title": "Compact conversation", "status": "in_progress",
+        "_meta": {"jetbrains": {"air": {"contextCompaction": {"version": 1}}}}})
+}
+
+#[tokio::test]
+async fn unprompted_compaction_ends_silently_and_the_next_input_runs_once() {
+    for status in ["completed", "failed"] {
+        within(async {
+            let mut stream = Stream::settled(Dialect::Claude).await;
+            let wire = Wire::default();
+            stream.watch(&wire);
+            stream.agent.update(compaction_started()).await;
+            until(|| !stream.journals().is_empty()).await;
+            stream.restart().await;
+            stream.watch(&wire);
+            stream
+                .agent
+                .update(json!({"sessionUpdate": "tool_call_update",
+                    "toolCallId": "compaction", "status": status,
+                    "_meta": {"jetbrains": {"air": {"contextCompaction": {"version": 1}}}}}))
+                .await;
+            stream
+                .agent
+                .update(
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "compaction",
+                    "_meta": {"jetbrains": {"air": {"contextCompaction": {"version": 1,
+                        "trigger": "idle", "preTokens": 200_000, "postTokens": 9_000,
+                        "durationMs": 51_015}}}}}),
+                )
+                .await;
+            stream
+                .agent
+                .update(json!({"sessionUpdate": "usage_update", "used": 9_000, "size": 1_000_000}))
+                .await;
+            until(|| stream.sealed().is_some()).await;
+            let (body, footer, _) = stream.sealed().unwrap();
+            assert_eq!((body.as_str(), footer.as_str()), ("", ""), "{status}");
+            assert!(contents(&wire).is_empty(), "{status}");
+
+            let request = stream.next();
+            let key = request.key;
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.followup().await;
+                    agent.say("after").await;
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(snapshot(&stream.relay, key).output.body, "after");
+            assert_eq!(stream.relay.params("session/prompt").len(), 2);
+            stream.restart().await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn compaction_reports_done_cancelled_or_failed() {
+    let mut failed = compaction_started();
+    failed["status"] = json!("failed");
+    let ended = json!({"stopReason": "end_turn"});
+    let cancelled = json!({"stopReason": "cancelled"});
+    let error = json!({"code": -32603, "message": "Internal error"});
+    for dialect in Dialect::ALL {
+        let mut cases = vec![
+            (None, &ended, "압축을 마쳤어요."),
+            (None, &cancelled, "압축이 취소됐어요."),
+            (None, &error, "압축하지 못했어요."),
+        ];
+        if dialect == Dialect::Claude {
+            cases.push((Some(&failed), &ended, "압축하지 못했어요."));
+        }
+        for (update, ending, expected) in cases {
+            within(async {
+                let mut stream = Stream::settled(dialect).await;
+                let request = RecordedRequest {
+                    prompt: "/compact",
+                    ..stream.next()
+                };
+                let key = request.key;
+                let (done, _) = stream
+                    .turn(request, async |agent: &mut Agent| {
+                        let id = agent.followup().await;
+                        if let Some(update) = update {
+                            agent.update(update.clone()).await;
+                        }
+                        if ending.get("code").is_some() {
+                            agent.refuse(id, ending.clone()).await;
+                        } else {
+                            agent.reply(id, ending.clone()).await;
+                        }
+                    })
+                    .await;
+                done.unwrap();
+                let prompt = snapshot(&stream.relay, key);
+                let (_, _, posts) = seal(stream.root.path(), &prompt, None);
+                assert_eq!(posts, [expected], "{dialect:?}");
+            })
+            .await;
+        }
+    }
+}
+
 const STOPPED: &str = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요. 이어 쓴 글이 다시 대기 중이면 바로 이어서 처리해요.";
 const UNKNOWN: &str = "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.";
 const LIMIT: &str = "-# 답변 실행 실패\n계정 사용량 한도에 도달했어요.\n\

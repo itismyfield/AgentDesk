@@ -31,6 +31,7 @@ use crate::services::tui_o::store::agy_delivery::{
 };
 use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
 use crate::services::tui_o::store::{StoreError, damage};
+use crate::services::tui_o::writer::input_facts::compact_end;
 use crate::services::tui_o::writer::translate::warn_failure;
 use crate::services::tui_o::writer::{confirm::bounded, deliver::POST_TIMEOUT};
 use crate::services::turn_summary_line::{
@@ -782,14 +783,25 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 답이 길이 한도에서 잘렸어요.)"));
         }
-        if prompt.compact
-            && !prompt.context_lost
-            && failure.is_none()
-            && *stop == StopReason::EndTurn
-            && body.trim().is_empty()
-        {
-            body = "압축을 마쳤어요.".into();
-            posted = 0;
+        let spontaneous = prompt.compact && self.lease.key.is_autonomous(self.execution);
+        if prompt.compact && !spontaneous && !unconfirmed {
+            let aborted =
+                *stop == StopReason::Cancelled || prompt.interruption() == Some(Outcome::Cancelled);
+            let done = !aborted
+                && failure.is_none()
+                && *stop == StopReason::EndTurn
+                && !prompt.output.compaction_failed();
+            let blank = body.trim().is_empty();
+            if !done || blank && !prompt.context_lost {
+                let end = compact_end(done, aborted);
+                if blank {
+                    posted = 0;
+                    body = end.into();
+                } else {
+                    body.push_str("\n\n");
+                    body.push_str(end);
+                }
+            }
         }
         let cancelled = *stop == StopReason::Cancelled;
         let completed = failure.is_none()
@@ -797,7 +809,8 @@ impl<'a> LiveReplay<'a> {
                 stop,
                 StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
             );
-        if body.trim().is_empty()
+        if !spontaneous
+            && body.trim().is_empty()
             && (dialect.streams()
                 || cancelled
                 || !prompt.followup
@@ -813,7 +826,7 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = prompt.followup
+        let silent = (spontaneous || prompt.followup)
             && failure.is_none()
             && prompt.output.screen_error.is_none()
             && body.trim().is_empty();
