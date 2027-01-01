@@ -4116,11 +4116,11 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     let waiting = world.site.get(&format!("{items}/make")).await["item"].take();
     assert_eq!(waiting["depends_on"], json!(["other"]));
     assert_eq!(waiting["status"], "waiting");
-    let worked = async || {
+    let worked = async |world: &World| {
         let runs = world.runs(&make).await;
         runs.iter().any(|run| run["kind"] == "work")
     };
-    assert!(!worked().await);
+    assert!(!worked(&world).await);
     item_action(&world, "other", "cancel").await;
     idle_tick(&world).await;
     idle_tick(&world).await;
@@ -4129,7 +4129,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     item_action(&world, "other", "reopen").await;
     item_action(&world, "other", "finish").await;
     idle_tick(&world).await;
-    assert!(worked().await);
+    assert!(worked(&world).await);
 
     item_action(&world, "channel", "cancel").await;
     idle_tick(&world).await;
