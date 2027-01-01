@@ -350,3 +350,137 @@ async fn an_empty_split_goes_on_to_build_in_the_same_item_pg() {
     assert_eq!(lab.names().await.len(), 1);
     lab.close().await;
 }
+
+#[tokio::test]
+async fn a_second_split_asks_only_for_what_is_left_and_revives_a_cancelled_item_pg() {
+    let (lab, big) = Lab::splitting(3).await;
+    let list =
+        json!({"items": [part("a", &[1], &[]), part("b", &[2], &["a"]), part("c", &[3], &[])]});
+    lab.finish(big, "design", "", made(list)).await;
+    lab.plan(big).await;
+    let uid = async |id: &str| lab.view("code", id).await.item.uid;
+    let (a, b, c) = (uid("big-a").await, uid("big-b").await, uid("big-c").await);
+    let build = async |item: Uuid| {
+        for (stage, output) in [("implement", "commit"), ("land", "main"), ("close", "done")] {
+            lab.finish(item, stage, "", made(json!({output: 1}))).await;
+        }
+    };
+    build(c).await;
+    let stop = Action::Cancel {
+        reason: "그만".to_owned(),
+    };
+    act(&lab.pool, &lab.workspaces, ("code", "big-a"), &stop, ME)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        lab.plan(big).await;
+    }
+    let asked = lab.runs(big).await;
+    let asked: Vec<_> = asked
+        .iter()
+        .filter(|run| run.kind == crate::domain::pipeline::Kind::Ask)
+        .collect();
+    assert_eq!(asked.len(), 1);
+    runs::choose(&lab.pool, &lab.workspaces, asked[0].id, "go", None, ME)
+        .await
+        .unwrap();
+    assert!(
+        lab.runs(big)
+            .await
+            .iter()
+            .all(|run| run.kind != crate::domain::pipeline::Kind::Work || run.stage_id != "close")
+    );
+    let design = lab.start(big, "design", "").await;
+    let told = lab
+        .runs(big)
+        .await
+        .into_iter()
+        .filter_map(|run| run.failures);
+    let told: Vec<_> = told.flatten().flat_map(|by| by.reasons).collect();
+    assert!(
+        told.iter().any(|why| why.contains(
+            "남은 완료 기준: dod-1
+"
+        )),
+        "{told:?}"
+    );
+    let offer = async |items: Value| {
+        let token = design.evidence["token"].as_str();
+        let token = runs::Submission::Token(token);
+        let (pool, spaces, list) = (&lab.pool, &lab.workspaces, made(json!({"items": items})));
+        submit(pool, spaces, design.id, token, &list, ME, clean_review).await
+    };
+    let refused = offer(json!([part("d", &[3], &[])])).await.unwrap_err();
+    assert_eq!(reason(&refused), "items_invalid");
+    let text = &refused.message;
+    assert!(
+        text.contains("이슈의 완료 기준 dod-1를 맡은 일감이 없어요."),
+        "{text}"
+    );
+    assert!(
+        text.contains("완료 기준 dod-3를 c, d가 같이 맡았어요."),
+        "{text}"
+    );
+    assert!(
+        text.contains("b 일감이 취소한 a 일감을 기다려요."),
+        "{text}"
+    );
+    let taken = offer(json!([part("a", &[1], &[]), part("c", &[], &[])])).await;
+    let text = taken.unwrap_err().message;
+    assert!(
+        text.contains("c 일감이 이미 있어요. 다른 id를 쓰세요."),
+        "{text}"
+    );
+    let mut fresh = part("a", &[1], &[]);
+    fresh["title"] = json!("다시 맡긴 일");
+    assert!(offer(json!([fresh])).await.unwrap().0);
+    lab.plan(big).await;
+    let back = lab.view("code", "big-a").await;
+    assert_eq!((back.item.uid, &*back.item.title), (a, "다시 맡긴 일"));
+    assert!(!matches!(
+        back.item.status,
+        ItemStatus::Cancelled | ItemStatus::Draft
+    ));
+    assert_eq!(
+        lab.view("code", "big").await.depends_on,
+        ["big-a", "big-b", "big-c"]
+    );
+    assert_eq!(
+        lab.view("code", "big-b").await.item.status,
+        ItemStatus::Waiting
+    );
+    build(a).await;
+    build(b).await;
+    lab.finish(big, "close", "", made(json!({"done": 1}))).await;
+    assert_eq!(lab.view("code", "big").await.item.status, ItemStatus::Done);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn cancelling_a_split_item_cancels_only_its_unfinished_items_pg() {
+    let (lab, big) = Lab::splitting(3).await;
+    let list =
+        json!({"items": [part("a", &[1], &[]), part("b", &[2], &["a"]), part("c", &[3], &[])]});
+    lab.finish(big, "design", "", made(list)).await;
+    lab.plan(big).await;
+    let done = lab.view("code", "big-c").await.item.uid;
+    for (stage, output) in [("implement", "commit"), ("land", "main"), ("close", "done")] {
+        lab.finish(done, stage, "", made(json!({output: 1}))).await;
+    }
+    let busy = lab.view("code", "big-a").await.item.uid;
+    lab.start(busy, "implement", "").await;
+    let action = Action::Cancel {
+        reason: "안 해요".to_owned(),
+    };
+    act(&lab.pool, &lab.workspaces, ("code", "big"), &action, ME)
+        .await
+        .unwrap();
+    let kept = [
+        ("big".to_owned(), ItemStatus::Cancelled),
+        ("big-a".to_owned(), ItemStatus::Cancelled),
+        ("big-b".to_owned(), ItemStatus::Cancelled),
+        ("big-c".to_owned(), ItemStatus::Done),
+    ];
+    assert_eq!(lab.names().await, kept);
+    lab.close().await;
+}

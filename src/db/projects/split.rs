@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json;
 use sqlx::{Connection, PgConnection};
+use uuid::Uuid;
 
 use super::error::{Cause, ProjectError, Result};
 use super::events::record;
@@ -170,6 +171,94 @@ pub async fn unlink(conn: &mut PgConnection, item: &Item, actor: &str) -> Result
     .await?;
     let change = json!({"changes": {"depends_on": needs}});
     record(conn, item.at(), "item_changed", actor, change).await
+}
+
+async fn cancel(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    (project, id): (&str, &str),
+    action: &Action,
+    actor: &str,
+) -> Result<Vec<Uuid>> {
+    let uid = items::uid(conn, project, id).await?;
+    let mut child = open(conn, uid, true, workspaces).await?;
+    child.notes.push(("item_action", json!(action)));
+    let cancel = action.apply(&mut child)?;
+    child.save(conn, actor).await?;
+    Ok(cancel)
+}
+
+pub(super) async fn cancel_rest(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    open: &Open,
+    action: &Action,
+    actor: &str,
+) -> Result<Vec<Uuid>> {
+    let over = [ItemStatus::Done, ItemStatus::Cancelled];
+    let mut cancelled = Vec::new();
+    for child in open.linked().filter(|child| !over.contains(&child.status)) {
+        let at = (&*open.item.project_id, &*child.id);
+        cancelled.extend(cancel(conn, workspaces, at, action, actor).await?);
+    }
+    Ok(cancelled)
+}
+
+pub(super) async fn again(
+    conn: &mut PgConnection,
+    open: &mut Open,
+    asked: &Run,
+    actor: &str,
+) -> Result<()> {
+    let Some(stage) = open.case.split().map(|run| run.stage_id.clone()) else {
+        return Ok(());
+    };
+    let workspaces = open.workspace().cloned();
+    let workspaces = workspaces.map(|by| (open.project.workspace_id.clone(), by));
+    let workspaces = Workspaces::from_iter(workspaces);
+    let parent = open.item.id.clone();
+    let action = Action::Cancel {
+        reason: format!("{parent} 일감을 다시 나눕니다."),
+    };
+    let failed = |child: &&Child| child.status == ItemStatus::Failed;
+    for child in open.linked().filter(failed) {
+        let at = (&*open.item.project_id, &*child.id);
+        cancel(conn, &workspaces, at, &action, actor).await?;
+    }
+    open.children = children(conn, &open.item.project_id, &open.case.children()).await?;
+    open.blocked = false;
+    let (gone, live): (Vec<_>, Vec<_>) = open
+        .linked()
+        .partition(|child| child.status == ItemStatus::Cancelled);
+    let held = |rule: &&Criterion| {
+        let mut rules = live.iter().flat_map(|child| &child.acceptance);
+        rules.any(|by| by.id == rule.id && plain(&by.text) == plain(&rule.text))
+    };
+    let rules = open.case.spec.acceptance.iter();
+    let left: Vec<_> = rules
+        .filter(|rule| !held(rule))
+        .map(|rule| &*rule.id)
+        .collect();
+    let listed = |children: &[&Child]| {
+        let ids = children.iter().map(|child| place(&parent, &child.id));
+        ids.collect::<Vec<_>>().join(", ")
+    };
+    let mut reason = vec!["남은 완료 기준을 새 일감으로 다시 나누세요.".to_owned()];
+    let comment = asked.verdict.as_ref().and_then(|by| by.comment.clone());
+    reason.extend(comment);
+    if !left.is_empty() {
+        reason.push(format!("남은 완료 기준: {}", left.join(", ")));
+    }
+    if !live.is_empty() {
+        let live = listed(&live);
+        reason.push(format!("그대로 두는 일감(목록에 넣지 않음): {live}"));
+    }
+    if !gone.is_empty() {
+        let gone = listed(&gone);
+        reason.push(format!("취소한 일감(같은 id로 넣으면 다시 열림): {gone}"));
+    }
+    open.case.redo(&stage, "", &reason.join("\n"))?;
+    Ok(())
 }
 
 struct Family {

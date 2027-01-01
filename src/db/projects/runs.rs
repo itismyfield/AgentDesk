@@ -857,8 +857,12 @@ pub async fn change_open<T>(
             open.item.status = ItemStatus::Failed;
         } else if run.ended(Outcome::Granted) {
             open.project.editable()?;
-            let edges = (&mut open.needs, &mut open.blocked);
-            waiting::apply(conn, &mut open.item, edges, run, actor).await?;
+            if run.evidence["hold_review"]["split"].is_string() {
+                split::again(conn, open, &run, actor).await?;
+            } else {
+                let edges = (&mut open.needs, &mut open.blocked);
+                waiting::apply(conn, &mut open.item, edges, run, actor).await?;
+            }
         }
     }
     if stopping || open.item.over() {

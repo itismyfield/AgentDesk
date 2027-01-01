@@ -1697,3 +1697,67 @@ async fn a_wrong_split_list_is_refused_with_every_reason_and_costs_no_round_pg()
     assert_ne!(runs[0]["state"], "settled");
     site.close().await;
 }
+
+#[tokio::test]
+async fn a_failed_split_item_asks_once_while_the_others_go_on_pg() {
+    use crate::db::projects::runs;
+    let site = split_site().await;
+    let mut items = two_items();
+    items.as_array_mut().unwrap().push(json!({"id": "solo", "title": "따로 하는 일",
+        "acceptance": [{"id": "own", "text": "따로 된다"}], "input": {"target_files": ["src/d.rs"]}}));
+    site.split(items).await;
+    let solo = "/projects/code/items/big-solo";
+    let ask = json!({"stage": "implement", "question": "이어서 할까요?", "options": [
+        {"key": "go", "label": "진행"}, {"key": "stop", "label": "중단"}]});
+    site.done("POST", &format!("{solo}/ask"), ask).await;
+    let big = site.item("big").await["uid"].take();
+    let asks = async |uid: &Value| {
+        let runs = site.get("/project-runs").await["runs"].take();
+        let Value::Array(mut runs) = runs else {
+            unreachable!()
+        };
+        runs.retain(|run| {
+            run["item_uid"] == *uid && run["kind"] == "ask" && run["state"] != "settled"
+        });
+        runs
+    };
+    let choose = async |run: &Value, key: &str| {
+        let id = run["id"].as_str().unwrap().parse().unwrap();
+        let chosen = runs::choose(&site.pool, &site.config.workspaces, id, key, None, "시험");
+        assert!(chosen.await.unwrap().0);
+    };
+    let uid = site.item("big-solo").await["uid"].take();
+    choose(&asks(&uid).await[0], "stop").await;
+    assert_eq!(site.item("big-solo").await["status"], "failed");
+    for _ in 0..3 {
+        site.plan("big").await;
+    }
+    site.build("big-store").await;
+    site.build("big-show").await;
+    site.plan("big").await;
+    assert_eq!(site.item("big-show").await["status"], "done");
+    let asked = asks(&big).await;
+    assert_eq!(asked.len(), 1);
+    let question = &asked[0]["input"]["ask"];
+    assert_eq!(
+        question["question"],
+        "따로 하는 일이(가) 실패했어요. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요."
+    );
+    let labels: Vec<_> = question["options"].as_array().unwrap().iter().collect();
+    let labels: Vec<_> = labels
+        .iter()
+        .map(|by| by["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["다시 나누기", "중단"]);
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+
+    let again = json!({"action": "reopen", "reason": "다시"});
+    site.done("POST", &format!("{solo}/actions"), again).await;
+    site.plan("big").await;
+    assert!(asks(&big).await.is_empty());
+    choose(&asks(&uid).await[0], "go").await;
+    site.build("big-solo").await;
+    site.finish("big", "close", ok(json!({"done": 1}))).await;
+    assert_eq!(site.item("big").await["status"], "done");
+    site.close().await;
+}

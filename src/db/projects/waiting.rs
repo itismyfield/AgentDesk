@@ -216,10 +216,11 @@ async fn dependency(
     case: &Case,
     blocked: bool,
 ) -> Result<Value> {
+    let split = item.hold_condition.is_none() && case.split().is_some();
     let held = match &item.hold_condition {
         Some(Condition::After { pending, .. }) if *pending == Some(true) => true,
         Some(Condition::ItemReleased { .. }) if !blocked => true,
-        None if blocked && case.split().is_none() => false,
+        None if blocked => false,
         _ => return Ok(Value::Null),
     };
     let review: Option<Value> = sqlx::query_scalar(
@@ -234,7 +235,10 @@ async fn dependency(
                THEN concat_ws(' · ', i.hold_text, i.hold_condition->>'required_result')
                ELSE coalesce(e.payload->'changes',e.payload)->'required_results'->>d.id END,
                CASE d.status WHEN 'failed' THEN '실패' WHEN 'cancelled' THEN '취소' END), ', ' ORDER BY d.id))
-           FROM project_items d WHERE d.released_at IS NULL AND d.status IN ('failed','cancelled')
+             || CASE WHEN $3 THEN jsonb_build_object('split', string_agg(d.title || '이(가) ' ||
+               CASE d.status WHEN 'failed' THEN '실패' ELSE '취소' END, ', ' ORDER BY d.id)) ELSE '{}' END
+           FROM project_items d WHERE (d.released_at IS NULL OR $3 AND d.id = ANY($4))
+             AND d.status IN ('failed','cancelled')
              AND CASE WHEN $2 THEN d.uid=(i.hold_condition->>'uid')::uuid AND d.project_id=i.project_id
                ELSE d.uid IN (SELECT depends_on_uid FROM project_item_deps WHERE item_uid=i.uid) END
            HAVING count(*) > 0) END
@@ -246,6 +250,8 @@ async fn dependency(
     )
     .bind(item.uid)
     .bind(held)
+    .bind(split)
+    .bind(Vec::from_iter(case.children()))
     .fetch_one(conn)
     .await?;
     Ok(review.unwrap_or_default())
@@ -330,7 +336,15 @@ pub(super) async fn reconsider(
         return Ok(());
     }
     let needs = review["summary"].as_str().unwrap_or_default();
-    let question = format!("{needs} — 이 대기를 풀고 진행할까요?");
+    let question = match review["split"].as_str() {
+        Some(lost) => {
+            let lost: String = lost.chars().take(600).collect();
+            format!(
+                "{lost}했어요. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요."
+            )
+        }
+        None => format!("{needs} — 이 대기를 풀고 진행할까요?"),
+    };
     Ok(case.review_wait(question, review)?)
 }
 
