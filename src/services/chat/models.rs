@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, provider_catalog};
 use crate::services::agy_acp::relay::launch::last_model_options;
 
 pub mod auto;
@@ -196,9 +196,8 @@ pub fn selectable_models(provider: &ProviderKind) -> impl Iterator<Item = ModelC
     })
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 enum AutoTier {
-    Lowest,
     Middle,
     Highest,
 }
@@ -231,36 +230,17 @@ const AUTO_DIFFICULTIES: [(&str, &str, AutoTier, Option<&str>); 4] = [
 ];
 const AUTO_USUAL_DIFFICULTY: &str = AUTO_DIFFICULTIES[1].0;
 
-static AUTO_FAMILIES: [(ProviderKind, AutoTier, &[&str]); 9] = [
-    (ProviderKind::Claude, AutoTier::Lowest, &["haiku"]),
-    (ProviderKind::Claude, AutoTier::Middle, &["sonnet"]),
-    (ProviderKind::Claude, AutoTier::Highest, &["fable"]),
-    (ProviderKind::Codex, AutoTier::Lowest, &["luna"]),
-    (ProviderKind::Codex, AutoTier::Middle, &["sol"]),
-    (ProviderKind::Codex, AutoTier::Highest, &["astra"]),
-    (ProviderKind::Antigravity, AutoTier::Lowest, &["helium"]),
-    (
-        ProviderKind::Antigravity,
-        AutoTier::Middle,
-        &["carbon", "flash"],
-    ),
-    (
-        ProviderKind::Antigravity,
-        AutoTier::Highest,
-        &["neon", "pro"],
-    ),
-];
-
 fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
-    AUTO_FAMILIES
-        .iter()
-        .filter(|(company, listed, _)| company == provider && *listed == tier)
-        .flat_map(|(_, _, families)| *families)
-        .any(|family| {
-            model
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|part| part.eq_ignore_ascii_case(family))
-        })
+    let Ok(entry) = provider.descriptor() else {
+        return false;
+    };
+    let families = match tier {
+        AutoTier::Middle => entry.model_tiers.middle,
+        AutoTier::Highest => entry.model_tiers.highest,
+    };
+    model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| families.iter().any(|name| part.eq_ignore_ascii_case(name)))
 }
 
 fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
@@ -271,10 +251,9 @@ fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntr
             && !entry.value.contains(char::is_control)
             && ![&entry.value, &entry.label].iter().any(|name| {
                 let name = name.to_ascii_lowercase();
-                AUTO_FAMILIES
+                provider_catalog()
                     .iter()
-                    .filter(|(_, tier, _)| *tier == AutoTier::Lowest)
-                    .flat_map(|(_, _, families)| *families)
+                    .flat_map(|entry| entry.model_tiers.lowest)
                     .any(|family| name.contains(family))
             })
     })

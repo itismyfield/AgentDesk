@@ -6,7 +6,7 @@ pub use crate::db::agents::ConversationRoute;
 use crate::db::agents::{self, AutoPlan, ChannelAssignment};
 use crate::domain::{
     ids::{ChannelId, UserId},
-    provider::ProviderKind,
+    provider::{ProviderKind, SettingMethod},
 };
 use crate::services::chat::{models::launch::channel_launch_settings, status::HealthRegistry};
 use crate::services::decision_gate::{
@@ -122,15 +122,20 @@ fn first_message(agent: &str, text: &str) -> Option<String> {
 
 type Candidate = [String; 3];
 
+fn named_effort<'a>(provider: &ProviderKind, model: &'a str) -> Option<&'a str> {
+    let named = provider.session_feature(|f| f.effort) == Ok(SettingMethod::AcpOption);
+    named
+        .then(|| crate::services::agy_acp::effort_suffix(model))
+        .flatten()
+}
+
 fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> {
     let mut choices = Vec::new();
     for provider in providers.iter().filter(|p| p.is_supported()) {
         for entry in auto_models(provider) {
             let model = entry.value.as_ref();
             let levels = effort_capability::for_model(provider, Some(model), channel, None);
-            let suffix = (*provider == ProviderKind::Antigravity)
-                .then(|| crate::services::agy_acp::effort_suffix(model))
-                .flatten();
+            let suffix = named_effort(provider, model);
             for level in levels.listed_levels() {
                 if suffix.is_none_or(|expected| level == expected) {
                     choices.push([provider.as_str().to_owned(), model.to_owned(), level]);
@@ -162,12 +167,11 @@ fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> O
         _ => AutoTier::Highest,
     };
     let [_, lead, _] = named(*tier).or_else(|| named(other)).or(rows.first())?;
-    let family = |model: &str| match provider {
-        ProviderKind::Antigravity => crate::services::agy_acp::effort_suffix(model)
+    let family = |model: &str| {
+        named_effort(provider, model)
             .and_then(|level| model.strip_suffix(level))
             .unwrap_or(model)
-            .to_owned(),
-        _ => model.to_owned(),
+            .to_owned()
     };
     let rank = |level: &str| effort::LEVELS.iter().position(|known| *known == level);
     let wanted = strength.and_then(rank).unwrap_or(effort::LEVELS.len());
