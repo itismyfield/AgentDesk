@@ -243,6 +243,28 @@ fn project_workspace(current_path: &str) -> Option<String> {
 }
 
 impl MementoBackend {
+    pub async fn session_workspace(
+        &self,
+        config: &MementoRuntimeConfig,
+        current_path: Option<&str>,
+        role_id: &str,
+        memory_scope_channel_id: u64,
+    ) -> String {
+        if let Some(workspace) = config.workspace_override.as_ref() {
+            workspace.clone()
+        } else if let Some(group) = self.settings.memory_group.as_ref() {
+            group.clone()
+        } else {
+            if let Some(path) = current_path.map(str::to_owned)
+                && let Ok(Some(workspace)) =
+                    tokio::task::spawn_blocking(move || project_workspace(&path)).await
+            {
+                return workspace;
+            }
+            resolve_memento_workspace(role_id, memory_scope_channel_id, None)
+        }
+    }
+
     async fn fetch_anchor_snapshot(
         &self,
         config: &MementoRuntimeConfig,
@@ -352,18 +374,14 @@ pub async fn load_session_anchor_snapshot(
         return None;
     };
     let role_id = role_id.unwrap_or(UNBOUND_MEMORY_ROLE_ID);
-    let workspace = if let Some(workspace) = config.workspace_override.as_ref() {
-        workspace.clone()
-    } else if let Some(group) = settings.memory_group.as_ref() {
-        group.clone()
-    } else {
-        let path = current_path.to_owned();
-        tokio::task::spawn_blocking(move || project_workspace(&path))
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| resolve_memento_workspace(role_id, memory_scope_channel_id, None))
-    };
+    let workspace = backend
+        .session_workspace(
+            &config,
+            Some(current_path),
+            role_id,
+            memory_scope_channel_id,
+        )
+        .await;
     let timeout = Duration::from_millis(settings.recall_timeout_ms.max(4_000));
     let fetch = backend.fetch_anchor_snapshot(&config, &workspace, session_id);
     let snapshot = match tokio::time::timeout(timeout, fetch)
