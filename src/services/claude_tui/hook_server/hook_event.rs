@@ -3,9 +3,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 pub use crate::services::agent_protocol::choice::{
-    CHOICE_REQUESTS, ChoiceRequest, permission_open, permission_stopped,
+    CHOICE_REQUESTS, ChoiceRequest, only_permission, permission_expired, permission_open,
+    permission_stopped,
 };
-use crate::services::agent_protocol::choice::{Pending, stop_pending};
+use crate::services::agent_protocol::choice::{
+    Pending, expire_pending, permission_call, stop_pending,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -126,6 +129,11 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
         if executions.get_mut(nonce).is_some_and(|e| e.retire(agent)) {
             executions.remove(nonce);
         }
+        return;
+    }
+    if *kind == HookEventKind::PermissionDenied {
+        drop(executions);
+        expire_pending(nonce, payload, at);
         return;
     }
     let Some(name) = payload["tool_name"].as_str() else {
@@ -428,11 +436,18 @@ pub(super) async fn ask(
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
     let mut stopped = false;
+    let call = permission_call(nonce, &p);
     if !CHOICE_REQUESTS.send_if_modified(|requests| {
         stopped = requests
             .stopped
             .get(&(nonce.to_owned(), agent.map(str::to_owned)))
             .is_some_and(|at| *at >= live.started);
+        if let Some(at) = requests.expired.get(&call).copied()
+            && at >= live.started
+        {
+            requests.expired.insert(live.id.clone(), at);
+            stopped = true;
+        }
         if stopped || requests.live.values().any(|p| p.id == live.id) {
             return false;
         }
@@ -442,6 +457,7 @@ pub(super) async fn ask(
                 provider: ctx.provider.clone(),
                 channel,
                 id: live.id.clone(),
+                call,
                 started: live.started,
                 nonce: nonce.to_owned(),
                 agent: p["agent_id"].clone(),

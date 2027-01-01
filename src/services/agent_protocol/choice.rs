@@ -11,6 +11,7 @@ pub(crate) const CLAUDE_RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOU
 #[derive(Default)]
 pub struct Requests {
     pub(crate) stopped: std::collections::HashMap<(String, Option<String>), DateTime<Utc>>,
+    pub(crate) expired: std::collections::HashMap<String, DateTime<Utc>>,
     pub(crate) live: std::collections::BTreeMap<u64, Pending>,
 }
 
@@ -19,6 +20,7 @@ pub(crate) struct Pending {
     pub(crate) channel: u64,
     pub(crate) nonce: String,
     pub(crate) id: String,
+    pub(crate) call: String,
     pub(crate) started: DateTime<Utc>,
     pub(crate) agent: Value,
     pub(crate) question: ChoiceRequest,
@@ -52,6 +54,42 @@ pub fn stop_pending(nonce: &str, at: DateTime<Utc>, agent: Option<&Value>) -> bo
         });
     });
     removed
+}
+
+pub(crate) fn permission_call(nonce: &str, payload: &Value) -> String {
+    let call = [
+        &Value::from(nonce),
+        &payload["agent_id"],
+        &payload["tool_name"],
+        &payload["tool_input"],
+    ];
+    blake3::hash(serde_json::json!(call).to_string().as_bytes()).to_string()
+}
+
+pub(crate) fn expire_pending(nonce: &str, payload: &Value, at: DateTime<Utc>) {
+    let call = permission_call(nonce, payload);
+    CHOICE_REQUESTS.send_modify(|requests| {
+        let before = Utc::now() - chrono::Duration::days(1);
+        let Requests { expired, live, .. } = requests;
+        expired.retain(|_, end| *end > before);
+        live.retain(|_, p| {
+            let ended = p.call == call && p.started <= at;
+            if ended {
+                expired.insert(p.id.clone(), at);
+            }
+            !ended
+        });
+        expired.insert(call, at);
+    });
+}
+
+pub fn permission_expired(id: &str) -> bool {
+    CHOICE_REQUESTS.borrow().expired.contains_key(id)
+}
+
+pub fn only_permission(nonce: &str) -> bool {
+    let requests = CHOICE_REQUESTS.borrow();
+    requests.live.values().filter(|p| p.nonce == nonce).count() == 1
 }
 
 pub fn permission_stopped(id: &str) -> bool {
