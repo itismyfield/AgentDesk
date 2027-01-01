@@ -269,8 +269,9 @@ message. After a server restart the card waits up to 30 seconds for the request 
 including when the terminal status arrives first. A new revision invalidates older buttons. An already saved
 click is checked against the current user permissions and request before dispatch.
 A live Claude question resumes at the first unanswered question when the same hook returns
-within 30 seconds, after a restart or a dropped connection. If it returns later, a new card
-starts from the first question. A Claude
+within 30 seconds, after a restart or a dropped connection. If it returns later on
+the same server, a new card starts from the first question. If it returns later after a
+restart, answer in the terminal. A Claude
 hook reconnecting during an interrupted send requires a fresh click. If the message was
 deleted, one worker may replace it after Discord confirms the deletion.
 
