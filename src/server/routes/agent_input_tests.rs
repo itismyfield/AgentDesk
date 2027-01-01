@@ -662,7 +662,9 @@ if tool == "bring_to_front":
     print(json.dumps({"activated": activated}))
     sys.exit()
 if tool == "list_windows":
-    windows = [{"pid":41,"window_id":93,"title":"Workspace","bounds":{"x":1300,"y":10,"width":500,"height":300}}]
+    frame = context.with_name("frame")
+    bounds = json.loads(frame.read_text()) if frame.exists() else {"x":1300,"y":10,"width":500,"height":300}
+    windows = [{"pid":41,"window_id":93,"title":"Workspace","bounds":bounds,"is_on_screen":not context.with_name("offscreen").exists()}]
     print(json.dumps({"windows":[] if context.with_name("closed").exists() else windows}))
     sys.exit()
 space = context.with_name("space")
@@ -1552,6 +1554,122 @@ esac
         drop(app);
         pool.close().await;
         db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn security_prompt_opens_its_own_display_without_moving_it_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (app, pool, db, _, (runtime, bot)) = pg_app(dir, Fake::mac(dir)).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        let _busy = crate::services::chat::status::hold_busy_channel(&runtime, 7_896_451).await;
+        remote_tool(dir);
+        let mut body = card_request(false);
+        body["human_only"] = json!("trust");
+        let card = json_body(post_card(&app, body).await).await;
+        let posted = bot.every_write().concat();
+        assert!(posted.contains("이유 · 허용할지 직접 결정해 주세요."));
+        let id = card["close_id"].as_str().unwrap();
+        std::fs::write(dir.join("second"), []).unwrap();
+        for (x, display) in [
+            (100, Some("00000000-0000-4000-8000-000000000002")),
+            (1180, Some("side")),
+            (1300, Some("side")),
+            (2300, Some("far")),
+            (100, None),
+        ] {
+            let bounds = json!({"x":x,"y":10,"width":300,"height":200}).to_string();
+            std::fs::write(dir.join("frame"), &bounds).unwrap();
+            std::fs::write(
+                dir.join("bring_to_front.refuse"),
+                "security_prompt_protected",
+            )
+            .unwrap();
+            if display.is_none() {
+                std::fs::write(dir.join("offscreen"), []).unwrap();
+            }
+            let (status, opened) = open_card(&app, id).await;
+            if let Some(display) = display {
+                assert_eq!(status, StatusCode::OK, "{opened}");
+                let url = format!("https://node-a.tail1234.ts.net:7443/display/{display}");
+                assert_eq!(opened, json!({"url":url,"shared":true}));
+            } else {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                let message = opened["message"].as_str().unwrap();
+                assert!(message.contains("창을 찾지 못했어요"), "{message}");
+            }
+            assert_eq!(std::fs::read_to_string(dir.join("frame")).unwrap(), bounds);
+        }
+        let body = json!({"agent_id":"handoff-agent","id":id});
+        let auth = [("authorization", BEARER)];
+        let closed = send(&app, "POST", "/api/handoffs/close", LOCAL, &auth, body).await;
+        assert_eq!(closed.status(), StatusCode::OK);
+        wait_for_closed_card(&bot, "끝났").await;
+        let log = std::fs::read_to_string(dir.join("driver.log")).unwrap();
+        assert!(!log.contains("set_window_frame") && !log.contains("click"));
+        assert!(!dir.join("added").exists());
+        drop(app);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ended_card_closes_only_a_finished_terminal_pg() {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        for (case, closes) in [("finished", true), ("running", false), ("restart", true)] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let (app, pool, db, _, (_runtime, bot)) = pg_app(dir, Fake::mac(dir)).await;
+            let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+            remote_tool(dir);
+            let waiting = dir.join("handoff.command.done");
+            let made = std::process::Command::new("mkfifo").arg(&waiting).status();
+            assert!(made.unwrap().success());
+            let mut body = card_request(false);
+            body["terminal"] = json!(waiting);
+            let card = json_body(post_card(&app, body).await).await;
+            let id = card["close_id"].as_str().unwrap();
+            let mut shell = closes.then(|| {
+                let mut options = std::fs::OpenOptions::new();
+                options
+                    .read(true)
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK);
+                options.open(&waiting).unwrap()
+            });
+            let other = tempfile::tempdir().unwrap();
+            let serve = |root: &std::path::Path| {
+                handoff_app(root, Some(pool.clone()), None, SERVING, Fake::mac(root))
+            };
+            let app = if case == "restart" {
+                drop(app);
+                serve(other.path())
+            } else {
+                app
+            };
+            let body = json!({"agent_id":"handoff-agent","id":id});
+            let auth = [("authorization", BEARER)];
+            let closed = send(&app, "POST", "/api/handoffs/close", LOCAL, &auth, body).await;
+            assert_eq!(closed.status(), StatusCode::OK, "{case}");
+            let restarted = (case == "restart").then(|| serve(dir));
+            let gone = async || {
+                (!waiting.exists())
+                    .then_some(())
+                    .ok_or_else(|| "pending".into())
+            };
+            crate::test_support::wait::poll_within(gone, WAIT_CAP, "release the terminal")
+                .await
+                .unwrap();
+            if let Some(shell) = &mut shell {
+                let mut word = [0; 16];
+                let read = shell.read(&mut word).unwrap();
+                assert_eq!(&word[..read], b"close\n", "{case}");
+            }
+            drop((app, restarted));
+            pool.close().await;
+            db.drop().await;
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
