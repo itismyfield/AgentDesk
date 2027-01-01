@@ -137,6 +137,14 @@ impl ProviderKind {
         )]
     }
 
+    pub fn terminal_kind(&self) -> Option<RuntimeHandoffKind> {
+        match self {
+            Self::Claude => Some(RuntimeHandoffKind::ClaudeTui),
+            Self::Codex => Some(RuntimeHandoffKind::CodexTui),
+            Self::Antigravity | Self::Unsupported(_) => None,
+        }
+    }
+
     pub fn supports_tui_hosting(&self) -> bool {
         self.catalog_entry()
             .is_some_and(|entry| entry.supports_tui_hosting)
