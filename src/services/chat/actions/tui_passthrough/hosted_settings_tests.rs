@@ -324,7 +324,7 @@ impl SettingsFixture {
 
 #[test]
 fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
-    use super::fast_mode::fast_save_notice;
+    use super::fast_mode_save::fast_save_notice;
     use super::provider_settings::update_channel_fast_mode;
     use crate::services::chat::settings::load_bot_settings;
 
@@ -569,7 +569,7 @@ fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
 #[test]
 fn a_session_core_takes_effort_and_compact_at_rest_pg() {
     use super::channel_settings::NO_CHANGE;
-    use super::fast_mode::fast_save_notice;
+    use super::fast_mode_save::fast_save_notice;
     use crate::services::chat::settings::load_bot_settings;
 
     for kind in [HostKind::HerdrCore, HostKind::Rex] {

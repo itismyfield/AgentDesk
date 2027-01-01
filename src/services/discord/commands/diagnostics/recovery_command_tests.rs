@@ -1,9 +1,9 @@
 use super::*;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::DiscordSession;
 #[cfg(unix)]
-use crate::services::chat::test_fixtures::CommandPanel;
+use crate::receive::handle_command_panel;
+use crate::services::chat::DiscordSession;
 
 const SESSION_ID: &str = "세션 번호(session_id)";
 const CWD: &str = "작업 폴더(cwd)";
@@ -138,9 +138,8 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
 }
 
 #[cfg(unix)]
-pub async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg(
-    handle_panel: CommandPanel,
-) {
+#[tokio::test]
+async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     use crate::services::chat::Data;
     use crate::services::chat::host_defer_gate::tests::{map_channel, postgres};
     use crate::services::chat::host_teardown_fixture_test_host::shared_on;
@@ -159,7 +158,7 @@ pub async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg(
         token: "status-test".into(),
         provider,
     };
-    let status = deferred_report(&api, &data, channel, "status", handle_panel).await;
+    let status = deferred_report(&api, &data, channel, "status").await;
     for field in ["채널 상태", "쉬는 중", "실행 컴퓨터", "자세히"] {
         assert!(status.contains(field), "{status}");
     }
@@ -191,10 +190,9 @@ async fn deferred_report(
     data: &crate::services::chat::Data,
     channel: ChannelId,
     name: &str,
-    handle_panel: CommandPanel,
 ) -> String {
+    use crate::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
     use crate::domain::ids::UserId;
-    use crate::services::chat::actions::cancel_backstop_tests::invoke_real_slash_action_with_options;
     use crate::services::chat::terminal::relay_e2e::discord_mock;
     use serde_json::{Value, json};
 
@@ -264,7 +262,9 @@ async fn deferred_report(
                 "entitlements":[],"attachment_size_limit":10485760,"user":actor
             }))
             .unwrap();
-            handle_panel(&ctx, &click, data, "status").await.unwrap();
+            handle_command_panel(&ctx, &click, data, "status")
+                .await
+                .unwrap();
             let calls = api.take();
             let payload = calls
                 .iter()
@@ -308,9 +308,8 @@ async fn deferred_report(
 }
 
 #[cfg(unix)]
-pub async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail(
-    handle_panel: CommandPanel,
-) {
+#[tokio::test]
+async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail() {
     use crate::services::chat::discord_fixture::make_shared_data_for_tests;
     use crate::services::chat::{Data, test_fixtures::recorder::Recorder};
     let data = Data {
@@ -324,14 +323,7 @@ pub async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fa
         thread,
         ChannelId::new(1479671303940000007),
     );
-    let card = deferred_report(
-        &Recorder::start().await,
-        &data,
-        thread,
-        "node",
-        handle_panel,
-    )
-    .await;
+    let card = deferred_report(&Recorder::start().await, &data, thread, "node").await;
     let refused = Recorder::start_with_status(std::sync::Arc::new(|method, _| {
         (method.as_str() == "PATCH").then(|| {
             (
@@ -341,7 +333,7 @@ pub async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fa
         })
     }))
     .await;
-    let plain = deferred_report(&refused, &data, thread, "node", handle_panel).await;
+    let plain = deferred_report(&refused, &data, thread, "node").await;
     let card: serde_json::Value = serde_json::from_str(&card).unwrap();
     let plain: serde_json::Value = serde_json::from_str(&plain).unwrap();
     let front = card["components"][0]["components"][0]["content"]

@@ -248,3 +248,126 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod inbound_tests {
+    #[cfg(unix)]
+    use crate::domain::ids::{ChannelId, MessageId};
+    #[cfg(unix)]
+    use crate::inbound::{build_reply_context, thread_starter_context};
+    #[cfg(unix)]
+    use poise::serenity_prelude as serenity;
+    #[cfg(unix)]
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn explicit_reply_quotes_the_target_even_before_clear_pg() -> anyhow::Result<()> {
+        use crate::db::session_transcripts::{
+            clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+        };
+        use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = ChannelId::new(mock::CHANNEL_ID);
+        let pg = Some(&pool);
+        record_recent_context_boundary(pg, &channel.to_string(), &CLEARED).await?;
+        let old = mock::CHANNEL_ID + 1;
+        let new = (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
+        let state = mock::DiscordMockState::new();
+        state.seed_history_message(mock::history_message_json(old, "cleared-walnut", false));
+        state.seed_history_message(mock::history_message_json(new - 1, "late-before", true));
+        state.seed_history_message(mock::history_message_json(new, "fresh-apricot", false));
+        let (proxy, gateway, server) = mock::start(state).await;
+        let ctx = mock::serenity_context(proxy, gateway).await;
+        let reply = |target, bot| -> serde_json::Result<serenity::Message> {
+            let mut message = mock::history_message_json(new + 2, "current", false);
+            message["message_reference"] = serde_json::json!({
+                "type":0, "channel_id":channel.to_string(), "message_id":format!("{target}")
+            });
+            message["referenced_message"] = mock::history_message_json(target, "target", bot);
+            serde_json::from_value(message)
+        };
+        let quote = |msg| build_reply_context(&ctx.http, channel, msg);
+        let old_reply = reply(old, false)?;
+        let original = quote(&old_reply).await.unwrap();
+        assert!(original.contains("target"), "{original}");
+        let card = reply(new + 1, true)?;
+        let text = quote(&card).await.unwrap();
+        assert!(
+            text.contains("target") && text.contains("fresh-apricot"),
+            "selected notification missing: {text}"
+        );
+        assert!(
+            text.contains("cleared-walnut") && text.contains("late-before"),
+            "{text}"
+        );
+        let mut stale = reply(new + 1, true)?;
+        stale.referenced_message.as_mut().unwrap().message_reference =
+            old_reply.message_reference.clone();
+        let quoted = quote(&stale).await.unwrap();
+        assert!(quoted.contains("target"), "{quoted}");
+        server.abort();
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_message_that_opened_a_thread_is_quoted_and_a_missing_one_is_skipped() {
+        use crate::services::chat::terminal::relay_e2e::discord_mock;
+        let parent = ChannelId::new(discord_mock::CHANNEL_ID);
+        let thread = ChannelId::new(parent.get() + 1_000);
+        let input = MessageId::new(parent.get() + 2_000);
+        let mock = discord_mock::DiscordMockState::new();
+        mock.add_thread(thread.get(), parent.get());
+        let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        ctx.cache.set_max_messages(8);
+        let context = |id| thread_starter_context(&ctx.http, Some(&ctx.cache), parent, id, input);
+        assert_eq!(context(thread).await, None);
+        let unanswered = mock.unhandled.lock().unwrap().clone();
+        assert!(unanswered.is_empty(), "{unanswered:?}");
+        let titled = ChannelId::new(parent.get() + 1_001);
+        let mut created =
+            discord_mock::history_message_json(titled.get(), "the thread title", false);
+        created["type"] = 18.into();
+        mock.seed_history_message(created);
+        assert_eq!(context(titled).await, None);
+        let notice = ChannelId::new(parent.get() + 1_002);
+        let mut card = discord_mock::history_message_json(notice.get(), "", true);
+        let text = "하루가 지나 글 1건을 처리하지 못했어요. 필요하면 다시 보내 주세요.";
+        card["embeds"] = serde_json::json!([{
+            "type":"rich", "title":"입력 만료", "color":0x3498DB, "description":text
+        }]);
+        mock.seed_history_message(card);
+        let quote = context(notice).await.unwrap();
+        assert!(quote.contains(text), "{quote}");
+        mock.seed_history_message(discord_mock::history_message_json(
+            thread.get(),
+            "the login page is broken",
+            false,
+        ));
+        mock.stall_message_read
+            .store(thread.get(), Ordering::SeqCst);
+        let slow = context(thread);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), slow)
+                .await
+                .expect("a stalled starter must not block the turn"),
+            None
+        );
+        assert_eq!(mock.stall_message_read.load(Ordering::SeqCst), 0);
+        let quoted = context(thread).await.unwrap();
+        assert!(
+            quoted.contains("Author: queue-user\nContent: the login page is broken"),
+            "{quoted}"
+        );
+        mock.stall_message_read
+            .store(thread.get(), Ordering::SeqCst);
+        assert_eq!(context(thread).await.as_deref(), Some(quoted.as_str()));
+        assert_eq!(mock.stall_message_read.load(Ordering::SeqCst), thread.get());
+        server.abort();
+    }
+}

@@ -10,10 +10,13 @@ use crate::services::chat::actions::provider_settings::{
     update_channel_fast_mode, update_channel_model_override,
 };
 use crate::services::chat::discord_fixture::make_shared_data_for_tests;
-use crate::services::chat::models::launch::{channel_effort_level, turn_launch_settings};
+use crate::services::chat::models::launch::{
+    channel_effort_level, effective_model_snapshot, resolve_model_for_turn, turn_launch_settings,
+};
 use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::chat::{SharedData, settings::direct_role_binding};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const TOKEN: &str = "effort-fixture-token";
 const ASTRA: &str = "gpt-6-astra";
@@ -182,7 +185,7 @@ fn capability_false_or_unknown_has_zero_save_stop() {
 
 #[test]
 fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier() {
-    use crate::services::chat::actions::fast_mode::fast_save_notice;
+    use crate::services::chat::actions::fast_mode_save::fast_save_notice;
     use crate::services::codex::{CodexLaunchOptions, tui_option_args};
 
     fixture(ProviderKind::Codex, |shared, channel, home| {
@@ -481,7 +484,7 @@ fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
                 effort_entry_choices(shared, &provider, channel, "u").await,
                 ["ultra"]
             );
-            let notice = super::super::tui_effort::effort_save_notice;
+            let notice = crate::services::chat::actions::tui_effort::effort_save_notice;
             let saved = notice(shared, TOKEN, channel, &provider, "ultra").await;
             assert!(
                 saved.contains("다음에 Claude TUI를 시작할 때 적용돼요."),
@@ -880,7 +883,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
 #[cfg(unix)]
 #[test]
 fn setting_notices_across_providers_pg() {
-    use crate::services::chat::actions::fast_mode::fast_save_notice;
+    use crate::services::chat::actions::fast_mode_save::fast_save_notice;
     use crate::services::chat::actions::tui_effort::effort_save_notice;
     use crate::services::chat::models::settings::save_model;
 
@@ -911,7 +914,8 @@ fn setting_notices_across_providers_pg() {
                 let again = effort_save_notice(shared, TOKEN, channel, &provider, "high").await;
                 assert!(
                     again.contains("`high`")
-                        && again.contains(super::super::channel_settings::NO_CHANGE),
+                        && again
+                            .contains(crate::services::chat::actions::channel_settings::NO_CHANGE),
                     "{provider:?}: {again}"
                 );
                 let selected =
@@ -1009,7 +1013,7 @@ fn default_settings_round_trip_without_a_session() {
                 assert_eq!(launch().await, (None, Some("high".into())));
                 model(Some(chosen.into())).await.unwrap().unwrap();
                 if provider == ProviderKind::Claude {
-                    let notice = super::super::tui_effort::effort_save_notice(
+                    let notice = crate::services::chat::actions::tui_effort::effort_save_notice(
                         shared,
                         TOKEN,
                         channel,
@@ -1057,7 +1061,7 @@ fn default_settings_codex_uses_launch_home_on_reset() {
             model(Some(SOL.into())).await.unwrap().unwrap();
             config(LUNA);
             let notice =
-                crate::services::chat::model_picker_interaction::persist_model_picker_notice(
+                crate::services::chat::actions::model_options::persist_model_picker_notice(
                     shared,
                     TOKEN,
                     channel,

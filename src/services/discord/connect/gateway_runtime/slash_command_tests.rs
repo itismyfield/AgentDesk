@@ -284,7 +284,7 @@ impl Rig {
                 crate::config_live_reload::install(config);
             }
         }
-        let mut commands = actions::registration::slash_commands();
+        let mut commands = crate::commands::registration::slash_commands();
         commands.extend(self.extra.map(|command| command()));
         let options = run_bot_framework_options(commands);
         let registered = options.commands.iter().find(|c| c.name == name).unwrap();
@@ -1462,7 +1462,7 @@ async fn agy_launch_after_effort_low(data: &Data, channel: ChannelId) -> [Option
 #[test]
 fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
     use crate::services::chat::actions::channel_model_and_effort;
-    use crate::services::chat::test_fixtures::persist_model_picker_notice;
+    use crate::services::chat::actions::model_options::persist_model_picker_notice;
 
     effort_fixture(async {
         let data = data(ProviderKind::Antigravity);
@@ -3393,14 +3393,14 @@ fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
 #[test]
 fn data_choose_before_first_message_inherits_parent_pg() {
     isolated(async {
+        use crate::commands::config::{
+            ModelPickerAction, build_model_picker_components_from_snapshot, model_picker_auto_mode,
+            parse_model_picker_custom_id,
+        };
         use crate::db::agents::{channel_selection, finish_switch};
         use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
         use crate::services::channel_roles::config_projection::remember_thread_parent;
         use crate::services::chat::models::launch::effective_model_snapshot;
-        use crate::services::chat::test_fixtures::{
-            ModelPickerAction, build_model_picker_components_from_snapshot, model_picker_auto_mode,
-            parse_model_picker_custom_id,
-        };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (data, _registry) = receiver_with_codex(&pool).await;
