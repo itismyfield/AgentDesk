@@ -34,6 +34,8 @@ use crate::services::{
     session_forwarding::encode_path_segment,
 };
 
+#[path = "button_cards/answer.rs"]
+pub mod answer;
 #[path = "button_cards/app.rs"]
 pub mod app;
 #[path = "button_cards/auto.rs"]

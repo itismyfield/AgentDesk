@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::button_cards::app::{Input, Press as AppPress, Refused};
+use super::button_cards::answer::{Input, Press as AppPress, Refused};
 use super::http::{
     dispatch_channel_card, dispatch_channel_edit_as, dispatch_channel_files, is_archived_thread,
 };
@@ -1297,13 +1297,10 @@ pub(super) async fn app_cards(pool: &PgPool) -> Result<Vec<AppCard>, Error> {
 
 pub(super) async fn app_answer(
     pool: &PgPool,
-    shared: &Arc<SharedData>,
+    access: Access,
     owner: u64,
     press: AppPress<'_>,
 ) -> Result<bool, Refused> {
-    let access = shared
-        .choice_access()
-        .ok_or_else(|| Refused::Unavailable("discord client unavailable".into()))?;
     let (nonce, _) = press.card.rsplit_once('-').ok_or(Refused::Unknown)?;
     let row = Row::load(pool, nonce).await?;
     let mut row = row
