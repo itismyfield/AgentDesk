@@ -501,6 +501,13 @@ pub struct IdleScan<'a> {
 }
 
 impl IdleScan<'_> {
+    pub async fn repeat(&self) {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            self.run().await;
+        }
+    }
+
     pub async fn run(&self) {
         let shared = self.shared;
         use crate::services::agy_acp::dialect::Dialect;

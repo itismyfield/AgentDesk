@@ -722,6 +722,11 @@ mod tests {
             inbound(serde_json::json!({"jsonrpc": "2.0", "id": 2,
                 "result": {"stopReason": "end_turn"}}))
         };
+        let tool = |status: &str| {
+            update(
+                serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "t", "status": status}),
+            )
+        };
         let hour = 60 * 60 * 1000;
         for (case, age, holds, records, rests) in [
             ("nothing ran", 0, false, vec![], true),
@@ -732,6 +737,34 @@ mod tests {
                 false,
                 vec![spawned(), finished(), answers(), answered(), over()],
                 true,
+            ),
+            (
+                "told in its turn",
+                0,
+                false,
+                vec![
+                    prompt(),
+                    spawned(),
+                    tool("pending"),
+                    finished(),
+                    tool("completed"),
+                    ended(),
+                ],
+                true,
+            ),
+            (
+                "not told yet",
+                0,
+                false,
+                vec![
+                    prompt(),
+                    spawned(),
+                    tool("pending"),
+                    tool("completed"),
+                    finished(),
+                    ended(),
+                ],
+                false,
             ),
             ("worker runs", hour, false, vec![launch(), over()], false),
             (

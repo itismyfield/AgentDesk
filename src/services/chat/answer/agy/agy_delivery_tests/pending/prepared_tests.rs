@@ -1718,7 +1718,6 @@ fn prepare_recorded_still_refuses_an_open_foreground_journal_pg() {
 #[test]
 fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg() {
     use crate::services::agy_acp::dialect::FORMER_PROMISE;
-    use crate::services::agy_acp::relay::LOG;
     use crate::services::chat::previous_provider_session::IdleScan;
     use serde_json::json;
     let tool = |id: &str, name: &str, meta: serde_json::Value, input: serde_json::Value| {
@@ -1802,24 +1801,35 @@ fn a_resting_connection_with_a_former_promise_reopens_the_same_conversation_pg()
         let check = async |rig: &mut Rig, log: Log| {
             let shared = rig.shared();
             let reconciled = &shared.restart.reconcile_done;
-            reconciled.store(true, std::sync::atomic::Ordering::Release);
+            reconciled.store(case != "plain", std::sync::atomic::Ordering::Release);
+            let retired =
+                async || stored(&rig.pool, &rig.owner).await.state == HostedState::Retired;
             let scan = async || {
-                let journal = std::fs::File::options().append(true).open(log.0.join(LOG));
-                let boot = std::time::SystemTime::now();
-                let written = boot - Duration::from_secs(waited);
-                journal.unwrap().set_modified(written).unwrap();
                 sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-make_interval(secs => $1)")
                     .bind(waited as f64)
                     .execute(&rig.pool)
                     .await
                     .unwrap();
-                IdleScan {
+                let boot = std::time::SystemTime::now();
+                let idle = IdleScan {
                     shared: &shared,
                     boot,
+                };
+                if case != "plain" {
+                    idle.run().await;
+                    return retired().await;
                 }
-                .run()
-                .await;
-                stored(&rig.pool, &rig.owner).await.state == HostedState::Retired
+                let closed = async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    reconciled.store(true, std::sync::atomic::Ordering::Release);
+                    while !retired().await {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                };
+                tokio::select! {
+                    () = idle.repeat() => false,
+                    closed = tokio::time::timeout(Duration::from_secs(40), closed) => closed.is_ok(),
+                }
             };
             let conversation = rig.selector().await;
             for (at, prompt) in sent.iter().enumerate() {
