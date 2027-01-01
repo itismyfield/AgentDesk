@@ -3492,15 +3492,21 @@ fn answer_time_starts_at_its_own_first_request_after_failed_setup_and_media_retr
             }
             append(Record::Seal, None);
         });
-        let answer = output::recorded_prompt(&dir, &header, key)
+        let mut answer = output::recorded_prompt(&dir, &header, key)
             .unwrap()
             .unwrap();
         let accepted = if retried { 90 } else { 62 };
         assert_eq!(answer.accepted_ms, Some(at(accepted).timestamp_millis()));
-        let (times, _) = answer
-            .closing(root.path(), Some(transcript.clone()))
-            .unwrap();
-        assert_eq!(times, Some((at(60), at(100))), "retried={retried}");
+        let closing = |answer: &output::RecordedPrompt, own| {
+            let (times, dated, _) = answer.closing(root.path(), own).unwrap();
+            (times, dated)
+        };
+        let span = Some((at(60), at(100)));
+        let own = || Some(transcript.clone());
+        assert_eq!(closing(&answer, own()), (span, true), "retried={retried}");
+        assert_eq!(closing(&answer, None), (span, false));
+        answer.terminal_at = Some(at(59));
+        assert_eq!(closing(&answer, own()), (None, true));
     }
 }
 

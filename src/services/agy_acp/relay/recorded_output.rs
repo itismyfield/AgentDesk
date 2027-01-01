@@ -215,13 +215,12 @@ impl RecordedPrompt {
         &self,
         root: &Path,
         own: Option<TranscriptSource>,
-    ) -> Result<(Option<AnswerTimes>, Option<TranscriptSource>), StoreError> {
+    ) -> Result<(Option<AnswerTimes>, bool, Option<TranscriptSource>), StoreError> {
         let sent = own.as_ref().and_then(transcript_start);
         let dated = sent.is_some() || self.key.is_autonomous(self.execution_nonce);
         let started = self
             .launched_ms
             .or(self.accepted_ms)
-            .filter(|_| dated)
             .and_then(chrono::DateTime::from_timestamp_millis)
             .or(sent);
         let ended = self
@@ -238,7 +237,7 @@ impl RecordedPrompt {
                 .find_map(|live| live.transcript),
             own => own,
         };
-        Ok((times, source))
+        Ok((times, dated, source))
     }
 
     pub fn permission_timeout(&self) -> bool {

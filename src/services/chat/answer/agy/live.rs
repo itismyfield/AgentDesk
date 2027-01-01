@@ -682,10 +682,11 @@ impl<'a> LiveReplay<'a> {
         let channel = self.lease.key.destination.get();
         let live = self.journal.state().live.as_ref();
         let own = live.and_then(|live| live.transcript.clone());
-        let (times, source) = prompt.closing(root, own)?;
-        let quota = match times {
-            Some(_) => recorded_quota(prompt, source.as_ref(), projection).await,
-            None => None,
+        let (times, dated, source) = prompt.closing(root, own)?;
+        let shown = times.filter(|_| dated);
+        let quota = match dated {
+            true => recorded_quota(prompt, source.as_ref(), projection).await,
+            false => None,
         };
         let steering = projection.steering(prompt).await;
         let steering = steering.map_err(|error| {
@@ -699,7 +700,7 @@ impl<'a> LiveReplay<'a> {
             )
             || !full.contains(['|', '['])
         {
-            return self.seal(prompt, times, steering, quota);
+            return self.seal(prompt, shown, steering, quota);
         }
         let rendered = render_body(&prompt.output, self.posted_speech());
         let raw = rendered.body[rendered.posted..].to_owned();
@@ -714,7 +715,7 @@ impl<'a> LiveReplay<'a> {
                 .await
                 .map(|display| (raw, display))
         };
-        self.seal_with_display(prompt, times, steering, quota, display)
+        self.seal_with_display(prompt, shown, steering, quota, display)
     }
 
     pub(crate) fn seal(
