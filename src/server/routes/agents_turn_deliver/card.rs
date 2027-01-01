@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::postgres::shared_config::{self, Setting};
-use crate::services::chat::button_cards::settle;
+use crate::services::chat::cards::receipt::settle;
 use crate::services::cluster::{
     intake_router_hook::SessionOwnerResolution, node_registry::list_worker_nodes,
 };

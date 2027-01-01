@@ -8,7 +8,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::error::{Result as ProjectResult, read_unavailable};
-use super::phases::listed;
+use super::phases::{listed, progress};
 use super::{Activity, Control, Workspaces, missing, runs};
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
@@ -110,6 +110,7 @@ pub struct ProjectCard {
     control_epoch: i64,
     max_active_items: i32,
     decision_agent: Option<String>,
+    wake_owner: bool,
     paid_cap_usd: Option<f64>,
     private: bool,
     repo: Option<String>,
@@ -206,6 +207,16 @@ pub struct Pending {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemProgress"))]
+pub struct Progress {
+    started_at: Option<DateTime<Utc>>,
+    last_moved_at: Option<DateTime<Utc>>,
+    reason: Option<String>,
+    next_check_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectPullRequest"))]
 pub struct PullRequest {
     number: i64,
@@ -238,6 +249,7 @@ pub struct ProjectItemCard {
     phases: Vec<ProjectItemPhase>,
     waiting: Option<Waiting>,
     pending: Option<Pending>,
+    progress: Option<Progress>,
     pull_request: Option<PullRequest>,
     agent: Option<Agent>,
     labels: Vec<String>,
@@ -314,6 +326,7 @@ pub async fn projects(
                     'status', p.status, 'control', p.control, 'stop_mode', p.stop_mode,
                     'control_epoch', p.control_epoch,
                     'max_active_items', p.max_active_items, 'decision_agent', p.decision_agent,
+                    'wake_owner', p.wake_owner,
                     'paid_cap_usd', p.paid_cap_usd, 'private', p.private, 'repo', p.repo,
                     'revision', p.revision, 'pipeline_revision', p.pipeline_revision,
                     'created_at', p.created_at, 'updated_at', p.updated_at,
@@ -494,12 +507,13 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
         project["goals"] = json!(goals);
     }
     let items: Vec<Value> = sqlx::query_scalar(listed!("$2",
-        "SELECT jsonb_build_object(
+        concat!("SELECT jsonb_build_object(
             'id', i.id, 'title', i.title, 'stage', i.place, 'status', i.status,
             'stage_entered_at', i.since,
             'elapsed_seconds', GREATEST(0, floor(EXTRACT(EPOCH FROM CASE
                 WHEN i.status IN ('done','failed','cancelled') THEN i.since - added.created_at
                 ELSE NOW() - i.since END))::BIGINT),
+            'progress', work.progress,
             'blocked_reason', COALESCE(i.waiting->>'text', i.pending->>'text'),
             'decision_request_id', decision.request_id, 'decision_url', CASE
                 WHEN i.pending->>'reason'='user_reply' AND decision.request_id IS NULL THEN i.choice_url
@@ -508,6 +522,7 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
              SELECT item_uid, min(created_at) AS created_at
              FROM project_events WHERE kind = 'item_created' GROUP BY item_uid
          ) added ON added.item_uid = i.uid
+         ", progress!(), "
          LEFT JOIN LATERAL (
              SELECT d.request_id, CASE WHEN f.guild_id ~ '^[0-9]+$'
                 AND p.forum_thread_id ~ '^[0-9]+$' AND p.forum_message_id ~ '^[0-9]+$'
@@ -539,7 +554,7 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
                              AND o.ordinal=ANY(e.option_ordinals)))
              ORDER BY d.created_at, d.request_id LIMIT 1) decision ON true
          WHERE i.project_id=$1 AND i.eval IS NULL ORDER BY i.id"
-    ))
+    )))
     .bind(id)
     .bind(&*WAIT_LABELS)
     .fetch_all(conn)
@@ -660,11 +675,11 @@ pub async fn items(
     limit: i64,
 ) -> Read<Vec<(i64, ProjectItemCard)>> {
     let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!("$7",
-        "SELECT i.item_seq, jsonb_build_object(
+        concat!("SELECT i.item_seq, jsonb_build_object(
                     'id', i.id, 'project_id', i.project_id, 'revision', i.revision,
                     'status', i.status, 'title', i.title, 'priority', i.priority, 'board_stage', i.place,
                     'stage_entered_at', i.since, 'phases', i.phases, 'waiting', i.waiting, 'pending', i.pending,
-                    'labels', i.labels, 'updated_at', i.updated_at,
+                    'progress', work.progress, 'labels', i.labels, 'updated_at', i.updated_at,
                     'pinned_pipeline_revision', v.revision,
                     'agent', CASE WHEN g.id IS NOT NULL THEN jsonb_build_object('id', g.id) END,
                     'pull_request', CASE WHEN i.pr_state IS NOT NULL THEN jsonb_build_object(
@@ -674,7 +689,7 @@ pub async fn items(
                             'repo', i.repo, 'number', i.issue_number, 'title', i.issue_title,
                             'url', 'https://github.com/' || i.repo || '/issues/' || i.issue_number,
                             'state', i.issue_state, 'assignees', i.assignees) END)
-         FROM listed i
+         FROM listed i ", progress!(), "
          LEFT JOIN project_pipeline_revisions v ON v.id = i.pipeline_revision_id
          LEFT JOIN LATERAL (
              SELECT a.id FROM (
@@ -688,7 +703,7 @@ pub async fn items(
            AND ($3::TEXT IS NULL OR i.place = $3) AND (NOT $4 OR i.waiting IS NOT NULL)
            AND ($5::BIGINT IS NULL OR i.item_seq < $5)
          ORDER BY i.item_seq DESC LIMIT $6"
-    ))
+    )))
     .bind(project)
     .bind(by.id)
     .bind(by.board_stage)
