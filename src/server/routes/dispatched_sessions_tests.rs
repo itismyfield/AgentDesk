@@ -365,6 +365,9 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             state.health_registry = Some(registry.clone());
             let config = Arc::make_mut(&mut state.config);
             config.runtime.session_terminate_enabled = Some(true);
+            if routine {
+                config.session_idle.close_minutes = 90;
+            }
 
             crate::config_live_reload::install(config.clone());
             let mut owner = owner(&channel_id.to_string());
@@ -481,7 +484,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     crate::config_live_reload::install(updated);
                     360
                 }
-                _ => 90,
+                _ => 30,
             };
             for (status, minutes) in [("turn_active", 420), ("idle", idle_minutes - 1), ("idle", idle_minutes), ("idle", idle_minutes + 1)] {
                 sqlx::query("UPDATE sessions SET status = $2, last_heartbeat = NOW() - $3 * INTERVAL '1 minute' WHERE id = $1")
@@ -686,7 +689,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     rows.insert(0, user.clone());
                     let start = rows.iter().position(|r| r["subtype"] == "compact_boundary").unwrap();
                     let at = chrono::Utc::now() - chrono::Duration::minutes(90);
-                    let recent = at + chrono::Duration::minutes(54);
+                    let recent = at + chrono::Duration::minutes(75);
                     for (index, row) in rows.iter_mut().enumerate() {
                         row["timestamp"] = json!(if index < start { at } else { recent });
                     }

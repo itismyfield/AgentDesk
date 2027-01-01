@@ -68,7 +68,7 @@ const PENDING_TEXTS: Record<string, [ko: string, en: string]> = {
   seat: ["시작할 자리가 나기를 기다려요", "Waiting for a slot to start"],
   resource: ["자원을 쓰는 다른 일감이 끝나기를 기다려요", "Waiting for another item to release the resource"],
   agent_runs_full: ["시작할 자리가 나기를 기다려요", "Waiting for a slot to start"],
-  node_strained: ["컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요", "Waiting for free memory or CPU on a computer"],
+  node_strained: ["컴퓨터의 메모리에 여유가 나기를 기다려요", "Waiting for free memory on a computer"],
   provider_login: ["다시 로그인해야 해요.\n이 단계를 실행할 컴퓨터에서 AI 계정에 로그인해 주세요.", "Sign in again.\nSign in to the AI account on the computer that runs this stage."],
   provider_limited: ["AI 사용 한도가 풀리기를 기다려요", "Waiting for the AI usage limit to reset"],
   provider_paused: ["AI 서비스가 멈춰 있어요. 서비스의 일시 정지 설정을 확인해 주세요", "The AI service is paused. Check its pause setting"],

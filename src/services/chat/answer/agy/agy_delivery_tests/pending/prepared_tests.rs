@@ -3245,6 +3245,36 @@ fn typed_screen(case: TypedCase) {
             .map(|s| posts_of(rig, s)),
             [0, 1, 1, 1]
         );
+        if matches!(case, TypedCase::Restart) {
+            use crate::services::tui_o::store::agy_delivery::{active, purge_done};
+            poll_within(
+                async || {
+                    let open = active(&root, channel).unwrap();
+                    open.is_empty().then_some(()).ok_or("still open".into())
+                },
+                Duration::from_secs(5),
+                "archive both replies",
+            )
+            .await
+            .unwrap();
+            gate.lost();
+            let later = std::time::SystemTime::now() + Duration::from_secs(31 * 86400);
+            purge_done(&root, later).unwrap();
+            resume().await;
+            let reply = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","content":"month later answer"});
+            writeln!(file, "{}\n{reply}", typed(4, "month later")).unwrap();
+            expect("month later answer").await;
+            assert_eq!(
+                [
+                    "from discord",
+                    "discord answer",
+                    "from terminal",
+                    "terminal answer"
+                ]
+                .map(|s| posts_of(rig, s)),
+                [0, 1, 1, 1]
+            );
+        }
         if matches!(case, TypedCase::Restart | TypedCase::IdleExit) {
             use crate::services::chat::button_cards::fixtures::AGY_MODELS;
             use crate::services::chat::watch::activity::choice_window::CHOICE_WINDOWS;

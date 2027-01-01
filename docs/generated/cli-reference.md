@@ -504,6 +504,8 @@ Usage: `agentdesk routine add [OPTIONS]`
 | `--agent-id <AGENT_ID>` | `String` |  |  |
 | `--requester-channel-id <REQUESTER_CHANNEL_ID>` | `String` |  | 부탁받은 채널이나 스레드 ID |
 | `--execution-mode <EXECUTION_MODE>` | `String` | `script` |  |
+| `--provider <PROVIDER>` | `String` |  | claude, codex, antigravity 중 하나로 고정하거나 auto로 실행할 때마다 고릅니다. 생략하면 채널 설정을 따릅니다 |
+| `--model <MODEL>` | `String` |  | 고정한 AI의 모델 |
 | `--name <NAME>` | `String` |  | 이름 |
 | `--description <DESCRIPTION>` | `String` |  | 언제 무엇을 해 주는지 한 줄로 입력하세요 |
 | `--test` | flag |  | 시험용 루틴으로 등록합니다 |

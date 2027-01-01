@@ -40,9 +40,20 @@ pub(in crate::services::chat) fn bound(id: u64, agent: &str) -> bool {
     bound_agent(id.into()).as_deref() == Some(agent)
 }
 
+const MENU_RESEND: u64 = 2;
 pub(in crate::services::chat) const NOTICE: &str = "resend-notice";
-pub(in crate::services::chat) const MISSING_FILES: &str =
-    "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
+pub const MISSING_FILES: &str = "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
+
+pub(in crate::services::chat) fn menu_token(press: u64) -> String {
+    uuid::Uuid::from_u64_pair(MENU_RESEND, press)
+        .simple()
+        .to_string()
+}
+
+fn resends(token: &str) -> bool {
+    resend_message(token).is_some()
+        || uuid::Uuid::parse_str(token).is_ok_and(|token| token.as_u64_pair().0 == MENU_RESEND)
+}
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ResendAttachments {
@@ -61,6 +72,14 @@ pub(in crate::services::chat) fn resend_model(prompt: String, uploads: PendingUp
 }
 
 impl ResendAttachments {
+    pub(in crate::services::chat) fn new(uploads: PendingUploads, prompt: String) -> Self {
+        Self { uploads, prompt }
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
     pub async fn prepare(self, pool: &PgPool, channel: ChannelId) -> Option<String> {
         use crate::services::chat::input::input_payload::{
             prepare_busy_uploads, render_input_chunks,
@@ -254,7 +273,7 @@ pub(in crate::services::chat) async fn accept(
             Some(note) => format!("{note}\n\n{text}"),
             None => text,
         };
-        let text = if resend_message(token).is_some() {
+        let text = if resends(token) {
             surface.model()["input"]
                 .as_str()
                 .ok_or("missing card input")?
@@ -283,7 +302,7 @@ pub(in crate::services::chat) async fn accept(
             payload["input_id"] = json!(input);
             payload["notice"] = json!(notice);
         }
-        if resend_message(token).is_some() && !surface.model()["resend"].is_null() {
+        if resends(token) && !surface.model()["resend"].is_null() {
             payload["resend"] = surface.model()["resend"].clone();
         }
         Some(payload)
@@ -408,6 +427,23 @@ impl SharedData {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("card delivery unanswered: {0}")]
+pub(in crate::services::chat) struct Unanswered(String);
+
+pub(in crate::services::chat) async fn delivery(
+    pool: &PgPool,
+    token: &str,
+) -> Result<(String, Option<String>), Error> {
+    sqlx::query_as(
+        "SELECT delivery_state,pending_payload->>'refused' FROM discord_chat_cards WHERE card_token=$1",
+    )
+    .bind(token)
+    .fetch_one(pool)
+    .await
+    .map_err(Into::into)
+}
+
 pub(in crate::services::chat) async fn pending_card(
     pool: &PgPool,
     token: &str,
@@ -463,9 +499,10 @@ pub(in crate::services::chat) async fn deliver(
             let path = format!("/api/agents/{agent}/turn/deliver");
             let post = crate::services::chat::local_api::post_card_input(&path, &body);
             let sent = async {
-                let response = post.await?;
+                let response = post.await.map_err(Unanswered)?;
                 let status = response.status().as_u16();
-                let result: Value = response.json().await?;
+                let result = response.json::<Value>().await;
+                let result = result.map_err(|error| Unanswered(error.to_string()))?;
                 if result["remote"] != true {
                     for previous in ["pending", "unknown"] {
                         settle(pool, &body, status, &result, previous).await?;

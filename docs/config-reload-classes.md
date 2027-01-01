@@ -35,6 +35,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.bots.*.agent` | restart | `src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.auth` | restart | `src/services/chat/settings/read.rs` load_bot_settings (channel access and mention lists update live in owner_cleanup) |
 | `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
+| `discord.auto_reads_owner_text` | live | `src/services/chat/models/auto.rs` choose (agent IDs whose owner-written first text may be judged) |
 | `discord.channel_ai_switch` | live | `src/db/agents/channel_common.rs` channel_switchable |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
 | `discord.dm_default_agent` | live | `src/config/discord.rs` ignore_retired_dm_agent (retired, value ignored) |
@@ -163,7 +164,7 @@ seconds with content comparison, independently of native filesystem notification
 | `mobile` | restart | `src/server/routes/mobile.rs` caller, relay_key and card answers (AppState.config Arc built in server::run) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/chat/answer/agy/translate.rs` configured_endpoint (current()) |
-| `session_idle.close_minutes` | live | `src/config.rs` session_idle (each sweep and termination check) |
+| `session_idle.close_minutes` | live | `src/config.rs` session_idle (each terminal sweep and structured relay retirement request) |
 | `session_idle.new_session_hours` | live | `src/services/tui_input/human_frame/history/v2/transcript_evidence.rs` auto_clear_expired_at (each resume decision) |
 | `session_hosts` | restart | `src/config/session_hosts.rs` install (endpoints at boot, channel assignments via refresh_bindings) |
 | `integrations.google_calendar` | restart | `src/server/routes/personal_site.rs` Site (owner, calendar and OAuth credential file captured at boot) |
