@@ -1,3 +1,4 @@
+import { credentialScope } from "./authState";
 import { z } from "zod";
 import { ApiRequestError, request, type WireInput } from "./httpClient";
 import type * as Wire from "./generated/dashboardResponses";
@@ -54,7 +55,7 @@ const pairingSchema = z.object({
     dm_state: z.enum(["pending", "sent", "failed"]),
   }),
 });
-const sessionSchema = z.object({ authenticated: z.boolean(), user: z.object({ id: z.string() }).nullish(), expires_at: z.string().nullish() });
+const sessionSchema = z.object({ show_start: z.boolean().optional(), authenticated: z.boolean(), user: z.object({ id: z.string(), home_start_views: z.number().optional() }).nullish(), expires_at: z.string().nullish() });
 const refusalSchema = z.object({ context: z.object({ reason: z.string() }) });
 
 export type DecisionPageResponseInput = WireInput<typeof pageSchema, Wire.DecisionPageResponse>;
@@ -77,6 +78,18 @@ export function listDecisions(status: "open" | "all", cursor: string | null, sig
   return request(`/api/decision-inbox?${query}`, { ...QUIET, signal }, pageSchema);
 }
 
+export async function getDecisionImage(id: string, index: number, signal: AbortSignal): Promise<Blob> {
+  const auth = credentialScope();
+  const scoped = AbortSignal.any([signal, auth.signal]);
+  const response = await fetch(decisionPath(id) + "/images/" + index, { credentials: "same-origin", cache: "no-store",
+    redirect: "error", headers: auth.token ? { Authorization: "Bearer " + auth.token } : {}, signal: scoped });
+  if (!response.ok || !["image/png", "image/jpeg"].includes(response.headers.get("Content-Type") ?? "")) throw new Error("Decision image unavailable");
+  const blob = await response.blob();
+  scoped.throwIfAborted();
+  if (blob.size > 2 * 1024 * 1024 || !blob.size) throw new Error("Invalid decision image");
+  return blob;
+}
+
 export async function getDecision(id: string, signal?: AbortSignal): Promise<Decision> {
   return (await request(decisionPath(id), { ...QUIET, signal }, detailSchema)).decision;
 }
@@ -86,6 +99,9 @@ export const selectOptions = (id: string, ordinals: number[], multiple: boolean)
 
 export const sendOpinion = (id: string, text: string, key: string) =>
   request(`${decisionPath(id)}/opinions`, post({ text, idempotency_key: key }), recordedSchema);
+
+export const claimHomeStart = () =>
+  request("/api/user-session/home-start", { ...post({}), maxRetries: 0 }, sessionSchema);
 
 export const getUserSession = (signal?: AbortSignal) =>
   request("/api/user-session", { ...QUIET, signal }, sessionSchema);
