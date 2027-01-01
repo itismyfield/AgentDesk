@@ -1605,8 +1605,7 @@ async fn drive(
     let mut setup_done = Some(setup_done);
     let lane = launch.header().lane_review;
     let mode = match (dialect, lane) {
-        (Dialect::Claude, Some(true)) => Some("default"),
-        (Dialect::Claude, Some(false)) => Some("auto"),
+        (Dialect::Claude, Some(_)) => Some("auto"),
         (Dialect::Codex, Some(true)) => Some("read-only"),
         (Dialect::Codex, Some(false)) => Some("workspace-write"),
         _ => dialect.permission_mode(request.cswap_account),
@@ -1615,10 +1614,10 @@ async fn drive(
         if dialect == Dialect::Claude
             && let Some(review) = lane
         {
-            let mut tools = vec!["Bash", "Read", "Write", "AskUserQuestion"];
+            let mut tools = vec!["Bash", "Read"];
             let mut sources = vec!["user"];
             if !review {
-                tools.push("Edit");
+                tools.extend(["Write", "AskUserQuestion", "Edit"]);
                 sources.push("project");
             }
             params["_meta"]["claudeCode"]["options"] = json!({

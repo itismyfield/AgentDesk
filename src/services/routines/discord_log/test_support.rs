@@ -26,6 +26,7 @@ pub fn routine_with_thread(
         last_result: None,
         checkpoint: None,
         discord_thread_id: discord_thread_id.map(ToOwned::to_owned),
+        resume_channel_id: None,
         requester_thread_id: None,
         execution_mode: None,
         timeout_secs: None,

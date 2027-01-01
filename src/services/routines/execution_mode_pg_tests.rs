@@ -1716,7 +1716,7 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
             assert!(edit.contains("중간에 끊김"));
         } else {
             assert!(edit.contains("예약 실행을 시작하거나 마치지 못했어요."));
-            assert!(edit.contains("예약 작업이 멈췄어요. 이 채널에 다시 켜 달라고 쓰면 돼요."));
+            assert!(edit.contains("예약 작업이 멈췄어요.") && !edit.contains("다시 켜 달라고"));
         }
     }
     pool.close().await;
@@ -2066,7 +2066,11 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
     assert_eq!(final_row.next_due_at, None);
     assert!(
         !store
-            .resume_routine(&attached_id, Some(make_due().next_due_at.unwrap()))
+            .resume_routine(
+                &attached_id,
+                Some(make_due().next_due_at.unwrap()),
+                Default::default()
+            )
             .await
             .unwrap()
     );
@@ -2288,7 +2292,11 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     assert_eq!(paused.pause_reason.as_deref(), Some("manual"));
     assert!(
         store
-            .resume_routine(&id, Some(Some(Utc::now() - Duration::minutes(1))))
+            .resume_routine(
+                &id,
+                Some(Some(Utc::now() - Duration::minutes(1))),
+                Default::default()
+            )
             .await
             .unwrap()
     );
