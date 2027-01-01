@@ -535,15 +535,26 @@ fn agy_transcript(home: &std::path::Path, id: &str) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn an_expired_direct_stream_is_not_resumed_in_interactive_mode_pg() -> anyhow::Result<()> {
-    direct_expiry(false).await
+    direct_expiry(IdleCase::Thread).await
 }
 
 #[tokio::test]
 async fn idle_scan_posts_once_without_input_and_survives_restart_pg() -> anyhow::Result<()> {
-    direct_expiry(true).await
+    direct_expiry(IdleCase::Channel).await
 }
 
-async fn direct_expiry(scheduled: bool) -> anyhow::Result<()> {
+#[tokio::test]
+async fn idle_scan_keeps_a_conversation_with_a_waiting_message_pg() -> anyhow::Result<()> {
+    direct_expiry(IdleCase::Waiting).await
+}
+
+enum IdleCase {
+    Thread,
+    Channel,
+    Waiting,
+}
+
+async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
     use super::{ChannelId, ExpiryTarget, ProviderKind, expire_before_resume};
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::chat::agy_delivery::recorded_resume_selector;
@@ -562,7 +573,12 @@ async fn direct_expiry(scheduled: bool) -> anyhow::Result<()> {
     let pool = db.connect_and_migrate().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(if scheduled { 11_360_491 } else { 11_360_490 });
+    let scheduled = matches!(case, IdleCase::Channel);
+    let channel = ChannelId::new(match case {
+        IdleCase::Thread => 11_360_490,
+        IdleCase::Channel => 11_360_491,
+        IdleCase::Waiting => 11_360_492,
+    });
     use crate::services::chat::{outbound::test_rest, test_fixtures::discord_http::MockDiscord};
     let discord = MockDiscord::channel_with_first_post_error(channel.get(), !scheduled).await;
     let _rest = test_rest::install(discord.http.clone());
@@ -592,8 +608,7 @@ async fn direct_expiry(scheduled: bool) -> anyhow::Result<()> {
     )
     .map_err(anyhow::Error::msg)?;
     std::fs::create_dir_all(&dir)?;
-    std::fs::File::create(dir.join(format!("{id}.jsonl")))?
-        .set_modified(SystemTime::now() - Duration::from_secs(49 * 3600))?;
+    let file = std::fs::File::create(dir.join(format!("{id}.jsonl")))?;
     sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,raw_provider_session_id,hosted_execution)
         VALUES ($1,'claude','idle','discord_channel',$2,$3,$4,$5,$6)")
         .bind(&key).bind(&shared.token_hash).bind(channel.to_string()).bind(cwd.to_str()).bind(&id).bind(test_support::wire(&record)).execute(&pool).await?;
@@ -617,6 +632,30 @@ async fn direct_expiry(scheduled: bool) -> anyhow::Result<()> {
         .expire_idle_conversations(&pool, "test-node")
         .await
     };
+    scan(since).await;
+    assert_eq!(resume().await.as_ref(), Some(&id));
+    file.set_modified(SystemTime::now() - Duration::from_secs(49 * 3600))?;
+    if matches!(case, IdleCase::Waiting) {
+        use crate::services::turn_orchestrator::test_support::queue_item;
+        let mailbox = shared.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&shared.queue_persistence_context(&provider), channel)
+            .await
+            .unwrap();
+        mailbox
+            .v2_admit_ticket(
+                queue_item(channel.get(), 17, 7, 1, "이어서 알려줘"),
+                "ticket-17".into(),
+            )
+            .await
+            .unwrap();
+        scan(since).await;
+        assert_eq!(resume().await.as_ref(), Some(&id));
+        assert!(discord.every_write().is_empty());
+        pool.close().await;
+        db.drop().await;
+        return Ok(());
+    }
     scan(SystemTime::now() - Duration::from_secs(48 * 3600)).await;
     IdleScan {
         shared: &shared,

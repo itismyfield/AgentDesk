@@ -888,7 +888,12 @@ impl ExpiryTurn {
 
     async fn quiet(&self) -> bool {
         if self.scheduled
-            && !super::session_idle_cleanup::inputs_idle(&self.shared, self.channel, None).await
+            && (!super::session_idle_cleanup::inputs_idle(&self.shared, self.channel, None).await
+                || super::mailbox_probe::settlement_holds_turn_or_unreadable(
+                    &self.shared,
+                    self.channel,
+                )
+                .await)
         {
             return false;
         }
