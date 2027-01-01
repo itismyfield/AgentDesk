@@ -628,22 +628,33 @@ async fn run_show_names_the_round_of_every_result_taken_below_the_bar_pg() {
     world.close(server).await;
 }
 
-#[tokio::test]
-async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
+fn pictures() -> [Vec<u8>; 2] {
     const SMALL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mMwBAAAMwAyxxqb7AAAAABJRU5ErkJggg==";
     const WHOLE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    [SMALL, WHOLE].map(|by| STANDARD.decode(by).unwrap())
+}
+
+async fn put_picture(world: &World, bytes: &[u8]) -> String {
+    let path = world.tools.path().join("result");
+    std::fs::write(&path, bytes).unwrap();
+    let put = "agentdesk project artifact put --agent lab-agent --media image/png";
+    let (_, stored) = world.cli(&format!("{put} {}", path.display())).await;
+    stored["artifact"]["hash"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
     let world = World::open().await;
     let server = world.serve(FALLBACK);
-    let [preview, picture] = [SMALL, WHOLE].map(|by| STANDARD.decode(by).unwrap());
-    let put = async |bytes: &[u8]| {
-        let path = world.tools.path().join("result");
-        std::fs::write(&path, bytes).unwrap();
-        let put = "agentdesk project artifact put --agent lab-agent --media image/png";
-        let (_, stored) = world.cli(&format!("{put} {}", path.display())).await;
-        stored["artifact"]["hash"].as_str().unwrap().to_owned()
-    };
-    let (small, whole) = (put(&preview).await, put(&picture).await);
-    let (drawn, words) = (put(b"drawn").await, put(b"words").await);
+    let [preview, picture] = pictures();
+    let (small, whole) = (
+        put_picture(&world, &preview).await,
+        put_picture(&world, &picture).await,
+    );
+    let (drawn, words) = (
+        put_picture(&world, b"drawn").await,
+        put_picture(&world, b"words").await,
+    );
     let nowhere = format!("sha256:{}", "0".repeat(64));
     let seen = json!({"outputs": {"doc": drawn}, "preview": small});
     let text = json!({"outputs": {"doc": words}});
@@ -691,6 +702,140 @@ async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
     world.decide(&question, Some("accept")).await;
     let steps = ["make rejected", "check failed", "make granted"];
     assert_eq!(world.steps("code", "art").await, steps);
+
+    world
+        .shaped("gallery", headless(), |body| {
+            by_a_person(body);
+            body["pipeline"]["stages"][1]["run"]["decision"]["images"] = json!(["doc"]);
+        })
+        .await;
+    let drafts: Vec<_> = [&small, &whole, &words]
+        .into_iter()
+        .map(|doc| json!({"outputs":{"doc":doc},"preview":small}))
+        .collect();
+    world.answers("write-votes", &json!({"status":"ok","candidates":drafts}));
+    world.add("gallery", "votes", "고르기").await;
+    let request = world
+        .request(&world.question("gallery", "votes").await)
+        .await;
+    assert_eq!(request.uploads.len(), 4);
+    let places: Vec<_> = request.images.iter().map(|i| i.place.as_deref()).collect();
+    assert_eq!(places.len(), 4);
+    assert!(
+        places[..3]
+            .iter()
+            .all(|p| p.is_some_and(|p| p.starts_with("option:pick-")))
+    );
+    assert_eq!(
+        (places[3], request.images[3].caption.as_deref()),
+        (None, Some("doc"))
+    );
+    assert!(request.context.contains("doc(네 장을 넘음)"));
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_question_shows_the_chosen_pictures_and_names_the_missing_ones_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(FALLBACK);
+    let shape = |body: &mut Value, select: bool| {
+        body["pipeline"]["stages"] = json!([
+            {"id":"make","name":"그리기","run":headless(),"outputs":{"before":"file","after":"file"}},
+            {"id":"check","name":"확인","judges":"make","run":{"decision":{
+                "ask":"이대로 갈까요?","options":[
+                {"key":"yes","label":"좋다","result":"pass"},
+                {"key":"again","label":"다시","result":"fail"}]}}}]);
+        if select {
+            body["pipeline"]["stages"][1]["run"]["decision"]["images"] = json!(["before", "after"]);
+        }
+    };
+    world
+        .shaped("code", headless(), |body| shape(body, true))
+        .await;
+    world
+        .shaped("plain", headless(), |body| shape(body, false))
+        .await;
+    let [before, after] = pictures();
+    let first = put_picture(&world, &before).await;
+    let second = put_picture(&world, &after).await;
+    let report = |first: &str, second: &str| json!({"status":"ok","outputs":{"after":second,"before":first}});
+    let both = report(&first, &second);
+    let original = super::world::decision(2)["context"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    for (project, item, selected) in [("code", "shown", true), ("plain", "unselected", false)] {
+        world.answers(&format!("write-{item}"), &both);
+        world.add(project, item, "사진").await;
+        let run = world.question(project, item).await;
+        let request = world.request(&run).await;
+        assert_eq!(request.context, original);
+        if selected {
+            let labels: Vec<_> = request
+                .images
+                .iter()
+                .map(|i| (i.caption.as_deref(), i.place.as_deref()))
+                .collect();
+            assert_eq!(labels, [(Some("before"), None), (Some("after"), None)]);
+            assert_eq!(request.uploads, [before.clone(), after.clone()]);
+        } else {
+            assert!(request.images.is_empty() && request.uploads.is_empty());
+        }
+        world.decide(&run, Some("yes")).await;
+    }
+
+    let nowhere = format!("sha256:{}", "0".repeat(64));
+    let large = put_picture(&world, &vec![0; (2 << 20) + 1]).await;
+    world.answers("write-gaps", &report(&nowhere, &large));
+    world.auto_limit.store(false, Ordering::SeqCst);
+    world.add("code", "gaps", "빠진 사진").await;
+    let turn = world.turn().await;
+    let id: Uuid = turn.origin.split(':').nth(1).unwrap().parse().unwrap();
+    let mut spec = turn.decision();
+    let units = |v: &Value| v.as_str().unwrap().encode_utf16().count();
+    let options: usize = spec["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| units(&o["label"]) + units(&o["effect"]))
+        .sum();
+    let used = 36 + "lab-agent".len() + units(&spec["title"]) + units(&spec["context"]) + options;
+    let padding = "가".repeat(1400 - used);
+    for field in ["context", "recommend"] {
+        spec[field] = json!(format!("{}{padding}", spec[field].as_str().unwrap()));
+    }
+    let report = json!({"decision":spec});
+    let token = turn.told("run submit").split_whitespace().nth(8);
+    let owner = crate::domain::pipeline::digest(&turn.origin);
+    let submit = crate::services::chat::decisions::project::submit(
+        &world.site.pool,
+        &world.site.config,
+        id,
+        "lab-agent",
+        token,
+        &report,
+        &owner,
+    );
+    crate::services::chat::local_api::with_scoped_for_tests(world.port, None, submit)
+        .await
+        .unwrap();
+    let run = world.question("code", "gaps").await;
+    let request = world.request(&run).await;
+    assert!(request.images.is_empty() && request.uploads.is_empty());
+    assert_eq!(
+        request.context,
+        format!("{original}{padding}\n빠진 사진: before(파일 없음), after(너무 큼)")
+    );
+    assert_eq!(
+        request
+            .options
+            .iter()
+            .filter_map(|o| o.key.as_deref())
+            .collect::<Vec<_>>(),
+        ["yes", "again"]
+    );
+    world.decide(&run, Some("yes")).await;
     world.close(server).await;
 }
 
