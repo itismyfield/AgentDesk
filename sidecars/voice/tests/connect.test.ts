@@ -2376,6 +2376,11 @@ test('voice_change_request_picks_the_worker_before_asking_for_approval', async t
   assert.match(String(d.title), /오비서에게 맡길까요\?/)
   assert.deepEqual([d.agent_id, d.target.channel_id], ['helper', helperChannel])
   assert.ok(d.context.endsWith('홍길동한테 초안을 지우라고 해 줘'))
+  Object.assign(f.state, { answer: 'work', route: '', handoffStatus: 503 })
+  await f.say('홍길동한테 사본을 지우라고 해 줘')
+  await f.drain()
+  assert.equal(f.state.approvals, 1)
+  assert.match(f.played.at(-1)!, /누구한테 맡길까\?/)
 })
 
 test('voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_the_bound_agent', async t => {
@@ -2863,7 +2868,7 @@ test('voice_only_routes_to_the_named_worker_when_addressed_and_keeps_external_se
   f.state.agents[1].peer_keywords = ['호칭:연출가', '호칭:별돌']
   f.state.agents[2].peer_keywords = ['호칭:상황판']
   const requests = [['드라마 연출가한테 보낼 편지 초안을 써 줘', 'agent'], ['상황판 보고 숫자가 맞는지 조사해 줘', 'agent'],
-    ['드라마 연출가한테 보낼 편지 찾아 줘', 'agent'], ['드라마 연출가한테 온 편지 찾아 줘', 'agent'], ['상황판 보고 마감이라고 전해 줘', 'agent'],
+    ['드라마 연출가한테 보낼 편지 찾아 줘', 'agent'], ['드라마 연출가한테 온 편지 찾아 줘', 'agent'], ['상황판 보고 마감이라고 전해 줘', 'agent'], ['상황판더러 모레라고 해', 'agent'],
     ['연출가에게 전할 안내문 초안을 작성해 줘', 'agent'], ['연출가한테 일정표 초안 맡겨 줘', 'helper'], ['별돌보고 조사하라고 해', 'helper'],
     ['상황판한테 물어봐 줘', 'archive'], ['드라마 연출가한테 보낼 편지 초안 상황판한테 맡겨 줘', 'archive'], ['상황판 보고 숫자가 맞는지 별돌한테 물어보라고 해', 'helper']]
   for (const [text, route] of requests) {
