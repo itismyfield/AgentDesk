@@ -634,10 +634,12 @@ impl Worker {
         });
         let covered = prompt.request.is_none()
             && !window.folder_trust()
-            && window
-                .record
-                .as_ref()
-                .is_some_and(|r| r.kind == Some(BlockedKind::Permission))
+            && window.record.as_ref().is_some_and(|r| {
+                matches!(
+                    r.kind,
+                    Some(BlockedKind::Permission | BlockedKind::Question)
+                )
+            })
             && prompt
                 .reported_at
                 .is_some_and(|stamp| self.covered_permission == Some((window.opened, stamp)));

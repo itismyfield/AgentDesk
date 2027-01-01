@@ -362,7 +362,10 @@ impl Card {
         {
             return (self.boot != boot || opened == window.opened)
                 && prompt.reported_at == Some(stamp)
-                && record.kind == Some(BlockedKind::Permission)
+                && matches!(
+                    record.kind,
+                    Some(BlockedKind::Permission | BlockedKind::Question)
+                )
                 && !window.folder_trust();
         }
         if self.boot != boot || self.opened != window.opened {

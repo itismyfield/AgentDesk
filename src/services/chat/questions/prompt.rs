@@ -229,29 +229,31 @@ pub(crate) fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
 
 pub(crate) fn permission_window(channel: u64, live: &ChoiceWindow) -> Option<(Uuid, i64)> {
     let (_, id, request) = &live.question.as_ref()?.request;
-    let ChoiceRequest::Approval {
-        detail, private, ..
-    } = request
-    else {
-        return None;
-    };
     let windows = CHOICE_WINDOWS.borrow();
     let window = windows.active.get(&channel)?.as_ref()?;
     let record = window.record.as_ref()?;
-    let same = if let Some(source) = &record.status_id {
-        source == id
-    } else {
-        let (tool, command) = detail.split_once('\n')?;
-        !private && record.says(&format!("approve {tool}: {command}"))
+    let same = match request {
+        ChoiceRequest::Survey(questions) => asked_in(window, questions.first()?),
+        ChoiceRequest::Approval { .. } if record.kind != Some(BlockedKind::Permission) => false,
+        ChoiceRequest::Approval {
+            detail, private, ..
+        } => {
+            if let Some(source) = &record.status_id {
+                source == id
+            } else {
+                let (tool, command) = detail.split_once('\n')?;
+                !private && record.says(&format!("approve {tool}: {command}"))
+            }
+        }
+        _ => false,
     };
     (same
         && live.location.is_some()
         && window.nonce == live.nonce
         && window.owner == live.owner
         && window.location == live.location
-        && !window.first_screen
-        && record.kind == Some(BlockedKind::Permission))
-    .then_some((window.opened, record.window_stamp()?))
+        && !window.first_screen)
+        .then_some((window.opened, record.window_stamp()?))
 }
 
 pub(crate) fn repository_scope(dir: &Path) -> Option<String> {

@@ -3493,6 +3493,8 @@ fn survey_answers_once_in_one_card() {
             assert!(again.to_string().contains("Which parts?"), "{again}");
             assert!(!desk.choose(1, &second, &["0"]).await);
 
+            desk.ask("question", "answer: Ship it? (allow · deny)")
+                .await;
             let rival = permission_hook(desk, endpoint.clone(), &asked, None).await;
             assert!(!desk.choose(1, &again, &["0", "0"]).await);
             assert!(!desk.choose(1, &again, &["3"]).await);
@@ -3506,7 +3508,12 @@ fn survey_answers_once_in_one_card() {
             assert_eq!(answered(&rival.unwrap()), [Value::Null; 0]);
             desk.closed_with(1, "접수").await;
             desk.hook("PostToolUse", tool, Some("q1"), asked).await;
+            let second = std::time::Duration::from_secs(1);
+            let extra = tokio::time::timeout(second, desk.card(Method::POST, 2, ""));
+            let _ = await_within(extra, WAIT_CAP).await;
             assert_eq!(desk.posts(), 1);
+            desk.core.world().sessions[0].report("working");
+            desk.tick().await;
 
             let mut child = json!({"agent_id":"child","agent_type":"Review","prompt_id":"turn",
                 "tool_name":tool,"tool_input":{"questions":[
