@@ -29,7 +29,6 @@ mod provider_probe;
 pub mod provider_reasons;
 pub use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 pub mod recovery;
-pub mod redaction;
 #[path = "../discord/reply_bots.rs"]
 pub(super) mod reply_bots;
 pub mod role_expected;
