@@ -1949,7 +1949,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let now = chrono::Utc::now().timestamp_millis();
             let reply = reqwest::Client::builder().no_proxy().build().unwrap()
                 .post(format!("{origin}/api/rate-limits/ingest"))
-                .header(reqwest::header::ORIGIN, origin)
                 .json(&json!({"provider":"codex","profile_id":"default",
                     "available":true, "observed_at_millis":now,"captured_at_millis":now,
                     "windows":[{"key":"session","remaining_pct":90.0,"resets_at_millis":now+3600000},
