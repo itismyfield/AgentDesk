@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::db::projects::runs::{self, Open};
 use crate::db::projects::{self, ProjectError, conflict, events, invalid};
 use crate::domain::decision_options::AskOption;
-use crate::domain::pipeline::{Artifact, Draft, Run, digest};
+use crate::domain::pipeline::{Draft, Kind, OutputKind, Run, Work, digest};
 use crate::services::chat::local_api;
 use crate::services::project_engine::{
     DecisionClose, DecisionConclusion,
@@ -19,9 +19,6 @@ use crate::services::project_engine::{
     decision::{asker, review_options},
     rules::{answer_goals, prepare},
 };
-
-const IMAGES: usize = 4;
-const IMAGE_BYTES: usize = 2 << 20;
 
 fn draft<'a>(open: &'a Open, run: &Run, key: &str) -> Option<&'a Draft> {
     let ask = run.input.ask.as_ref()?;
@@ -37,7 +34,66 @@ fn draft<'a>(open: &'a Open, run: &Run, key: &str) -> Option<&'a Draft> {
     drafts.find(|draft| draft.name == name)
 }
 
-type Check = (u64, Ask, Vec<(String, String)>);
+#[derive(PartialEq)]
+enum Preview {
+    Option(String, String),
+    Output(String, Option<String>),
+}
+
+type Check = (u64, Ask, Vec<Preview>);
+
+fn chosen_images(open: &Open, run: &Run, files: &mut Vec<Preview>) {
+    let Some(stage) = open
+        .case
+        .definition
+        .stage(&run.stage_id)
+        .filter(|_| run.kind == Kind::Work)
+    else {
+        return;
+    };
+    let (Work::Decision { decision }, Some(judged)) = (&stage.run, stage.judges()) else {
+        return;
+    };
+    let Some(names) = &decision.images else {
+        return;
+    };
+    let source = run
+        .input
+        .refs
+        .iter()
+        .find(|r| r.stage == judged && r.key == run.instance_key)
+        .and_then(|r| {
+            open.case
+                .runs
+                .iter()
+                .find(|by| by.id == r.run_id && by.at(judged, &run.instance_key))
+        });
+    for name in names {
+        let before = files.len();
+        if let Some(source) = source {
+            for draft in source
+                .outputs
+                .iter()
+                .flatten()
+                .filter(|d| run.input.candidates.contains(&d.name))
+            {
+                if let Some(by) = draft.outputs.get(name)
+                    && by.kind == OutputKind::File
+                    && run
+                        .input
+                        .refs
+                        .iter()
+                        .any(|r| r.run_id == source.id && r.output == *name && r.hash == by.hash)
+                {
+                    files.push(Preview::Output(name.clone(), Some(by.hash.clone())));
+                }
+            }
+        }
+        if files.len() == before {
+            files.push(Preview::Output(name.clone(), None));
+        }
+    }
+}
 
 pub async fn submit(
     pool: &PgPool,
@@ -57,7 +113,7 @@ pub async fn submit(
                 Continue(check) => check,
             };
         let scores = super::review(pool, &ask, channel).await.map_err(refused)?;
-        ask.images = previews(id, &files).await?;
+        (ask.images, ask.image_notice) = previews(id, &files).await?;
         ready = Some(((channel, ask, files), scores));
     }
 }
@@ -214,14 +270,15 @@ async fn submit_once(
     for option in &ask.options {
         let key = option.key.as_ref().unwrap_or(&option.label);
         keys.insert(key.as_str(), option.recommendation_percent);
-        let Some(draft) = draft(&open, run, key).filter(|_| images.len() < IMAGES) else {
+        let Some(draft) = draft(&open, run, key).filter(|_| images.len() < images::COUNT) else {
             continue;
         };
-        let whole = draft.outputs.values().next().map(|by: &Artifact| &by.hash);
+        let whole = draft.outputs.values().next().map(|by| &by.hash);
         if let Some(hash) = draft.preview.as_ref().or(whole) {
-            images.push((key.clone(), hash.clone()));
+            images.push(Preview::Option(key.clone(), hash.clone()));
         }
     }
+    chosen_images(&open, run, &mut images);
     let ask = ask_for_run(actor, id, spec, keys, owner, true)?;
     let check = (channel, ask, images);
     let Some(ready) = ready else {
@@ -322,22 +379,42 @@ fn ask_for_run(
     })
 }
 
-async fn previews(id: Uuid, files: &[(String, String)]) -> Result<Value, ProjectError> {
-    let mut pictures = Vec::new();
-    for (key, hash) in files {
-        match local_api::artifact(hash, IMAGE_BYTES).await {
-            Ok(bytes) => pictures.push((key.clone(), bytes)),
-            Err(error) => tracing::warn!(run = %id, hash, %error, "preview left out"),
+async fn previews(id: Uuid, files: &[Preview]) -> Result<(Value, String), ProjectError> {
+    let (mut pictures, mut missing) = (Vec::new(), Vec::new());
+    for file in files {
+        let (name, hash) = match file {
+            Preview::Option(key, hash) => (key, Some(hash)),
+            Preview::Output(name, hash) => (name, hash.as_ref()),
+        };
+        let picture = match hash {
+            _ if pictures.len() >= images::COUNT => Err("네 장을 넘음"),
+            None => Err("파일 없음"),
+            Some(hash) => match local_api::artifact(hash, images::LIMIT).await {
+                Ok(bytes) => tokio::task::spawn_blocking(move || {
+                    images::preview_format(&bytes).map(|_| STANDARD.encode(bytes))
+                })
+                .await
+                .map_err(|e| invalid("image", e.to_string()))?,
+                Err(error) => {
+                    tracing::warn!(run = %id, hash, %error, "preview left out");
+                    Err(match error {
+                        local_api::ArtifactReadError::Missing => "파일 없음",
+                        local_api::ArtifactReadError::TooLarge => "너무 큼",
+                        local_api::ArtifactReadError::Unavailable(_) => "읽지 못함",
+                    })
+                }
+            },
+        };
+        match (file, picture) {
+            (Preview::Option(..), Ok(file)) => {
+                pictures.push(json!({"file":file,"place":format!("option:{name}")}))
+            }
+            (Preview::Output(..), Ok(file)) => pictures.push(json!({"file":file,"caption":name})),
+            (Preview::Output(..), Err(reason)) => missing.push((name.clone(), reason)),
+            (Preview::Option(..), Err(_)) => (),
         }
     }
-    tokio::task::spawn_blocking(move || {
-        let read = |by: &&(String, Vec<u8>)| images::image_format(&by.1).is_some();
-        pictures.iter().filter(read).map(|(key, bytes)| {
-            json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
-        }).collect()
-    })
-    .await
-    .map_err(|e| invalid("image", e.to_string()))
+    Ok((Value::Array(pictures), images::missing_line(&missing)))
 }
 
 async fn save(
