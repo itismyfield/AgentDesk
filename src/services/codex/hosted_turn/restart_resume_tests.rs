@@ -769,7 +769,7 @@ mod greeting {
             let token = Arc::new(CancelToken::new());
             let built = build_system_prompt_with_manifest(
                 "restart fixture",
-                &[],
+                None,
                 root.path().to_str().unwrap(),
                 channel,
                 channel,

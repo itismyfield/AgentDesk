@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 use super::dialect::Dialect;
+use crate::domain::memory::{ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_START};
+use crate::services::response_sanitizer::PromptSection;
 
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 
@@ -50,25 +53,114 @@ pub(super) fn parse_session_id(result: &Value) -> Result<String, String> {
         .ok_or_else(|| "agy acp session/new returned no sessionId".to_string())
 }
 
-pub(super) fn system_hash(text: &str) -> blake3::Hash {
-    blake3::hash(text.as_bytes())
+#[derive(Clone, Default)]
+pub(super) struct SystemHash {
+    pub full: Option<blake3::Hash>,
+    pub sections: BTreeMap<String, String>,
+}
+
+const PREVIOUS_SESSION: &str = "[직전 세션";
+const RESTORED_HISTORY: &str = "[이전 대화 복원";
+
+fn sections(mut text: &str) -> Option<Vec<(&'static str, &str)>> {
+    let headings = [
+        "[Shared Agent Knowledge]",
+        "[ANCHOR MEMORY]",
+        ANCHOR_CONTEXT_START,
+        PREVIOUS_SESSION,
+        RESTORED_HISTORY,
+    ];
+    let mut parts = Vec::new();
+    let mut unframed = "role";
+    while !text.is_empty() {
+        let (key, part, rest) = if text.starts_with("<adk:") {
+            let (section, (part, rest)) = PromptSection::ALL
+                .into_iter()
+                .find_map(|section| Some((section, section.split_prefix(text)?)))?;
+            unframed = match section {
+                PromptSection::LongtermMemory => "longterm_catalog",
+                _ => "role",
+            };
+            (section.boundary().0, part, rest)
+        } else if text.starts_with(ANCHOR_CONTEXT_START) {
+            let end = text.find(ANCHOR_CONTEXT_END)? + ANCHOR_CONTEXT_END.len();
+            (ANCHOR_CONTEXT_START.trim_end(), &text[..end], &text[end..])
+        } else {
+            let key = headings
+                .into_iter()
+                .find(|h| text.starts_with(h))
+                .unwrap_or(unframed);
+            if matches!(key, PREVIOUS_SESSION | RESTORED_HISTORY) {
+                parts.push((key, text));
+                break;
+            }
+            let end = text
+                .match_indices("\n\n")
+                .find_map(|(i, _)| {
+                    let next = text[i + 2..].trim_start_matches('\n');
+                    (next.starts_with("<adk:") || headings.iter().any(|h| next.starts_with(h)))
+                        .then_some(i)
+                })
+                .unwrap_or(text.len());
+            (key, &text[..end], &text[end..])
+        };
+        if parts.iter().any(|&(name, _)| name == key) {
+            return None;
+        }
+        parts.push((key, part));
+        text = rest.trim_start_matches('\n');
+    }
+    (parts.len() > 1 || parts.first()?.0 != "role").then_some(parts)
+}
+
+pub(super) fn system_hash(text: &str) -> SystemHash {
+    SystemHash::measure(text, &BTreeMap::new()).0
+}
+
+impl SystemHash {
+    fn measure(text: &str, previous: &BTreeMap<String, String>) -> (Self, Vec<String>) {
+        let mut current = Self {
+            full: Some(blake3::hash(text.as_bytes())),
+            ..Self::default()
+        };
+        let mut delta = Vec::new();
+        for (key, part) in sections(text).unwrap_or_default() {
+            let hash = blake3::hash(part.as_bytes()).to_string();
+            if !previous.is_empty() && previous.get(key) != Some(&hash) {
+                delta.push(part.to_owned());
+            }
+            current.sections.insert(key.to_owned(), hash);
+        }
+        if !current.sections.is_empty() {
+            for key in previous.keys() {
+                if !current.sections.contains_key(key)
+                    && !matches!(key.as_str(), PREVIOUS_SESSION | RESTORED_HISTORY)
+                {
+                    delta.push(format!("{key} 안내를 더 이상 적용하지 않는다."));
+                }
+            }
+        }
+        (current, delta)
+    }
 }
 
 pub(super) fn foreground_prompt(
     session: &str,
     text: &str,
     system: Option<&str>,
-    applied: Option<blake3::Hash>,
-    envelope: fn(&str, &str) -> String,
-) -> (Value, Option<blake3::Hash>) {
-    if let Some((system, hash)) = system
-        .map(|s| (s, system_hash(s)))
-        .filter(|(_, hash)| Some(*hash) != applied)
-    {
-        (prompt_params(session, &envelope(system, text)), Some(hash))
-    } else {
-        (prompt_params(session, text), None)
+    applied: Option<SystemHash>,
+) -> (Value, Option<SystemHash>) {
+    let previous = applied.unwrap_or_default();
+    let Some(system) = system.filter(|s| Some(blake3::hash(s.as_bytes())) != previous.full) else {
+        return (prompt_params(session, text), None);
+    };
+    let (hash, delta) = SystemHash::measure(system, &previous.sections);
+    if !previous.sections.is_empty() && !hash.sections.is_empty() && delta.is_empty() {
+        return (prompt_params(session, text), None);
     }
+    let update = (!delta.is_empty()).then(|| super::refresh_guide(&delta.join("\n\n")));
+    let message = super::compose_envelope(update.as_deref().unwrap_or(system), text);
+    (prompt_params(session, &message), Some(hash))
 }
 
 pub(super) fn prompt_params(session: &str, text: &str) -> Value {
@@ -273,4 +365,54 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         once("allow_once", None).filter(|_| identified),
         once("reject_once", Some("decline")).or_else(|| once("reject_once", None)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::agy_acp::{compose_envelope, refresh_guide};
+
+    #[test]
+    fn anchor_boundaries_preserve_wrapped_and_standalone_memory() {
+        let base = PromptSection::Base.frame("base");
+        let bare = "[ANCHOR MEMORY]\n- one";
+        let wrapped = format!("{ANCHOR_CONTEXT_START}policy\n\n{bare}{ANCHOR_CONTEXT_END}");
+        for anchor in [bare, &wrapped] {
+            for prefix in [base.clone(), format!("{base}\n\nrole body\n")] {
+                let system = format!("{prefix}\n\n{anchor}");
+                let next = system.replace("- one", "- two");
+                let (params, _) =
+                    foreground_prompt("sid", "hi", Some(&next), Some(system_hash(&system)));
+                let delta = refresh_guide(&anchor.replace("- one", "- two"));
+                assert_eq!(params["prompt"][0]["text"], compose_envelope(&delta, "hi"));
+            }
+        }
+        let broken = format!("{base}\n\n{ANCHOR_CONTEXT_START}policy\n\n{bare}");
+        let (params, _) = foreground_prompt("sid", "hi", Some(&broken), Some(system_hash(&base)));
+        assert_eq!(params["prompt"][0]["text"], compose_envelope(&broken, "hi"));
+    }
+
+    #[test]
+    fn system_resend_skips_expired_recovery_and_separator_only_changes() {
+        let base = PromptSection::Base.frame("base");
+        let guide = PromptSection::RuntimeGuide.frame("guide");
+        let regular = format!("{base}\n\n{guide}");
+        let restored = format!(
+            "{regular}\n\n[직전 세션 session_id=old]\n\n[이전 대화 복원]\nquoted\n\n[이전 대화 복원 끝]"
+        );
+        let spaced = format!("{base}\n\n\n{guide}");
+        for previous in [&restored, &spaced] {
+            let (params, changed) =
+                foreground_prompt("sid", "next", Some(&regular), Some(system_hash(previous)));
+            assert_eq!(params, prompt_params("sid", "next"));
+            assert!(changed.is_none());
+        }
+        let updated = PromptSection::RuntimeGuide.frame("updated");
+        let next = format!("{base}\n\n{updated}");
+        let (params, _) = foreground_prompt("sid", "hi", Some(&next), Some(system_hash(&restored)));
+        assert_eq!(
+            params["prompt"][0]["text"],
+            compose_envelope(&refresh_guide(&updated), "hi")
+        );
+    }
 }

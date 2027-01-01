@@ -12,7 +12,6 @@ path = "../../src/adk_chat_lib.rs"
 workspace = true
 
 [features]
-fake-e2e = []
 dashboard-ts = ["dep:ts-rs"]
 test-support = [
     "adk-base/test-support",
