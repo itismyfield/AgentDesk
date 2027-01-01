@@ -55,6 +55,8 @@ pub struct Ask {
     campaign_wait: Option<Value>,
     #[serde(skip)]
     stage_run_id: Option<Uuid>,
+    #[serde(skip)]
+    image_notice: String,
 }
 
 impl Ask {
@@ -192,6 +194,10 @@ async fn store_on(
             .map_err(AskError::Storage)?,
         None => None,
     };
+    let mut context = std::borrow::Cow::Borrowed(ask.context.as_str());
+    if !ask.image_notice.is_empty() {
+        context = format!("{context}\n{}", ask.image_notice).into();
+    }
     let new = NewRequest {
         agent_id: &ask.agent_id,
         logical_channel_id,
@@ -201,7 +207,7 @@ async fn store_on(
         payload_sha256: &payload_sha256,
         capability_sha256,
         title,
-        context: &ask.context,
+        context: &context,
         images: &images,
         uploads: &uploads,
         options: &options,

@@ -131,6 +131,9 @@ impl Case {
             run.deadline_at = run.deadline_at.map(|at| at + more.max(Duration::zero()));
         }
         if report.started == Some(false) {
+            if run.agent().is_some() && run.resource_held {
+                return None;
+            }
             run.resource_held = false;
             run.batch_id = None;
             let idle = run.started_at.is_none() && run.evidence["released"] == true;
@@ -379,7 +382,7 @@ impl Case {
     pub fn halt(&mut self, immediate: bool) -> Vec<Uuid> {
         let mut cancel = Vec::new();
         for index in 0..self.runs.len() {
-            let run = &self.runs[index];
+            let run = &mut self.runs[index];
             let deferred =
                 run.check_after.is_some() && !run.resource_held && !run.external_action();
             if !run.open() {
@@ -389,6 +392,9 @@ impl Case {
             } else if run.state == State::Reserved {
                 self.close(index, Outcome::NotStarted);
             } else if immediate {
+                cancel.push(run.id);
+            } else if run.agent().is_some() && run.check_after.take().is_some() {
+                run.evidence["cancel"] = json!(true);
                 cancel.push(run.id);
             }
         }

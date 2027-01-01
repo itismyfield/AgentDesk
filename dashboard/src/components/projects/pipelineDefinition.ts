@@ -6,7 +6,7 @@ export type Stage = {
   id: string;
   name: string;
   level?: Candidate["level"];
-  run: { agent?: string; brief?: string; tool?: string; decision?: { ask: string } };
+  run: { agent?: string; brief?: string; tool?: string; decision?: { ask: string; images?: string[] } };
   needs?: string[];
   judges?: string;
   each?: string;
@@ -17,6 +17,7 @@ export type Stage = {
   criteria?: "acceptance" | { id: string; text: string }[];
   skip_if?: unknown;
   timeout_min?: number;
+  resource?: string;
 };
 export type Definition = { pipeline?: string; stages: Stage[]; roles?: Record<string, Candidate[]> };
 export type Editable = Pipeline & { options?: PipelineOptions };
@@ -90,6 +91,7 @@ export function changeWork(s: Stage, action: Action, options: PipelineOptions): 
   const next = { ...s };
   if (action.value) {
     next.run = { tool: action.value };
+    delete next.resource;
     delete next.skip_if;
     delete next.criteria;
     if (s.pass) next.pass = s.pass.filter(g => findChoice(action.measures, g.measure));

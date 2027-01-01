@@ -4,6 +4,7 @@ use crate::services::chat::ids;
 use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
 use discord::{ChannelId, GuildId, Http, UserId};
+use futures::future::BoxFuture;
 use poise::serenity_prelude as discord;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -156,16 +157,18 @@ pub async fn publish(
     let channel = discord::ChannelId::new(forum.id);
     let recipient = category_allows_ping(category, &config.quiet_categories)
         .then_some(audience.forum_recipient());
-    let mentions = discord::CreateAllowedMentions::new().users(recipient);
-    let sections = sections(request, recipient, "게시 준비 중");
-    let message = layout(request, &sections, (&handles, true), mentions)?;
-    let body = json!({"name": title, "message": message});
-    let posted = if request.images.is_empty() {
-        admitted(ctx.http.create_forum_post(channel, &body, None))
-            .await
-            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+    let body = |row: &RequestRow| -> Result<Value, Error> {
+        let parts = sections(row, recipient, "게시 준비 중");
+        let mentions = discord::CreateAllowedMentions::new().users(recipient);
+        let message = layout(row, &parts, (&handles, true), mentions)?;
+        Ok(json!({"name": title, "message": message}))
+    };
+    let payload = body(request)?;
+    let posted = post_thread(&ctx.http, channel, &payload, request).await;
+    let posted = if let Some(fallback) = image_fallback(pool, request, &handles, &posted).await? {
+        post_thread(&ctx.http, channel, &body(&fallback)?, &fallback).await
     } else {
-        post_images(&ctx.http, channel, &body, request).await
+        posted
     };
     let outcome = match posted {
         Ok(thread) => receipt(thread.id),
@@ -201,22 +204,25 @@ async fn publish_dm(
         }
         Err(error) => return Err(error.into()),
     };
-    let parts = sections(request, None, "게시 준비 중");
-    let payload = json!(layout(
-        request,
-        &parts,
-        (handles, true),
-        discord::CreateAllowedMentions::new()
-    )?);
+    let body = |row: &RequestRow| -> Result<Value, Error> {
+        let parts = sections(row, None, "게시 준비 중");
+        let message = layout(
+            row,
+            &parts,
+            (handles, true),
+            discord::CreateAllowedMentions::new(),
+        )?;
+        Ok(json!(message))
+    };
+    let payload = body(request)?;
     if !requests::claim(pool, id, None, Some(channel.get()), identity, handles).await? {
         return Ok(());
     }
-    let sent = if request.images.is_empty() {
-        crate::services::chat::http::post_message(http, ids::channel_id(channel), payload)
-            .await
-            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+    let sent = post_direct(http, channel, &payload, request).await;
+    let sent = if let Some(fallback) = image_fallback(pool, request, handles, &sent).await? {
+        post_direct(http, channel, &body(&fallback)?, &fallback).await
     } else {
-        post_images::<discord::Message>(http, channel, &payload, request).await
+        sent
     };
     let outcome = match sent {
         Ok(message) => PublicationOutcome::Disabled {
@@ -230,6 +236,85 @@ async fn publish_dm(
     };
     requests::settle_place(pool, id, "dm", outcome).await?;
     Ok(())
+}
+
+type Posted<'a, T> = BoxFuture<'a, Result<T, (Option<u16>, String)>>;
+
+fn post_thread<'a>(
+    http: &'a Http,
+    channel: ChannelId,
+    body: &'a Value,
+    request: &'a RequestRow,
+) -> Posted<'a, discord::GuildChannel> {
+    Box::pin(async move {
+        if !request.images.is_empty() {
+            return post_images(http, channel, body, request).await;
+        }
+        admitted(http.create_forum_post(channel, body, None))
+            .await
+            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+    })
+}
+
+fn post_direct<'a>(
+    http: &'a Http,
+    channel: ChannelId,
+    body: &'a Value,
+    request: &'a RequestRow,
+) -> Posted<'a, discord::Message> {
+    Box::pin(async move {
+        if !request.images.is_empty() {
+            return post_images(http, channel, body, request).await;
+        }
+        crate::services::chat::http::post_message(http, ids::channel_id(channel), body)
+            .await
+            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+    })
+}
+
+async fn image_fallback<T>(
+    pool: &PgPool,
+    request: &RequestRow,
+    handles: &[String],
+    result: &Result<T, (Option<u16>, String)>,
+) -> Result<Option<RequestRow>, Error> {
+    if request.images.is_empty() || !matches!(result, Err((Some(400 | 413), _))) {
+        return Ok(None);
+    }
+    let missing: Vec<_> = request
+        .images
+        .iter()
+        .map(|image| {
+            let name = image
+                .caption
+                .as_deref()
+                .or_else(|| {
+                    image
+                        .place
+                        .as_deref()
+                        .and_then(|p| p.strip_prefix("option:"))
+                })
+                .unwrap_or(&image.filename);
+            (name.to_owned(), "올리지 못함")
+        })
+        .collect();
+    let notice = super::images::missing_line(&missing);
+    let Some(context) = requests::omit_rejected_project_images(
+        pool,
+        request.request_id,
+        &request.place,
+        handles,
+        &notice,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let mut fallback = request.clone();
+    fallback.images.clear();
+    fallback.uploads.clear();
+    fallback.context = context;
+    Ok(Some(fallback))
 }
 
 async fn post_images<T: serde::de::DeserializeOwned>(

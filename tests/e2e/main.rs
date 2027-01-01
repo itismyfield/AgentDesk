@@ -1616,20 +1616,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             pool.close().await;
         }
 
-        pub(crate) async fn default_node_new_thread() {
-            let t = Self::start(
-                "default-node",
-                json!({"fresh8115":{"answer":"fresh-ok8115"}}),
-            )
-            .await;
-            let origin = t.health_url.strip_suffix("/api/health").unwrap();
+        async fn use_default_node(&self) {
+            let origin = self.health_url.strip_suffix("/api/health").unwrap();
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let node = poll_within(
                 async || {
                     let request = client.get(format!("{origin}/api/cluster/nodes"));
                     let reply = request.header(reqwest::header::ORIGIN, origin).send().await;
                     let body: Value = reply.unwrap().json().await.unwrap();
-                    let ready = &body["nodes"][0]["execution_readiness"]["providers"]["claude"];
+                    let ready =
+                        &body["nodes"][0]["execution_readiness"]["providers"][self.provider];
                     if ready["eligible"] != true {
                         return Err(ready.to_string());
                     }
@@ -1652,6 +1648,91 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let status = reply.status();
             let body = reply.text().await.unwrap();
             assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+        }
+
+        pub(crate) async fn agy_phone_input_with_channel_owner() {
+            let mut t = Self::start_for(
+                "antigravity",
+                "default-node",
+                json!({
+                    "chat13246":{"answer":"chat-ok13246"}, "phone13246":{"answer":"phone-ok13246"},
+                    "talk13246":{"answer":"talk-ok13246"}, "pocket13246":{"answer":"pocket-ok13246"}
+                }),
+            )
+            .await;
+            t.use_default_node().await;
+            for (channel, chat, chat_answer, phone, phone_answer) in [
+                (
+                    CHANNEL_ID,
+                    "chat13246",
+                    "chat-ok13246",
+                    "phone13246",
+                    "phone-ok13246",
+                ),
+                (
+                    THREAD_ID,
+                    "talk13246",
+                    "talk-ok13246",
+                    "pocket13246",
+                    "pocket-ok13246",
+                ),
+            ] {
+                t.channel = channel;
+                let event = t.send(chat);
+                t.visible(chat_answer).await;
+                t.until("Discord turn released", || {
+                    t.agy_journal(&event)
+                        .is_some_and(|journal| journal["ended"] == "Complete")
+                })
+                .await;
+                let (status, refused) = t.phone_input(USER_ID + 1, phone).await;
+                assert!(!status.is_success(), "{status} {refused}");
+                let (status, accepted) = t.phone_input(USER_ID, phone).await;
+                assert_eq!(status, reqwest::StatusCode::OK, "{accepted}");
+                t.until("phone input answered or refused", || {
+                    t.count(phone_answer) > 0 || t.custody_refusal().is_some()
+                })
+                .await;
+                assert_eq!(t.custody_refusal(), None);
+                let (status, replayed) = t.phone_input(USER_ID, phone).await;
+                assert_eq!(status, reqwest::StatusCode::OK, "{replayed}");
+                assert_eq!(replayed["turn_id"], accepted["turn_id"]);
+                assert_eq!(t.count(phone_answer), 1);
+            }
+            t.assert_inputs(&["chat13246", "phone13246", "talk13246", "pocket13246"]);
+        }
+
+        fn custody_refusal(&self) -> Option<String> {
+            self.runtime_log()
+                .lines()
+                .find(|line| line.contains("agy iMessage custody changed before handoff"))
+                .map(str::to_owned)
+        }
+
+        async fn phone_input(&self, author: u64, text: &str) -> (reqwest::StatusCode, Value) {
+            let origin = self.health_url.strip_suffix("/api/health").unwrap();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let reply = client
+                .post(format!("{origin}/api/agents/scenario/turn/deliver"))
+                .header(reqwest::header::ORIGIN, origin)
+                .json(&json!({
+                    "author_discord_user_id":author.to_string(),"source":"imessage",
+                    "origin_id":format!("{text}-{author}"),"channel_id":self.channel.to_string(),
+                    "provider":self.provider,"text":text
+                }))
+                .send()
+                .await
+                .unwrap();
+            (reply.status(), reply.json().await.unwrap())
+        }
+
+        pub(crate) async fn default_node_new_thread() {
+            let t = Self::start(
+                "default-node",
+                json!({"fresh8115":{"answer":"fresh-ok8115"}}),
+            )
+            .await;
+            t.use_default_node().await;
 
             let first = t.send("fresh8115");
             t.visible("fresh-ok8115").await;
@@ -2471,7 +2552,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                         .as_array()
                         .and_then(|rows| {
                             rows.iter().find(|row| {
-                                row["channel_id"] == self.channel
+                                row["channel_id"] == self.channel.to_string()
                                     && row["provider"] == self.provider
                             })
                         })

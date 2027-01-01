@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { answer, draftAnswer, fallbackName, taskName, type Context, type Draft } from './answer.ts'
+import { answer, draftAnswer, fallbackName, taskName, type Context, type Draft, type Memory } from './answer.ts'
 import type { VoiceBudget } from './budget.ts'
 import { classify, consequential, turnRequest, VoiceScope, type Classified } from './classify.ts'
 import type { VoiceCall, VoiceEvent } from './events.ts'
@@ -69,6 +69,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         purpose: answerRefs?.length === 0 ? 'failure' : undefined }))
     }, player.idle, assign, received, log.missed)
   let agents: Agent[] = [], timer: NodeJS.Timeout | undefined
+  let anchors: Memory[] = []
 
   function assign(job: Job, id: string) {
     job.agent = id
@@ -238,19 +239,19 @@ export function connectVoice(input: Binding, ports: Ports) {
     const context: Context = { conversation: conversation(log.read()), tasks, tasks_unconfirmed: !read || undefined }
     draft = draftAnswer(scope, turn, config, io, context)
   }
-  async function recall(u: Turn, signal: AbortSignal) {
+  async function recall(u: Turn, signal: AbortSignal): Promise<string | Memory[]> {
     const unavailable = '지금은 기억을 확인할 수 없어.'
     const remaining = Math.min(3200, u.endMs + 4000 - Date.now())
     if (remaining <= 0) return unavailable
     try {
-      const response = await request('/api/memory/recall', { agent_id: agentId, text: u.text, limit: 1 },
+      const response = await request('/api/memory/recall', { agent_id: agentId, text: u.text, limit: 50 },
         AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(remaining))]))
       if (!response.ok) return unavailable
       const { source, fragments } = await response.json() as { source?: unknown; fragments?: unknown }
       if (source !== 'memento' || !Array.isArray(fragments)) return unavailable
-      if (!fragments.length) return '기억에서 찾지 못했어.'
-      const text = fragments[0]?.content
-      return typeof text === 'string' && text.trim() ? text.trim() : unavailable
+      const memories = [...fragments.flatMap(({ content, created_at }: { content?: unknown; created_at?: unknown }) =>
+        typeof content === 'string' && content.trim() ? [{ content: content.trim(), saved_at: typeof created_at === 'string' ? created_at : undefined }] : []), ...anchors]
+      return memories.length ? memories : fragments.length ? unavailable : '기억에서 찾지 못했어.'
     } catch { return unavailable }
   }
   async function converse(u: Turn, instruction: Instruction, open?: Answering, fill?: FillerGroup, asked = [...open?.asked ?? [], reference(u)]) {
@@ -261,12 +262,25 @@ export function connectVoice(input: Binding, ports: Ports) {
     draft = undefined
     let queued = false
     const speak = (clip: SpokenClip) => { if (valid()) { queued = true; play(clip) } }
+    async function compose(turn: Turn, context: Context, ready?: Draft, receipt?: string) {
+      const result = await answer(scope, turn, config, io, speak, ports.split, play.signal, context, () => {
+        play.texted()
+        if (valid()) for (const ref of asked) db.prepare('UPDATE voice_answers SET text_ms=?-end_ms WHERE ref=?').run(Date.now(), ref)
+      }, ready, receipt)
+      if (!left && result.audio !== 'ready') log.missed(asked, result.audio)
+      if (!left) timed.run(result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio, asked.at(-1)!)
+      return result
+    }
     try {
       if (instruction.intent === 'recall') {
         if (!scope.accepts(u)) return
-        const reply = await recall(u, play.signal)
-        if (scope.accepts(u) && !play.signal.aborted) await say(reply, 'reply', play, false)
-        return
+        const found = await recall(u, play.signal)
+        if (!scope.accepts(u) || play.signal.aborted) return
+        if (typeof found === 'string') return await say(found, 'reply', play, false)
+        const result = await compose(u, { memories: found, conversation: conversation(log.read(), [reference(u)]) })
+        if (!valid() || play.signal.aborted || result.audio === 'ready') return
+        play.close()
+        return await unheard('')
       }
       const active = await instruction.foreground
       if (!valid() || play.signal.aborted) return
@@ -287,12 +301,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         return await say(status, 'reply', play)
       const context = { conversation: conversation(lines, asked), tasks,
         uncertain_intent: uncertain, tasks_unconfirmed: instruction.unconfirmed }
-      const result = await answer(scope, { ...u, text }, config, io, speak, ports.split, play.signal, context, () => {
-        play.texted()
-        if (valid()) for (const ref of asked) db.prepare('UPDATE voice_answers SET text_ms=?-end_ms WHERE ref=?').run(Date.now(), ref)
-      }, ready, receipt)
-      if (!left && result.audio !== 'ready') log.missed(asked, result.audio)
-      if (!left) timed.run(result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio, asked.at(-1)!)
+      const result = await compose({ ...u, text }, context, ready, receipt)
       if (!valid() || play.signal.aborted || result.audio === 'ready') return
       if (status && result.firstClipMs === undefined) {
         if (!result.completed) { failed(); return await say(status, 'reply', play) }
@@ -572,6 +581,8 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (!valid()) return leave()
       player.observe(event)
       void read<{ agents: Agent[] } | null>('/api/agents').then(list => { agents = list?.agents ?? [] }).catch(failed)
+      void read<{ anchors: { text: string }[] } | null>(`/api/agents/${encodeURIComponent(agentId)}/anchors`)
+        .then(found => { anchors = found?.anchors.map(({ text }) => ({ content: text })) ?? [] }).catch(failed)
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
       timer = setInterval(poll, 3000).unref()

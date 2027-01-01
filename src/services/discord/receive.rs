@@ -2,8 +2,8 @@ use super::super::queue_reactions;
 use super::super::*;
 use super::busy_send;
 use super::queue_commit::{
-    IntakeQueueCommitOutcome, IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy,
-    SoftInterventionCommitRequest, commit_soft_intervention_transaction,
+    IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest,
+    commit_soft_intervention_transaction,
 };
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
@@ -46,30 +46,6 @@ impl Data {
             message,
         )
     }
-}
-
-async fn report_queue_save_failure(
-    ctx: &serenity::Context,
-    data: &Data,
-    commit: &IntakeQueueCommitOutcome,
-) -> Result<(), Error> {
-    if !commit.failed() {
-        return Ok(());
-    }
-    super::super::discord_io::rate_limit_wait(&data.shared.api_timestamps, commit.channel_id).await;
-    let _ = super::super::http::send_notice(
-        &ctx.http,
-        commit.channel_id,
-        "접수 여부를 확인하지 못했어요. 잠시 뒤에도 답이 없으면 다시 보내 주세요.",
-        UNCONFIRMED_TITLE,
-        None,
-    )
-    .await;
-    Err(format!(
-        "message queue save failed in channel {} for message {}",
-        commit.channel_id, commit.message_id
-    )
-    .into())
 }
 
 async fn append_pending_uploads(
@@ -411,7 +387,9 @@ pub async fn handle_event(
             if let Some(reason) = turn_message_rejection(
                 new_message,
                 Some(current_bot_id.get()),
-                data.shared.known_slash_commands.get(),
+                data.shared.known_slash_commands.get().filter(|_| {
+                    !super::super::actions::is_text_command(&new_message.content)
+                }),
                 bot_ids,
             ) {
                 policy.finish("rejected");
@@ -785,7 +763,13 @@ pub async fn handle_event(
                     },
                 )
                 .await;
-                report_queue_save_failure(ctx, data, &commit).await?;
+                crate::services::chat::input::lost_notice::notify_if_lost(
+                    &data.shared,
+                    (channel_id, original),
+                    &commit.mailbox_outcome,
+                    "reconcile_gate",
+                )
+                .await;
                 return Ok(());
             }
 

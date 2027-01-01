@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::turns::TerminalOutcome;
+use crate::services::agent_protocol::choice::ChoiceRequest;
 use crate::services::agy_acp::recorded_steering::{SteeringOffer, cancel_recovered};
 use crate::services::agy_acp::relay::{Steered, steering_outcome};
 use crate::services::agy_acp::relay::{retire_quiet, sealed_quiet};
@@ -1293,7 +1294,7 @@ async fn several_questions_reach_the_adapter_as_one_answer() {
                                     "_meta":{"codex":{"isSecret":false}}}}}}})).await;
                         let refused = agent.frame().await;
                         assert_eq!(refused["id"], "secret");
-                        assert!(refused["error"].is_object());
+                        assert_eq!(refused["result"], json!({"action":"cancel"}));
                     }
                     agent.say("answered").await;
                     agent.end(id).await;
@@ -1301,6 +1302,120 @@ async fn several_questions_reach_the_adapter_as_one_answer() {
                 .await;
             done.unwrap();
             assert_eq!(stream.replies(), if claude { 1 } else { 2 }, "{dialect:?}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_answerable_form_returns_its_own_fields_and_values() {
+    within(async {
+        let named = |pairs: &[(&str, &str)]| -> Value {
+            pairs.iter().map(|(id, title)| json!({"const":id,"title":title})).collect()
+        };
+        let form = |tool: Option<&str>, meta: Value, properties: Value| {
+            ("elicitation/create", json!({"mode":"form","toolCallId":tool,"message":"Please answer.",
+                "_meta":meta,"requestedSchema":{"type":"object","properties":properties}}))
+        };
+        let server = || form(None, Value::Null, json!({
+            "count":{"type":"integer","title":"Count"},
+            "dry":{"type":"boolean","title":"Dry run"},
+            "env":{"type":"string","title":"Environment","enum":["dev","prod"]}}));
+        let timed = |limit: u64| form(Some("ask"), json!({"codex":{"autoResolutionMs":limit}}),
+            json!({"color":{"type":"string","title":"Color?","enum":["Red","Blue"],
+                "_meta":{"codex":{"isSecret":false}}}}));
+        let refusal = form(None, Value::Null, json!({"choice":{"type":"string",
+            "oneOf":named(&[("retry_fallback","Retry with B"),("cancelled","Keep the refusal")])}}));
+        let several = form(None, Value::Null, json!({
+            "color":{"type":"string","title":"Color?","oneOf":named(&[("1","Red"),("2","Blue")])},
+            "color_other":{"type":"string"},
+            "size":{"type":"string","title":"Size?","oneOf":named(&[("s","Small"),("l","Large")])}}));
+        let secret = form(None, Value::Null, json!({
+            "api_key":{"type":"string"},"env":{"type":"string","enum":["dev"]}}));
+        let option = |kind: &str, id: &str| json!({"kind":kind,"optionId":id,"name":id});
+        let scope = |input: Value| ("session/request_permission", json!({
+            "toolCall":{"toolCallId":"scope","kind":"other","rawInput":input},
+            "options":[option("allow_once","allow_permissions_turn"),
+                option("allow_once","allow_permissions_turn_strict_auto_review"),
+                option("allow_always","allow_permissions_session"),
+                option("reject_once","reject_permissions")]}));
+        let url = "https://example.com/connect?state=abc";
+        let link = ("elicitation/create", json!({"mode":"url","message":"Connect","url":url,"elicitationId":"e1"}));
+        let server_link = ("session/request_permission", json!({
+            "toolCall":{"toolCallId":"elicitation-e1","kind":"fetch",
+                "rawInput":{"serverName":"files","description":"Connect","url":url}},
+            "options":[option("allow_once","accept"),option("reject_once","decline"),option("reject_once","cancel")]}));
+        let granted = |network: Value, path: &str| scope(json!({"cwd":"/tmp","permissions":{
+            "network":network,"fileSystem":{"read":null,"write":[path]}}}));
+        let message_secret = form(None, Value::Null, json!({"value":{"type":"string","title":"Value"}}));
+        let message_secret = {
+            let (method, mut params) = message_secret;
+            params["message"] = "Enter your API key and password".into();
+            (method, params)
+        };
+        let side_secret = form(None, Value::Null, json!({
+            "env":{"type":"string","enum":["dev","prod"]},
+            "env_custom":{"type":"string","title":"API Key"}}));
+        let union = form(None, Value::Null, json!({"target":{"title":"Target","anyOf":[
+            {"type":"string","title":"URL"},{"type":"integer","title":"ID"}]}}));
+        let refused = json!({"outcome":{"outcome":"selected","optionId":"reject_permissions"}});
+        let accept = |content: Value| json!({"action":"accept","content":content});
+        let cancel = json!({"action":"cancel"});
+        let steps = [(json!({"written":"many"}), false), (json!({"written":"3"}), true),
+            (json!("예"), true), (json!("prod"), true)];
+        let answered = accept(json!({"count":3,"dry":true,"env":"prod"}));
+        for (name, dialect, (method, mut params), picks, expected) in [
+            ("refusal", Dialect::Claude, refusal, vec![(json!("Retry with B"), true)],
+                accept(json!({"choice":"retry_fallback"}))),
+            ("claude server", Dialect::Claude, server(), steps.to_vec(), answered.clone()),
+            ("codex server", Dialect::Codex, server(), steps.to_vec(), answered),
+            ("timed", Dialect::Codex, timed(600_000), vec![(json!("Blue"), true)],
+                accept(json!({"color":"Blue"}))),
+            ("late", Dialect::Codex, timed(0), vec![], cancel.clone()),
+            ("scope", Dialect::Codex, granted(json!({"enabled":true}), "/srv/data"), vec![(json!("allow"), true)],
+                json!({"outcome":{"outcome":"selected","optionId":"allow_permissions_turn"}})),
+            ("hidden network", Dialect::Codex, granted(json!({"allowedDomains":["example.com"]}), "/srv/data"),
+                vec![(json!("deny"), true)], refused.clone()),
+            ("masked path", Dialect::Codex, granted(Value::Null, "/srv/token=abc123/out"),
+                vec![(json!("deny"), true)], refused.clone()),
+            ("missing scope", Dialect::Codex, scope(json!({})), vec![(json!("deny"), true)], refused),
+            ("link", Dialect::Claude, link, vec![(json!("allow"), true)], json!({"action":"accept"})),
+            ("server link", Dialect::Codex, server_link, vec![(json!("allow"), true)],
+                json!({"outcome":{"outcome":"selected","optionId":"accept"}})),
+            ("several", Dialect::Agy, several,
+                vec![(json!({"written":"teal"}), true), (json!("l"), true)],
+                accept(json!({"color_other":"teal","size":"l"}))),
+            ("message secret", Dialect::Claude, message_secret, vec![], cancel.clone()),
+            ("side secret", Dialect::Codex, side_secret, vec![], cancel.clone()),
+            ("union", Dialect::Claude, union, vec![], cancel.clone()),
+            ("secret", Dialect::Claude, secret, vec![], cancel),
+        ] {
+            let mut stream = Stream::start(dialect).await;
+            let request = stream.relay.request(None);
+            let (done, _) = stream.turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                params["sessionId"] = agent.session().into();
+                agent.peer.send(json!({"jsonrpc":"2.0","id":"form","method":method,"params":params})).await;
+                for (picked, accepted) in picks {
+                    let asked = || recorded_state(CHANNEL).filter(|t| t.question.is_some());
+                    until(|| asked().is_some()).await;
+                    let turn = asked().unwrap();
+                    turn.permission_shown();
+                    if let Some((_, _, ChoiceRequest::Approval { allow, .. })) = &turn.question {
+                        assert_eq!(allow.is_some(), picked == "allow", "{name}");
+                    }
+                    let mut written = turn.pick(picked.clone(), || {}).expect(name);
+                    assert!(turn.pick(picked, || {}).is_none(), "{name}");
+                    assert_eq!(written.recv().await, Some(accepted), "{name}");
+                }
+                let frame = agent.frame().await;
+                assert_eq!(frame["id"], "form", "{name}");
+                assert_eq!(frame["result"], expected, "{name}");
+                agent.say("answered").await;
+                agent.end(id).await;
+            }).await;
+            done.unwrap();
+            assert_eq!(stream.replies(), 1, "{name}");
         }
     })
     .await;
@@ -1471,16 +1586,28 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
             let mut stream = Stream::settled(dialect).await;
             let wire = Wire::default();
             if dialect == Dialect::Claude {
-                stream
-                    .agent
-                    .update(json!({"sessionUpdate":"async_task_spawned",
-                    "asyncTaskId":"job", "taskType":"shell", "name":"빌드"}))
-                    .await;
-                for _ in 0..2 {
+                for (id, name) in [
+                    ("job", "API_KEY=fixture cargo test /fixtures/work"),
+                    ("cancel", ""),
+                    ("build", "cargo build --release"),
+                ] {
+                    stream
+                        .agent
+                        .update(json!({"sessionUpdate":"async_task_spawned",
+                            "asyncTaskId":id, "taskType":"shell", "name":name}))
+                        .await;
+                }
+                for (id, state) in [
+                    ("job", "completed"),
+                    ("job", "completed"),
+                    ("build", "stopped"),
+                    ("cancel", "stopped"),
+                    ("build", "failed"),
+                ] {
                     stream
                         .agent
                         .update(json!({"sessionUpdate":"async_task_state_update",
-                        "asyncTaskId":"job","state":"completed"}))
+                            "asyncTaskId":id,"state":state}))
                         .await;
                 }
             }
@@ -1506,16 +1633,81 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
             assert_eq!(body, "late text", "{dialect:?}");
             let mut posted = contents(&wire);
             if dialect == Dialect::Claude {
-                assert_eq!(
-                    crate::domain::outbound::alert_origin::strip_operational_alert_origin(
-                        &posted.remove(0)
-                    )
-                    .0,
-                    "-# ✅ 완료 · 빌드"
-                );
+                for expected in [
+                    "-# ✅ 완료 · 백그라운드 명령",
+                    "-# ❌ 실패 · cargo",
+                    "-# 🛑 멈춤 · 백그라운드 명령",
+                ] {
+                    assert_eq!(
+                        crate::domain::outbound::alert_origin::strip_operational_alert_origin(
+                            &posted.remove(0)
+                        )
+                        .0,
+                        expected
+                    );
+                }
             }
             assert_eq!(posted, [body, footer], "{dialect:?}");
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn command_finished_mid_sentence_preserves_the_answer_and_uses_the_bash_description() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Claude).await;
+        let request = stream.relay.request(None);
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent
+                    .update(json!({"sessionUpdate":"tool_call","toolCallId":"bash",
+                "_meta":{"claudeCode":{"toolName":"Bash"}}, "kind":"execute","status":"in_progress",
+                "rawInput":{"command":"cargo build /fixtures/work","description":"빌드"}}))
+                    .await;
+                agent
+                    .update(
+                        json!({"sessionUpdate":"async_task_spawned","toolCallId":"bash",
+                "asyncTaskId":"job","taskType":"shell","name":"cargo build /fixtures/work"}),
+                    )
+                    .await;
+                agent
+                    .update(
+                        json!({"sessionUpdate":"tool_call_update","toolCallId":"bash",
+                "status":"completed"}),
+                    )
+                    .await;
+                agent.say("first").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        stream.relay.reattach();
+        stream.agent.say("백그라운드 작업이 끝났").await;
+        for status in ["stopped", "completed"] {
+            stream
+                .agent
+                .update(json!({"sessionUpdate":"async_task_state_update",
+                "asyncTaskId":"job","state":status}))
+                .await;
+        }
+        stream.agent.say("습니다.").await;
+        stream.agent.over().await;
+        stream.logged("USD").await;
+        let wire = Wire::default();
+        stream.watch(&wire);
+        until(|| stream.sealed().is_some()).await;
+        autonomous::flush(CHANNEL, WAIT_CAP).await;
+        let (body, footer, _) = stream.sealed().unwrap();
+        assert_eq!(body, "백그라운드 작업이 끝났습니다.");
+        let posted = contents(&wire);
+        assert_eq!(
+            crate::domain::outbound::alert_origin::strip_operational_alert_origin(&posted[0]).0,
+            "-# ✅ 완료 · 빌드"
+        );
+        assert_eq!(posted[1..], [body, footer]);
+        stream.restart().await;
     })
     .await;
 }
@@ -2142,27 +2334,6 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
         let owners = ChannelOwners::new(active).unwrap();
         assert!(shared.restart.native_channel_owners.set(owners).is_ok());
         let mut stream = Stream::settled(dialect).await;
-        let model = if dialect == Dialect::Claude {
-            let reset = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
-            stream
-                .agent
-                .peer
-                .send(json!({"jsonrpc":"2.0","method":"quota/status_update",
-                "params":{"pools":[{"poolId":"plan","meters":[{"meterId":"seven_day",
-                "usedPercent":37,"resetsAt":reset}]}]}}))
-                .await;
-            json!({"value":"default","name":"Default (recommended)","description":"Opus 5.6"})
-        } else {
-            json!({"value":"gpt-5","name":"GPT-5"})
-        };
-        stream
-            .agent
-            .update(
-                json!({"sessionUpdate":"config_option_update","configOptions":[
-                    {"id":"model","type":"select","currentValue":model["value"],"options":[model]}
-                ]}),
-            )
-            .await;
         for text in ["late one", "late two"] {
             stream.agent.say(text).await;
             stream.agent.over().await;
@@ -2193,26 +2364,6 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
         for text in ["late one", "late two"] {
             let times = posted.iter().filter(|content| *content == text).count();
             assert_eq!(times, 1, "{dialect:?} {text}: {posted:?}");
-        }
-        let footers: Vec<_> = posted
-            .iter()
-            .filter(|line| line.starts_with("-# ⏱️"))
-            .collect();
-        assert_eq!(footers.len(), 2, "{posted:?}");
-        for footer in footers {
-            let line = footer.lines().next().unwrap();
-            assert!(
-                line.contains("초 (") && line.contains(':') && line.contains(") · "),
-                "{footer}"
-            );
-            if dialect == Dialect::Claude {
-                assert!(
-                    line.contains("Opus 5.6") && footer.contains("7d 37%"),
-                    "{footer}"
-                );
-            } else {
-                assert!(line.contains("gpt-5"), "{footer}");
-            }
         }
         let received: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM turns WHERE provider=$1 AND terminal_outcome='completed'",
@@ -2480,7 +2631,7 @@ async fn codex_card_across_restart(reused: bool, observed: bool) {
         {
             stream.agent.update(child_state(&child, state)).await;
         }
-        stream.logged("end_turn\"}}").await;
+        stream.logged("end_turn\"}}}").await;
         for _ in 0..2 {
             tail.tick(&mock.http, channel, &log, restarted)
                 .await

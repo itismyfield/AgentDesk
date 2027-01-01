@@ -17,6 +17,7 @@ fn problems(source: &Value, workspace: &str) -> Found {
     let catalog = Catalog {
         tools: &tools,
         threads: &threads,
+        resources: &resources(),
     };
     let found = match Definition::parse(source) {
         Ok(definition) => definition.check(&catalog),
@@ -59,6 +60,17 @@ fn a_broken_definition_is_refused_at_its_place() {
         let found = patched(&flow, &stage, patch.clone());
         assert_eq!(found.first(), Some(&(at, code)), "{flow} {stage} {patch}");
     }
+    assert_eq!(
+        patched("code", "implement", json!({"resource": "land"})),
+        []
+    );
+    let source = yaml(FLOWS[0].2);
+    let original = &source["stages"][2];
+    let definition = Definition::parse(&source).unwrap();
+    assert_eq!(
+        definition.stage("implement").unwrap().digest,
+        digest(original)
+    );
     let place = "stages.approve.run.decision".to_owned();
     let long = by_people(&"가".repeat(1_400), &[("good", "pass"), ("bad", "fail")]);
     let found = patched("youtube_video", "approve", long);
@@ -70,6 +82,66 @@ fn a_broken_definition_is_refused_at_its_place() {
     let stages = vec![yaml(FLOWS[1].2)["stages"][0].clone(); 31];
     let found = patched("concept_art", "", json!({"stages": stages}));
     assert_eq!(found, [(String::new(), "malformed".to_owned())]);
+}
+
+#[test]
+fn a_decision_selects_only_distinct_file_outputs_of_the_judged_stage() {
+    let mut source = yaml(FLOWS[2].2);
+    let stages = source["stages"].as_array_mut().unwrap();
+    let maker = stages.iter_mut().find(|by| by["id"] == "edit").unwrap();
+    maker["outputs"]["preview"] = json!("file");
+    maker["outputs"]["metadata"] = json!("data");
+    let bad_caption = "가".repeat(1025);
+    maker["outputs"][bad_caption.as_str()] = json!("file");
+    maker["outputs"][" "] = json!("file");
+    maker["outputs"]["bad\0caption"] = json!("file");
+    let index = stages.iter().position(|by| by["id"] == "approve").unwrap();
+    let raw_stage = stages[index].clone();
+    let original = Definition::parse(&source).unwrap();
+    let stage = original.stage("approve").unwrap();
+    assert_eq!(stage.digest, digest(&raw_stage));
+    let Work::Decision { decision } = &stage.run else {
+        panic!("decision");
+    };
+    assert!(decision.images.is_none());
+    assert_eq!(problems(&source, "daily"), []);
+
+    let source_images = |source: &mut Value, images: Value| {
+        source["stages"][index]["run"]["decision"]["images"] = images;
+    };
+    source_images(&mut source, json!(["preview", "final"]));
+    assert_eq!(problems(&source, "daily"), []);
+    let definition = Definition::parse(&source).unwrap();
+    let stage = definition.stage("approve").unwrap();
+    let Work::Decision { decision } = &stage.run else {
+        panic!("decision");
+    };
+    assert_eq!(
+        decision.images,
+        Some(vec!["preview".to_owned(), "final".to_owned()])
+    );
+
+    let at = "stages.approve.run.decision.images".to_owned();
+    for (images, code) in [
+        (json!(["voice"]), "unknown_name"),
+        (json!(["metadata"]), "not_allowed_here"),
+        (json!([bad_caption]), "malformed"),
+        (json!([" "]), "malformed"),
+        (json!(["bad\0caption"]), "malformed"),
+        (json!([]), "malformed"),
+        (json!(["final", "final"]), "malformed"),
+        (json!(["final", "preview", "a", "b", "c"]), "malformed"),
+        (json!("final"), "malformed"),
+        (json!([1]), "malformed"),
+        (Value::Null, "malformed"),
+    ] {
+        source_images(&mut source, images.clone());
+        assert_eq!(
+            problems(&source, "daily").first(),
+            Some(&(at.clone(), code.to_owned())),
+            "{images}"
+        );
+    }
 }
 
 #[test]

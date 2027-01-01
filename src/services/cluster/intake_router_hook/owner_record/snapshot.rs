@@ -66,6 +66,11 @@ pub(crate) fn home_choices(proof: &Value) -> (Option<&str>, Option<&str>, bool) 
     (selected, first.filter(|_| !conflict), conflict)
 }
 
+pub(super) fn home_proof_sql(channel: &str) -> String {
+    let homes = crate::db::channel_home_preferences::CHANNEL_HOMES_SQL;
+    format!("(SELECT to_jsonb(h)-'updated_at' FROM {homes} h WHERE raw_channel_id={channel})")
+}
+
 pub(crate) async fn home_rows(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -73,12 +78,14 @@ pub(crate) async fn home_rows(
 ) -> Result<Value, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object(
-         'raw',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$3 AND raw_channel_id=$2),
-         'parent',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$3 AND raw_channel_id=$1 AND $2<>$1),
+         'raw',{raw},
+         'parent',CASE WHEN $2<>$1 THEN {parent} END,
          'agents',(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'home',default_execution_node_id,'requirements',execution_requirements) ORDER BY id),'[]'::jsonb) FROM {}))",
-        crate::db::agents::CHANNEL_AGENTS_SQL
+        crate::db::agents::CHANNEL_AGENTS_SQL,
+        raw = home_proof_sql("$2"),
+        parent = home_proof_sql("$1")
     )))
-    .bind(policy_channel).bind(id.raw_channel_id()).bind(id.provider())
+    .bind(policy_channel).bind(id.raw_channel_id())
     .fetch_one(&mut **tx).await
 }
 
@@ -208,11 +215,7 @@ pub(crate) async fn read_observed(
                         .get("screen_channels")
                         .filter(|channels| channels.is_object())
                         .is_some_and(|channels| {
-                            let bound = &channels[context.policy_channel.as_str()];
-                            bound != id.provider()
-                                && !bound.as_array().is_some_and(|providers| {
-                                    providers.iter().any(|p| p == id.provider())
-                                })
+                            channels[context.policy_channel.as_str()].is_null()
                         });
             if unavailable && context.fixed && index == 0 {
                 refusal = Some(IntakeBlockedReason::StreamRequired);

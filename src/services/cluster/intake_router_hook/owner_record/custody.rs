@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::channel_home_preferences::{self as homes, CHANNEL_HOMES_SQL};
 use crate::db::intake_outbox::IntakeOutboxRow;
 use crate::db::replay_disposition::write;
 use crate::services::cluster::attachment_transfer::{store, uploads::BundleRef};
@@ -107,8 +108,9 @@ async fn stage_inner(
     {
         return Err(invalid("source is already protected"));
     }
-    let revision: i64 = sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM channel_home_preferences WHERE provider=$1 AND raw_channel_id=$2),0)")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
+    let revision = homes::read(&mut *tx, &id)
+        .await?
+        .map_or(0, |home| home.revision);
     let owner = read_latest_owner_in_tx(&mut tx, &id).await?;
     if revision != request.home_revision
         || owner.as_ref().map(|o| o.generation) != request.wait_generation
@@ -179,7 +181,7 @@ pub async fn promote(
     let id = OwnerIdentity::new(&row.provider, &row.channel_id);
     let mut tx = pool.begin().await?;
     lock(&mut tx, &id).await?;
-    let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d WHERE d.id=$1 AND d.routing_state='held' AND EXISTS(SELECT 1 FROM intake_outbox receipt WHERE receipt.id=d.routing_receipt_id AND receipt.replay_disposition='registered_not_started') AND (d.routing_not_before<=NOW() OR $3::BOOLEAN) AND d.routing_wait_owner_generation IS NOT DISTINCT FROM $2::BIGINT AND d.routing_home_revision=COALESCE((SELECT revision FROM channel_home_preferences WHERE provider=d.provider AND raw_channel_id=d.channel_id),0) AND NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id))")
+    let ready: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM intake_outbox d WHERE d.id=$1 AND d.routing_state='held' AND EXISTS(SELECT 1 FROM intake_outbox receipt WHERE receipt.id=d.routing_receipt_id AND receipt.replay_disposition='registered_not_started') AND (d.routing_not_before<=NOW() OR $3::BOOLEAN) AND d.routing_wait_owner_generation IS NOT DISTINCT FROM $2::BIGINT AND d.routing_home_revision=COALESCE((SELECT revision FROM {CHANNEL_HOMES_SQL} c WHERE raw_channel_id=d.channel_id),0) AND NOT EXISTS(SELECT 1 FROM intake_outbox h WHERE h.provider=d.provider AND h.channel_id=d.channel_id AND h.routing_state='held' AND h.id<d.id))")))
         .bind(delivery).bind(expected.map(|(_, generation)| generation)).bind(readiness == SwitchReadiness::NormalEnd).fetch_one(&mut *tx).await?;
     if !ready {
         return Ok(false);
@@ -406,12 +408,12 @@ async fn retire_open_on_tx(
                 None => None,
             };
             if let Some(receipt) = receipt {
-                let changed=sqlx::query("UPDATE intake_outbox SET status='unknown',routing_state='held',routing_receipt_id=$2,
-                    routing_home_revision=COALESCE((SELECT revision FROM channel_home_preferences WHERE provider=$3 AND raw_channel_id=$4),0),
+                let changed=sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE intake_outbox SET status='unknown',routing_state='held',routing_receipt_id=$2,
+                    routing_home_revision=COALESCE((SELECT revision FROM {CHANNEL_HOMES_SQL} c WHERE raw_channel_id=$4),0),
                     routing_not_before=NOW(),owner_instance_id=NULL,owner_generation=NULL,claim_owner=NULL,claimed_at=NULL,
                     accepted_at=NULL,spawned_at=NULL,completed_at=NULL,target_instance_id=$5,routing_plan=$6
                     WHERE id=$1 AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=$2 AND r.replay_disposition='registered_not_started'
-                        AND r.provider=$3 AND r.channel_id=$4)")
+                        AND r.provider=$3 AND r.channel_id=$4)")))
                     .bind(old.id).bind(receipt).bind(id.provider()).bind(id.raw_channel_id()).bind(target).bind(plan.map(sqlx::types::Json)).execute(&mut **tx).await?.rows_affected();
                 if changed == 1 {
                     continue;
@@ -467,7 +469,9 @@ pub async fn refresh_stage_on_tx(
     };
     let id = OwnerIdentity::new(&provider, &channel);
     lock(tx, &id).await?;
-    let current_home:i64=sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM channel_home_preferences WHERE provider=$1 AND raw_channel_id=$2),0)").bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut **tx).await?;
+    let current_home = homes::read(&mut **tx, &id)
+        .await?
+        .map_or(0, |home| home.revision);
     if current_home != home_revision {
         return Ok(false);
     }

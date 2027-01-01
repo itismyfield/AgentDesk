@@ -46,6 +46,7 @@ macro_rules! waits {
 
 waits! {
     Seat, "seat", Event, "시작할 자리가 나기를 기다려요";
+    Resource, "resource", Event, "자원을 쓰는 다른 일감이 끝나기를 기다려요";
     AgentRunsFull, "agent_runs_full", Event, "시작할 자리가 나기를 기다려요";
     ProviderLogin, "provider_login", Clock, "다시 로그인해야 해요.\n이 단계를 실행할 컴퓨터에서 AI 계정에 로그인해 주세요.";
     ProviderLimited, "provider_limited", Clock, "AI 사용 한도가 풀리기를 기다려요";
@@ -403,6 +404,7 @@ impl Case {
                 Reserved | Consumed | Started if evidence["node_offline"] == true => W::NoNode,
                 Reserved if evidence["paused_build"] == true => W::PausedBuildNodes,
                 Reserved | Consumed if repo_error => W::RepoUnmapped,
+                Reserved if run.waiting_resource().is_some() => W::Resource,
                 Reserved if evidence["idle"] == true => W::NoNode,
                 Reserved | Consumed | Started | Settled => continue,
             };
@@ -840,7 +842,11 @@ impl Case {
                 ask: step.ask,
                 ..input
             },
-            resource: tool.and_then(|tool| tool.resource.clone()),
+            resource: tool.and_then(|tool| tool.resource.clone()).or_else(|| {
+                matches!(&executor, Executor::Agent(_))
+                    .then(|| work.and_then(|stage| stage.resource.clone()))
+                    .flatten()
+            }),
             executor,
             control_epoch: self.control_epoch,
             evidence: json!({}),

@@ -17,7 +17,14 @@ HUB_PATHS = (
 )
 HUBS = frozenset("::".join(path) for path in HUB_PATHS)
 LOCKS = frozenset({"Mutex", "RwLock", "ReentrantMutex", "DashMap", "DashSet"})
+PROVIDER_NAME_EXEMPTIONS = {
+    "src/domain/provider": "Defines the supported providers and their capabilities.",
+    "src/services/agy_acp/dialect.rs": "Translates provider wire dialects at the adapter boundary.",
+}
+PROVIDER_VARIANTS = {"Claude", "Codex", "Antigravity"}
+PROVIDER_LITERALS = {variant.lower() for variant in PROVIDER_VARIANTS}
 TOTALS = {
+    "provider-names": "provider names outside the provider table and dialect adapter",
     "multi-area-tables": "tables written by two or more areas",
     "shared-data-functions": "functions taking SharedData",
     "locked-statics": "global statics holding a lock",
@@ -26,7 +33,8 @@ TOTALS = {
 
 
 def new_state():
-    return {"files": {}, "modules": defaultdict(set), "sources": Inventory(), "functions": set(), "statics": set()}
+    return {"files": {}, "modules": defaultdict(set), "sources": Inventory(), "functions": set(),
+            "statics": set(), "provider-names": set()}
 
 
 def observe_sources(state, inventory):
@@ -62,11 +70,38 @@ def _parameters(values, tokens, source, index):
     return values[index:]
 
 
-def observe_state(state, path, modules, tokens, source):
+def bare_provider_names(tokens, metadata, imports, used):
+    found = set()
+    for index, token in enumerate(tokens if imports else ()):
+        if token.kind != "ident" or token.value not in PROVIDER_VARIANTS or index in used:
+            continue
+        if [before.value for before in tokens[max(0, index - 2):index]] == [":", ":"]:
+            continue
+        owner, scope = metadata[index]
+        if any(owner == module and scope[:len(block)] == block and name in (token.value, "*")
+               for module, block, name in imports):
+            found.add(token.start)
+    return found
+
+
+def observe_state(state, path, modules, tokens, source, bare_names):
     for module in modules:
         state["modules"][module].add(path)
     values = [token.value for token in tokens]
+    count_names = not any(path == area or path.startswith(area + "/") for area in PROVIDER_NAME_EXEMPTIONS)
+    if count_names:
+        state["provider-names"].update((path, start) for start in bare_names)
     for index, token in enumerate(tokens):
+        if count_names and token.value == "ProviderKind" and token.kind == "ident":
+            if (values[index + 1:index + 3] == [":", ":"] and index + 3 < len(tokens)
+                    and tokens[index + 3].kind == "ident" and values[index + 3] in PROVIDER_VARIANTS):
+                state["provider-names"].add((path, token.start))
+        elif count_names and token.kind == "string" and token.value in PROVIDER_LITERALS and source[token.start] == '"':
+            left = source[:token.start].rstrip()[-2:]
+            right = source[token.start + len(token.value) + 2:].lstrip()[:2]
+            if (left in ("==", "!=", "=>") or right in ("==", "!=", "=>")
+                    or left.endswith("|") and left != "||" or right.startswith("|") and right not in ("||", "|=")):
+                state["provider-names"].add((path, token.start))
         if token.kind != "ident" or index + 1 >= len(tokens) or tokens[index + 1].kind != "ident":
             continue
         if token.value == "fn" and "SharedData" in _parameters(values, tokens, source, index + 2):
@@ -96,6 +131,7 @@ def measure_state(graph, state, repo, *, cache_parent=None):
     cycles = [component for component in graph["sccs"] if len(component) > 1]
     return {
         "totals": {
+            "provider-names": len(state["provider-names"]),
             "multi-area-tables": sum(len(areas) > 1 for areas in tables.values()),
             "shared-data-functions": len(state["functions"]),
             "locked-statics": len(state["statics"]),

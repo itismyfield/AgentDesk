@@ -457,31 +457,11 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
         if !ended {
             return Ok(live.drain_all(&self.port, &self.delivery).await? == Progress::Complete);
         }
-        let times = segment
-            .accepted_ms
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .zip(segment.terminal_at)
-            .filter(|(start, end)| start <= end);
-        let quota = if !live.sealed() {
-            use crate::services::agy_acp::relay::output::prompt_action;
-            let source = survey(&self.root, self.seat.channel)?
-                .into_iter()
-                .filter(|state| {
-                    segment
-                        .parent_action
-                        .as_ref()
-                        .is_none_or(|id| *id == prompt_action(state.lease().key))
-                })
-                .filter_map(|state| state.live)
-                .filter(|live| live.execution_nonce == execution)
-                .find_map(|live| live.transcript);
-            super::recovery::recorded_quota(segment, source.as_ref(), &self.projection).await
-        } else {
-            None
-        };
-        let plan = live.seal(segment, times, Default::default(), quota)?;
-        let (port, delivery) = (&self.port, &self.delivery);
-        let settle = finish_live_recorded(live, &plan, port, delivery, &self.projection);
+        let (port, delivery, projection) = (&self.port, &self.delivery, &self.projection);
+        let plan = live
+            .seal_answer(&self.root, segment, projection, port)
+            .await?;
+        let settle = finish_live_recorded(live, &plan, port, delivery, projection);
         Ok(settle.await?)
     }
 }

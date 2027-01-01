@@ -1719,20 +1719,20 @@ fn app_answer_reaches_the_engine_without_a_discord_connection_pg() {
                     let _http = restoring.then(|| crate::services::chat::state::test_rest::install(f.http.clone()));
                     shared.settings.write().await.allowed_channel_ids = vec![41];
                     registry.register("claude".into(), shared.clone()).await;
-                    let press = app::Press {
+                    let press = crate::services::chat::questions::Press {
                         card: &f.token,
                         request: "phone",
                         channel: 42,
                         revision: 0,
                         component: "a",
-                        input: app::Input::Button,
+                        input: crate::services::chat::questions::Input::Button,
                     };
                     let live = (!cut_after_press).then_some(&*registry);
-                    let oversized = app::Press {
+                    let oversized = crate::services::chat::questions::Press {
                         card: &f.token, request: "oversized", channel: 42, revision: 0,
-                        component: "a", input: app::Input::Choice { values: vec!["x".repeat(crate::services::chat::a2ui::CARD_BYTES)] },
+                        component: "a", input: crate::services::chat::questions::Input::Choice { values: vec!["x".repeat(crate::services::chat::a2ui::CARD_BYTES)] },
                     };
-                    assert!(matches!(app::press(&f.pool, live, 9, oversized).await, Err(app::Refused::Invalid)));
+                    assert!(matches!(app::press(&f.pool, live, 9, oversized).await, Err(crate::services::chat::questions::Refused::Invalid)));
                     assert_eq!(app::read(&f.pool, &f.token).await.ok().unwrap().revision, 0);
                     assert!(app::press(&f.pool, live, 9, press).await.is_ok());
                     if cut_after_press {
@@ -2497,12 +2497,20 @@ async fn check_permission_clicks() {
     use crate::services::chat::state::test_rest;
 
     let channel = 86_030_061u64;
-    let refused: [(&str, fn(&mut ComponentInteraction)); 5] = [
-        ("another person", |c| c.user.id = 78.into()),
-        ("bot", |c| c.user.bot = true),
-        ("system", |c| c.user.system = true),
-        ("webhook", |c| c.message.webhook_id = Some(123.into())),
-        ("another server", |c| c.guild_id = Some(13.into())),
+    const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
+    const SENDING: &str = "답을 전달하는 중이에요. 결과는 카드에 표시할게요.";
+    let refused: [(&str, &str, fn(&mut ComponentInteraction)); 5] = [
+        (
+            "another person",
+            "이 봇을 사용할 권한이 없어요.",
+            |c| c.user.id = 78.into(),
+        ),
+        ("bot", TAKEN, |c| c.user.bot = true),
+        ("system", TAKEN, |c| c.user.system = true),
+        ("webhook", TAKEN, |c| {
+            c.message.webhook_id = Some(123.into())
+        }),
+        ("another server", TAKEN, |c| c.guild_id = Some(13.into())),
     ];
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -2538,17 +2546,17 @@ async fn check_permission_clicks() {
         allow.message.channel_id = allow.channel_id;
         allow.message.author.bot = true;
         let press = async |click: &ComponentInteraction| {
-            session_choice::click(&pool, shared.choice_access(), click, &provider)
-                .await
-                .unwrap()
+            let access = shared.choice_access();
+            session_choice::receipt(session_choice::click(&pool, access, click, &provider).await)
         };
-        for (who, change) in refused {
+        for (who, reply, change) in refused {
             let mut other = allow.clone();
             change(&mut other);
-            assert!(!press(&other).await, "{name}: {who}");
+            assert_eq!(press(&other).await, reply, "{name}: {who}");
             assert_eq!(stored().await, card, "{name}: {who}");
         }
-        assert!(press(&allow).await, "{name}");
+        assert_eq!(press(&allow).await, SENDING, "{name}");
+        assert_eq!(press(&allow).await, TAKEN, "{name}");
         assert_eq!(stored().await["picked"], json!([0, 77]), "{name}");
     }
     server.abort();

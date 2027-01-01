@@ -99,7 +99,7 @@ export const listPipelineRevisions = async (id: string, signal?: AbortSignal) =>
 export const getPipelineRevision = async (id: string, revision: number, signal?: AbortSignal) =>
   (await request(`${at(id)}/pipeline/revisions/${revision}`, { ...QUIET, signal }, "PipelineResponse")).pipeline;
 
-export const savePipeline = (id: string, body: { definition: unknown; expected_revision: number; reason: string }) =>
+export const savePipeline = (id: string, body: { definition: unknown; expected_revision: number; reason: string; dry_run?: boolean }) =>
   request(`${at(id)}/pipeline`, { ...QUIET, method: "PUT", body: JSON.stringify(body) }, "PipelineSaveResponse");
 
 export const isMissing = (error: unknown) => error instanceof ApiRequestError && error.status === 404;

@@ -311,7 +311,10 @@ mod tests {
 }
 
 pub mod settings {
-    use crate::domain::{ids::ChannelId, provider::ProviderKind};
+    use crate::domain::{
+        ids::{ChannelId, UserId},
+        provider::ProviderKind,
+    };
     use crate::services::chat::actions::channel_settings::{
         AFTER_REPLY, Change, NEXT, NO_CHANGE, SettingOutcome, SettingOutcome::*, SettingResult,
         Target, save_failed, unchanged,
@@ -358,25 +361,46 @@ pub mod settings {
         })
     }
 
-    pub async fn save_auto_model_mode(
-        pool: Option<&sqlx::PgPool>,
+    pub(in crate::services::chat) async fn save_auto_model_mode(
+        data: &crate::services::chat::Data,
         channel: ChannelId,
+        user: UserId,
+        name: &str,
     ) -> std::io::Result<String> {
-        let unavailable =
-            || std::io::Error::other("오토를 사용할 수 없어요. /model을 다시 실행해 주세요.");
-        if !super::auto::available() || crate::services::chat::e2e_control::is_e2e_channel(channel)
-        {
-            return Err(unavailable());
-        }
-        let pool = pool.ok_or_else(unavailable)?;
+        let other = std::io::Error::other::<&str>;
+        let selected = data
+            .selected_for_command(channel, user, name)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%channel, %error, "auto model provider unavailable");
+                other("현재 담당 AI와 사용 권한을 확인해 주세요.")
+            })?;
+        let shared = &selected.as_ref().unwrap_or(data).shared;
+        shared
+            .check_settings_owner(&shared.provider, channel)
+            .await?;
+        let pool = shared
+            .pg_pool
+            .as_ref()
+            .filter(|_| super::auto::available())
+            .filter(|_| !crate::services::chat::e2e_control::is_e2e_channel(channel))
+            .ok_or_else(|| {
+                other("여기서는 오토를 쓸 수 없어요. `/model`에서 모델을 골라 주세요.")
+            })?;
         let parent = crate::services::chat::session_runtime::known_thread_parent(channel)
             .unwrap_or(channel.get());
-        crate::db::agents::set_auto_channel_mode(pool, channel.get(), parent, true)
+        let changed = crate::db::agents::set_auto_channel_mode(pool, channel.get(), parent, true)
             .await
-            .map_err(|_| {
-                std::io::Error::other("오토를 저장하지 못했어요. /model을 다시 실행해 주세요.")
+            .map_err(|error| {
+                tracing::warn!(%channel, %error, "auto model save failed");
+                other("오토를 저장하지 못했어요. 잠시 뒤 다시 해 주세요.")
             })?;
-        Ok("오토를 저장했어요. 지금 대화는 그대로 이어지고 다음 새 대화부터 AI, 모델과 추론 강도를 골라요.".into())
+        Ok(if changed {
+            "오토를 저장했어요. 지금 대화는 그대로 이어지고 다음 새 대화부터 AI, 모델과 추론 강도를 골라요."
+        } else {
+            "이미 오토예요."
+        }
+        .into())
     }
 
     pub async fn save_model(
