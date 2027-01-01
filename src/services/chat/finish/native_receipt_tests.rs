@@ -2886,18 +2886,18 @@ async fn stopped_joined(
     .unwrap();
     native_poll(&mut capture, &shared).await;
     assert_eq!(queue(&mailbox).await, expected);
-    let notices = discord.successful_requests_for(channel);
-    assert_eq!(
-        notices
-            .iter()
-            .filter(|r| r.starts_with("POST ")
+    let offers = || {
+        let sent = discord.successful_requests_for(channel);
+        let offered = sent.iter().filter(|r| {
+            r.starts_with("POST ")
                 && r.contains(first)
                 && r.contains("a2c:")
-                && r.contains("다시 보내기"))
-            .count(),
-        usize::from(!quiet),
-        "{notices:?}"
-    );
+                && r.contains("다시 보내기")
+        });
+        (offered.count(), sent)
+    };
+    let (offered, notices) = offers();
+    assert_eq!(offered, usize::from(!quiet), "{notices:?}");
     if codex {
         let (front, followers) = mailbox
             .v2_request(|slot| {
@@ -2924,6 +2924,60 @@ async fn stopped_joined(
             .any(|r| r.starts_with("POST ")
                 && (r.contains("unread") || r.contains("시작 전에 취소했어요")))
     );
+    if matches!(generation, NoTool) {
+        poll_within(
+            async || {
+                native_poll(&mut capture, &shared).await;
+                let idle = mailbox.snapshot().await.cancel_token.is_none();
+                let ended = receipts(pool, turn).await;
+                (idle && !ended.is_empty())
+                    .then_some(())
+                    .ok_or_else(|| format!("restart={restart}, idle={idle}, ended {ended:?}"))
+            },
+            WAIT_CAP,
+            "the stopped turn ends before its unread input starts",
+        )
+        .await
+        .unwrap();
+        source.offset = file.metadata().unwrap().len();
+        let context = r3_context(channel, channel + 2, first, &source);
+        let input = (channel + 2, first, context);
+        let (again, key) =
+            r3_reserve_at(&shared, channel, input, "resumed", &source, true, false).await;
+        r3_owners(&shared)
+            .bind_source(channel, &again, source.clone(), 1)
+            .await
+            .unwrap();
+        r3_keyed(&shared, channel, &again, &key).await;
+        let owner = active_owner(&shared, channel).await;
+        let resumed = receipt_fixture(
+            &owner,
+            &again,
+            &root.join(format!("resumed-{channel}.json")),
+        )
+        .await;
+        stop_before_receipt(&shared, &resumed, &owner, &again, InterruptAccepted).await;
+        let prompt = user("resumed", first);
+        let interrupt = user("interrupt-again", "[Request interrupted by user]");
+        writeln!(file, "{prompt}\n{interrupt}").unwrap();
+        poll_within(
+            async || {
+                native_poll(&mut capture, &shared).await;
+                let (offered, sent) = offers();
+                (offered == 1)
+                    .then_some(())
+                    .ok_or_else(|| format!("restart={restart}, offered {offered}, {sent:?}"))
+            },
+            WAIT_CAP,
+            "an input stopped again after resuming waits for a person",
+        )
+        .await
+        .unwrap();
+        native_poll(&mut capture, &shared).await;
+        assert!(queue(&mailbox).await.is_empty());
+        let (offered, sent) = offers();
+        assert_eq!(offered, 1, "{sent:?}");
+    }
 }
 
 #[test]
