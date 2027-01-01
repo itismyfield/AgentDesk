@@ -58,7 +58,7 @@ pub struct NewRequest<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stored {
     Created(Uuid),
-    Same(Uuid, Publication),
+    Same(Uuid, Box<Publication>),
     Conflict,
 }
 
@@ -87,7 +87,7 @@ pub async fn store_once(
             if row.payload_sha256 == new.payload_sha256
                 && row.capability_sha256 == new.capability_sha256 =>
         {
-            Stored::Same(row.request_id, row.publication)
+            Stored::Same(row.request_id, Box::new(row.publication))
         }
         _ => Stored::Conflict,
     })
