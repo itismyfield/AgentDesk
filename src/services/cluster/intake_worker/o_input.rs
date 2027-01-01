@@ -1,4 +1,6 @@
 use super::*;
+use crate::domain::provider::ProviderKind;
+use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::tui_o::cutover::intake_route::IntakeRoute;
 
 async fn o_home_ready(row: &IntakeOutboxRow, provider: &str, channel: u64, target: &str) -> bool {
@@ -89,7 +91,17 @@ pub(super) async fn hold_off_o_gateway(
                 if row
                     .routing_plan
                     .as_ref()
-                    .is_some_and(|plan| plan["home_proof"]["o_home"].is_string()) =>
+                    .is_some_and(|plan| plan["home_proof"]["o_home"].is_string())
+                    && !(uses_relay(
+                        &ProviderKind::from_str_or_unsupported(provider),
+                        channel_id.get(),
+                    ) && intake_route::execution_generation(
+                        provider,
+                        channel_id.get(),
+                        &row.channel_id,
+                        target,
+                    )
+                    .is_some_and(|generation| row.owner_generation == Some(generation))) =>
             {
                 Some("O home writer lost its execution view".into())
             }
