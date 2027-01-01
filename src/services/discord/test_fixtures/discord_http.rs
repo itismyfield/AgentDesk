@@ -93,16 +93,6 @@ impl MockDiscord {
         .await
     }
 
-    pub async fn start_with_query(answer: Answer) -> Self {
-        Self::start_with_request(move |method, uri, _| {
-            let target = uri
-                .path_and_query()
-                .map_or(uri.path(), |path| path.as_str());
-            std::future::ready(answer(method, target))
-        })
-        .await
-    }
-
     pub async fn start_with_request<F>(
         answer: impl Fn(&Method, &Uri, &[u8]) -> F + Clone + Send + Sync + 'static,
     ) -> Self

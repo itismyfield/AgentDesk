@@ -171,7 +171,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
             runtime_model: None,
-            source_label: "Claude 기본값",
         },
         default_context_window: 1_000_000,
         context_window_known: true,
@@ -205,7 +204,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
             runtime_model: None,
-            source_label: "Codex 기본값",
         },
         default_context_window: CODEX_FALLBACK_CONTEXT_WINDOW,
         context_window_known: true,
@@ -240,7 +238,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
             runtime_model: None,
-            source_label: "Antigravity 기본값",
         },
         default_context_window: 0,
         context_window_known: false,

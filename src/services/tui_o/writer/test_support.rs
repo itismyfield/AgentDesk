@@ -768,8 +768,6 @@ pub async fn halt(stop: watch::Sender<bool>, task: Actor) {
     task.await.unwrap();
 }
 
-pub const O_CHANNEL: u64 = CHANNEL;
-
 pub struct ODrive {
     harness: Harness,
     writer: Writer,

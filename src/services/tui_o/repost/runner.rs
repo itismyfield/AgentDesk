@@ -10,9 +10,7 @@ use sqlx::postgres::PgPool;
 use tokio::time::Instant;
 use tracing::Instrument as _;
 
-use super::admission::{
-    Admitter, AdoptError, ApprovedRejected, Candidate, OriginalGate, PriorBudget, classify,
-};
+use super::admission::{Admitter, AdoptError, Candidate, OriginalGate, classify};
 use super::dispatch::{self, Admission, DispatchPermit, GuardReason, RepostWriter};
 use super::o_piece_attempts::{self, GrantOutcome, GrantRequest, Intent};
 use super::o_piece_delivery::{
@@ -31,24 +29,13 @@ pub(crate) const GRANT_TTL: Duration = Duration::from_secs(180);
 
 pub(crate) const QUIET_REFRESH: Duration = Duration::from_secs(30);
 
-pub trait ApprovalCheck {
-    fn current(&self, approval_id: &str, approved: &ApprovedRejected) -> Result<(), String>;
-}
-
-pub enum DispatchIntent<'a> {
+pub enum DispatchIntent {
     Auto(Box<NotFoundEvidence>),
-    OperatorResume {
-        approval_id: String,
-        approved: ApprovedRejected,
-        prior: PriorBudget,
-        check: &'a (dyn ApprovalCheck + Sync),
-    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TurnStep {
     Dispatch,
-    Legacy,
     Wait,
     Done,
     Stopped,
@@ -57,15 +44,12 @@ pub enum TurnStep {
 pub fn turn_step<L>(admission: &Admission<L>) -> TurnStep {
     match admission {
         Admission::Granted { .. } => TurnStep::Dispatch,
-        Admission::LegacyOff => TurnStep::Legacy,
         Admission::WaitForOpen | Admission::ObserveOnly => TurnStep::Wait,
         Admission::AlreadyResolved | Admission::CapReached | Admission::CapUnknown => {
             TurnStep::Done
         }
         Admission::GuardRejected(GuardReason::LeaseBusy | GuardReason::NoGateway) => TurnStep::Wait,
-        Admission::GuardRejected(GuardReason::Writer(_) | GuardReason::Approval(_)) => {
-            TurnStep::Stopped
-        }
+        Admission::GuardRejected(GuardReason::Writer(_)) => TurnStep::Stopped,
     }
 }
 
@@ -243,7 +227,7 @@ impl Runner {
     pub async fn try_next_dispatch<W: RepostWriter>(
         &mut self,
         writer: &mut W,
-        intent: DispatchIntent<'_>,
+        intent: DispatchIntent,
     ) -> Result<Admission<W::Lease>, LedgerError> {
         let asked = Instant::now();
         if !writer.settle_open().await {
@@ -270,31 +254,10 @@ impl Runner {
                 }
                 (row, evidence.scope().row_revision, Intent::AutoReconfirm)
             }
-            DispatchIntent::OperatorResume {
-                approval_id,
-                approved,
-                prior,
-                check,
-            } => {
-                if let Err(reason) = check.current(&approval_id, &approved) {
-                    return Ok(Admission::GuardRejected(GuardReason::Approval(reason)));
-                }
-                let admitter = self.admitter();
-                let row = match admitter.adopt_operator(&approved, prior).await? {
-                    AdmitOutcome::Admitted(row) | AdmitOutcome::Existing(row) => row,
-                    AdmitOutcome::IdentityConflict(_) => {
-                        let reason = "another payload holds the key".to_owned();
-                        return Ok(Admission::GuardRejected(GuardReason::Approval(reason)));
-                    }
-                };
-                let revision = row.revision;
-                (row, revision, Intent::OperatorResume { approval_id })
-            }
         };
         if let Err(reason) = writer.guard() {
             return Ok(Admission::GuardRejected(GuardReason::Writer(reason)));
         }
-        let auto = matches!(intent, Intent::AutoReconfirm);
         let request = GrantRequest {
             key: &row.key,
             expected_revision,
@@ -308,8 +271,7 @@ impl Runner {
                 let permit = DispatchPermit::new(grant, row.payload, asked + GRANT_TTL);
                 Admission::Granted { permit, lease }
             }
-            GrantOutcome::NotAdmitted if auto => Admission::ObserveOnly,
-            GrantOutcome::NotAdmitted => Admission::LegacyOff,
+            GrantOutcome::NotAdmitted => Admission::ObserveOnly,
             GrantOutcome::Resolved | GrantOutcome::Failed(Failure::Excluded) => {
                 Admission::AlreadyResolved
             }

@@ -201,7 +201,7 @@ fn person_origin_queue_replays_the_tlc_path() {
             }
             "Promote" => {
                 let front = queue.front().unwrap();
-                assert!(queue.prefer_person(&front).unwrap());
+                assert!(queue.prefer_person(&front, |_| true).unwrap());
             }
             "Join" | "Idle" => {
                 let id = queue.front().unwrap().1.message_id;
