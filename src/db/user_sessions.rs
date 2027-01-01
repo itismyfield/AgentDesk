@@ -333,24 +333,28 @@ pub async fn settle_dm(
     .map(drop)
 }
 
-pub async fn lapsed_dms(
-    pool: &PgPool,
+pub async fn lock_lapsed_dm(
+    conn: &mut PgConnection,
     kind: PairingFor,
     bot: u64,
-) -> Result<Vec<(Uuid, String, String)>, sqlx::Error> {
+    after: Uuid,
+) -> Result<Option<(Uuid, String, String)>, sqlx::Error> {
     sqlx::query_as(in_pairings!(
         kind,
         "SELECT pairing_id, dm_channel_id, dm_message_id FROM ",
-        " WHERE dm_bot_id = $1 AND dm_message_id IS NOT NULL AND decided_at IS NULL
-           AND (state = 'expired' OR expires_at <= NOW())"
+        " WHERE dm_bot_id = $1 AND pairing_id > $2
+           AND dm_message_id IS NOT NULL AND decided_at IS NULL
+           AND (state = 'expired' OR expires_at <= NOW())
+         ORDER BY pairing_id LIMIT 1 FOR UPDATE SKIP LOCKED"
     ))
     .bind(bot.to_string())
-    .fetch_all(pool)
+    .bind(after)
+    .fetch_optional(conn)
     .await
 }
 
 pub async fn forget_dm(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     kind: PairingFor,
     pairing_id: Uuid,
 ) -> Result<(), sqlx::Error> {
@@ -360,7 +364,7 @@ pub async fn forget_dm(
         " SET dm_message_id = NULL WHERE pairing_id = $1"
     ))
     .bind(pairing_id)
-    .execute(pool)
+    .execute(conn)
     .await
     .map(drop)
 }
