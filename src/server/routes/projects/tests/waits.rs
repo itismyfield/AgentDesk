@@ -1527,6 +1527,12 @@ async fn a_tool_lost_in_a_restart_lets_the_project_stop_and_asks_before_it_runs_
         if lost {
             let question = world.question(id, id).await;
             world.called(&land, 1).await;
+            let item = world.site.get(&format!("{path}/items/{id}")).await;
+            let mut runs = world.runs(&item["item"]).await;
+            runs.retain(|run| run["stage_id"] == "land");
+            let log = format!("{}.log", runs[0]["id"].as_str().unwrap());
+            let log = std::fs::read_to_string(world.runner().dir.join(log)).unwrap();
+            assert!(!log.contains("다시 부릅니다"), "{id}: {log}");
             world.lift(&broken);
             world.decide(&question, Some("retry")).await;
             world.status(id, id, "done").await;

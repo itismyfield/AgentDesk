@@ -893,9 +893,13 @@ async fn a_tool_that_outlives_its_server_answers_once_pg() {
         let calls = world.called(&land, times).await;
         let resumed: Vec<_> = calls.iter().map(|by| &by["runs"][0]["resume"]).collect();
         assert_eq!(resumed, [&json!(false), &json!(true)][..times], "{case}");
-        let log = std::fs::read_to_string(runs.join(format!("{id}.log"))).unwrap();
-        assert_eq!(log.contains("다시 부릅니다"), recalled.is_some(), "{case}");
-        assert!(log.contains(recalled.unwrap_or_default()), "{case}: {log}");
+        let noted = run["evidence"]["recalled"].as_str();
+        assert_eq!(noted.is_some(), recalled.is_some(), "{case}: {run}");
+        let noted = noted.unwrap_or_default();
+        assert!(
+            noted.contains(recalled.unwrap_or_default()),
+            "{case}: {noted}"
+        );
         drop(server);
     }
     world.site.close().await;
