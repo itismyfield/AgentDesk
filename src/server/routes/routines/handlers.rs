@@ -89,6 +89,9 @@ async fn overdue_reason(
     let Some(pool) = state.pg_pool_ref() else {
         return UNKNOWN;
     };
+    if let Ok(Some(_)) = crate::db::global_stop::current(pool).await {
+        return "모두 멈춤 상태예요. 다시 시작하면 실행돼요.";
+    }
     let node = state.cluster_instance_id.as_deref().unwrap_or_default();
     match scheduled_routine_target(
         pool,
