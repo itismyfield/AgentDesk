@@ -11,12 +11,13 @@ use super::definition::{
 };
 use crate::domain::provider::ProviderKind;
 
-use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Run, State};
+use super::run::{
+    Ask, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Run, State,
+};
 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
 const RECENT_ROUNDS: usize = 3;
-pub const NODE_STRAINED: &str = "node_strained";
 
 enum Release {
     Clock,
@@ -415,7 +416,13 @@ impl Case {
                 Reserved | Consumed if repo_error => W::RepoUnmapped,
                 Reserved if run.waiting_resource().is_some() => W::Resource,
                 Reserved if evidence[NODE_STRAINED] == true => W::NodeStrained,
-                Consumed | Started if run.session_waits(self.now) => W::Resource,
+                Consumed | Started if run.session_waits(self.now) => {
+                    if evidence[NODE_STRAINED] == true {
+                        W::NodeStrained
+                    } else {
+                        W::Resource
+                    }
+                }
                 Reserved if evidence["idle"] == true => W::NoNode,
                 Reserved | Consumed | Started | Settled => continue,
             };

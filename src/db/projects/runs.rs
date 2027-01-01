@@ -1322,10 +1322,12 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, place: InLine<'_>) -> 
                    ELSE evidence->>'waiting_resource' END = $1
                AND (evidence->>'waiting_until')::TIMESTAMPTZ > clock_timestamp()
                AND evidence->'cancel' IS DISTINCT FROM 'true'::JSONB
+               AND evidence->'node_strained' IS DISTINCT FROM 'true'::JSONB
              UNION ALL
              SELECT id::TEXT, (resource_seat->>'since')::TIMESTAMPTZ FROM sessions
              WHERE resource_seat->>'resource' = $1 AND resource_seat->'held' = 'false'
-               AND (resource_seat->>'until')::TIMESTAMPTZ > clock_timestamp())
+               AND (resource_seat->>'until')::TIMESTAMPTZ > clock_timestamp()
+               AND resource_seat->'node_strained' IS DISTINCT FROM 'true'::JSONB)
          SELECT (SELECT COUNT(DISTINCT COALESCE(batch_id, id)) FROM stage_runs
                  WHERE resource = $1 AND resource_held)
               + (SELECT COUNT(*) FROM sessions WHERE resource_seat->>'resource' = $1
@@ -1663,7 +1665,7 @@ pub async fn begin_cloud(
     Ok(true)
 }
 
-async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
+pub(super) async fn one(conn: &mut PgConnection, id: Uuid) -> Result<Run> {
     let run: Option<Json<Run>> = runs!("WHERE id = $1").bind(id).fetch_optional(conn).await?;
     run.map(|run| run.0).ok_or_else(|| missing("run", id))
 }

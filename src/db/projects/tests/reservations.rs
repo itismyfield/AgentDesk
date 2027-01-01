@@ -304,11 +304,16 @@ async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
 }
 
 async fn seat(lab: &Lab, run: &Run, action: SeatAction) -> Result<bool> {
+    seat_on(lab, run, action, false).await
+}
+
+async fn seat_on(lab: &Lab, run: &Run, action: SeatAction, node_strained: bool) -> Result<bool> {
     let request = SeatRequest {
         run: run.id,
         token: run.evidence["token"].as_str().unwrap(),
         resource: "land",
         action,
+        node_strained,
     };
     session_seat(&lab.pool, &lab.workspaces, &lab.seats, request, ME).await
 }
@@ -389,6 +394,19 @@ async fn sessions_take_a_resource_in_turn_and_only_their_own_pg() {
     assert!(resource_wait(&lab, "s2").await.is_none());
     assert!(seat(&lab, &b, Acquire).await.unwrap());
     assert!(resource_wait(&lab, "s1").await.is_none());
+
+    assert!(seat_on(&lab, &b, Acquire, true).await.unwrap());
+    assert!(!seat(&lab, &b, Release).await.unwrap());
+    assert!(!seat_on(&lab, &a, Acquire, true).await.unwrap());
+    assert!(seat(&lab, &c, Acquire).await.unwrap());
+    assert!(!seat(&lab, &b, Acquire).await.unwrap());
+    assert!(!seat(&lab, &a, Acquire).await.unwrap());
+    assert!(resource_wait(&lab, "s0").await.unwrap().contains("land"));
+    assert!(!seat(&lab, &c, Release).await.unwrap());
+    assert!(!seat(&lab, &b, Acquire).await.unwrap());
+    assert!(seat(&lab, &a, Acquire).await.unwrap());
+    assert!(!seat(&lab, &a, Release).await.unwrap());
+    assert!(seat(&lab, &b, Acquire).await.unwrap());
     lab.close().await;
 }
 
