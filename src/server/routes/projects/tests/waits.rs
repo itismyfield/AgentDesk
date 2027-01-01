@@ -4133,6 +4133,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     let mut told = orders(&world).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("‘초안’ 일감이") && told[0].contains("‘remote 확인’(취소)"));
+    assert!(told[0].contains("남은 앞 일감을 기다려요"));
     assert!(!told[0].contains("시작") && !told[0].contains("other"));
     item_action(&world, "other", "cancel").await;
     idle_tick(&world).await;
@@ -4176,6 +4177,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     let lines = item_lines(&world).await;
     let person = lines.iter().filter(|line| line.contains("사람의 답을"));
     assert_eq!(person.count(), 2, "{lines:?}");
+    assert_eq!(orders(&world).await, told);
     let last = json!({"id":"last","title":"마지막 확인","priority":"1","depends_on":["check"],
         "acceptance":[{"id":"one","text":"확인"}],"required_results":{"check":"시험 결과"}});
     world.site.done("POST", items, last).await;
@@ -4211,7 +4213,25 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
         let line = lines.iter().find(|line| line.contains(&by)).unwrap();
         assert!(line.contains("‘시험 채널 확인’(실패)") && line.contains("시작해요"));
     }
-    told = lines;
+    let scan = json!({"id":"scan","title":"자료 확인"});
+    world.site.done("POST", items, scan).await;
+    world.add("code", "publish", "발행").await;
+    hold(&world, "publish", after(&world, "scan").await).await;
+    item_action(&world, "scan", "cancel").await;
+    idle_tick(&world).await;
+    idle_tick(&world).await;
+    let asked = world.turn().await;
+    assert!(asked.prompt.contains("자료 확인"));
+    review_reply(&world, &asked, "go").await;
+    told = orders(&world).await;
+    assert_eq!(told.len(), 4, "{told:?}");
+    assert_eq!(told[..3], lines);
+    assert!(told[3].contains("‘발행’ 일감이") && told[3].contains("‘자료 확인’(취소)"));
+    assert!(told[3].contains("시작해요"));
+    for line in &told {
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(line.contains("담당이 순서에서 뺀 앞 일감"), "{line}");
+    }
     assert_eq!(orders(&world).await, told);
     assert!(world.quiet());
 
@@ -4638,6 +4658,127 @@ async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_p
         assert!(world.quiet());
         world.site.close().await;
     }
+    for (wake, limit) in [(false, 4), (true, 4), (true, 2)] {
+        returned_work_is_told_at_its_third_start(wake, limit).await;
+    }
+}
+
+async fn making(world: &mut World, wakes: &mut Vec<Turn>) -> Turn {
+    loop {
+        let turn = world.turn().await;
+        if !turn.origin.starts_with("project-wake:") {
+            let started = |run: &Value| run["state"] == "started";
+            world.until(&turn.run(), "run", started).await;
+            return turn;
+        }
+        wakes.push(turn);
+    }
+}
+
+async fn build(world: &World, turn: &Turn, text: &str) {
+    let tree = turn.session.as_ref().unwrap().cwd.as_ref().unwrap();
+    let commit = world::git(tree, "rev-parse HEAD");
+    let outputs = json!({"doc": {"text": text}, "commit": commit});
+    world
+        .report(turn, json!({"status": "ok", "outputs": outputs}))
+        .await;
+}
+
+async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
+    let mut world = World::open().await;
+    let mut server = world.serve(SOON);
+    world
+        .shaped("code", thread(), |body| {
+            world::commits(body);
+            body["pipeline"]["stages"][0]["limit"] = json!(limit);
+            body["project"]["wake_owner"] = json!(wake);
+        })
+        .await;
+    let repo = world.repository();
+    world.add("code", "back", "제목").await;
+    let third = async |world: &World| {
+        let mut lines = item_lines(world).await;
+        lines.retain(|line| line.contains("번째"));
+        lines
+    };
+    let mut wakes = Vec::new();
+    let turn = making(&mut world, &mut wakes).await;
+    build(&world, &turn, "첫 글").await;
+    for _ in 0..2 {
+        let turn = making(&mut world, &mut wakes).await;
+        sqlx::query(
+            "INSERT INTO sessions (session_key, agent_id, status, thread_channel_id)
+             VALUES ('lab:back', 'lab-agent', 'idle', $1)
+             ON CONFLICT (session_key) DO UPDATE SET status = 'idle'",
+        )
+        .bind(turn.channel.to_string())
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+        let stop = json!({"mode": "immediate", "reason": "점검"});
+        world.site.done("POST", "/projects/code/stop", stop).await;
+        let stopped = |project: &Value| project["control"] == "stopped";
+        world.until("/projects/code", "project", stopped).await;
+        let resume = json!({"reason": "계속"});
+        world
+            .site
+            .done("POST", "/projects/code/resume", resume)
+            .await;
+    }
+    let turn = making(&mut world, &mut wakes).await;
+    drop(server);
+    assert!(third(&world).await.is_empty(), "two stops are no returns");
+    server = world.serve(SOON);
+    build(&world, &turn, "초안 하나").await;
+    if limit == 2 {
+        let question = world.question("code", "back").await;
+        world.decide(&question, Some("retry")).await;
+    }
+    let turn = making(&mut world, &mut wakes).await;
+    drop(server);
+    let mut before = world.site.pool.begin().await.unwrap();
+    for (told, change) in [
+        (limit > 2, "DELETE FROM message_outbox"),
+        (
+            false,
+            "UPDATE stage_runs SET evidence = evidence - 'returned'",
+        ),
+    ] {
+        sqlx::query(change).execute(&mut *before).await.unwrap();
+        let found = crate::db::projects::notices::pending(&mut before, "code", 10)
+            .await
+            .unwrap();
+        let found = found.iter().any(|notice| notice.what == "returned");
+        assert_eq!(found, told, "only starts reserved by this version are told");
+    }
+    before.rollback().await.unwrap();
+    let lines = third(&world).await;
+    assert_eq!(lines.len(), usize::from(limit > 2), "{lines:?}");
+    for line in &lines {
+        for part in ["‘제목’", "구현", "3번째", "제목이 빠졌습니다"] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+    }
+    server = world.serve(SOON);
+    build(&world, &turn, "초안 둘").await;
+    let turn = making(&mut world, &mut wakes).await;
+    if limit > 2 {
+        build(&world, &turn, "초안 셋").await;
+        world.question("code", "back").await;
+    }
+    drop(server);
+    assert_eq!(third(&world).await, lines);
+    while let Ok(turn) = world.try_turn() {
+        wakes.push(turn);
+    }
+    wakes.retain(|turn| turn.prompt.contains("번째"));
+    assert_eq!(wakes.len(), if wake { lines.len() } else { 0 });
+    for turn in &wakes {
+        assert_eq!((turn.channel, turn.parent), (4242, 4242));
+        assert!(turn.prompt.contains("제목이 빠졌습니다"));
+    }
+    drop(repo);
+    world.site.close().await;
 }
 
 #[tokio::test]

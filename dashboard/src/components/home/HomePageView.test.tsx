@@ -341,12 +341,12 @@ describe("HomePageView", () => {
       if (kind === "routine") {
         if (denied) {
           await until(() => container.textContent?.includes("루틴을 읽을 권한이 없어요."));
-          expect(document.querySelector('input[name="script_ref"]')).toBeNull();
+          expect(document.querySelector('textarea[name="prompt"]')).toBeNull();
         } else {
-          await until(() => document.querySelector('input[name="script_ref"]'));
-          expect(document.querySelector<HTMLInputElement>('input[name="script_ref"]')?.value).toBe("");
+          await until(() => document.querySelector('textarea[name="prompt"]'));
+          expect(document.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]')?.value).toBe("");
           await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "취소")!.click());
-          expect(document.querySelector('input[name="script_ref"]')).toBeNull();
+          expect(document.querySelector('textarea[name="prompt"]')).toBeNull();
         }
       } else if (kind === "machine") {
         await until(machineNotice);
@@ -362,7 +362,7 @@ describe("HomePageView", () => {
       if (denied) {
         await act(async () => root.render(<QueryClientProvider client={client}><SettingsProvider initialSettings={settings}><ToastProvider><MemoryRouter key="direct" initialEntries={[path]}><Harness initialPalette={false} /></MemoryRouter></ToastProvider></SettingsProvider></QueryClientProvider>));
         await until(kind === "machine" ? machineNotice : () => container.textContent?.includes("루틴을 읽을 권한이 없어요."));
-        expect(document.querySelector('input[name="script_ref"]')).toBeNull();
+        expect(document.querySelector('textarea[name="prompt"]')).toBeNull();
         expect(currentRoute()).toBe(destination);
       }
       expect(fetchSpy.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toEqual([]);

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
 use crate::db::projects::control;
 use crate::db::projects::items::{self, Item};
-use crate::db::projects::{Cause, Project, ProjectError, Workspaces, pipelines, runs};
+use crate::db::projects::{Cause, Project, ProjectError, Workspaces, pipelines, runs, split};
 use crate::domain::pipeline::{Action, Criterion, ItemInput, ItemStatus, Priority, Stage};
 use crate::github::{GitHubAdapter, issue_format};
 use crate::utils::github_links::pull_request;
@@ -646,9 +646,11 @@ async fn returned(conn: &mut PgConnection, item: &Item, child: &Child) -> Result
     let Some(reopened) = child.changed("ReopenedEvent") else {
         return Ok(None);
     };
-    let (definition, again): (Value, bool) = sqlx::query_as(
+    let (definition, again, split): (Value, bool, bool) = sqlx::query_as(
         "SELECT definition,
-             COALESCE($2 > (SELECT MAX(reserved_at) FROM stage_runs WHERE item_uid = $3), false)
+             COALESCE($2 > (SELECT MAX(reserved_at) FROM stage_runs WHERE item_uid = $3), false),
+             EXISTS (SELECT 1 FROM stage_runs WHERE item_uid = $3 AND evidence ? 'split'
+                 AND (outcome = 'passed' OR accepted_by IS NOT NULL AND revoked_at IS NULL))
          FROM project_pipeline_revisions WHERE id = $1",
     )
     .bind(item.pipeline_revision_id)
@@ -662,7 +664,10 @@ async fn returned(conn: &mut PgConnection, item: &Item, child: &Child) -> Result
         .iter()
         .rev()
         .find(|stage| stage.judges().is_some());
-    let Some(stage) = judge.and_then(Stage::sends_back).filter(|_| again) else {
+    let splitter = definition.splitter().filter(|_| split);
+    let back = splitter.map(|stage| &*stage.id);
+    let back = back.or_else(|| judge.and_then(Stage::sends_back));
+    let Some(stage) = back.filter(|_| again) else {
         return Ok(None);
     };
     let said = child.trusted_since(reopened.created_at - WITH_REOPENING);
@@ -697,12 +702,12 @@ async fn restart(
     }
     let at = (&*item.project_id, &*item.id);
     if !unlisted(item, child, own) {
-        control::repin(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
+        control::repin(&mut *conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
     } else if project.live() {
         control::act(&mut *conn, workspaces, at, &redo, ACTOR).await?;
         runs::ask_person(conn, workspaces, item.uid, UNLISTED.to_owned(), ACTOR).await?;
     }
-    Ok(())
+    Ok(split::unlink(conn, item, ACTOR).await?)
 }
 
 type Moved = (Uuid, String, Value, Option<String>, Option<i64>);

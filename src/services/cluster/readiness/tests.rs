@@ -138,9 +138,9 @@ fn parallel_collect_isolates_slow_provider_without_misclassifying_healthy_provid
         [4, 4, 6, 8, 10, 30, 120].map(Duration::from_secs)
     );
     let budgets = ProbeBudgets {
-        collection: Duration::from_millis(300),
-        provider: Duration::from_millis(260),
-        auxiliary: Duration::from_millis(100),
+        collection: Duration::from_millis(1500),
+        provider: Duration::from_millis(1300),
+        auxiliary: Duration::from_millis(500),
     };
     let run = |stall_claude: bool| {
         collect_with(
@@ -149,9 +149,9 @@ fn parallel_collect_isolates_slow_provider_without_misclassifying_healthy_provid
             budgets,
             move |kind| {
                 if !stall_claude {
-                    std::thread::sleep(Duration::from_millis(180));
+                    std::thread::sleep(Duration::from_millis(900));
                 } else if *kind == ProviderKind::Claude {
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(2500));
                 }
                 Ok(ProviderEvidence {
                     cli_installed: true,

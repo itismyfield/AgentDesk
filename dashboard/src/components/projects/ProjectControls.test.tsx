@@ -14,7 +14,7 @@ vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => []
 const base = "/api/projects/p1";
 const task = (id: string, depends_on: string[] = []) => ({
   number: null, ...projectItemFixture({ id, title: id, status: depends_on.length ? "waiting" : "ready", board_stage: "$todo", pinned_pipeline_revision: null }),
-  body: "", priority: "1", depends_on, acceptance: [{ id: "keep", text: "완료" }], issue_number: 1, repo: "o/r", pinned_spec: null, stages: [],
+  body: "", priority: "1", depends_on, children: [], acceptance: [{ id: "keep", text: "완료" }], issue_number: 1, repo: "o/r", pinned_spec: null, stages: [],
   retryable: false, run_state: null, ready_after: null,
 });
 const sample = () => ({
