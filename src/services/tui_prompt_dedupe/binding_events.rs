@@ -414,7 +414,6 @@ pub struct Corrupt {
 pub enum CorruptKind {
     Unparseable,
     SeqGap { expected: u64, found: u64 },
-    PathMismatch,
 }
 
 pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, Corrupt>> {
@@ -484,11 +483,6 @@ pub(crate) fn admit_committed_seq<R>(
     };
     let writer = ensure_writer_loaded(log, &path)?;
     Ok((!writer.poisoned && !writer.tainted && writer.last_seq == expected).then(hand_off))
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn admission_mutex_held_for_tests() -> bool {
-    matches!(LOGS.try_lock(), Err(std::sync::TryLockError::WouldBlock))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

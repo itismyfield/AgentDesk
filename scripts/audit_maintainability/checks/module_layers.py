@@ -8,17 +8,20 @@ import re
 import subprocess
 import tomllib
 
-from ci.rust_test_sources import attribute_span, crate_roots, walk, workspace_lib_roots, workspace_packages
+from ci.rust_test_sources import attribute_span, crate_roots, rust_tokens, walk, workspace_lib_roots, workspace_packages
 from .. import common
-from ..common import USE_TREE, Finding, _use_paths
+from ..common import USE_TREE, Finding, _use_paths, is_test_rs, read_text
 from . import CheckSpec
 from .module_layer_baseline import _id
 from . import structure_public, structure_ratchet
 
 SCHEMA_VERSION = 1
 ITEMS = {"fn", "struct", "enum", "union", "trait", "type", "const", "static"}
-SDK_PACKAGES = {"serenity", "poise"}
+SDK_PACKAGES = {"serenity", "poise", "adk-discord"}
 SDK_MANIFESTS = {"Cargo.toml", "crates/adk-chat/Cargo.toml", "crates/adk-discord/Cargo.toml"}
+CARD_ANSWER_ROUTE = re.compile(r"src/server/routes/(?:mobile|agents_turn_deliver)(?:/.+)?\.rs")
+CARD_ANSWER_FORBIDDEN = ("adk_discord", "services::discord", "chat::button_cards", "chat::session_choice")
+RUST_PATH = re.compile(r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*")
 EXTERNAL_ROOTS = {"std", "core", "alloc", "Self", "Vec", "String", "Box", "Option", "Result"}
 
 
@@ -616,7 +619,7 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
 
 
 def sdk_declarations(repo):
-    """Yield Discord SDK dependencies declared outside the allowed manifests."""
+    """Yield Discord dependencies outside the allowed manifests and card answer routes that reach Discord."""
     manifest = repo / "Cargo.toml"
     root = tomllib.loads(manifest.read_text("utf-8")) if manifest.is_file() else {}
     shared = root.get("workspace", {}).get("dependencies", {})
@@ -632,6 +635,21 @@ def sdk_declarations(repo):
                     package = spec.get("package", name) if isinstance(spec, dict) else name
                     if package in SDK_PACKAGES:
                         yield relative, f"Discord SDK `{package}` declared in {section} as `{name}`"
+    yield from _card_answer_reaches(repo)
+
+
+def _card_answer_reaches(repo):
+    for source in sorted((repo / "src/server/routes").rglob("*.rs")):
+        relative = source.relative_to(repo).as_posix()
+        if is_test_rs(source) or not CARD_ANSWER_ROUTE.fullmatch(relative):
+            continue
+        text = _code(rust_tokens(read_text(source), extended=True))
+        paths = {"::".join(re.split(r"\s*::\s*", found[0])) for found in RUST_PATH.finditer(text)}
+        for tree in USE_TREE.finditer(text):
+            paths.update("::".join(name for name, _ in path) for path in _use_paths(text, *tree.span("tree")))
+        for forbidden in CARD_ANSWER_FORBIDDEN:
+            if any(f"::{forbidden}::" in f"::{path}::" for path in paths):
+                yield relative, f"card answer route reaches Discord code: `{forbidden}`"
 
 
 def _run(allowlist):

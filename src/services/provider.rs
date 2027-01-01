@@ -64,7 +64,6 @@ impl CancelSource {
 }
 
 pub struct CancelToken {
-    pub input_created_at: std::time::Instant,
     pub cancelled: AtomicBool,
     pub(crate) prompt_capture: std::sync::OnceLock<std::sync::Arc<session_prompt::Capture>>,
     child_pid: Mutex<Option<CapturedProcess>>,
@@ -86,13 +85,6 @@ pub struct CancelToken {
 }
 
 impl CancelToken {
-    pub fn for_input(created_at: std::time::Instant) -> Self {
-        Self {
-            input_created_at: created_at,
-            ..Self::new()
-        }
-    }
-
     pub fn new() -> Self {
         Self::with_turn_nonce(Some(uuid::Uuid::new_v4().to_string()))
     }
@@ -105,7 +97,6 @@ impl CancelToken {
         static NEXT_CLAUDE_INTERRUPT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
         Self {
-            input_created_at: std::time::Instant::now(),
             cancelled: AtomicBool::new(false),
             prompt_capture: std::sync::OnceLock::new(),
             child_pid: Mutex::new(None),

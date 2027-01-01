@@ -22,7 +22,7 @@ pub use plan::{
 };
 pub use run::{
     Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, Outcome, Ref, Run, Spec,
-    State, TOOL_INTENT, Verdict,
+    State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
 };
 pub use verdict::{Refusal, goal_met};
 
@@ -71,6 +71,7 @@ pub struct ProjectInput {
     pub status: ProjectStatus,
     pub max_active_items: i32,
     pub decision_agent: Option<String>,
+    pub wake_owner: bool,
     pub description: String,
     pub private: bool,
     pub owner_user_id: String,
@@ -88,6 +89,7 @@ impl Default for ProjectInput {
             status: ProjectStatus::Planned,
             max_active_items: 2,
             decision_agent: None,
+            wake_owner: false,
             description: String::new(),
             private: false,
             owner_user_id: "u_owner".to_owned(),
