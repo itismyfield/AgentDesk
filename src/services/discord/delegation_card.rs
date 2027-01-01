@@ -97,10 +97,15 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     } else {
         format!("{stage} · {label}")
     };
-    let title = state["title"].as_str().unwrap_or_default();
+    let voice_room = state["card"]["voice_room"].as_u64();
+    let title = if voice_room.is_some() {
+        "음성 통화에서 맡긴 일"
+    } else {
+        state["title"].as_str().unwrap_or_default()
+    };
     let mut text = format!(
         "### {title}\n<#{}> → <#{worker}>\n**{label}** · {elapsed}",
-        origin.requester_channel
+        voice_room.unwrap_or(origin.requester_channel)
     );
     let guild = state["card"]["guild"].as_u64().unwrap_or_default();
     let success = state["phase"] == "success" && state["mixed"] != true;
@@ -108,6 +113,16 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     let mut url = task.clone();
     if success && let Some(id) = state["answer"].as_u64() {
         url.push_str(&format!("/{id}"));
+    }
+    let mut buttons = vec![
+        json!({"type":2,"style":5,"label":if success{"전체 답 보기"}else{"작업 보기"},"url":url}),
+    ];
+    if voice_room.is_some() {
+        return json!(super::status_panel_orphan_store::subagent_message(
+            &text,
+            color,
+            vec![json!({"type":1,"components":buttons})]
+        ));
     }
     let output = |key: &str| {
         state[key]
@@ -163,9 +178,6 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     if !items.is_empty() {
         parts.push(json!({"type":24,"items":items}));
     }
-    let mut buttons = vec![
-        json!({"type":2,"style":5,"label":if success{"전체 답 보기"}else{"작업 보기"},"url":url}),
-    ];
     if until.is_some() {
         buttons.push(json!({"type":2,"style":1,"label":"지금 다시 시작","custom_id":Click::Restart.custom_id(origin)}));
     } else if done.is_none() && state["user_stopped_at"].is_null() {
@@ -186,12 +198,13 @@ pub async fn accept_card(
     worker: u64,
     existing: Option<String>,
     parent: Option<u64>,
+    voice_room: Option<u64>,
 ) -> Result<String, String> {
     if let Some(id) = existing {
         return Ok(id);
     }
     let state = recorded_request(pool, &delegation.origin, worker).await?;
-    let address = post_accept_card(registry, delegation, worker, state, parent).await?;
+    let address = post_accept_card(registry, delegation, worker, state, parent, voice_room).await?;
     crate::services::agents::delegation::keep_accept_card(
         pool,
         &delegation.origin,
@@ -207,6 +220,7 @@ pub async fn post_accept_card(
     worker: u64,
     mut state: Value,
     parent: Option<u64>,
+    voice_room: Option<u64>,
 ) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
     let origin = &delegation.origin;
@@ -230,7 +244,26 @@ pub async fn post_accept_card(
         return Err("delegation thread changed".into());
     }
     let guild = at.guild_id.get();
-    state["card"] = json!({"guild":guild});
+    let mut address = json!({"guild":guild,"parent":parent});
+    let channel = if let Some(room) = voice_room {
+        let destination = ChannelId::new(room);
+        let verified = adk_runtime::services::discord_http::admitted(
+            ids::sdk_channel(destination).to_channel(&http),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        if !matches!(verified, serenity::Channel::Guild(room_channel)
+            if room_channel.id.get() == room && room_channel.guild_id == at.guild_id
+                && room_channel.kind == serenity::ChannelType::Voice)
+        {
+            return Err("invalid delegation voice room".into());
+        }
+        address = json!({"guild":guild,"voice_room":room});
+        destination
+    } else {
+        channel
+    };
+    state["card"] = address.clone();
     if state["start"].is_null() {
         state["start"] = json!(chrono::Utc::now().timestamp());
     }
@@ -244,7 +277,9 @@ pub async fn post_accept_card(
     let msg = http::dispatch_channel_card(&http, channel, &payload)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(json!({"id":msg.id.to_string(),"guild":guild,"parent":parent,"bot":msg.author.id.get()}))
+    address["id"] = json!(msg.id.to_string());
+    address["bot"] = json!(msg.author.id.get());
+    Ok(address)
 }
 
 pub async fn edit(
@@ -254,15 +289,19 @@ pub async fn edit(
     state: &Value,
 ) -> Result<(), String> {
     let at = &state["card"];
-    let raw = origin.requester_channel;
+    let voice_room = at["voice_room"].as_u64();
+    let raw = voice_room.unwrap_or(origin.requester_channel);
     let target = (
         raw,
         at["guild"].as_u64().ok_or("missing guild")?,
         at["bot"].as_u64().ok_or("missing bot")?,
     );
-    let http = send_gate::original_with_parent(registry, target, false, at["parent"].as_u64())
-        .await
-        .map_err(|e| e.1)?;
+    let http = if voice_room.is_some() {
+        send_gate::original_voice_room(registry, target).await
+    } else {
+        send_gate::original_with_parent(registry, target, false, at["parent"].as_u64()).await
+    }
+    .map_err(|e| e.1)?;
     let id = at["id"]
         .as_str()
         .and_then(|s| s.parse().ok())

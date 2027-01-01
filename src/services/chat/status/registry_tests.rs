@@ -68,8 +68,21 @@ async fn accept_card_uses_the_requesting_channels_bot() {
         WAIT_CAP,
     )
     .await;
+    let room = channel + 10;
     let owner_bot = await_within(
-        MockDiscord::start_with(Arc::new(|method, path| {
+        MockDiscord::start_with(Arc::new(move |method, path| {
+            if *method == Method::GET && path.ends_with(&format!("/channels/{room}")) {
+                return Some((
+                    200,
+                    json!({"id":room.to_string(),"guild_id":"999","name":"room","type":2}),
+                ));
+            }
+            if *method == Method::POST && path.ends_with(&format!("/channels/{room}/messages")) {
+                return Some((
+                    200,
+                    message_json(91, room, BOT_ID, "", "2026-12-05T14:08:00Z"),
+                ));
+            }
             if *method == Method::POST {
                 return Some((
                     200,
@@ -129,7 +142,14 @@ async fn accept_card_uses_the_requesting_channels_bot() {
     let mut terms = DelegationTerms::default();
     terms.set_request(&request, None);
     let result = await_within(
-        post_accept_card(&registry, &delegation, 103, serde_json::json!(terms), None),
+        post_accept_card(
+            &registry,
+            &delegation,
+            103,
+            serde_json::json!(terms),
+            None,
+            None,
+        ),
         WAIT_CAP,
     )
     .await;
@@ -179,6 +199,49 @@ async fn accept_card_uses_the_requesting_channels_bot() {
             "missing {label} button for the delegation origin"
         );
     }
+    let mut voice =
+        json!({"title":"private title","request":"private request","preview":"private preview"});
+    let voice_address = await_within(
+        post_accept_card(&registry, &delegation, 103, voice.clone(), None, Some(room)),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    voice["card"] = voice_address;
+    voice["phase"] = json!("success");
+    voice["done"] = json!(75);
+    voice["answer"] = json!(77);
+    voice["result"] = json!("private answer");
+    await_within(edit(&editor, &delegation.origin, 103, &voice), WAIT_CAP)
+        .await
+        .unwrap();
+    let calls = owner_bot.requests_for(room);
+    let writes: Vec<_> = calls
+        .iter()
+        .filter(|call| !call.starts_with("GET "))
+        .collect();
+    assert_eq!(writes.len(), 2);
+    assert!(writes[0].starts_with(&format!("POST /api/v10/channels/{room}/messages ")));
+    assert!(writes[0].contains("전달 중"));
+    assert!(writes[1].starts_with(&format!("PATCH /api/v10/channels/{room}/messages/91 ")));
+    assert!(writes[1].contains("결과 전달") && writes[1].contains("/999/103/77"));
+    assert!(writes.iter().all(|call| !call.contains("private")));
+    assert!(
+        await_within(
+            post_accept_card(&registry, &delegation, 103, voice, None, Some(channel)),
+            WAIT_CAP,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        owner_bot
+            .requests_for(channel)
+            .iter()
+            .filter(|call| call.starts_with(&post))
+            .count(),
+        1
+    );
     let mut state = json!({
         "card":address,"title":terms.title,"start":10,"done":75,"answer":77,
         "request":format!("할 일 {}", "📚".repeat(2400)),

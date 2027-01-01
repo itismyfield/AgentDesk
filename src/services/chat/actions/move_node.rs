@@ -18,7 +18,7 @@ pub fn message(reason: &str) -> &'static str {
     match reason {
         "answering" | "cancel_token" => ANSWERING,
         "queued" | "v2_queue" | "reservations" => QUEUED,
-        "external" => "외부 세션이 연결되어 있어요. 연결을 푼 뒤에 다시 골라 주세요.",
+        "external" => "`agentdesk unbind`로 외부 세션 연결을 푼 뒤 다시 골라 주세요.",
         "transition" | "native clear transition busy" | "retiring" => SWITCHING,
         "host busy" | "busy" => "이전 컴퓨터에서 작업이 끝났는지 확인한 뒤 다시 골라 주세요.",
         "custody" | "delivery" => "답변이 도착했는지 /status로 확인해 주세요.",
@@ -126,7 +126,7 @@ async fn family(
                     anyhow::bail!(IdleBlock::new(id, "unresolved"))
                 }
                 (None, None) => {
-                    check_idle(db, runtime, id, None, false)
+                    check_idle(db, runtime, id, None, false, false)
                         .await?
                         .ok_or_else(|| IdleBlock::new(id, "answering"))?;
                 }
@@ -150,6 +150,7 @@ pub struct IdleTargets {
     rows: Vec<(u64, OwnerIdentity, Option<i64>)>,
     clear: Vec<u64>,
     staying: BTreeSet<u64>,
+    retained: Vec<OwnerIdentity>,
     queued: BTreeMap<u64, (ChannelMailboxHandle, String)>,
     deliveries: BTreeMap<u64, Vec<i64>>,
     gates: BTreeMap<u64, tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -364,6 +365,7 @@ async fn check_idle(
     channel: u64,
     old: Option<&str>,
     moving: bool,
+    foreign: bool,
 ) -> Result<Option<(bool, bool)>> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     let (queued, busy, attached, answering, external): (bool, bool, bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -390,7 +392,7 @@ async fn check_idle(
         .await?;
     let blocked = |item| IdleBlock::new(channel, item);
     ensure!(!external, blocked("external"));
-    if answering || old.is_some() && !moving {
+    if answering || old.is_some() && !moving && !foreign {
         return Ok(None);
     }
     ensure!(!queued, blocked("queued"));
@@ -448,11 +450,26 @@ async fn idle_targets(
     for &channel in channels {
         let id = OwnerIdentity::new(provider, &channel.to_string());
         let owner = read_latest_owner_in_tx(tx, &id).await?;
-        let moving = owner
+        let foreign = channel != channels[0] && owner.is_none() && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2)
+             AND (COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted') AND NULLIF(BTRIM(instance_id),'') <> $3
+               OR hosted_execution->'owner'->>'owner_node' <> $3))"
+        )
+        .bind(provider)
+        .bind(id.raw_channel_id())
+        .bind(old)
+        .fetch_one(&mut **tx)
+        .await?;
+        let follows_parent = owner
             .as_ref()
             .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
-        let idle = check_idle(tx, runtime, channel, Some(old), moving).await?;
+        let moving = follows_parent && !foreign;
+        let idle = check_idle(tx, runtime, channel, Some(old), moving, foreign).await?;
         if !moving {
+            if foreign {
+                ensure!(idle.is_some(), IdleBlock::new(channel, "answering"));
+                targets.retained.push(id);
+            }
             continue;
         }
         if let Some((attached, waiting)) = idle {
@@ -516,10 +533,7 @@ async fn clear(
     pick: &NodePickerPending,
 ) -> IdleResult {
     let shared = runtime.1;
-    let local = crate::config::session_hosts::local_node().unwrap_or_else(
-        crate::services::cluster::node_registry::resolve_self_instance_id_without_config,
-    );
-    if old == local {
+    if old == channel_control::local_node() {
         return targets.run(runtime, &pick.owner.to_string()).await;
     }
     let channel = pick.target_channel_id;
@@ -605,6 +619,18 @@ pub async fn apply(
     }
     let mut targets = IdleTargets::default();
     targets.lock(runtime, &[parent])?;
+    let default = default_home(parent).context("home unknown")?;
+    let target = next.unwrap_or(&default);
+    let login = channel_control::destination_login(
+        pool,
+        &shared.token_hash,
+        target,
+        &shared.provider,
+        pick.target_channel_id,
+        pick.operation,
+    )
+    .await;
+    ensure!(login != Some(false), blocked("login_required"));
     let mut tx = pool.begin().await?;
     let id = &OwnerIdentity::new(provider, &parent.to_string());
     custody::lock(&mut tx, id).await?;
@@ -618,8 +644,10 @@ pub async fn apply(
     if home.as_ref().map_or(0, |h| h.revision) != pick.revision {
         return Ok(WriteOutcome::Conflict(home));
     }
-    let default = default_home(parent).context("home unknown")?;
-    let target = next.unwrap_or(&default);
+    ensure!(
+        default_home(parent).as_ref() == Some(&default),
+        blocked("home")
+    );
     let old = owner
         .as_ref()
         .map(|o| o.owner_instance_id.as_str())
@@ -697,6 +725,17 @@ pub async fn apply(
         } else {
             let acquired = acquire_owner_in_tx(&mut tx, id, target).await?;
             ensure!(matches!(acquired, AcquireOutcome::AcquiredLocal { .. }));
+        }
+    }
+    for id in &targets.retained {
+        let live = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT BTRIM(instance_id) FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2)
+             AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted')
+             AND BTRIM(instance_id)<>'' AND hosted_execution->>'state' IS DISTINCT FROM 'retired'"
+        ).bind(provider).bind(id.raw_channel_id()).fetch_all(&mut *tx).await?;
+        if let [node] = live.as_slice() {
+            let pinned = acquire_owner_in_tx(&mut tx, id, node).await?;
+            ensure!(matches!(pinned, AcquireOutcome::AcquiredLocal { .. }));
         }
     }
     let outcome = homes::write_on_tx(&mut tx, id, pick.revision, pick.operation, next).await?;

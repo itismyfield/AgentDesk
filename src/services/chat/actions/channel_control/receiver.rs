@@ -24,6 +24,23 @@ pub async fn receive(
     bot: Option<&str>,
 ) -> Reply {
     let provider = body.provider.as_deref();
+    if body.reason.trim() == super::LOGIN_CHECK {
+        let Some(kind) = provider.and_then(ProviderKind::from_str) else {
+            return Reply::error(400, "invalid_request");
+        };
+        if !body.login_check() || operation.is_none() || local.is_none() {
+            return Reply::error(409, "invalid_request");
+        }
+        let workers = registry.all_shared_for_provider(&kind).await;
+        if !workers
+            .iter()
+            .any(|w| bot.is_none_or(|token| token == w.token_hash))
+        {
+            return Reply::error(503, "not_ready");
+        }
+        let logged_in = super::local_login(kind, channel).await;
+        return Reply(200, json!({ "logged_in": logged_in }), None);
+    }
     if body.reason.trim() == "/stop" {
         let (Some(user), Some(kind), None, None, Some(_)) = (
             body.discord_actor,

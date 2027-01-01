@@ -10,6 +10,7 @@ fn discord_event(body: &ChannelClearBody, key: &str) -> Option<u64> {
 
 use crate::db::postgres::shared_config::{self, CHANNEL_CONTROL, Setting};
 use crate::domain::ids::{ChannelId, UserId};
+use crate::domain::provider::ProviderKind;
 use crate::services::{
     cluster::{
         intake_router_hook::owner_record::{self, OwnerIdentity},
@@ -33,6 +34,71 @@ pub struct ChannelClearBody {
     pub idle_family: Option<Vec<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discord_actor: Option<UserId>,
+}
+
+const LOGIN_CHECK: &str = "/node login";
+
+impl ChannelClearBody {
+    fn login_check(&self) -> bool {
+        self.reason == LOGIN_CHECK
+            && self.idle_family.as_deref() == Some(&[])
+            && self.discord_actor.is_none()
+    }
+}
+
+pub(super) fn local_node() -> String {
+    crate::config::session_hosts::local_node().unwrap_or_else(
+        crate::services::cluster::node_registry::resolve_self_instance_id_without_config,
+    )
+}
+
+async fn local_login(kind: ProviderKind, channel: ChannelId) -> Option<bool> {
+    use adk_runtime::services::{claude_command::ClaudeBinary, org_schema, platform};
+    let probe = async {
+        let (resolution, overlay) = tokio::task::spawn_blocking(move || {
+            let overlay = org_schema::preview_channel_launch_overlay(&kind, channel).ok()?;
+            let binary = match kind {
+                ProviderKind::Claude => ClaudeBinary::resolve().ok()?.1,
+                ProviderKind::Codex => platform::resolve_provider_binary("codex"),
+                ProviderKind::Antigravity => platform::resolve_agy_binary(),
+                ProviderKind::Unsupported(_) => return None,
+            };
+            Some((binary, overlay))
+        })
+        .await
+        .ok()??;
+        platform::binary_resolver::probe_provider_login_with_overlay(&resolution, Some(&overlay))
+            .await
+    };
+    tokio::time::timeout(Duration::from_secs(4), probe)
+        .await
+        .ok()?
+}
+
+pub(super) async fn destination_login(
+    pool: &PgPool,
+    bot: &str,
+    target: &str,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    operation: Uuid,
+) -> Option<bool> {
+    if local_node() == target {
+        return local_login(provider.clone(), channel).await;
+    }
+    let body = ChannelClearBody {
+        reason: LOGIN_CHECK.into(),
+        provider: Some(provider.as_str().into()),
+        idle_family: Some(Vec::new()),
+        discord_actor: None,
+    };
+    let key = format!("{operation}:login");
+    let request = send(pool, bot, target, channel, body, Some(operation), &key);
+    let response = tokio::time::timeout(Duration::from_secs(7), request);
+    match response.await.ok()?.ok()? {
+        Reply(200, reply, _) => reply["logged_in"].as_bool(),
+        _ => None,
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,12 +148,16 @@ impl Row {
 
 async fn generation(
     pool: &PgPool,
-    provider: &str,
+    body: &ChannelClearBody,
     channel: ChannelId,
     policy: u64,
     target: &str,
     lock: bool,
 ) -> Result<(Option<i64>, i64), Failure> {
+    if body.login_check() {
+        return Ok((None, 0));
+    }
+    let provider = body.provider.as_deref().ok_or("invalid_request")?;
     let mut tx = pool.begin().await.map_err(|_| "owner")?;
     let id = OwnerIdentity::new(provider, &channel.to_string());
     let home = OwnerIdentity::new(provider, &policy.to_string());
@@ -215,7 +285,7 @@ pub(super) async fn send(
             .into(),
         channel,
         policy,
-        generation: generation(pool, provider, channel, policy, target, false).await?,
+        generation: generation(pool, &body, channel, policy, target, false).await?,
         bot: bot.into(),
         operation,
         body,
@@ -267,14 +337,15 @@ pub(super) async fn send(
 #[cfg(any(windows, test, feature = "test-support"))]
 impl Request {
     async fn check(&self, pool: &PgPool, key: &str, provider: &str) -> Result<(), Failure> {
-        if self.operation.is_some() != self.body.idle_family.is_some()
+        if self.body.provider.as_deref() != Some(provider)
+            || self.operation.is_some() != self.body.idle_family.is_some()
             || self.body.idle_family.is_some() == self.body.discord_actor.is_some()
         {
             return Err("invalid_request");
         }
         if generation(
             pool,
-            provider,
+            &self.body,
             self.channel,
             self.policy,
             &self.target,
