@@ -4247,12 +4247,20 @@ async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
         (Dialect::Claude, channel, "other_session_not_found", false),
         (Dialect::Claude, channel, "invalid_request", false),
         (Dialect::Claude, channel, "model_not_found", false),
+        (Dialect::Claude, channel, "rate_limit", false),
         (Dialect::Claude, channel, "cancelled", false),
         (Dialect::Agy, channel, "refusal", false),
         (Dialect::Codex, channel, "modelNotFound", false),
         (Dialect::Codex, channel, "contextWindowExceeded", false),
         (Dialect::Codex, channel, "cyberPolicy", false),
         (Dialect::Codex, channel, "responseStreamDisconnected", false),
+        (Dialect::Codex, channel, "rateLimitExceeded", false),
+        (
+            Dialect::Codex,
+            channel,
+            "responseTooManyFailedAttempts",
+            false,
+        ),
         (Dialect::Codex, channel, "other", false),
         (Dialect::Codex, channel, "refusal", false),
     ]
@@ -4306,6 +4314,8 @@ async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
                 if dialect == Dialect::Codex && reason != "refusal" {
                     let info = if reason == "responseStreamDisconnected" {
                         json!({"responseStreamDisconnected":{"httpStatusCode":null}})
+                    } else if reason == "responseTooManyFailedAttempts" {
+                        json!({"responseTooManyFailedAttempts":{"httpStatusCode":429}})
                     } else {
                         json!(reason)
                     };
@@ -4313,7 +4323,7 @@ async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
                 } else if matches!(reason, "session_not_found" | "other_session_not_found") {
                     let session = if reason == "session_not_found" { agent.session() } else { THREAD };
                     agent.refuse(id, json!({"code":-32002, "message":"Resource not found", "data":{"sessionId":session}})).await;
-                } else if matches!(reason, "invalid_request" | "model_not_found") {
+                } else if matches!(reason, "invalid_request" | "model_not_found" | "rate_limit") {
                     agent.refuse(id, json!({"code":-32603, "message":"Internal error", "data":{"errorKind":reason}})).await;
                 } else if let Some(code) = match reason {
                     "error" => Some(-32603),
@@ -4353,7 +4363,7 @@ async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
                 (Dialect::Codex, "modelNotFound") => Some("잠시 모델을 부르지 못했어요."),
                 (Dialect::Codex, "contextWindowExceeded") => Some("이어 온 대화를 모델에 더 보낼 수 없어요."),
                 (Dialect::Codex, "responseStreamDisconnected") => Some("모델 서버에 연결하지 못했어요."),
-                (Dialect::Codex, "other" | "refusal") | (_, "error") => Some("답을 끝까지 받지 못했어요."),
+                (Dialect::Codex, "other" | "refusal" | "rateLimitExceeded" | "responseTooManyFailedAttempts") | (_, "error" | "rate_limit") => Some("답을 끝까지 받지 못했어요."),
                 (_, "auth_required") => Some("계정 인증에 실패했어요."),
                 (_, "quota_exceeded") => Some("계정 사용량 한도에 도달했어요."),
                 (_, "session_not_found") => Some("이어 온 대화를 모델에 더 보낼 수 없어요."),
