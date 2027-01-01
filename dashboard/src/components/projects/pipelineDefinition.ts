@@ -119,8 +119,9 @@ export function optionsFor(def: Definition, options: PipelineOptions): PipelineO
     const models = new Map(role.models.map(m => [m.value, m]));
     const stages = def.stages.filter(s => s.run?.agent === role.value);
     for (const by of [...def.roles?.[role.value] ?? [], ...stages.flatMap(s => s.run.candidates ?? [])]) {
-      const same = role.models.find(m => m.by.agent === by.agent && m.by.provider === by.provider);
-      if (same && !models.has(modelKey(by))) models.set(modelKey(by), { ...same, value: modelKey(by), by });
+      const { agent, provider, model, effort } = by;
+      const same = role.models.find(m => m.by.agent === agent && m.by.provider === provider);
+      if (same && !models.has(modelKey(by))) models.set(modelKey(by), { ...same, value: modelKey(by), by: { agent, provider, model, effort } });
     }
     return { ...role, models: [...models.values()] };
   }) };

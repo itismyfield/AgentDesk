@@ -88,7 +88,7 @@ function Assignment({ def, s, options, edit, patch, creating, roster, language }
   const list = (near: Candidate["agent"][]) => [...models]
     .sort((a, b) => Number(near.includes(b.by.agent)) - Number(near.includes(a.by.agent)))
     .map(m => ({ value: m.value, label: [m.provider, m.by.model ?? "기본 모델", m.by.effort].filter(Boolean).join(" · "),
-      description: people.find(p => p.id === m.by.agent)?.name }));
+      description: [...new Set([people.find(p => p.id === m.by.agent)?.name, m.by.agent])].filter(Boolean).join(" · ") }));
   const spare = list(agents).filter(m => !slots.some(by => modelKey(by) === m.value));
   return <div className={section}>
     <h4>담당</h4>
