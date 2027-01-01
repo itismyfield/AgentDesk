@@ -46,7 +46,7 @@ for fn in _rollback_release_binary _cleanup_on_exit _signal_release_lock_pid _wa
     _rollback_would_revert_o_ledger _binary_would_revert_o_ledger \
     _binary_would_revert_o_child_store _rollback_would_revert_o_child_store \
     _rollback_would_revert_o_writer _rollback_would_revert_o_spool _write_release_source_manifest \
-    _external_artifact_would_skip_o_writer _select_release_source; do
+    _external_artifact_would_skip_o_writer _select_release_source _build_release_locally; do
     body="$(extract_function "$fn")"
     if [ -z "$body" ] || ! bash -n <<<"$body" 2>/dev/null; then
         fail "$fn is not defined in $DEPLOY_SH"
@@ -417,12 +417,13 @@ _resolve_default_release_binary() {
 run_selection() {
     AGENTDESK_DEPLOY_BINARY="$1" REPO="$REPO" ADK_REL="$ADK_REL" TMP_ROOT="$TMP_ROOT" \
         DEPLOY_BUILD_PROFILE=release bash -euo pipefail -c "$(declare -f _binary_build_flag \
-        _external_artifact_would_skip_o_writer _resolve_default_release_binary _select_release_source)
+        _external_artifact_would_skip_o_writer _resolve_default_release_binary _select_release_source _build_release_locally)
 _check_repo_remote_freshness() { :; }
 DEPLOY_RUN_STARTED=\$SECONDS DEPLOY_LOCK_TIMEOUT_SECS=1
 _schema_order_peers() { :; }
 _peer_binary_platform() { return 1; }
 _select_peer_binary() { PEER_BINARY_ACCEPTED=0; }
+_select_runner_binary() { :; }
 _preflight_resource_contention() { :; }
 {
 $selection

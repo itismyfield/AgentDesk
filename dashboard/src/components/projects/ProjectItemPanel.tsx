@@ -14,7 +14,7 @@ import { decisionPath } from "../decisions/decisionModel";
 import { ItemProgress } from "./ProjectBoard";
 import { ProjectRunEvidence, stageThread, Thread } from "./ProjectRunEvidence";
 import { useProjectItem } from "./projectQueries";
-import { itemNumber, itemState, nextStep, leadLine, personWait, projectPath, readableBody, stageState, type Tr } from "./projectView";
+import { itemNumber, itemState, nextStep, leadLine, pendingText, personWait, projectPath, readableBody, stageName, stageState, type Tr } from "./projectView";
 
 const FACTS = "m-0 grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 text-[13px] leading-5";
 const LINK = "text-[var(--accent-fg)] hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center";
@@ -53,7 +53,7 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
   const lead = detail && leadLine(detail.body, detail.title);
   const over = item.status === "done" || item.status === "cancelled";
   const stages = detail?.stages.filter((stage) => !over || stage.started) ?? [];
-  const stageName = (id: string) => project.board?.find((known) => known.id === id)?.name ?? id;
+  const nameOf = (id: string) => stageName(project.board, id, tr);
   const threads = over ? [] : stages.flatMap((stage) => {
     const thread = stageThread(stage);
     return thread && (stage.state === "started" || stage.state === "consumed") ? [{ stage, thread }] : [];
@@ -74,7 +74,7 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
           <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1">
             <ItemProgress item={item} today={today} tr={tr} isKo={language === "ko"} />
             {threads.map(({ stage, thread }) => (
-              <Thread key={thread} id={thread} tr={tr} name={threads.length > 1 ? [stageName(stage.id), stage.key].filter(Boolean).join(" · ") : undefined} />
+              <Thread key={thread} id={thread} tr={tr} name={threads.length > 1 ? [nameOf(stage.id), stage.key].filter(Boolean).join(" · ") : undefined} />
             ))}
           </div>
         </Fact>
@@ -82,7 +82,7 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
           {next}{decision ? <> · <Link to={decisionPath(decision)} className={LINK}>{tr("결정 열기", "Open the decision")}</Link></> : null}
         </Fact>
         {waiting || item.pending ? (
-          <Fact label={decision ? tr("물음", "Question") : tr("이유", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting?.text ?? item.pending!.text)}</Fact>
+          <Fact label={decision ? tr("물음", "Question") : tr("이유", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting?.text ?? pendingText(item.pending!, tr))}</Fact>
         ) : null}
       </dl>
       <dl className={FACTS}>
@@ -113,7 +113,7 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
                 return (
                   <ProjectRunEvidence key={JSON.stringify([detail!.uid, stage.id, stage.key, stage.run_id])} item={detail!} stage={stage} tr={tr}>
                     <StatusDot tone={tone} />
-                    <span className="min-w-0 flex-1">{[stageName(stage.id), stage.key].filter(Boolean).join(" · ")}</span>
+                    <span className="min-w-0 flex-1">{[nameOf(stage.id), stage.key].filter(Boolean).join(" · ")}</span>
                     <Cap className="shrink-0">{[text, stage.duration_ms != null && formatDurationMs(stage.duration_ms, language === "ko")].filter(Boolean).join(" · ")}</Cap>
                   </ProjectRunEvidence>
                 );

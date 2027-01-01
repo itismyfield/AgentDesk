@@ -92,16 +92,20 @@ class ReleasePackagingTests(unittest.TestCase):
         validation = textwrap.dedent(workflow.split("python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
         output = Path(self.temp.name) / "outputs"
 
-        for linux_only, publish in [("false", "false"), ("true", "false"), ("true", "true")]:
+        for linux_only, mac_only, publish, rejected in [
+            ("false", "false", "false", None), ("true", "false", "false", None),
+            ("false", "true", "false", None), ("true", "false", "true", "linux_only"),
+            ("false", "true", "true", "mac_only"), ("true", "true", "false", "mac_only"),
+        ]:
             output.write_text("")
             result = subprocess.run([sys.executable, "-c", validation], cwd=ROOT, capture_output=True, text=True,
                                     env={**os.environ, "GITHUB_EVENT_NAME": "workflow_dispatch",
                                          "GITHUB_OUTPUT": str(output), "REQUEST_PUBLISH": publish,
-                                         "REQUEST_LINUX_ONLY": linux_only})
+                                         "REQUEST_LINUX_ONLY": linux_only, "REQUEST_MAC_ONLY": mac_only})
             data = dict(row.split("=", 1) for row in output.read_text().splitlines())
-            if publish == "true":
+            if rejected:
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("linux_only", result.stderr)
+                self.assertIn(rejected, result.stderr)
                 self.assertFalse(data)
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)

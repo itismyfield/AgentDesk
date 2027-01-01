@@ -303,7 +303,8 @@ impl Run {
     }
 
     pub fn begun(&self) -> bool {
-        let called = self.agent().is_none() && self.evidence[TOOL_INTENT] == true;
+        let called = (self.agent().is_none() || self.cloud().is_some())
+            && self.evidence[TOOL_INTENT] == true;
         let asked = self.executor == Executor::Decision;
         let ended = !self.open() && !self.voided();
         self.kind != Kind::Skip && (ended || called || asked || self.started_at.is_some())
@@ -378,7 +379,87 @@ impl Run {
         self.agent().is_some() && self.underway()
     }
 
+    pub fn cloud(&self) -> Option<&str> {
+        self.agent()?;
+        self.node_id
+            .as_deref()?
+            .strip_prefix("cloud:")
+            .filter(|name| !name.is_empty())
+    }
+
+    pub fn release_cloud_before_start(&mut self, why: &str) -> bool {
+        if self.cloud().is_none()
+            || !matches!(self.state, State::Reserved | State::Consumed)
+            || self.started_at.is_some()
+            || self.handle.is_some()
+            || self.evidence[TOOL_INTENT] == true
+            || self.evidence["cancel"] == true
+        {
+            return false;
+        }
+        let Some(node) = self.node_id.take() else {
+            return false;
+        };
+        let mut avoid = self.evidence["cloud_avoid"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let node = Value::String(node);
+        if !avoid.contains(&node) {
+            avoid.push(node);
+        }
+        if let Some(fields) = self.evidence.as_object_mut() {
+            for key in [
+                "token",
+                "cloud_lease",
+                "cloud_base",
+                "cloud_repo",
+                "cloud_item",
+                "cloud_driver",
+                "cloud_assigned_at",
+                "cloud_sent_at",
+                "cloud_result",
+                "cloud_project",
+                "cloud_item_id",
+                "cloud_issue",
+            ] {
+                fields.remove(key);
+            }
+        }
+        self.evidence["cloud_avoid"] = Value::Array(avoid);
+        self.evidence["cloud_fallback"] = Value::String(why.to_owned());
+        self.state = State::Reserved;
+        self.check_after = None;
+        self.deadline_at = None;
+        self.resource_held = false;
+        self.batch_id = None;
+        true
+    }
+
+    pub fn cloud_leased(&self, now: DateTime<Utc>) -> bool {
+        self.cloud().is_some()
+            && self.open()
+            && self.state != State::Reserved
+            && self.evidence["cloud_lease"] == true
+            && self.check_after.is_some_and(|until| until > now)
+    }
+
+    pub fn holds_cloud_lease(&self, claim: &Run, now: DateTime<Utc>) -> bool {
+        self.cloud_leased(now)
+            && claim.evidence["cloud_lease"] == true
+            && self.id == claim.id
+            && self.pipeline_revision_id == claim.pipeline_revision_id
+            && self.control_epoch == claim.control_epoch
+            && self.node_id == claim.node_id
+            && self.check_after == claim.check_after
+            && self.evidence["token"].is_string()
+            && self.evidence["token"] == claim.evidence["token"]
+    }
+
     pub fn underway(&self) -> bool {
+        if self.cloud().is_some() && self.open() && self.state != State::Reserved {
+            return true;
+        }
         self.executor != Executor::Decision
             && self.open()
             && self.state != State::Unknown
@@ -396,9 +477,10 @@ impl Run {
     }
 
     pub fn external_action(&self) -> bool {
-        matches!(&self.executor, Executor::Tool(_))
-            && self.started_at.is_some()
-            && self.handle.is_some()
+        (self.cloud().is_some() && self.open() && self.state != State::Reserved)
+            || matches!(&self.executor, Executor::Tool(_))
+                && self.started_at.is_some()
+                && self.handle.is_some()
     }
 
     pub fn agent(&self) -> Option<&Candidate> {

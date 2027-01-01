@@ -13,8 +13,8 @@ mod verdict;
 
 pub use board::{Board, Case};
 pub use definition::{
-    BUDGET_STAGE, Candidate, Catalog, Criteria, Criterion, Definition, LandingRules, OutputKind,
-    Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig, digest,
+    BUDGET_STAGE, Candidate, Catalog, CloudConfig, Criteria, Criterion, Definition, LandingRules,
+    OutputKind, Part, Price, Problem, Stage, Tool, ToolCall, Work, WorkspaceConfig, digest,
 };
 pub(crate) use plan::WAIT_LABELS;
 pub use plan::{Desk, PickOrder, PickRequest, Picked, Plan, StageView, WaitReason, Waiting};

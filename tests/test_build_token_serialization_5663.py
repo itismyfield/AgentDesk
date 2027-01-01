@@ -45,6 +45,8 @@ import build_token as bt  # noqa: E402
 # Outside the wrapper by design, as build_token.py says (install.sh matches its
 # source install plus the two help texts that print the command for an operator).
 UNWIRED_BY_DESIGN = ("scripts/install.sh",)
+BUILD_LOCALLY = "_build_release_locally() {" + (SCRIPTS / "lib/deploy_source.sh").read_text().split(
+    "\n_build_release_locally() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
 
 _SEAL = f"""
 import functools, os, resource, signal, sys, time
@@ -367,7 +369,7 @@ class DeployPreflightTokenTests(unittest.TestCase):
     def test_source_build_queues_and_refuses_host_pressure(self) -> None:
         # Execute the actual preflight/build branches, never the full deployment.
         deploy = (SCRIPTS / "deploy-release.sh").read_text()
-        build_start = 'if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then'
+        build_start = "if _build_release_locally; then"
         self.assertEqual(deploy.count(build_start), 1)
         build_end = "# The binary itself reports its O ledger reader;"
         self.assertEqual(deploy.count(build_end), 1)
@@ -412,7 +414,7 @@ python3() {
   *) command "$TEST_PYTHON" "$@";;
  esac
 }
-""" + build)
+""" + BUILD_LOCALLY + build)
             # Real default guard and real high-CPU classifier, only OS data mocked.
             defaults = root / "_defaults.sh"
             defaults.write_text((SCRIPTS / "_defaults.sh").read_text() + """
@@ -1047,7 +1049,7 @@ class DeployCleanupTokenTests(TokenTestCase):
         fcntl.flock(self.open_token(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # held by a running build
         env = {k: v for k, v in os.environ.items() if k not in (
             bt.HOLDER_ENV, "AGENTDESK_DEPLOY_BINARY", "AGENTDESK_DEPLOY_SKIP_BUILD_CACHE_CLEANUP")}
-        proc = subprocess.run(["bash", "-c", f"set -euo pipefail\n{name}() {{{body}\n}}\n{name}"],
+        proc = subprocess.run(["bash", "-c", f"set -euo pipefail\n{BUILD_LOCALLY}{name}() {{{body}\n}}\n{name}"],
                               capture_output=True, text=True, timeout=30,
                               env={**env, "PATH": f"{cargo.parent}:{env['PATH']}", "REPO": str(self.tmp),
                                    "DEPLOY_BUILD_PROFILE": "release", bt.DIAG_FD_ENV: ""})
