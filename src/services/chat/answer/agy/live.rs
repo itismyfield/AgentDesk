@@ -1529,9 +1529,7 @@ pub(super) fn visible_cards(
         let thought = !speech && matches!(&output.activity[ordinal].1, Activity::Thought(_));
         visible.push(VisibleCard {
             image: None,
-            show: speech
-                || matches!(&output.activity[ordinal].1, Activity::Background(_))
-                || if thought { thoughts } else { tools },
+            show: speech || if thought { thoughts } else { tools },
             thought,
             activity,
         });
@@ -1581,6 +1579,18 @@ pub(super) fn visible_cards(
                 });
             }
         }
+    }
+    for (at, activity) in output.completion_cards().rev() {
+        let index = visible.partition_point(|card| card.activity.ordinal < at);
+        visible.insert(
+            index,
+            VisibleCard {
+                activity,
+                image: None,
+                thought: false,
+                show: true,
+            },
+        );
     }
     visible
 }

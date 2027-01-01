@@ -177,6 +177,12 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
         if let Err(error) = restore_choices(pool).await {
             tracing::warn!(%error, "saved channel choices were not restored");
         }
+        match crate::db::channel_home_preferences::merged_choices(pool).await {
+            Ok((channels, different)) => {
+                tracing::info!(channels, %different, "channel node choices merged across AIs")
+            }
+            Err(error) => tracing::warn!(%error, "merged channel node choices were not read"),
+        }
         crate::services::turn_summary_line::quota::restore_profile_quotas_on_startup(pool).await;
     }
     for sync in [

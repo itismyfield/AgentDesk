@@ -280,7 +280,6 @@ impl Tool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Activity {
     Thought(String),
-    Background(String),
     Tool(String),
     Message,
     Plan,
@@ -329,6 +328,7 @@ pub struct TurnOutput {
     pub(super) message: Option<String>,
     pub(super) reply_breaks: Vec<usize>,
     pub(super) plan: String,
+    completions: Vec<Completion>,
 }
 
 fn plan_card(entries: &Value) -> Option<String> {
@@ -562,7 +562,6 @@ impl TurnOutput {
                     render_activity_thought(&block, self.dialect.streams())
                 }
                 Activity::Message => Vec::new(),
-                Activity::Background(line) => vec![line.clone()],
                 Activity::Plan => vec![self.plan.clone()],
                 Activity::Tool(id) => {
                     let Some(tool) = self.tools.get(id).filter(|t| t.visible()) else {
@@ -913,6 +912,55 @@ enum Phase {
     AfterStop,
 }
 
+#[derive(Debug)]
+struct Completion {
+    id: String,
+    name: String,
+    status: String,
+    at: usize,
+}
+
+impl TurnOutput {
+    pub fn completion_cards(&self) -> impl DoubleEndedIterator<Item = (usize, RenderedActivity)> {
+        use crate::services::tui_task_card as card;
+        const COMPLETION_ORDINAL: usize = 1 << 31;
+
+        self.completions.iter().enumerate().map(|(index, done)| {
+            let summary = format!(
+                r#"{} "{}" {}"#,
+                card::BACKGROUND_COMMAND,
+                done.name,
+                done.status
+            );
+            (
+                done.at,
+                RenderedActivity {
+                    ordinal: COMPLETION_ORDINAL + index,
+                    piece: 0,
+                    body_offset: 0,
+                    notice: false,
+                    tool_end: None,
+                    payload: card::footer_marker(card::notice_title(&done.status, &summary)),
+                },
+            )
+        })
+    }
+
+    fn command_name(&self, update: &Value) -> String {
+        use crate::domain::tool_summary::{description_text, program_name};
+
+        let tool = update["toolCallId"]
+            .as_str()
+            .and_then(|id| self.tools.get(id))
+            .filter(|tool| tool.name.as_deref() == Some("Bash"));
+        let input = |key: &str| tool?.input.get(key)?.as_str();
+        input("description")
+            .and_then(|text| description_text(text, true))
+            .or_else(|| program_name(input("command").or_else(|| update["name"].as_str())?))
+            .unwrap_or_else(|| crate::services::tui_task_card::BACKGROUND_COMMAND_LABEL.into())
+    }
+}
+
 #[derive(Default)]
 pub struct SessionOutput<'a> {
     session: Cow<'a, str>,
@@ -922,7 +970,8 @@ pub struct SessionOutput<'a> {
     requested_model: Option<String>,
     autonomous: bool,
     commands: BTreeMap<String, String>,
-    completions: Vec<(usize, Activity)>,
+    completions: Vec<Completion>,
+    history_reply: bool,
     pub turn: TurnOutput,
 }
 
@@ -940,42 +989,70 @@ impl<'a> SessionOutput<'a> {
             .any(|(method, _)| method == "session/prompt")
     }
 
+    fn opens_reply(&self, params: &Value) -> bool {
+        let output = &self.turn;
+        !output.dialect.sent_by_subagent(&params["update"])
+            && match wire::session_update(params, &self.session) {
+                Some(SessionUpdate::Text(text, _) | SessionUpdate::Thought(text)) => {
+                    !text.is_empty()
+                }
+                Some(SessionUpdate::Tool(call)) if call["sessionUpdate"] == "tool_call" => {
+                    let id = call["toolCallId"].as_str().unwrap_or_default();
+                    !id.is_empty() && !output.open_tools.contains(id)
+                }
+                _ => false,
+            }
+    }
+
     fn begin_autonomous(&mut self) {
         self.reset_turn();
-        self.turn.activity.append(&mut self.completions);
         self.autonomous = true;
     }
 
     fn background(&mut self, update: &Value, phase: Phase) {
-        use crate::services::tui_task_card as card;
-
         let Some((id, open)) = self.turn.dialect.task(update) else {
             return;
         };
         if open {
             if update["taskType"] == "shell" && update["sessionUpdate"] == "async_task_spawned" {
-                let name = update["name"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "Shell")
-                    .unwrap_or(card::BACKGROUND_COMMAND_LABEL);
-                self.commands.insert(id.to_owned(), wire::bounded(name));
+                self.commands
+                    .insert(id.to_owned(), self.turn.command_name(update));
             }
-        } else if let Some(name) = self.commands.remove(id) {
-            let status = update["state"].as_str().unwrap_or_default();
-            let summary = format!(r#"{} "{name}" {status}"#, card::BACKGROUND_COMMAND);
-            let line =
-                Activity::Background(card::footer_marker(card::notice_title(status, &summary)));
-            if phase == Phase::Live && (self.autonomous || self.prompting()) {
-                self.turn.activity.push((self.turn.body.len(), line));
-            } else if phase == Phase::History && self.earlier_prompts.is_empty() {
-                self.completions.push((0, line));
+            return;
+        }
+        let Some(status) = update["state"].as_str() else {
+            return;
+        };
+        let Some(name) = self.commands.remove(id) else {
+            if status != "stopped"
+                && let Some(done) = self
+                    .completions
+                    .iter_mut()
+                    .chain(&mut self.turn.completions)
+                    .find(|done| done.id == id && done.status == "stopped")
+            {
+                status.clone_into(&mut done.status);
             }
+            return;
+        };
+        let live = phase != Phase::History;
+        let at = if live { self.turn.activity.len() } else { 0 };
+        let done = Completion {
+            id: id.to_owned(),
+            name,
+            status: status.to_owned(),
+            at,
+        };
+        if live {
+            self.turn.completions.push(done);
+        } else if self.earlier_prompts.is_empty() && !self.history_reply {
+            self.completions.push(done);
         }
     }
 
     fn reset_turn(&mut self) {
         self.turn.reset();
+        self.turn.completions.append(&mut self.completions);
         self.select_model();
     }
 
@@ -1026,15 +1103,14 @@ impl<'a> SessionOutput<'a> {
                 {
                     return;
                 }
-                if method == "session/prompt" {
-                    self.completions.clear();
-                }
                 match method.as_str() {
                     "initialize"
                     | "session/new"
                     | "session/resume"
                     | "session/set_config_option" => {}
                     "session/prompt" if config_only => {
+                        self.history_reply = false;
+                        self.completions.clear();
                         self.earlier_prompts.insert(id);
                         return;
                     }
@@ -1074,6 +1150,17 @@ impl<'a> SessionOutput<'a> {
                     return;
                 }
                 if params["sessionId"] == self.session.as_ref() {
+                    if config_only && dialect == Dialect::Claude && self.earlier_prompts.is_empty()
+                    {
+                        if self.opens_reply(&params) {
+                            self.history_reply = true;
+                            self.completions.clear();
+                        } else if dialect.turn_task(update) == Some(false)
+                            || dialect.turn_over(update)
+                        {
+                            self.history_reply = false;
+                        }
+                    }
                     self.background(update, phase);
                 }
                 match wire::session_update(&params, &self.session) {

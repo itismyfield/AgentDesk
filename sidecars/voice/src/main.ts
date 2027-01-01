@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { hostname } from 'node:os'
 import timers from 'node:timers/promises'
 import { defaults, openVoiceDb, prune, VoiceBudget } from './budget.ts'
@@ -5,7 +6,7 @@ import { roomChat } from './chat.ts'
 import { connectVoice } from './connect.ts'
 import { goodbye, phraseClips, preparePhrases } from './fillers.ts'
 import { localModels, localTranscribe, ModelUnavailable, prepareModels } from './listen.ts'
-import type { VoiceCall, VoiceEvent, VoiceFrame } from './events.ts'
+import type { DaveState, VoiceCall, VoiceEvent, VoiceFrame } from './events.ts'
 import { discord, startVoice } from './gateway.ts'
 import { modelConfig, price } from './model_config.ts'
 import { answerLatency } from './record.ts'
@@ -51,9 +52,23 @@ export async function prepareVoicePhrases(env: NodeJS.ProcessEnv, stateDir = dis
   } finally { asr?.close() }
 }
 
+function sourceRevision() {
+  function git(...args: string[]) {
+    const result = spawnSync('git', ['--no-optional-locks', ...args], {
+      cwd: import.meta.dirname, env: { PATH: process.env.PATH, HOME: process.env.HOME }, encoding: 'utf8', timeout: 2000,
+    })
+    return !result.error && result.status === 0 ? result.stdout : undefined
+  }
+  const commit = git('rev-parse', 'HEAD', 'HEAD:./main.ts')?.split('\n')[0]
+  const revision = commit && /^[0-9a-f]{40}$/.test(commit) ? commit : null
+  const changes = revision ? git('status', '--porcelain', '--untracked-files=no', '--', '..') : undefined
+  return { revision, dirty: changes === undefined ? null : changes !== '' }
+}
+
 export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models = localModels, speech = googleSpeech) {
   const settings = approved(env)
   if (!settings) return
+  const connection = { ...sourceRevision(), joins: [] as { generation: number; dave: DaveState | null }[], reconnects: 0 }
   const { config } = settings
   const lateMs = Number(env.VOICE_LATE_MS ?? 4000)
   if (!/^\d+$/.test(env.VOICE_LATE_MS ?? '4000') || !Number.isSafeInteger(lateMs) || lateMs > 2_147_483_647) throw new Error('invalid voice delay')
@@ -219,6 +234,10 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     const { interaction } = gemini(http, key), speak = speech(speechKey)
     const binding = { guildId, roomId: room, channelId, parentId, ownerId, agentId, ownerVerified: true, externalConsent: true, callId: budget.callId }
     function receive(event: VoiceEvent) {
+      if (event.type === 'sent') {
+        const join = connection.joins[event.generation - 1]
+        if (join) join.dave = event.dave
+      }
       if (stopped) {
         if (farewell?.generation === event.generation) {
           if (event.type === 'playbackProgress' && event.userId === ownerId) farewell.accepted = event.acceptedBytes
@@ -231,7 +250,9 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       if (event.type === 'error' && event.stage === 'send') failed()
       if (event.type === 'participant' && event.userId === ownerId && !event.present) { departed = true; return void stop() }
       if (event.type === 'left') return detach()
+      if (event.type === 'reconnecting') connection.reconnects++
       if (event.type === 'joined') {
+        connection.joins.push({ generation: event.generation, dave: null })
         if (event.generation === 1) {
           budget.start()
           timer = setTimeout(() => void stop(true), budget.remaining())
@@ -271,7 +292,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
         const pauses = db.prepare('SELECT start_ms,stop_ms,reason,paused_ms,resumed_ms FROM voice_pauses WHERE call=? ORDER BY rowid').all(budget.callId)
         owed = departed && !denied && pendingRequests(db, 'none', recovery).length > 0
-        return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing, pauses, latency: answerLatency(timing), missingTaskNames: jobs.filter(job => job.nameMissing).length }
+        return { failures, limitReached, connection, totals: budget.totals(), usage: budget.usage(), timing, pauses, latency: answerLatency(timing), missingTaskNames: jobs.filter(job => job.nameMissing).length }
       } finally { db.close() }
     })
     void finished.then(async () => {

@@ -1234,18 +1234,7 @@ impl Segments {
         if self.current.is_some() || self.foreground.is_none() || !self.requests.is_empty() {
             return false;
         }
-        let output = &self.session.turn;
-        !output.dialect.sent_by_subagent(&params["update"])
-            && match wire::session_update(params, self.session()) {
-                Some(SessionUpdate::Text(text, _) | SessionUpdate::Thought(text)) => {
-                    !text.is_empty()
-                }
-                Some(SessionUpdate::Tool(call)) if call["sessionUpdate"] == "tool_call" => {
-                    let id = call["toolCallId"].as_str().unwrap_or_default();
-                    !id.is_empty() && !output.open_tools.contains(id)
-                }
-                _ => false,
-            }
+        self.session.opens_reply(params)
     }
 
     fn fold(&mut self, entry: &Entry, observed_ms: Option<i64>) -> std::io::Result<()> {
