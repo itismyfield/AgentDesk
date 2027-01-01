@@ -65,7 +65,7 @@ impl PieceKey {
     pub(super) fn bind<'q>(&self, query: PgQuery<'q>) -> PgQuery<'q> {
         query
             .bind(self.unit.channel_id.to_string())
-            .bind(provider_name(self.unit.provider))
+            .bind(self.unit.provider.provider().as_str())
             .bind(self.unit.native_key.clone())
             .bind(kind_name(self.unit.kind))
             .bind(i64::from(self.piece_index))
@@ -89,13 +89,6 @@ impl PieceKey {
         };
         let index = u32::try_from(row.try_get::<i64, _>("piece_index")?);
         Self::new(unit, index.map_err(|_| invalid("index"))?).ok_or_else(|| invalid("key"))
-    }
-}
-
-pub(crate) fn provider_name(provider: ShadowProvider) -> &'static str {
-    match provider {
-        ShadowProvider::Claude => "claude",
-        ShadowProvider::Codex => "codex",
     }
 }
 

@@ -29,10 +29,8 @@ impl Selected {
             HostedRecord::Legacy => false,
             HostedRecord::Known(record) => {
                 record.state != HostedState::Retired
-                    && matches!(
-                        ProviderKind::from_str(&record.owner.provider),
-                        Some(ProviderKind::Claude | ProviderKind::Codex)
-                    )
+                    && ProviderKind::from_str(&record.owner.provider)
+                        .is_some_and(|provider| provider.supports_tui_hosting())
             }
             HostedRecord::Unknown(_) => true,
         }

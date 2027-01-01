@@ -8,7 +8,7 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::{Data, input, user_pairing};
+use crate::services::chat::{Data, input, pg_wakeup, user_pairing};
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
 mod mobile_devices;
@@ -112,19 +112,65 @@ impl Rig {
     }
 
     fn start_bot(&self) {
-        user_pairing::spawn(&self.shared);
+        self.run_pairings(&self.registry, &self.shared);
     }
 
-    async fn second_bot(&self) -> Arc<SharedData> {
+    async fn bot(&self, id: u64) -> Arc<SharedData> {
         let shared =
             chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
-        shared.settings.write().await.owner_user_id = Some(OWNER);
-        let ctx = bot_http::context(&self.shared.http).unwrap().clone();
+        {
+            let mut settings = shared.settings.write().await;
+            settings.owner_user_id = Some(OWNER);
+            settings.allowed_channel_ids = vec![CHANNEL];
+        }
+        let mut ctx = bot_http::context(&self.shared.http).unwrap().clone();
+        ctx.cache = Arc::new(serenity::cache::Cache::new());
+        let mut ready: serenity::ReadyEvent = serde_json::from_value(json!({
+            "v": 10, "guilds": [], "session_id": "bot", "shard": [0, 1],
+            "user": {"id": id.to_string(), "username": "bot", "discriminator": "0",
+                     "avatar": null, "bot": true},
+            "resume_gateway_url": "ws://127.0.0.1:1",
+            "application": {"id": id.to_string(), "flags": 0},
+        }))
+        .unwrap();
+        ctx.cache.update(&mut ready);
         assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
         let ordering = std::sync::atomic::Ordering::SeqCst;
         shared.bot_connected.store(true, ordering);
-        user_pairing::spawn(&shared);
         shared
+    }
+
+    async fn node(&self) -> (Arc<HealthRegistry>, Arc<SharedData>) {
+        let shared = self.bot(discord_mock::BOT_ID).await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        registry.register("claude".into(), shared.clone()).await;
+        (registry, shared)
+    }
+
+    async fn second_bot(&self) -> (Arc<HealthRegistry>, Arc<SharedData>) {
+        let (registry, shared) = self.node().await;
+        self.run_pairings(&registry, &shared);
+        (registry, shared)
+    }
+
+    fn run_pairings(&self, registry: &Arc<HealthRegistry>, bot: &Arc<SharedData>) {
+        let (pool, registry, bot) = (self.pool.clone(), registry.clone(), Arc::downgrade(bot));
+        tokio::spawn(async move {
+            let mut wake = pg_wakeup::subscribe(&pool, pg_wakeup::Topic::UserPairing);
+            while let Some(bot) = bot.upgrade() {
+                let _ = user_pairing::sweep(&pool, &registry, &bot, discord_mock::BOT_ID).await;
+                drop(bot);
+                wake.changed().await;
+            }
+        });
+    }
+
+    async fn pairing_turn(&self, registry: &HealthRegistry, bot: &SharedData) {
+        let ctx = bot_http::context(&bot.http).unwrap();
+        let id = ctx.cache.current_user().id.get();
+        user_pairing::sweep(&self.pool, registry, bot, id)
+            .await
+            .unwrap();
     }
 
     async fn open(&self, app: &Router) -> Opened {

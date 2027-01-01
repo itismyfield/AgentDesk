@@ -765,14 +765,7 @@ struct HostReading {
 #[cfg(unix)]
 impl HostReading {
     fn current(&self, key: &Key, notice: &NoticeObservation) -> bool {
-        reattach_route_for(
-            key.channel,
-            match key.provider {
-                ShadowProvider::Claude => "claude",
-                ShadowProvider::Codex => "codex",
-            },
-        )
-        .as_ref()
+        reattach_route_for(key.channel, key.provider.provider().as_str()).as_ref()
             == Some(&self.route)
             && !matches!(&notice.identity, notice_identity::ExecutionIdentity::Nonce(n) if n != &self.nonce)
             && crate::services::tui_prompt_dedupe::hosted_listing(&key.session)

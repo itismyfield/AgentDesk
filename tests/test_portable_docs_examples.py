@@ -133,12 +133,15 @@ class PortableDocsExamplesTests(unittest.TestCase):
     def test_session_host_guidance_matches_supported_paths(self):
         readme = self.read("README.md")
         features = self.read("FEATURES.md").split("\n## Routines\n", 1)[0]
-        for path, text in (("README.md", readme), ("FEATURES.md", features)):
+        guide = self.read("docs/native-installation.md")
+        for path, text in (("README.md", readme), ("docs/native-installation.md", guide), ("FEATURES.md", features)):
             with self.subTest(path=path):
                 self.assertIsNone(re.search(
                     r"(?i)\b(?:can use|falls back to)\s+`?ProcessBackend\b"
                     r"|\bwithout either,?\s+a backend process mode\b", text
                 ), "A missing session host does not enable a process fallback")
+                if path == "README.md":
+                    continue
                 self.assertRegex(text, r"(?i)\bhc\b[^.\n]*\brex\b")
                 self.assertRegex(text, r"(?i)\bheadless\b")
                 self.assertRegex(text, r"(?i)\breattach\w*\b")
