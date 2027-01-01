@@ -9,13 +9,19 @@ export interface VoiceFrame {
   stream?: 'chunk' | 'end'
 }
 
+export interface DaveState {
+  protocolVersion: number
+  encrypts: boolean
+}
+
 export type VoiceEvent =
   | (VoiceFrame & { type: 'frame' })
   | ({ generation: number } & (
       | { type: 'joined' | 'left' }
       | { type: 'reconnecting'; attempt: number }
       | { type: 'participant'; userId: string; present: boolean }
-      | { type: 'speechStart' | 'speechEnd' | 'sent'; userId: string }
+      | { type: 'speechStart' | 'speechEnd'; userId: string }
+      | { type: 'sent'; userId: string; dave: DaveState | null }
       | { type: 'playbackProgress'; userId: string; acceptedBytes: number }
       | { type: 'playbackStopped'; userId: string; reason: PlaybackEnd }
       | { type: 'error'; stage: VoiceStage; fatal: boolean }

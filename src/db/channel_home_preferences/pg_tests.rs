@@ -56,13 +56,13 @@ async fn channel_home_commit_reset_and_retry_without_owner_pg() {
             .unwrap(),
         WriteOutcome::Conflict(Some(reset.clone()))
     );
-    assert_eq!(read(&second_reader, &key).await.unwrap(), Some(reset));
-    assert_eq!(
-        read(&pool, &OwnerIdentity::new("codex", "7001"))
-            .await
-            .unwrap(),
-        None
-    );
+    for provider in ["claude", "codex"] {
+        let id = OwnerIdentity::new(provider, "7001");
+        assert_eq!(
+            read(&second_reader, &id).await.unwrap(),
+            Some(reset.clone())
+        );
+    }
     let owners: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM intake_session_owners WHERE raw_channel_id='7001'",
     )
@@ -103,6 +103,18 @@ async fn channel_home_concurrent_revision_cas_has_one_winner_pg() {
         1
     );
     assert_eq!(read(&pool, &key).await.unwrap().unwrap().revision, 2);
+    let other = OwnerIdentity::new("claude", "7002");
+    let mut first = pool.begin().await.unwrap();
+    let applied = write_on_tx(&mut first, &key, 2, Uuid::new_v4(), Some("desk-A")).await;
+    assert!(matches!(applied, Ok(WriteOutcome::Applied(_))));
+    let mut second = Box::pin(write(&pool, &other, 2, Uuid::new_v4(), Some("desk-B")));
+    let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut second).await;
+    first.commit().await.unwrap();
+    let second = match early {
+        Ok(finished) => finished,
+        Err(_) => second.await,
+    };
+    assert!(matches!(second, Ok(WriteOutcome::Conflict(_))));
     pool.close().await;
     db.drop().await;
 }

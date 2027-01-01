@@ -51,6 +51,15 @@ export const discord: Transport = {
       const dave = network.dave
       return !!(dave?.protocolVersion && dave.session?.ready && dave.session.canEncrypt)
     }
+    function dave() {
+      if (voice.state.status !== Status.Ready) return null
+      const network = voice.state.networking.state
+      if (network.code !== NetworkingStatusCode.Ready || !network.dave) return null
+      const { dave } = network
+      const available: unknown = dave['available']
+      if (typeof available !== 'boolean') return null
+      return { protocolVersion: dave.protocolVersion, encrypts: available && !!dave.session?.ready && !!dave.session.canEncrypt }
+    }
     voice.on('error', failed)
     voice.on('stateChange', (prev, next) => {
       if (next.status === prev.status) return
@@ -64,6 +73,7 @@ export const discord: Transport = {
     return {
       receiver: voice.receiver,
       send: packet => canSend() && voice.playOpusPacket(packet) === true,
+      dave,
       stop() { voice.setSpeaking(false) },
       destroy() { if (voice.state.status !== Status.Destroyed) voice.destroy() },
     }
