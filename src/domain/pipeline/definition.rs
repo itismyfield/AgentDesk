@@ -106,6 +106,7 @@ pub enum Work {
     Agent {
         agent: String,
         brief: String,
+        #[serde(default, deserialize_with = "listed")]
         candidates: Option<Vec<Candidate>>,
     },
     Tool(ToolCall),
@@ -129,11 +130,13 @@ pub struct ToolCall {
 pub struct Question {
     pub ask: String,
     pub options: Vec<Choice>,
-    #[serde(default, deserialize_with = "listed_images")]
+    #[serde(default, deserialize_with = "listed")]
     pub images: Option<Vec<String>>,
 }
 
-fn listed_images<'de, D: Deserializer<'de>>(source: D) -> Result<Option<Vec<String>>, D::Error> {
+fn listed<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    source: D,
+) -> Result<Option<Vec<T>>, D::Error> {
     Vec::deserialize(source).map(Some)
 }
 
@@ -327,9 +330,11 @@ fn misplaced_candidates(at: &str, stage: &Value) -> Vec<Problem> {
             candidates에 적어 주세요.",
         );
     }
-    let listed = &stage["run"]["candidates"];
+    let Some(listed) = stage.pointer("/run/candidates") else {
+        return Vec::new();
+    };
     let at = format!("{at}.run.candidates");
-    if listed.is_null() || listed.is_array() {
+    if listed.is_array() {
         return unreadable_candidates(&at, listed);
     }
     refused(

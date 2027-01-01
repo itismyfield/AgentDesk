@@ -120,7 +120,7 @@ pub(super) fn bounded_draft(source: &Value) -> bool {
     };
     let staged = |stage: &Value| {
         let own = stage.pointer("/run/candidates");
-        stage.is_object() && own.is_none_or(|own| own.is_null() || listed(own))
+        stage.is_object() && own.is_none_or(listed)
     };
     source["stages"]
         .as_array()

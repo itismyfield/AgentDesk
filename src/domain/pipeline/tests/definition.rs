@@ -206,6 +206,9 @@ fn a_stage_takes_its_own_candidates_over_the_role() {
     for source in [&alone, &apart, &file] {
         assert_eq!(problems(source, "agentdesk"), []);
     }
+    let found = problems(&own(&[("implement", Value::Null)]), "agentdesk");
+    let place = "stages.implement.run.candidates".to_owned();
+    assert_eq!(found, [(place, "malformed".to_owned())]);
     let digest_of = |source: &Value| {
         let definition = Definition::parse(source).unwrap();
         definition.stage("implement").unwrap().digest.clone()
