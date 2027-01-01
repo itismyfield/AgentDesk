@@ -291,7 +291,7 @@ pub mod fault {
     struct Registry {
         next: u64,
         plants: Vec<Plant>,
-        watched: Vec<(u64, PathBuf, Vec<Instant>, usize)>,
+        watched: Vec<(u64, PathBuf, Vec<Instant>)>,
     }
 
     static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
@@ -365,14 +365,8 @@ pub mod fault {
             let registry = registry();
             let watched = registry.watched.iter().find(|(id, ..)| *id == self.0);
             watched
-                .map(|(_, _, opens, _)| opens.clone())
+                .map(|(_, _, opens)| opens.clone())
                 .unwrap_or_default()
-        }
-
-        pub fn withdrawals(&self) -> usize {
-            let registry = registry();
-            let watched = registry.watched.iter().find(|(id, ..)| *id == self.0);
-            watched.map_or(0, |(.., withdrawn)| *withdrawn)
         }
     }
 
@@ -380,9 +374,7 @@ pub mod fault {
         let mut registry = registry();
         registry.next += 1;
         let id = registry.next;
-        registry
-            .watched
-            .push((id, under.to_path_buf(), Vec::new(), 0));
+        registry.watched.push((id, under.to_path_buf(), Vec::new()));
         Watch(id)
     }
 
@@ -393,15 +385,6 @@ pub mod fault {
             .watched
             .iter_mut()
             .filter(|(_, under, ..)| dir.starts_with(under));
-        watched.for_each(|(_, _, opens, _)| opens.push(now));
-    }
-
-    pub fn note_withdrawn(path: &Path) {
-        let mut registry = registry();
-        let watched = registry
-            .watched
-            .iter_mut()
-            .filter(|(_, under, ..)| path.starts_with(under));
-        watched.for_each(|(.., withdrawn)| *withdrawn += 1);
+        watched.for_each(|(_, _, opens)| opens.push(now));
     }
 }

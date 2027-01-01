@@ -51,8 +51,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 pub use owner_port::OwnerPort;
 
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
-#[cfg(any(test, feature = "test-support"))]
-pub const ENDPOINT_MISSING_FOR_TEST: &str = ENDPOINT_MISSING;
 pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or endpoint";
 const CHANNEL_OWNER: SessionIdentityKind = SessionIdentityKind::DiscordChannel;
 
