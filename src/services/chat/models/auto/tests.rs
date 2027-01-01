@@ -310,32 +310,61 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
 #[test]
 fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
     use ProviderKind::{Antigravity, Claude, Codex};
-    for (leads, usual, expected) in [
+    let mut wrong = Vec::new();
+    for (level, leads, usual, expected) in [
         (
+            "중",
             [Some(10.0), Some(30.0), Some(20.0)],
             Claude,
             (Codex, "most"),
         ),
         (
+            "중",
             [Some(26.0), Some(30.0), Some(20.0)],
             Claude,
             (Claude, "usual"),
         ),
         (
+            "중",
             [Some(-40.0), Some(-20.0), None],
             Antigravity,
             (Codex, "most"),
         ),
-        ([None, None, None], Codex, (Codex, "unknown")),
+        ("중", [None, None, None], Codex, (Codex, "unknown")),
+        (
+            "극상",
+            [Some(-39.5), Some(-24.5), None],
+            Codex,
+            (Claude, "hardest"),
+        ),
+        (
+            "극상",
+            [Some(12.0), Some(9.0), None],
+            Codex,
+            (Claude, "hardest"),
+        ),
+        ("극상", [None, None, None], Codex, (Claude, "hardest")),
+        (
+            "상",
+            [Some(-39.5), Some(-24.5), None],
+            Codex,
+            (Codex, "most"),
+        ),
     ] {
         let leads: Vec<_> = [Claude, Codex, Antigravity]
             .into_iter()
             .zip(leads)
             .collect();
-        let (at, basis) = company(&leads, &usual);
-        assert_eq!((leads[at].0.clone(), basis), expected, "{leads:?}");
+        let (at, basis) = company(&leads, &usual, level);
+        let got = (leads[at].0.clone(), basis);
+        if got != expected {
+            wrong.push((level, leads, got, expected));
+        }
     }
-    assert_eq!(company(&[(Codex, None)], &Claude), (0, "only"));
+    let without_claude = [(Codex, Some(-24.5)), (Antigravity, Some(-10.0))];
+    assert_eq!(company(&without_claude, &Codex, "극상"), (1, "most"));
+    assert_eq!(company(&[(Codex, None)], &Claude, "극상"), (0, "only"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
 
     let offer = |provider: &ProviderKind, models: &[&str], levels: &[&str]| -> Vec<Candidate> {
         models

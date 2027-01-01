@@ -3,6 +3,7 @@ mod card;
 mod driver;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::window_list;
+pub(crate) use driver::release_terminal;
 mod error;
 mod store;
 #[cfg(test)]
@@ -265,7 +266,7 @@ const HUMAN_ONLY: [(&str, &str); 4] = [
     ("payment", "직접 결제 승인이 필요해요."),
     ("verification", "본인 인증이 필요해요."),
     ("captcha", "사람인지 확인해 주세요."),
-    ("trust", "폴더 신뢰 여부를 직접 결정해 주세요."),
+    ("trust", "허용할지 직접 결정해 주세요."),
 ];
 
 static REASON_HELP: LazyLock<String> = LazyLock::new(|| {
@@ -313,6 +314,7 @@ struct Create {
     #[serde(default)]
     no_thumbnail: bool,
     space: Option<driver::Space>,
+    terminal: Option<PathBuf>,
     pid: i32,
     window_id: u64,
     #[serde(default, deserialize_with = "present")]
@@ -390,6 +392,7 @@ async fn create(
                     task: task.to_owned(),
                     reason: reason.to_owned(),
                     no_thumbnail: body.no_thumbnail,
+                    terminal: body.terminal.clone(),
                 });
             }
             let payload = json!({
@@ -427,6 +430,7 @@ async fn create(
             driver: driver::new_session(),
             pid,
             window_id,
+            terminal: body.terminal,
             device: None,
             expires: None,
             capture: None,
@@ -452,6 +456,7 @@ async fn create(
                     pid,
                     window_id,
                     space: space.take(),
+                    terminal: session.terminal.clone(),
                 });
                 (
                     format!("{base}/handoff/{id}"),

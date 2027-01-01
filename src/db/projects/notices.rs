@@ -1,7 +1,11 @@
+use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 
 use super::error::Result;
 use super::phases::{listed, moved_at, open_choice, person_wait_pattern};
+use crate::domain::pipeline::WaitReason;
+
+pub const PRESTART_MINUTES: i32 = 15;
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Notice {
@@ -10,6 +14,7 @@ pub struct Notice {
     pub title: String,
     pub stage: Option<String>,
     pub place: Option<String>,
+    pub wait_reason: Option<Json<WaitReason>>,
     pub post: bool,
     pub wake: bool,
 }
@@ -33,7 +38,7 @@ pub async fn pending(
              SELECT * FROM listed WHERE project_id = $1 AND eval IS NULL
                AND (status IN ('ready', 'waiting', 'running', 'needs_decision', 'failed')
                     OR uid IN (SELECT item_uid FROM fresh))),
-         facts AS (
+         run_facts AS (
              SELECT 'merged' AS what, 'merged:' || (e.payload->>'url') AS key, i.title,
                  NULL::uuid AS run, NULL AS stage_id, e.payload->>'url' AS place, NULL::timestamptz AS since
              FROM fresh e JOIN mine i ON i.uid = e.item_uid WHERE e.kind = 'item_merged'
@@ -101,18 +106,39 @@ pub async fn pending(
                     OR r.kind = 'limit' AND r.state <> 'settled' AND (
                         EXISTS (SELECT FROM decision_requests d WHERE d.stage_run_id = r.id)
                         OR r.evidence->'limit_review'->>'thread' IS NOT NULL
-                           AND r.evidence->'limit_review'->>'token' IS NULL)))
+                           AND r.evidence->'limit_review'->>'token' IS NULL))),
+         facts AS (
+             SELECT f.*, NULL::uuid AS item_revision, NULL::jsonb AS wait_reason FROM run_facts f
+             UNION ALL
+             SELECT 'prestart', 'prestart:' || jsonb_build_array(i.uid, w.stage, w.key, w.reason, w.since)::text,
+                 i.title, w.run, w.stage, NULL, NULL, i.pipeline_revision_id, to_jsonb(w.reason)
+             FROM mine i CROSS JOIN LATERAL (
+                 SELECT waiting.*, active.id AS run
+                 FROM jsonb_to_recordset(i.status_reason->'waiting') AS waiting(stage text, key text, reason text, since bigint)
+                 LEFT JOIN LATERAL (
+                     SELECT r.id, r.started_at FROM stage_runs r
+                     WHERE r.item_uid = i.uid AND r.stage_id = waiting.stage AND r.instance_key = waiting.key
+                       AND r.state <> 'settled' AND r.revoked_at IS NULL
+                     ORDER BY r.started_at NULLS LAST, r.reserved_at DESC, r.id LIMIT 1) active ON true
+                 WHERE waiting.reason IN ('no_node', 'repo_unmapped', 'retry_after') AND active.started_at IS NULL
+                   AND waiting.since < EXTRACT(EPOCH FROM NOW() - make_interval(mins => $3)) * 1000000
+                 ORDER BY waiting.since, waiting.stage, waiting.key, waiting.reason LIMIT 1) w
+             WHERE i.hold_condition IS NULL AND i.hold_reason IS NULL
+               AND i.status IN ('ready', 'running', 'needs_decision'))
          SELECT * FROM (
              SELECT f.what, k.key, f.title, COALESCE((
                      SELECT s->>'name' FROM project_pipeline_revisions v,
                          jsonb_array_elements(v.definition->'stages') s
-                     WHERE v.id = r.pipeline_revision_id AND s->>'id' = f.stage_id), f.stage_id) AS stage,
-                 COALESCE(f.place, '<#' || (r.evidence->>'thread_id') || '>') AS place,
+                     WHERE v.id = COALESCE(r.pipeline_revision_id, f.item_revision, (
+                         SELECT rev.id FROM project_pipeline_revisions rev WHERE f.what = 'prestart'
+                           AND rev.project_id = p.id AND rev.revision = p.pipeline_revision))
+                       AND s->>'id' = f.stage_id), f.stage_id) AS stage,
+                 COALESCE(f.place, '<#' || (r.evidence->>'thread_id') || '>') AS place, f.wait_reason,
                  f.what <> 'stuck' AND NOT EXISTS (SELECT FROM message_outbox o
                      WHERE o.status NOT IN ('failed', 'cancelled')
                        AND (o.dedupe_key = k.key OR o.reason_code = 'project_item'
                             AND starts_with(o.dedupe_key, k.stall) AND o.created_at > f.since)) AS post,
-                 p.wake_owner AND f.what IN ('stalled', 'stuck') AND NOT EXISTS (
+                 p.wake_owner AND f.what IN ('stalled', 'stuck', 'prestart') AND NOT EXISTS (
                      SELECT FROM project_events w WHERE w.project_id = $1 AND w.kind = 'owner_woken'
                        AND (w.payload->>'key' = k.key
                             OR starts_with(w.payload->>'key', k.stall) AND w.created_at > f.since)) AS wake
@@ -123,6 +149,7 @@ pub async fn pending(
     ))
     .bind(project)
     .bind(quiet_minutes)
+    .bind(PRESTART_MINUTES)
     .fetch_all(conn)
     .await?;
     Ok(rows)
