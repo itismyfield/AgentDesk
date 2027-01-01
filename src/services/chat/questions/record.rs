@@ -1,0 +1,409 @@
+use super::prompt::{Answer, Prompt};
+use crate::config::session_hosts::local_node;
+use crate::db::chat_cards::app::AppCard;
+use crate::db::postgres::shared_config;
+use crate::domain::message_split::byte_index_at_discord_message_units;
+use crate::domain::provider::ProviderKind;
+use crate::domain::tool_summary::CardText::Question as QuestionText;
+use crate::domain::tool_text::CardChanges;
+use crate::services::chat::Error;
+use crate::services::chat::a2ui::OPENUI;
+use crate::services::chat::watch::activity::choice_window::{ChoiceWindow, QuestionInput::Text};
+use crate::services::session_host::model::BlockedKind;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+pub(crate) const CHOICE: &str = "session_choice";
+
+pub(crate) const WRITTEN: char = 'w';
+
+pub(crate) const WRITE: &str = "직접 쓰기";
+
+pub(crate) const DELIVERY_UNKNOWN: &str =
+    "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
+pub(crate) const FIELD: &str = "answer";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    Open,
+    Clicked,
+    Sending,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Ended {
+    Answered,
+    Unknown,
+    Withdrawn,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Home {
+    pub(crate) parent: u64,
+    pub(crate) agent: String,
+    pub(crate) created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Card {
+    pub(crate) boot: Uuid,
+    pub(crate) node: Option<String>,
+    pub(crate) provider: String,
+    pub(crate) bot: String,
+    pub(crate) nonce: String,
+    pub(crate) opened: Uuid,
+    pub(crate) permission_window: Option<(Uuid, i64)>,
+    pub(crate) guild: Option<u64>,
+    pub(crate) channel: u64,
+    pub(crate) message: u64,
+    pub(crate) state: State,
+    pub(crate) revision: u64,
+    pub(crate) shown: u64,
+    pub(crate) picked: Option<(usize, u64)>,
+    #[serde(default)]
+    pub(crate) selected: Vec<String>,
+    #[serde(default)]
+    pub(crate) upload: Option<u64>,
+    pub(crate) result: Option<String>,
+    pub(crate) prompt: Prompt,
+    #[serde(default)]
+    pub(crate) home: Option<Home>,
+    #[serde(default)]
+    pub(crate) tool_question: bool,
+    #[serde(default)]
+    pub(crate) answer_request: Option<String>,
+    #[serde(default)]
+    pub(crate) answered_by: Option<String>,
+    #[serde(default)]
+    pub(crate) ended: Option<Ended>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Channel,
+    App,
+}
+
+impl Card {
+    pub(crate) fn select(
+        &mut self,
+        index: usize,
+        user: u64,
+        selected: Vec<String>,
+        app: Option<&str>,
+    ) {
+        self.selected = selected;
+        self.answer_request = app.map(str::to_owned);
+        self.answered_by = Some(if app.is_some() { "app" } else { "discord" }.into());
+        self.state = State::Clicked;
+        self.picked = Some((index, user));
+        self.result = Some("답을 전달하는 중이에요.".into());
+        self.revision += 1;
+    }
+
+    pub(crate) fn reopen(&mut self) {
+        (self.state, self.picked, self.answered_by) = (State::Open, None, None);
+    }
+
+    pub(crate) fn refused(&mut self, live: bool) {
+        self.reopen();
+        self.revision += 1;
+        self.permission_window = None;
+        let what = if live {
+            "답을 전달하지"
+        } else {
+            "키를 보내지"
+        };
+        self.result = Some(format!("{what} 못했어요. 다시 눌러 주세요."));
+    }
+
+    pub(crate) fn question_kind(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self.prompt.choices.first()? {
+            Answer::Trust => ("folder_trust", "폴더 신뢰 요청"),
+            Answer::Option(..) | Answer::Select(_) | Answer::Write => ("question", "질문"),
+            Answer::AllowOnce | Answer::Deny => ("permission", "권한 요청"),
+        })
+    }
+
+    pub(crate) fn log_answer(&self) {
+        let Some((kind, _)) = self.question_kind() else {
+            return;
+        };
+        let choice = match self
+            .picked
+            .and_then(|(index, _)| self.prompt.choices.get(index))
+        {
+            Some(Answer::AllowOnce) => "allow_once".to_owned(),
+            Some(Answer::Deny) => "deny".to_owned(),
+            Some(Answer::Trust) => "trust".to_owned(),
+            Some(Answer::Option(number, _)) => format!("option_{number}"),
+            Some(Answer::Select(_)) => "multiple".to_owned(),
+            Some(Answer::Write) => "written".to_owned(),
+            None => "closed_without_click".to_owned(),
+        };
+        let posted = self
+            .home
+            .as_ref()
+            .map_or_else(Utc::now, |home| home.created_at);
+        let elapsed_ms = (Utc::now() - posted).num_milliseconds().max(0);
+        tracing::info!(parent: None, event = "choice_answered", channel_id = self.channel,
+            message_id = self.message, kind, %choice, elapsed_ms, provider = %self.provider);
+    }
+
+    pub(crate) fn belongs(&self, bot: &str, provider: &ProviderKind) -> bool {
+        self.bot == bot && self.provider == provider.as_str() && self.node == local_node()
+    }
+
+    pub(crate) fn blocks_input(&self) -> bool {
+        self.message != 0
+            && self.guild.is_some()
+            && !self.prompt.choices.is_empty()
+            && !self.prompt.nonblocking
+    }
+
+    pub(crate) fn token(&self) -> String {
+        format!("{}-{}", self.nonce, self.message)
+    }
+
+    pub(crate) fn answer_name(&self, at: usize) -> Option<String> {
+        Some(match self.prompt.choices.get(at)? {
+            Answer::Option(_, label) => self.prompt.name(label).to_owned(),
+            Answer::Select(_) => {
+                let names = self.selected.iter().map(|label| self.prompt.name(label));
+                names.collect::<Vec<_>>().join(", ")
+            }
+            Answer::Write => self.selected.concat(),
+            Answer::AllowOnce => "이번 한 번 허용".into(),
+            Answer::Deny => "거절".into(),
+            Answer::Trust => "신뢰".into(),
+        })
+    }
+
+    pub(crate) fn app_home(&self) -> Option<&Home> {
+        self.home.as_ref().filter(|_| self.tool_question)
+    }
+
+    pub(crate) fn app_card(&self) -> Option<AppCard> {
+        let home = self.app_home()?;
+        let state = match (self.state, self.ended) {
+            (State::Open, _) if self.prompt.choices.is_empty() => "view",
+            (State::Open, _) => "open",
+            (State::Clicked | State::Sending, _) => "sending",
+            (State::Closed, Some(Ended::Answered)) => "answered",
+            (State::Closed, Some(Ended::Unknown)) => "unknown",
+            (State::Closed, Some(Ended::Withdrawn) | None) => "withdrawn",
+        };
+        let answer = self.picked.and_then(|(at, _)| self.answer_name(at));
+        Some(AppCard {
+            card_token: self.token(),
+            agent_id: home.agent.clone(),
+            provider: self.provider.clone(),
+            parent: home.parent as i64,
+            mark: format!("{}-{state}", self.revision),
+            channel_id: self.channel as i64,
+            card_message_id: self.message as i64,
+            kind: if state == "view" { "view" } else { "card" }.into(),
+            question: None,
+            snapshot: self.surface(Screen::App),
+            original_snapshot: None,
+            revision: self.revision as i64,
+            state: state.into(),
+            refused: self.result.clone().filter(|_| state == "open"),
+            answered_by: self.answered_by.clone(),
+            answer: answer.map(|name| QuestionText.render(&name, &mut CardChanges::default())),
+            answer_request: self.answer_request.clone(),
+            answerable_until: None,
+            created_at: home.created_at,
+            after_turn_id: None,
+            tool_question: true,
+        })
+    }
+
+    pub(crate) fn surface(&self, screen: Screen) -> Value {
+        let app = screen == Screen::App;
+        let text = |id: &str, text: &str| json!({"id":id,"component":"Text","text":text});
+        let named = |label: &str| {
+            let label = self.prompt.name(label);
+            if app {
+                QuestionText.render(label, &mut CardChanges::default())
+            } else {
+                QuestionText.short(label).0
+            }
+        };
+        let mut children = vec![json!("text")];
+        let whole = self.prompt.whole.as_ref().filter(|_| app);
+        let mut body = whole.unwrap_or(&self.prompt.text).clone();
+        if self.prompt.file.is_some() {
+            body.push_str("\n명령 앞부분만 보여요. 전체 명령은 첨부 파일에서 확인해 주세요.");
+        }
+        let mut nodes = vec![text("text", &body)];
+        let line = if app {
+            self.prompt.note.as_deref()
+        } else if self.message == 0 && !self.prompt.choices.is_empty() {
+            Some("카드를 저장하고 있어요. 버튼이 켜지지 않으면 터미널에서 답해 주세요.")
+        } else {
+            self.result.as_deref().or(self.prompt.note.as_deref())
+        };
+        if let Some(line) = line {
+            children.push(json!("line"));
+            nodes.push(text("line", line));
+        }
+        for (row, choices) in self.prompt.choices.chunks(5).enumerate() {
+            let mut buttons = Vec::new();
+            for (at, choice) in choices.iter().enumerate() {
+                let index = row * 5 + at;
+                let (label, style) = match choice {
+                    Answer::Trust => ("신뢰".to_owned(), "success"),
+                    Answer::AllowOnce => ("이번 한 번 허용".to_owned(), "success"),
+                    Answer::Deny => ("거절".to_owned(), "danger"),
+                    Answer::Write if app => {
+                        let id = format!("{WRITTEN}{index}");
+                        children.push(json!(id));
+                        nodes.push(
+                            json!({"id":id,"component":"Modal","title":WRITE,"label":WRITE,
+                            "fields":[{"id":FIELD,"label":"답","multiline":true}]}),
+                        );
+                        continue;
+                    }
+                    Answer::Write => (WRITE.to_owned(), "secondary"),
+                    Answer::Select(labels) => {
+                        let mut options = Vec::new();
+                        for (i, label) in labels.iter().enumerate() {
+                            let title = format!("{}. {}", i + 1, named(label));
+                            let shown = if app { usize::MAX } else { 45 };
+                            let label: String = title.chars().take(shown).collect();
+                            options.push(json!({"value":i.to_string(),"label":label}));
+                        }
+                        nodes.push(
+                            json!({"id":"0","component":"Select","variant":"multipleSelection",
+                            "options":options,"value":{"@path":"/selected"}}),
+                        );
+                        children.push(json!("0"));
+                        continue;
+                    }
+                    Answer::Option(number, label) => {
+                        let label = format!("{number}. {}", named(label));
+                        let end = if app {
+                            label.len()
+                        } else {
+                            byte_index_at_discord_message_units(&label, 80)
+                        };
+                        (label[..end].to_owned(), "primary")
+                    }
+                };
+                nodes.push(text(&format!("label{index}"), &label));
+                let node = match choice {
+                    Answer::Write => format!("{WRITTEN}{index}"),
+                    _ => index.to_string(),
+                };
+                nodes.push(json!({"id":node,"component":"Button","variant":style,
+                    "child":format!("label{index}"),"action":{"event":{"name":"choice"}}}));
+                buttons.push(json!(node));
+            }
+            if buttons.is_empty() {
+                continue;
+            }
+            children.push(json!(format!("row{row}")));
+            nodes.push(json!({"id":format!("row{row}"),"component":"Row","children":buttons}));
+        }
+        nodes.push(
+            json!({"id":"root","component":"Card","title":self.prompt.title,"children":children}),
+        );
+        json!({"version":"1.0","createSurface":{
+            "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes,"dataModel":{"selected":[]}}})
+    }
+
+    pub(crate) fn hook(&self) -> Option<&str> {
+        let (_, id) = self.prompt.request.as_ref()?;
+        id.starts_with("hook-v1/").then_some(id)
+    }
+
+    pub(crate) fn recorded(&self) -> bool {
+        self.nonce == self.opened.simple().to_string()
+    }
+
+    pub(crate) fn shows(&self, boot: Uuid, window: &ChoiceWindow, prompt: &Prompt) -> bool {
+        if self.nonce != window.nonce
+            || self.state == State::Open && self.prompt.file != prompt.file
+        {
+            return false;
+        }
+        if let Some((opened, stamp)) = self.permission_window
+            && let Some(record) = &window.record
+        {
+            return (self.boot != boot || opened == window.opened)
+                && prompt.reported_at == Some(stamp)
+                && record.kind == Some(BlockedKind::Permission)
+                && !window.folder_trust();
+        }
+        if self.boot != boot || self.opened != window.opened {
+            return matches!(self.state, State::Sending | State::Closed)
+                && self.picked.is_some()
+                && (((window.answers_with(Text) || window.location.is_none())
+                    && self.prompt.request == prompt.request)
+                    || self
+                        .hook()
+                        .is_some_and(|id| prompt.request.as_ref().is_some_and(|r| r.1 == id))
+                    || (self.prompt.reported_at.is_some()
+                        && self.prompt.reported_at == prompt.reported_at
+                        && (!window.reads_screen() || self.prompt == *prompt)
+                        && (self.state == State::Sending
+                            || self.result.as_deref() == Some(DELIVERY_UNKNOWN))));
+        }
+        self.prompt.request.is_none()
+            || self.prompt.request == prompt.request
+                && (self.state == State::Open || self.prompt == *prompt)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Row {
+    pub(crate) raw: String,
+    pub(crate) card: Card,
+}
+
+impl Row {
+    pub(crate) async fn load(pool: &PgPool, nonce: &str) -> Result<Option<Self>, Error> {
+        let raw = shared_config::Setting(CHOICE, nonce).read(pool).await?;
+        raw.map(|raw| {
+            let card = serde_json::from_str(&raw)?;
+            Ok(Self { raw, card })
+        })
+        .transpose()
+    }
+
+    pub(crate) async fn change(
+        &mut self,
+        pool: &PgPool,
+        change: impl FnOnce(&mut Card),
+    ) -> Result<bool, Error> {
+        let mut card = self.card.clone();
+        change(&mut card);
+        let raw = serde_json::to_string(&card)?;
+        let done =
+            shared_config::change_choice(pool, &self.card.nonce, &self.raw, Some(&raw)).await?;
+        if done {
+            if self.card.state == State::Open
+                && matches!(card.state, State::Clicked | State::Closed)
+            {
+                card.log_answer();
+            }
+            *self = Self { raw, card };
+        }
+        Ok(done)
+    }
+}
+
+pub(crate) async fn app_cards(pool: &PgPool) -> Result<Vec<AppCard>, Error> {
+    let rows = shared_config::app_choices(pool).await?;
+    let cards = rows
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<Card>(raw).ok());
+    Ok(cards.filter_map(|card| card.app_card()).collect())
+}

@@ -103,7 +103,10 @@ button click or menu selection from the owner or an explicitly allowed user. It 
 guild, channel, message and card revision. It rejects bots, system users and webhooks. Before
 dispatch it checks the user, bot, guild, channel binding and execution owner again.
 Threads use the same handler. It can check the parent for access and binding, but the
-card and answer stay in the thread.
+card and answer stay in the thread. Questions an AI asks with its question tool also appear in the
+phone app, where the device owner's answer goes through the same checks. A question takes one answer
+from either place, and its result stays listed for 24 hours. Permission and folder trust prompts
+never appear in the app.
 
 #### Where to answer
 
