@@ -65,6 +65,8 @@ pub enum NoteAnswer {
 
 #[derive(Clone)]
 pub struct DiscordMockState {
+    pub decision_fixture: Arc<Mutex<Option<DecisionFixture>>>,
+    pub decision_calls: Arc<AtomicUsize>,
     nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub local_note_posts: Arc<AtomicUsize>,
@@ -116,9 +118,18 @@ pub struct DiscordMockState {
     pub(super) admission_probe: Arc<Mutex<Option<Arc<AdmissionProbe>>>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionFixture {
+    Answer,
+    Error,
+    Timeout,
+}
+
 impl DiscordMockState {
     pub fn new() -> Self {
         Self {
+            decision_fixture: Arc::default(),
+            decision_calls: Arc::default(),
             nonces: Arc::default(),
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
             local_note_posts: Arc::new(AtomicUsize::new(0)),
@@ -611,6 +622,51 @@ impl DiscordMockState {
 async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path();
+    if method == Method::POST && path == "/api/v10/decision-fixture" {
+        let fixture = *state.decision_fixture.lock().unwrap();
+        if let Some(fixture) = fixture {
+            if request
+                .headers()
+                .get("x-goog-api-key")
+                .and_then(|key| key.to_str().ok())
+                != Some("fake-decision-fixture")
+            {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            let Some(body) = axum::body::to_bytes(request.into_body(), 64 * 1024)
+                .await
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let expected = ["하", "중", "상", "극상"];
+            if body["questions"]["q"]["type"] != "choice"
+                || !body["questions"]["q"]["criteria"]
+                    .as_object()
+                    .is_some_and(|criteria| {
+                        criteria.len() == expected.len()
+                            && expected.iter().all(|key| criteria.contains_key(*key))
+                    })
+            {
+                state.reject("unexpected decision fixture question".into());
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            state.decision_calls.fetch_add(1, Ordering::SeqCst);
+            return match fixture {
+                DecisionFixture::Answer => Json(json!({"answers":{"q":{
+                    "type":"choice","choice":"중","confidence":1.0,
+                    "probabilities":{"하":0.0,"중":1.0,"상":0.0,"극상":0.0}
+                }}}))
+                .into_response(),
+                DecisionFixture::Error => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                DecisionFixture::Timeout => {
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    StatusCode::REQUEST_TIMEOUT.into_response()
+                }
+            };
+        }
+    }
     if let Some((token, endpoint, bot)) = state.slash_route(path)
         && ((endpoint == SlashEndpoint::Original && matches!(method, Method::GET | Method::PATCH))
             || (endpoint != SlashEndpoint::Original && method == Method::POST))
