@@ -6,7 +6,7 @@ import { Button } from "../../kit/free/button-clean";
 import type { TFunction } from "./model";
 import type { RoutineLanguage } from "./routineBoard";
 import { AI_NAMES } from "./RoutineRunAi";
-import { describeRoutineSchedule, routineEditRefusal, storedRoutineName } from "./routineModel";
+import { describeRoutineSchedule, formatDateTime, routineEditRefusal, storedRoutineName } from "./routineModel";
 
 interface Props {
   routine?: RoutineRecord;
@@ -68,22 +68,23 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     setSchedule(next === "watch" ? "@every 5m" : "");
     setError("");
   };
-  const checkInput = (text: (key: string) => string, failuresOnly: boolean): Record<string, unknown> => {
-    if (target === "mail") return { from_contains: text("from_contains"), subject_contains: text("subject_contains") };
+  const checkInput = (text: (key: string) => string, raw: (key: string) => string, failuresOnly: boolean): Record<string, unknown> => {
+    if (target === "mail") return { from_contains: raw("from_contains"), subject_contains: raw("subject_contains") };
     if (target === "build") return once ? { repo: text("repo"), run_id: Number(text("run_id")) } : {
       repo: text("repo"), workflow: text("workflow"),
       ...(text("branch") ? { branch: text("branch") } : {}), ...(failuresOnly ? { failures_only: true } : {}),
     };
     return {
       url: text("url"),
-      expect: expect === "contains" ? { contains: text("contains") } : expect === "status" ? { status: Number(text("status")) } : { changed: true },
+      expect: expect === "contains" ? { contains: raw("contains") } : expect === "status" ? { status: Number(text("status")) } : { changed: true },
     };
   };
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (saving) return;
     const data = new FormData(event.currentTarget);
-    const text = (key: string) => String(data.get(key) ?? "").trim();
+    const raw = (key: string) => String(data.get(key) ?? "");
+    const text = (key: string) => raw(key).trim();
     const name = text("name"), description = text("description"), is_test = data.has("is_test"), execution_mode = text("execution_mode");
     const nextSchedule = schedule.trim(), prompt = text("prompt");
     if ((creating === "prompt" ? name !== "" : !routine || name !== initial.name) && (!name || !fitsLanguage(name))) {
@@ -136,7 +137,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
           ...(once ? { next_due_at: new Date(text("next_due_at")).toISOString() } : { schedule: nextSchedule }),
         } : kind === "watch" ? {
           ...common, name, description, schedule: nextSchedule, script_ref: `builtin/watch-${target}`,
-          wake_on_check: true, one_shot: once, check_input: checkInput(text, data.has("failures_only")),
+          wake_on_check: true, one_shot: once, check_input: checkInput(text, raw, data.has("failures_only")),
         } : { ...common, name, description, script_ref: text("script_ref"), schedule: nextSchedule || null };
         onSaved(await createRoutine(fields));
       }
@@ -147,6 +148,10 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     }
   };
 
+  const fixedTime = !initial.schedule && !schedule.trim() && routine?.next_due_at;
+  const scheduleHint = fixedTime
+    ? `${m("지정 시각에 한 번", "Once at")} ${formatDateTime(fixedTime, language)}`
+    : describeRoutineSchedule(schedule, language);
   const watchNameHint = m("내장 감시는 처음 등록한 이름을 지시문으로 사용해요.", "Built-in checks use the initial name as their instruction.");
   const input = (name: string, label: string, props: InputHTMLAttributes<HTMLInputElement> = {}) => (
     <div key={name}>
@@ -326,7 +331,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
             required={creating === "prompt" || creating === "watch"}
             aria-describedby={routine ? `${scheduleHintId} ${nextRunHintId}` : scheduleHintId}
           />
-          <span id={scheduleHintId} aria-live="polite" className="text-xs text-[var(--fg-muted)]">{describeRoutineSchedule(schedule, language)}</span>
+          <span id={scheduleHintId} aria-live="polite" className="text-xs text-[var(--fg-muted)]">{scheduleHint}</span>
         </div>}
         {routine && <p id={nextRunHintId} className="m-0 text-xs text-[var(--fg-muted)]">{m("바꾸면 다음 실행부터 적용돼요.", "Applies from the next run.")}</p>}
         <label htmlFor={isTestId} className="flex min-h-11 items-center gap-2">
