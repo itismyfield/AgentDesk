@@ -5,7 +5,7 @@ use crate::services::imsg_reply::{AdmissionInput, admission};
 pub(super) async fn prepare_resend(
     pool: &sqlx::PgPool,
     request: &mut HumanInputRequest,
-    resend: Option<crate::services::chat::button_cards::ResendAttachments>,
+    resend: Option<crate::services::chat::cards::receipt::ResendAttachments>,
 ) -> Result<(), RouteResponse> {
     if let Some(files) = resend {
         request.text = files
@@ -27,7 +27,7 @@ pub(super) async fn deliver(
     mut request: HumanInputRequest,
     line: Option<&str>,
     approval: Option<super::card::Approval<'_>>,
-    resend: Option<crate::services::chat::button_cards::ResendAttachments>,
+    resend: Option<crate::services::chat::cards::receipt::ResendAttachments>,
 ) -> RouteResponse {
     let (pool, registry, thread) = (audit.pool, audit.registry, audit.target.thread.as_ref());
     let channel = request.channel_id;

@@ -65,7 +65,6 @@ const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     start_observing: chat::subagent_card::start_observing,
     #[cfg(unix)]
     observe: chat::subagent_card::observe,
-    auto_continue: |cache, at| Box::pin(chat::button_cards::auto_continue(cache, at)),
     messenger: |_| chat::messenger::DISCORD_MESSENGER,
 };
 
