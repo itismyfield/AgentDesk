@@ -46,11 +46,17 @@ fn line(project: &str, notice: &Notice) -> String {
         "retrying" => format!("{stage} 단계에서 실패해 다시 하고 있어요"),
         "gave_up" | "stuck" => format!("{stage} 단계에서 실패해 멈췄어요"),
         "person" => format!("{stage} 단계에서 사람의 답을 기다려요"),
-        "released" => format!("담당의 판단으로 앞 일감 {} 없이 시작해요", removed(notice)),
-        "unordered" => format!(
-            "담당의 판단으로 앞 일감 {} 없이 남은 앞 일감을 기다려요",
-            removed(notice)
-        ),
+        "released" | "unordered" => {
+            let action = if notice.what == "released" {
+                "시작해요"
+            } else {
+                "남은 앞 일감을 기다려요"
+            };
+            format!(
+                "{action}. 담당이 순서에서 뺀 앞 일감은 {}예요",
+                removed(notice)
+            )
+        }
         "stalled" => format!("{stage} 단계에서 {IDLE_MINUTES}분 넘게 움직이지 않아요"),
         "prestart" => format!("{stage} 단계를 {PRESTART_MINUTES}분 넘게 시작하지 못했어요"),
         "returned" => {
