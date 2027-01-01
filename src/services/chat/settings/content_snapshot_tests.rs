@@ -8,7 +8,7 @@ fn peer_guidance_reloads_snapshot_even_when_disk_mtime_already_matches_cache() {
         let fixture = Fixture::new();
         install_prompt_templates(fixture.root());
         fixture.install(
-            "agents:\n  - {id: self, name: Self, provider: claude}\n  - {id: peer-a, name: Snapshot Peer, provider: claude, peer_keywords: [snapshot-domain]}\n",
+            "agents:\n  - {id: self, name: Self, provider: claude}\n  - {id: peer-a, name: Snapshot Peer, provider: claude, peer_keywords: ['호칭:달연못', first, second, third, snapshot-domain]}\n",
             "agents:\n  - {id: self, name: Self, provider: claude}\n  - {id: peer-b, name: Disk Peer, provider: claude, peer_keywords: [disk-domain]}\n",
         );
         let modified = fs::metadata(&fixture.path).unwrap().modified().unwrap();
@@ -18,7 +18,10 @@ fn peer_guidance_reloads_snapshot_even_when_disk_mtime_already_matches_cache() {
             first.contains("Snapshot Peer") && first.contains("snapshot-domain"),
             "{first}"
         );
-        assert!(!first.contains("Disk Peer"), "{first}");
+        assert!(
+            !first.contains("호칭:") && !first.contains("Disk Peer"),
+            "{first}"
+        );
         assert_eq!(render().as_deref(), Some(first.as_str()));
         let config =
             crate::runtime_layout::config_dir(fixture.root()).join("peer-agent-directory.md");
