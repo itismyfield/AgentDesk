@@ -155,9 +155,12 @@ pub async fn press(
         revision: row.revision,
         index,
         parent: row.parent as u64,
+        late: late(
+            row.created_at,
+            auto::quoted(token, &surface, row.question.as_deref()),
+        ),
         surface,
         request: Some(press.request),
-        late: late(row.created_at, row.question.as_deref()),
     };
     let won = commit(pool, trigger, &row.provider, card, origin, action).await?;
     if won.is_some()

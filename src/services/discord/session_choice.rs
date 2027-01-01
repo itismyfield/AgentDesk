@@ -574,6 +574,10 @@ pub(super) struct Access {
 #[error("thread is closed")]
 struct ClosedThread;
 
+#[derive(Debug, thiserror::Error)]
+#[error("person may not answer")]
+struct NotAllowed;
+
 impl SharedData {
     pub(super) fn choice_access(self: &Arc<Self>) -> Option<Access> {
         Some(Access {
@@ -954,8 +958,10 @@ async fn guild(
     }
     let parent = info.parent_id.filter(|_| info.kind == ChannelKind::Thread);
     let settings = access.shared.settings.read().await;
+    if user.is_some_and(|id| !settings.allows_human_input(id)) {
+        return Err(NotAllowed.into());
+    }
     if settings.owner_user_id.is_none_or(|id| id == 0)
-        || user.is_some_and(|id| !settings.allows_human_input(id))
         || settings.provider.as_str() != provider
         || !(bot_settings_allow_channel(&settings, channel)
             || parent.is_some_and(|id| bot_settings_allow_channel(&settings, id)))
@@ -1047,13 +1053,15 @@ async fn pressed(
             .choices
             .get(index)
             .is_some_and(|choice| (*choice == Answer::Write) == written.is_some());
+    if !current {
+        return Ok(None);
+    }
     let channel = super::ids::channel_id(i.channel);
-    let allowed = current
-        && card
-            .authorized(access, channel, i.user.id.get())
-            .await
-            .unwrap_or(false);
-    Ok(allowed.then_some((row, index)))
+    match card.authorized(access, channel, i.user.id.get()).await {
+        Ok(true) => Ok(Some((row, index))),
+        Err(error) if error.is::<NotAllowed>() => Err(error),
+        _ => Ok(None),
+    }
 }
 
 pub(super) async fn click(
@@ -1147,10 +1155,11 @@ pub(super) async fn component(
     Ok(true)
 }
 
-fn receipt(taken: Result<bool, Error>) -> &'static str {
+pub(super) fn receipt(taken: Result<bool, Error>) -> &'static str {
     match taken {
         Ok(true) => "답을 전달하는 중이에요. 결과는 카드에 표시할게요.",
         Ok(false) => TAKEN,
+        Err(error) if error.is::<NotAllowed>() => "이 봇을 사용할 권한이 없어요.",
         Err(error) => {
             tracing::warn!(%error, "session choice click unconfirmed");
             "선택을 받았는지 확인하지 못했어요. 카드를 확인해 주세요."

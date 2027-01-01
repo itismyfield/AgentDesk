@@ -129,7 +129,7 @@ async fn family(
                     anyhow::bail!(IdleBlock::new(id, "unresolved"))
                 }
                 (None, None) => {
-                    check_idle(db, runtime, id, None, false, false)
+                    check_idle(db, runtime, id, None, false, None)
                         .await?
                         .ok_or_else(|| IdleBlock::new(id, "answering"))?;
                 }
@@ -404,41 +404,60 @@ async fn routed_queue(
     Ok((mailbox, snapshot, deliveries))
 }
 
+enum Idle {
+    Move(bool, bool, bool),
+    Retain(Vec<Option<String>>),
+}
+
 async fn check_idle(
     db: &mut sqlx::PgConnection,
     IdleClear(_, shared): IdleClear<'_>,
     channel: u64,
     old: Option<&str>,
-    moving: bool,
-    foreign: bool,
-) -> Result<Option<(bool, bool, bool)>> {
+    follows_parent: bool,
+    child_has_owner: Option<bool>,
+) -> Result<Option<Idle>> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-    let (queued, busy, attached, answering, external): (bool, bool, bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "WITH activity AS (SELECT * FROM sessions WHERE provider IN ('claude','codex','antigravity') AND (channel_id=$2 OR thread_channel_id=$2))
+    let (queued, busy, attached, answering, external, nodes): (bool, bool, bool, bool, bool, Vec<Option<String>>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "WITH activity AS (SELECT *, NULLIF(BTRIM(instance_id),'') AS location,
+           hosted_execution->'owner'->>'owner_node' AS host, hosted_execution->>'state' AS host_state
+           FROM sessions WHERE provider IN ('claude','codex','antigravity') AND (channel_id=$2 OR thread_channel_id=$2)),
+         locations AS (SELECT DISTINCT COALESCE(location <> $3, CASE WHEN host_state='bound' THEN host <> $3 END,
+             $5 AND status='idle', FALSE) OR COALESCE(host <> $3, FALSE) AS elsewhere,
+             CASE WHEN status='idle' AND host_state IS DISTINCT FROM 'retired' AND COALESCE(host,location)=location THEN location END AS node
+           FROM activity WHERE $5::bool IS NOT NULL AND provider=$1 AND (status IS NULL OR status NOT IN ('disconnected','aborted') OR host <> $3)),
+         decision AS (SELECT EXISTS(SELECT 1 FROM locations WHERE elsewhere) AS retain)
          SELECT EXISTS(SELECT 1 FROM intake_outbox d WHERE provider IN ('claude','codex','antigravity') AND channel_id=$2
            AND (routing_state='held' OR NOT replay_only AND status IN ({open}))
-           AND NOT ($4 AND provider=$1 AND routing_state IN ('held','admitted') AND status <> 'dispatched' AND EXISTS (SELECT 1 FROM intake_outbox r
+           AND NOT ($4 AND NOT retain AND provider=$1 AND routing_state IN ('held','admitted') AND status <> 'dispatched' AND EXISTS (SELECT 1 FROM intake_outbox r
              WHERE r.id=d.routing_receipt_id AND r.replay_disposition='registered_not_started'))),
          EXISTS(SELECT 1 FROM activity WHERE active_dispatch_id IS NOT NULL OR status='awaiting_bg'
            OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
            OR $3::text IS NOT NULL AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected'))
-           OR $4 AND (hosted_execution->'owner'->>'owner_node' <> $3 OR status='idle' AND instance_id <> $3)), ({ATTACHED}),
+           OR $4 AND NOT retain AND provider=$1 AND (host <> $3 OR status='idle' AND instance_id <> $3)), ({ATTACHED}),
          EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working','awaiting_bg') OR active_dispatch_id IS NOT NULL)
          OR EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
            WHERE d.provider IN ('claude','codex','antigravity') AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified'),
          $3 IS NOT NULL AND (EXISTS(SELECT 1 FROM activity WHERE hosted_execution->'ownership' IS NOT NULL AND hosted_execution->>'state' IS DISTINCT FROM 'retired')
-           OR EXISTS(SELECT 1 FROM external_threads WHERE thread_id=$2 AND bind_state IN ('registered','managed')))"
+           OR EXISTS(SELECT 1 FROM external_threads WHERE thread_id=$2 AND bind_state IN ('registered','managed'))),
+         ARRAY(SELECT node FROM locations WHERE retain) FROM decision"
         )))
         .bind(shared.provider.as_str())
         .bind(channel.to_string())
         .bind(old)
-        .bind(moving)
+        .bind(follows_parent)
+        .bind(child_has_owner)
         .fetch_one(db)
         .await?;
     let blocked = |item| IdleBlock::new(channel, item);
     ensure!(!external, blocked("external"));
-    if answering || old.is_some() && !moving && !foreign {
-        return Ok(None);
+    let moving = follows_parent && nodes.is_empty();
+    let stay = || {
+        ensure!(nodes.is_empty(), blocked("answering"));
+        Ok(None)
+    };
+    if answering || old.is_some() && !follows_parent {
+        return stay();
     }
     ensure!(!busy, blocked("busy"));
     let channel = crate::domain::ids::ChannelId::new(channel);
@@ -460,7 +479,7 @@ async fn check_idle(
             .map_err(|_| blocked("queue_load"))?;
         match mailbox_idle(&mailbox, None, false).await {
             Ok(()) => {}
-            Err("cancel_token") => return Ok(None),
+            Err("cancel_token") => return stay(),
             Err("v2_queue") if moving && peer.provider == shared.provider => waiting = true,
             Err(why) => return Err(blocked(why).into()),
         }
@@ -468,20 +487,19 @@ async fn check_idle(
             channel.get(),
             peer.provider.as_str(),
         ) {
-            return Ok(None);
+            return stay();
         }
-        ensure!(
-            old.is_none()
-                || peer
-                    .session_transition_locks
-                    .lock(channel)
-                    .try_lock()
-                    .is_ok(),
-            blocked("transition")
-        );
+        if old.is_some() {
+            let lock = peer.session_transition_locks.lock(channel);
+            ensure!(lock.try_lock().is_ok(), blocked("transition"));
+        }
     }
     ensure!(!queued || moving, blocked("queued"));
-    Ok(Some((attached, waiting, queued)))
+    Ok(Some(if nodes.is_empty() {
+        Idle::Move(attached, waiting, queued)
+    } else {
+        Idle::Retain(nodes)
+    }))
 }
 
 async fn idle_targets(
@@ -499,45 +517,21 @@ async fn idle_targets(
         let follows_parent = owner
             .as_ref()
             .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
-        let mut nodes = Vec::new();
-        if channel != channels[0] && follows_parent {
-            nodes = sqlx::query_as::<_, (bool, Option<String>)>(
-                "SELECT DISTINCT COALESCE(NULLIF(BTRIM(instance_id),'') <> $3,
-                   CASE WHEN hosted_execution->>'state'='bound' THEN hosted_execution->'owner'->>'owner_node' <> $3 END,
-                   $4 AND status='idle', FALSE)
-                   OR COALESCE(hosted_execution->'owner'->>'owner_node' <> $3, FALSE),
-                   CASE WHEN status='idle' AND hosted_execution->>'state' IS DISTINCT FROM 'retired'
-                     AND COALESCE(hosted_execution->'owner'->>'owner_node', BTRIM(instance_id))=BTRIM(instance_id)
-                     THEN NULLIF(BTRIM(instance_id),'') END
-                 FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2)
-                   AND (COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted') OR hosted_execution->'owner'->>'owner_node' <> $3)"
-            )
-            .bind(provider)
-            .bind(id.raw_channel_id())
-            .bind(old)
-            .bind(owner.is_some())
-            .fetch_all(&mut **tx)
-            .await?;
-        }
-        let foreign = nodes.iter().any(|(other, _)| *other);
-        let moving = follows_parent && !foreign;
-        let idle = check_idle(tx, runtime, channel, Some(old), moving, foreign).await?;
-        if !moving {
-            if foreign {
-                ensure!(idle.is_some(), IdleBlock::new(channel, "answering"));
-                let transfer = if let Some(owner) = owner {
-                    let [(true, Some(node))] = nodes.as_slice() else {
-                        anyhow::bail!(IdleBlock::new(channel, "owner"));
-                    };
-                    Some((owner.generation, node.clone()))
-                } else {
-                    None
-                };
-                targets.retained.push((id, transfer));
-            }
+        let child = (channel != channels[0] && follows_parent).then_some(owner.is_some());
+        let idle = check_idle(tx, runtime, channel, Some(old), follows_parent, child).await?;
+        if !follows_parent {
             continue;
         }
-        if let Some((attached, waiting, queued)) = idle {
+        if let Some(Idle::Retain(nodes)) = idle {
+            let transfer = match (owner, nodes.as_slice()) {
+                (None, _) => None,
+                (Some(owner), [Some(node)]) => Some((owner.generation, node.clone())),
+                _ => anyhow::bail!(IdleBlock::new(channel, "owner")),
+            };
+            targets.retained.push((id, transfer));
+            continue;
+        }
+        if let Some(Idle::Move(attached, waiting, queued)) = idle {
             if waiting {
                 let relay = at_source
                     && crate::config::session_hosts::local_node().as_deref() == Some(old)

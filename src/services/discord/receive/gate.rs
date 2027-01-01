@@ -2,23 +2,20 @@ use super::*;
 
 const MSG_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
-use crate::services::chat::shared_state::{DispatchRoutingState, IntakeStamp as DuplicateStamp};
+use crate::services::chat::shared_state::{IntakeStamp as DuplicateStamp, LiveIntakes};
 use tokio::sync::watch;
 type MessageDigests = dashmap::DashMap<String, DuplicateStamp>;
 
 pub(super) struct IntakePosition<'a> {
-    dispatch: &'a DispatchRoutingState,
-    key: (UserId, ChannelId),
+    order: &'a LiveIntakes,
+    channel: ChannelId,
     message: MessageId,
     done: watch::Sender<()>,
+    routing: bool,
 }
 
 impl<'a> IntakePosition<'a> {
-    pub(super) fn enter(
-        ctx: &serenity::Context,
-        data: &'a Data,
-        event: &serenity::FullEvent,
-    ) -> Option<Self> {
+    pub(super) fn enter(data: &'a Data, event: &serenity::FullEvent) -> Option<Self> {
         let serenity::FullEvent::Message {
             new_message: message,
         } = event
@@ -35,51 +32,137 @@ impl<'a> IntakePosition<'a> {
         {
             return None;
         }
-        let dispatch = &data.shared.dispatch;
-        let key = (
-            ids::user_id(ctx.cache.current_user().id),
-            ids::channel_id(message.channel_id),
-        );
-        let message_id = ids::message_id(message.id);
+        let order = &data.shared.dispatch.live_intakes;
+        let channel = ids::channel_id(message.channel_id);
+        let message = ids::message_id(message.id);
         let (done, _) = watch::channel(());
-        dispatch
-            .live_intakes
-            .entry(key)
-            .or_default()
-            .push((message_id, done.clone()));
+        {
+            let mut entry = order.channels.entry(channel).or_default();
+            let input = entry.messages.entry(message).or_default();
+            if input.pending.is_empty()
+                && input
+                    .receiver
+                    .as_ref()
+                    .is_some_and(|(_, _, t)| t.elapsed() >= MSG_DEDUP_TTL)
+            {
+                input.receiver = None;
+            }
+            input.pending.push(done.clone());
+        }
         Some(Self {
-            dispatch,
-            key,
-            message: message_id,
+            order,
+            channel,
+            message,
             done,
+            routing: false,
         })
     }
 
-    fn predecessor(&self) -> Option<watch::Receiver<()>> {
-        self.dispatch
-            .live_intakes
-            .get(&self.key)?
-            .iter()
-            .take_while(|(_, done)| !done.same_channel(&self.done))
-            .filter(|(id, _)| *id < self.message)
-            .last()
-            .map(|(_, done)| done.subscribe())
+    pub(super) fn receives(
+        &self,
+        parent: ChannelId,
+        name: Option<&str>,
+        provider: &ProviderKind,
+    ) -> bool {
+        let Some(binding) = settings::direct_role_binding(parent, name) else {
+            return true;
+        };
+        let Some(current) = binding.provider else {
+            return true;
+        };
+        if !settings::single_channel(parent)
+            || !crate::config_live_reload::current()
+                .is_some_and(|c| c.discord.channel_ai_switch.contains(&binding.role_id))
+        {
+            return &current == provider;
+        }
+        let now = std::time::Instant::now();
+        let sweep = {
+            let mut last = self.order.last_sweep.lock().expect("intake sweep");
+            if last.is_none_or(|t| now.saturating_duration_since(t) >= MSG_DEDUP_TTL) {
+                *last = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if sweep {
+            self.order.channels.retain(|_, ch| {
+                ch.messages.retain(|_, input| {
+                    !input.pending.is_empty()
+                        || input.receiver.as_ref().is_some_and(|(_, _, seen)| {
+                            now.saturating_duration_since(*seen) < MSG_DEDUP_TTL
+                        })
+                });
+                !ch.idle()
+            });
+        }
+        let mut entry = self.order.channels.entry(self.channel).or_default();
+        let input = entry.messages.get_mut(&self.message).expect("live input");
+        let retained = input
+            .receiver
+            .get_or_insert_with(|| (binding.role_id.clone(), current.clone(), now));
+        if retained.0 != binding.role_id {
+            *retained = (binding.role_id, current, now);
+        }
+        &retained.1 == provider
     }
 
-    pub(super) async fn wait(&self) {
-        while let Some(mut earlier) = self.predecessor() {
+    pub(super) async fn route(&mut self) {
+        if self.routing {
+            return;
+        }
+        loop {
+            let mut earlier = {
+                let mut entry = self.order.channels.entry(self.channel).or_default();
+                if let Some(done) = entry.transfer.as_ref().or_else(|| {
+                    entry
+                        .messages
+                        .range(..self.message)
+                        .rev()
+                        .find_map(|(_, input)| input.pending.last())
+                }) {
+                    done.subscribe()
+                } else {
+                    entry.routing += 1;
+                    self.routing = true;
+                    return;
+                }
+            };
             let _ = earlier.changed().await;
         }
+    }
+
+    pub(super) fn release_route(&mut self) -> bool {
+        self.leave_route(true)
+    }
+
+    fn leave_route(&mut self, resume: bool) -> bool {
+        if !std::mem::take(&mut self.routing) {
+            return false;
+        }
+        let mut entry = self.order.channels.entry(self.channel).or_default();
+        entry.routing -= 1;
+        entry.routing == 0 && resume && std::mem::take(&mut entry.deferred)
     }
 }
 
 impl Drop for IntakePosition<'_> {
     fn drop(&mut self) {
-        self.dispatch
-            .live_intakes
-            .remove_if_mut(&self.key, |_, pending| {
-                pending.retain(|(_, done)| !done.same_channel(&self.done));
-                pending.is_empty()
+        self.leave_route(false);
+        self.order
+            .channels
+            .remove_if_mut(&self.channel, |_, entry| {
+                if let std::collections::btree_map::Entry::Occupied(mut input) =
+                    entry.messages.entry(self.message)
+                {
+                    let state = input.get_mut();
+                    state.pending.retain(|done| !done.same_channel(&self.done));
+                    if state.pending.is_empty() && state.receiver.is_none() {
+                        input.remove();
+                    }
+                }
+                entry.idle()
             });
     }
 }
@@ -413,7 +496,7 @@ pub(super) async fn resolve_automatic_input(
     observation: &session_runtime::IntakeChannelObservation,
     roles: &LiveBotRoles,
     message: &serenity::Message,
-    position: Option<&IntakePosition<'_>>,
+    position: Option<&mut IntakePosition<'_>>,
 ) -> Result<Option<crate::services::chat::models::auto::ConversationRoute>, Error> {
     use crate::services::chat::models::auto::{ConversationInput, resolve_conversation};
     use crate::services::tui_o::ownership::GatewayOwnership;
@@ -486,9 +569,6 @@ pub(super) async fn resolve_automatic_input(
     ) {
         return Ok(None);
     }
-    if let Some(position) = position {
-        position.wait().await;
-    }
     if crate::db::turns::discord_input_recorded(pool, channel.get(), message.id.get()).await? {
         return Ok(None);
     }
@@ -513,12 +593,16 @@ pub(super) async fn resolve_automatic_input(
     .await?;
     if let crate::services::chat::models::auto::ConversationRoute::Assigned(choice) = &result
         && choice.provider != selected.provider
-        && let Err(reason) = receiver.complete_channel_switch(channel).await
     {
-        let _ = receiver
-            .shared
-            .say(channel, &reason.to_string(), false)
-            .await;
+        if let Some(position) = position {
+            position.release_route();
+        }
+        if let Err(reason) = receiver.complete_channel_switch(channel).await {
+            let _ = receiver
+                .shared
+                .say(channel, &reason.to_string(), false)
+                .await;
+        }
     }
     Ok(Some(result))
 }

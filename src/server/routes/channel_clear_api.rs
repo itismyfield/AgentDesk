@@ -171,3 +171,16 @@ fn api_actor(principal: Option<Extension<RequestPrincipal>>) -> String {
         .unwrap_or_else(|| "anonymous".into());
     format!("api:{caller}")
 }
+
+pub async fn get_settings(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, Reply> {
+    require_full(&state)?;
+    let channel = respond::channel_id(&id)?;
+    super::channel_registry(&state)?
+        .read_channel_settings(channel)
+        .await
+        .map(Json)
+        .map_err(|error| channel_error(error, "channel has no provider binding"))
+}

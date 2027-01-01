@@ -647,6 +647,7 @@ mod subagent_card_regressions {
         let running = card_writes(mock.requests_for(channel));
         assert_eq!(running.len(), 1, "{running:?}");
         assert!(running[0].starts_with("POST") && running[0].contains("진행 중"));
+        assert!(!running[0].contains("스레드 연결"), "{running:?}");
 
         let origin = json!({"kind": "task-notification", "producer": "session-task"});
         let waiting = task_notification(
@@ -673,6 +674,32 @@ mod subagent_card_regressions {
         assert_eq!(calls.len(), 3, "finished should edit once: {calls:?}");
         assert!(calls[2].starts_with("PATCH") && calls[2].contains("/messages/871491"));
         assert!(calls[2].contains("완료"));
+    }
+
+    #[tokio::test]
+    async fn subagent_card_links_only_while_child_output_can_be_relayed() {
+        let channel = 871_498;
+        let mock = discord(channel, None).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        let path = children.join("agent-child.jsonl");
+        let mut child = std::fs::File::create(&path).unwrap();
+        let mut tail = Tail::default();
+        launch(&mut parent);
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let reply = json!({"sessionId":"parent","agentId":"child","type":"assistant",
+            "timestamp":AT,"message":{"content":"reply"}});
+        writeln!(child, "{reply}").unwrap();
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        std::fs::remove_file(&path).unwrap();
+        notice(&mut parent, "done", "first", AT, "completed");
+        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+        let calls = card_writes(mock.requests_for(channel));
+        let linked: Vec<_> = calls.iter().map(|c| c.contains("스레드 연결")).collect();
+        assert_eq!(linked, [false, true, false], "{calls:?}");
+        assert!(calls[2].contains("완료"), "{calls:?}");
     }
 
     #[tokio::test]
@@ -784,6 +811,10 @@ mod subagent_card_regressions {
             let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
             let children = parent.path().with_extension("").join("subagents");
             std::fs::create_dir_all(&children).unwrap();
+            let mut child = std::fs::File::create(children.join("agent-child.jsonl")).unwrap();
+            let reply = json!({"sessionId":"parent","agentId":"child","type":"assistant",
+                "timestamp":AT,"message":{"content":"reply"}});
+            writeln!(child, "{reply}").unwrap();
             let start = if ended_first {
                 json!({"status":"async_launched","agentId":"child"})
             } else {
@@ -794,7 +825,7 @@ mod subagent_card_regressions {
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             let ended = json!({"sessionId":"parent","agentId":"child","type":"assistant",
                 "timestamp":"2026-12-05T14:08:01Z","message":{"stop_reason":"end_turn"}});
-            std::fs::write(children.join("agent-child.jsonl"), format!("{ended}\n")).unwrap();
+            writeln!(child, "{ended}").unwrap();
             if ended_first {
                 assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             }
@@ -1151,11 +1182,16 @@ mod subagent_card_regressions {
         );
         write!(parent, "{note}").unwrap();
         let since = AT.parse().unwrap();
-        let first = read_events(parent.path(), None, since).unwrap();
+        let first = read_events(parent.path(), None, since, &Default::default()).unwrap();
         assert!(first.start > 0 && first.start <= before && first.next == complete);
         assert!(first.modified.is_none());
         assert!(matches!(&first.events[..], [Event::Start {offset, ..}] if *offset == launched));
-        assert_eq!(read_events(parent.path(), Some(0), since).unwrap().start, 0);
+        assert_eq!(
+            read_events(parent.path(), Some(0), since, &Default::default())
+                .unwrap()
+                .start,
+            0
+        );
 
         let mut tail = Tail::default();
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
@@ -1230,7 +1266,7 @@ mod subagent_card_regressions {
             finish_first_and_launch_second_after_owner_change(channel, Some("PATCH")).await;
         assert_eq!(subagent_cards(&old_token), [(channel, 871_491)]);
         let restarted = crate::services::chat::discord_fixture::make_shared_data_for_tests();
-        let settle = drain(&old_bot.http, &restarted, &ProviderKind::Claude, &old_token);
+        let settle = drain(&old_bot.http, &restarted, &old_token);
         await_within(settle, WAIT_CAP).await;
         let calls = card_writes(old_bot.successful_requests_for(channel));
         assert!(
@@ -1403,6 +1439,10 @@ mod subagent_card_regressions {
         };
         let dir = tempfile::tempdir().unwrap();
         let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        let reply = json!({"type":"assistant","message":{"content":"reply"}});
+        std::fs::write(children.join("agent-child.jsonl"), format!("{reply}\n")).unwrap();
         let since = chrono::Utc::now() - chrono::Duration::seconds(2);
         let launched = since - chrono::Duration::seconds(1);
         append_history(
@@ -1419,7 +1459,7 @@ mod subagent_card_regressions {
         publish(1, "진행 중");
         assert_eq!(store::subagent_cards(&token), [(SOURCE, CARD)]);
         if home == PARENT {
-            let batch = read_events(parent.path(), None, launched).unwrap();
+            let batch = read_events(parent.path(), None, launched, &Default::default()).unwrap();
             let [Event::Start { offset, at, .. }] = &batch.events[..] else {
                 panic!("expected one launch");
             };
@@ -1438,8 +1478,6 @@ mod subagent_card_regressions {
         }
         let restarted_shared = restart_server(shared, SOURCE, parent.path(), CARD);
 
-        let children = parent.path().with_extension("").join("subagents");
-        std::fs::create_dir_all(&children).unwrap();
         std::fs::write(
             children.join("agent-child.jsonl"),
             format!(
@@ -1449,7 +1487,7 @@ mod subagent_card_regressions {
             ),
         )
         .unwrap();
-        let fresh = read_events(parent.path(), None, since).unwrap();
+        let fresh = read_events(parent.path(), None, since, &Default::default()).unwrap();
         assert!(fresh.events.is_empty());
         let mut other_bot = crate::services::chat::discord_fixture::make_shared_data_for_tests();
         Arc::get_mut(&mut other_bot)
@@ -1491,7 +1529,7 @@ mod subagent_card_regressions {
             std::fs::copy(parent.path(), &copy).unwrap();
             std::fs::rename(&copy, parent.path()).unwrap();
         }
-        let fresh = read_events(parent.path(), None, since).unwrap();
+        let fresh = read_events(parent.path(), None, since, &Default::default()).unwrap();
         assert!(matches!(
             &fresh.events[..],
             [Event::End { success: true, .. }]
@@ -1731,7 +1769,7 @@ mod subagent_card_regressions {
             let mut tail = Tail::for_bot(token.clone());
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             drop(tail);
-            let drain = || store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+            let drain = || store::drain(&mock.http, &shared, token);
             await_within(drain(), WAIT_CAP).await;
             await_within(drain(), WAIT_CAP).await;
             if age == 1 {
@@ -1829,7 +1867,7 @@ mod subagent_card_regressions {
             assert!(displayed().contains("완료"));
         }
         assert_eq!(store::subagent_cards(token), [(channel, message)]);
-        let drain = || store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+        let drain = || store::drain(&mock.http, &shared, token);
         let origin = json!({"kind":"task-notification"});
         let late = task_notification(
             &chrono::Utc::now().to_rfc3339(),
@@ -1899,8 +1937,7 @@ mod subagent_card_regressions {
             let mut tail = Tail::for_bot(token.clone());
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         }
-        let drain =
-            || status_panel_orphan_store::drain(&mock.http, &shared, &ProviderKind::Claude, token);
+        let drain = || status_panel_orphan_store::drain(&mock.http, &shared, token);
         notice(
             &mut parent,
             "old",
@@ -2028,12 +2065,7 @@ mod subagent_card_regressions {
                 "2026-12-05T14:08:01Z",
                 outcome,
             );
-            let drain = store::drain(
-                &mock.http,
-                &restarted,
-                &ProviderKind::Claude,
-                &restarted.token_hash,
-            );
+            let drain = store::drain(&mock.http, &restarted, &restarted.token_hash);
             await_within(drain, WAIT_CAP).await;
             let calls = card_writes(mock.successful_requests_for(channel));
             assert_eq!(calls.len(), 2, "{calls:?}");

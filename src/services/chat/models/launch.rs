@@ -146,6 +146,20 @@ pub async fn model_grade_replaces_configured_effort(
     configured && launch.model_grade_wins(provider, launch.model_for_turn(provider).as_deref())
 }
 
+pub(in crate::services::chat) fn channel_overrides(
+    channel: ChannelId,
+    models: &dashmap::DashMap<ChannelId, String>,
+    efforts: &std::collections::HashMap<String, String>,
+) -> (Option<String>, Option<String>) {
+    if is_e2e_channel(channel) {
+        return (None, None);
+    }
+    (
+        models.get(&channel).map(|model| model.clone()),
+        efforts.get(&channel.to_string()).cloned(),
+    )
+}
+
 pub async fn turn_launch_settings(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -154,24 +168,18 @@ pub async fn turn_launch_settings(
     let binding = binding.filter(|r| r.provider.as_ref().is_none_or(|p| p == &shared.provider));
     let role_model = binding.and_then(|role| role.model.as_deref());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
-    let keeps_saved = |id: &ChannelId| !is_e2e_channel(*id);
-    let own = Some(channel).filter(keeps_saved);
     let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
-    let parent = parent.filter(keeps_saved);
-    let saved = {
+    let ((override_model, own_effort), (inherited_model, inherited_effort)) = {
         let settings = shared.settings.read().await;
-        let models = &shared.overrides.model_overrides;
-        let model = |id: ChannelId| models.get(&id).map(|v| v.clone());
-        let levels = &settings.channel_effort_levels;
-        let level = |id: ChannelId| levels.get(&id.to_string()).cloned();
-        (
-            own.and_then(model),
-            parent.and_then(model),
-            own.and_then(level),
-            parent.and_then(level),
-        )
+        let read = |id| {
+            channel_overrides(
+                id,
+                &shared.overrides.model_overrides,
+                &settings.channel_effort_levels,
+            )
+        };
+        (read(channel), parent.map(read).unwrap_or_default())
     };
-    let (override_model, inherited_model, own_effort, inherited_effort) = saved;
     let resolve = |saved: Option<&str>| resolve_effective_model(saved, role_model);
     let (effective, source) = resolve(override_model.as_deref().or(inherited_model.as_deref()));
     let (default_model, default_source) = resolve(inherited_model.as_deref());

@@ -110,6 +110,13 @@ jobs:
         env:
           RUST_BACKTRACE: 1
 
+      - name: macOS process start test
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          cargo test -p adk-runtime --lib utils::process_image::provenance::tests::mac_reads_the_start_of_another_users_process -- --exact |
+            tee -a /dev/stderr | grep -F 'test result: ok. 1 passed;'
+
       - name: sccache stats
         if: always() && runner.os != 'macOS'
         run: sccache --show-stats || true

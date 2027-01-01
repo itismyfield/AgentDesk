@@ -171,9 +171,17 @@ pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe(
     pool: &PgPool,
     message: OutboxMessage<'_>,
 ) -> Result<i64, OutboxEnqueueError> {
-    validate_outbox_source(message.source)?;
+    let identity = (message.reason_code, message.session_key);
+    enqueue_outbox_pg_with_persistent_identity(pool, message, identity).await
+}
+
+pub async fn enqueue_outbox_pg_with_persistent_identity(
+    pool: &PgPool,
+    message: OutboxMessage<'_>,
+    identity: (Option<&str>, Option<&str>),
+) -> Result<i64, OutboxEnqueueError> {
     let mut tx = pool.begin().await?;
-    let id = enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(&mut tx, message).await?;
+    let id = persist_on_tx(&mut tx, message, identity).await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -182,14 +190,23 @@ pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
 ) -> Result<i64, OutboxEnqueueError> {
+    let identity = (message.reason_code, message.session_key);
+    persist_on_tx(tx, message, identity).await
+}
+
+async fn persist_on_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    message: OutboxMessage<'_>,
+    (identity_reason, identity_key): (Option<&str>, Option<&str>),
+) -> Result<i64, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);
     let dedupe_key = dedupe_key_for_message(
         message.target,
         message.content,
-        reason_code,
-        session_key.as_deref(),
+        normalized_reason_code(identity_reason),
+        normalized_session_key(message.target, identity_key).as_deref(),
     );
     let notice = session_notice::designation(&mut **tx, message).await?;
     let row = NewRow {
