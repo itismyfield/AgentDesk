@@ -233,7 +233,7 @@ async fn deliver(
     let channel_name_hint = (thread.is_none()
         && !target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
     .then(|| target.primary_channel.clone());
-    let request = HumanInputRequest {
+    let mut request = HumanInputRequest {
         channel_id: crate::domain::ids::ChannelId::new(channel_id),
         provider: target.provider.clone(),
         text: text.to_string(),
@@ -255,6 +255,9 @@ async fn deliver(
         .and_then(|a| a.card)
         .is_some_and(|(_, card)| card["auto_continue"].is_string())
     {
+        if let Some(metadata) = request.metadata.as_mut() {
+            metadata["human_input"]["automatic"] = true.into();
+        }
         Some(
             adk_runtime::services::session_transition::continuation_handoff(request.channel_id)
                 .await,

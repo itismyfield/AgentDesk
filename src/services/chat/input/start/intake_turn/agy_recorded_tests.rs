@@ -1206,6 +1206,7 @@ async fn recorded_sealed_exit(
         .path()
         .join(format!("o_store/{channel_name}/agy-delivery/antigravity"));
     let source = completion_key.map(|_| TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "agy-recorded-fixture".into(),
@@ -4475,6 +4476,7 @@ async fn failed_start(
             message: inputs[0],
         },
         transcript: TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "agy-failed-start".into(),

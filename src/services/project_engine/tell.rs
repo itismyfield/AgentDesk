@@ -24,6 +24,18 @@ pub(super) fn shown_title(title: &str) -> String {
         .unwrap_or_else(|| "제목 표시 생략".into())
 }
 
+fn removed(notice: &Notice) -> String {
+    let needs = notice.removed.iter().flat_map(|needs| &needs.0);
+    let shown = needs.map(|(title, status)| {
+        let why = match &**status {
+            "failed" => "실패",
+            _ => "취소",
+        };
+        format!("‘{}’({why})", shown_title(title))
+    });
+    shown.collect::<Vec<_>>().join(", ")
+}
+
 fn line(project: &str, notice: &Notice) -> String {
     let stage = notice.stage.as_deref().unwrap_or("진행");
     let happened = match &*notice.what {
@@ -31,6 +43,11 @@ fn line(project: &str, notice: &Notice) -> String {
         "retrying" => format!("{stage} 단계에서 실패해 다시 하고 있어요"),
         "gave_up" | "stuck" => format!("{stage} 단계에서 실패해 멈췄어요"),
         "person" => format!("{stage} 단계에서 사람의 답을 기다려요"),
+        "released" => format!("담당의 판단으로 앞 일감 {} 없이 시작해요", removed(notice)),
+        "unordered" => format!(
+            "담당의 판단으로 앞 일감 {} 없이 남은 앞 일감을 기다려요",
+            removed(notice)
+        ),
         "stalled" => format!("{stage} 단계에서 {IDLE_MINUTES}분 넘게 움직이지 않아요"),
         "prestart" => format!("{stage} 단계를 {PRESTART_MINUTES}분 넘게 시작하지 못했어요"),
         _ => format!("{stage} 단계에서 실패했어요"),

@@ -360,17 +360,18 @@ pub(super) async fn apply(
         item.revision += 1;
     } else if !keep {
         if let Some(condition) = item.hold_condition.take() {
-            write_hold(conn, item, json!({"condition":condition,"to":null}), actor).await?;
+            let change = json!({"condition":condition,"to":null,"removed":review["needs"],"review":run.id,"blocked":*blocked});
+            write_hold(conn, item, change, actor).await?;
         } else {
             needs.retain(|id| review["needs"].get(id).is_none());
             items::depend(conn, item, true, needs).await?;
-            let changes = json!({"depends_on":needs,"required_results":review["results"]});
-            let change = json!({"changes":changes,"removed":review["needs"],"review":run.id});
-            record(conn, item.at(), "item_changed", actor, change).await?;
             let left = "SELECT EXISTS (SELECT 1 FROM project_item_deps JOIN project_items d
                 ON d.uid = depends_on_uid WHERE item_uid = $1 AND d.released_at IS NULL)";
             let left = sqlx::query_scalar(left).bind(uid);
-            *blocked = left.fetch_one(conn).await?;
+            *blocked = left.fetch_one(&mut *conn).await?;
+            let changes = json!({"depends_on":needs,"required_results":review["results"]});
+            let change = json!({"changes":changes,"removed":review["needs"],"review":run.id,"blocked":*blocked});
+            record(conn, item.at(), "item_changed", actor, change).await?;
             if *blocked {
                 item.status_reason = Some(json!({"blocked_by":needs}));
             } else if item.status == ItemStatus::Waiting {

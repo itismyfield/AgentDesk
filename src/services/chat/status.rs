@@ -13,6 +13,50 @@ pub use super::shared_state::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 
+async fn read_live(
+    shared: &Arc<SharedData>,
+    channel: u64,
+    after: Option<u64>,
+) -> Result<Vec<adk_runtime::services::transcript_view::LiveTranscriptView>, String> {
+    use super::finish::terminal_handler::writer_completion::live_agent;
+    use adk_runtime::services::transcript_view::LiveTranscriptView;
+
+    let runtime = Arc::clone(shared);
+    let recorded = tokio::task::spawn_blocking(move || {
+        super::agy_delivery::running_transcript(
+            runtime.provider.as_str(),
+            &runtime.token_hash,
+            &runtime.receiver_gate,
+            channel,
+            after,
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())
+    .and_then(|result| result);
+    #[cfg(unix)]
+    let native = super::finish::live_turn::read(shared, channel, after).await;
+    #[cfg(not(unix))]
+    let native: Result<Vec<LiveTranscriptView>, String> = Ok(Vec::new());
+    match (recorded, native) {
+        (Ok(Some((mut live, channel_name))), others) => {
+            live.turn.agent_id = live_agent(
+                shared.pg_pool.as_ref(),
+                channel,
+                channel_name.as_deref(),
+                live.turn.session_key.as_deref(),
+            )
+            .await;
+            let mut turns: Vec<LiveTranscriptView> = others.unwrap_or_default();
+            turns.retain(|v| v.turn.turn_id != live.turn.turn_id);
+            turns.push(live);
+            Ok(turns)
+        }
+        (Err(detail), Ok(turns)) if turns.is_empty() => Err(detail),
+        (_, native) => native,
+    }
+}
+
 pub(in crate::services::chat) use adk_engine::services::turn_ports::relay_state;
 pub use adk_engine::services::turn_ports::state;
 
@@ -328,23 +372,18 @@ impl HealthRegistry {
         Vec<adk_runtime::services::transcript_view::LiveTranscriptView>,
         Option<String>,
     ) {
-        #[cfg(unix)]
-        {
-            use crate::services::chat::finish::live_turn;
-            let (mut turns, mut unreadable) = (Vec::new(), None);
-            for shared in self.all_shared_for_provider(provider).await {
-                match live_turn::read(&shared, channel, after).await {
-                    Ok(live) => turns.extend(live),
-                    Err(detail) => unreadable = Some(detail),
-                }
+        let (mut turns, mut unreadable) = (Vec::new(), None);
+        let mut seen = std::collections::HashSet::new();
+        for shared in self.all_shared_for_provider(provider).await {
+            match read_live(&shared, channel, after).await {
+                Ok(live) => turns.extend(
+                    live.into_iter()
+                        .filter(|v| seen.insert(v.turn.turn_id.clone())),
+                ),
+                Err(detail) => unreadable = Some(detail),
             }
-            (turns, unreadable)
         }
-        #[cfg(not(unix))]
-        {
-            let _ = (provider, channel, after);
-            (Vec::new(), None)
-        }
+        (turns, unreadable)
     }
 
     pub async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
