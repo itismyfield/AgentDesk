@@ -14,7 +14,26 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
         let text = body["input"][0]["text"].as_str().unwrap();
         assert_eq!(body["input"], json!([{"type":"text","text":text}]));
         let criteria = &body["questions"]["q"]["criteria"];
-        assert_eq!(criteria["0"], "회의록");
+        if criteria.as_object().unwrap().len() == 4 {
+            let expert = ["0", "1"]
+                .into_iter()
+                .find(|id| criteria[*id].as_str().unwrap().contains("호칭:달연못"))
+                .unwrap();
+            assert!(!criteria.to_string().contains("expert"));
+            assert!(criteria[expert].as_str().unwrap().contains("호칭:푸른섬"));
+            assert!(criteria[expert].as_str().unwrap().contains("호칭:별"));
+            let choice = if text.starts_with("모래") {
+                "unlisted"
+            } else {
+                expert
+            };
+            let mut probabilities = json!({"0":0.0,"1":0.0,"none":0.0,"unlisted":0.0});
+            probabilities[choice] = json!(1.0);
+            return Ok(Json(
+                json!({"answers":{"q":{"type":"choice","choice":choice,"confidence":1.0,"probabilities":probabilities}}}),
+            ));
+        }
+        assert!(criteria["0"].as_str().unwrap().contains("회의록"));
         assert_eq!(criteria.as_object().unwrap().len(), 3);
         for private in [
             "앞 대화",
@@ -253,19 +272,21 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     let before = crate::services::decision_gate::usage()["calls"].clone();
     for (text, expected) in [
         (
-            "달연못한테 찾아달라고 해 줘",
+            "달연못 보고 달연못한테 물어봐 줘",
             json!({"ok":true,"to_agent_id":"expert"}),
         ),
         (
-            "푸른 섬한테 찾아달라고 해 줘",
+            "달연못한테 찾아 줘",
             json!({"ok":true,"to_agent_id":"expert"}),
         ),
         (
-            "별한테 찾아달라고 해 줘",
+            "푸른 섬한테 찾아 줘",
             json!({"ok":true,"to_agent_id":"expert"}),
         ),
+        ("별한테 찾아 줘", json!({"ok":true,"to_agent_id":"expert"})),
+        ("모래한테 찾아 줘", json!({"ok":false,"reason":"unlisted"})),
         (
-            "모래한테 찾아달라고 해 줘",
+            "모래한테 맡겨 줘",
             json!({"ok":false,"reason":"unlisted","ambiguous":true}),
         ),
     ] {
@@ -283,7 +304,10 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reply, expected);
     }
-    assert_eq!(crate::services::decision_gate::usage()["calls"], before);
+    assert_eq!(
+        crate::services::decision_gate::usage()["calls"],
+        before.as_u64().unwrap() + 5
+    );
     server.abort();
     outbox.abort();
     drop((tui, hosts));

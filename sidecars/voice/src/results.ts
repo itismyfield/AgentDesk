@@ -172,45 +172,27 @@ export function namesOf(agent: Agent) {
   return [agent.name_ko, agent.name, agent.id, ...aliases].filter((s): s is string => !!s)
 }
 
-const order = /라고\s*(?:해|전해)(?:\s*(?:줘|줄래|주세요))?\s*$/
-const delegation = /(?:맡겨|맡길게|부탁해|부탁할게|물어봐|시켜)(?:\s*(?:줘|줄래|주세요))?\s*$/
-
-function addressed(text: string, spoken: string) {
-  const name = String.raw`${spoken}\s*(?:님|씨)?`
-  const pattern = new RegExp([
-    String.raw`^\s*${spoken}(?:님|씨|야|아)?\s*[.,!?]`,
-    String.raw`${name}\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?![\p{L}\p{N}])`,
-    String.raw`${name}(?:(한테|에게|께)|(더러|보고\s+))`,
-  ].join('|'), 'gu')
-  for (const match of text.matchAll(pattern)) {
-    if (!match[1] && !match[2]) return true
-    const clause = text.slice(match.index + match[0].length).split(/[.!?？]/, 1)[0]
-    if (/한테|에게|께|더러/.test(clause)) continue
-    if (order.test(clause) || match[1] && delegation.test(clause)) return true
-  }
-  return false
-}
-
 export function called(text: string, agents: Agent[], answering = false) {
   if (answering && declined.test(text)) return []
   const heard = text.normalize('NFKC').toLowerCase()
-  const hits = agents.flatMap(agent => namesOf(agent).flatMap(name => {
-    const key = letters(name), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
-    const matches = answering ? recipientPattern(spoken).test(heard) : addressed(heard, spoken)
-    return (key.length > 1 || key.length && agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name)) && matches ? [{ agent, key }] : []
+  if (!answering && heard.includes('보고')) return []
+  return agents.filter(agent => namesOf(agent).some(name => {
+    const key = letters(name)
+    if (!key || key.length === 1 && !agent.peer_keywords?.some(k => k.startsWith('호칭:') && k.slice(3).trim() === name)) return false
+    const spoken = [...key].join('[\\s_-]*')
+    const address = answering ? recipientPattern(spoken) : new RegExp(String.raw`^\s*${spoken}\s*(?:님|씨)?(?:한테\s*(?:맡겨|시켜|물어봐)|더러\s*\S+라고\s*해)(?:\s*(?:줘|줄래|주세요))?[\s.!?？]*$`, 'u')
+    return address.test(heard)
   }))
-  const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
-  return [...new Set(longest.map(hit => hit.agent))]
 }
 
 export function namedRequest(text: string, agents: Agent[], action: boolean) {
   if (!action && !text.includes('달라고')) return false
-  const found = called(text, agents)
-  if (found.length !== 1) return false
+  const heard = letters(text)
+  const named = text.includes('달라고') && agents.some(agent => namesOf(agent).some(name => heard.startsWith(letters(name) + '한테')))
+  if (!named && called(text, agents).length !== 1) return false
   if (action) return !/지\s*(?:마(?:세요)?|말아(?:\s*줘)?)[\s.!?？]*$/.test(text)
   if (/달라고\s*[가-힣]+\s*(?:줘|줄래)[\s.!?？]*$/.test(text)) return true
-  const [agent] = found
-  return /달라고\s*해[\s.!]*$/.test(text) && namesOf(agent).some(name => name && letters(text).startsWith(letters(name)))
+  return /달라고\s*해[\s.!]*$/.test(text)
 }
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,

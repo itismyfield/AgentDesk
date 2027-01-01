@@ -90,60 +90,23 @@ pub(super) struct Requester {
     pub reused: Option<ThreadWorker>,
 }
 
-fn addressed(text: &str, name: &str, alias: bool) -> Option<String> {
+fn addressed(text: &str, name: &str, alias: bool) -> bool {
     let key: String = name
         .chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
-    if key.is_empty() || !alias && key.chars().count() == 1 {
-        return None;
+    if text.contains("보고") || key.is_empty() || !alias && key.chars().count() == 1 {
+        return false;
     }
     let spoken = key
         .chars()
         .map(|c| c.to_string())
         .collect::<Vec<_>>()
         .join(r"[\s_-]*");
-    let name = format!(r"{spoken}\s*(?:님|씨)?");
-    static ORDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"라고\s*(?:해|전해)(?:\s*(?:줘|줄래|주세요))?\s*$").unwrap()
-    });
-    static DELEGATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"(?:맡겨|맡길게|부탁해|부탁할게|물어봐|시켜)(?:\s*(?:줘|줄래|주세요))?\s*$",
-        )
-        .unwrap()
-    });
-    let pattern = [
-        format!(r"^\s*{spoken}(?:님|씨|야|아)?\s*[.,!?]"),
-        format!(r"(?:^|[^\pL\pN]){name}(?:(한테|에게|께)|(더러|보고\s+))"),
-        format!(
-            r"(?:^|[^\pL\pN]){name}\s*(?:시켜(?:서|줘)?|물어봐줘|맡겨줘|해달라고해)(?:[^\pL\pN]|$)"
-        ),
-    ]
-    .join("|");
-    regex::RegexBuilder::new(&pattern)
-        .case_insensitive(true)
-        .build()
-        .is_ok_and(|pattern| {
-            pattern.captures_iter(text).any(|hit| {
-                if hit.get(1).is_none() && hit.get(2).is_none() {
-                    return true;
-                }
-                let clause = text[hit.get(0).unwrap().end()..]
-                    .split(['.', '!', '?', '？'])
-                    .next()
-                    .unwrap_or_default();
-                if ["한테", "에게", "께", "더러"]
-                    .iter()
-                    .any(|marker| clause.contains(*marker))
-                {
-                    return false;
-                }
-                ORDER.is_match(clause) || hit.get(1).is_some() && DELEGATION.is_match(clause)
-            })
-        })
-        .then_some(key)
+    regex::Regex::new(&format!(
+        r"(?i)^\s*{spoken}\s*(?:님|씨)?(?:한테\s*(?:맡겨|시켜|물어봐)|더러\s*\S+라고\s*해)(?:\s*(?:줘|줄래|주세요))?[\s.!?？]*$"
+    )).is_ok_and(|pattern| pattern.is_match(text))
 }
 
 fn domains(fields: &[String]) -> impl Iterator<Item = &str> {
@@ -205,28 +168,18 @@ pub(super) async fn pick_agent(
     if masked_text(&input_text) != input_text {
         return Err(undecided("masked", None));
     }
-    let mut hits = Vec::new();
-    for (id, fields, row) in &candidates {
-        let names = std::iter::once(*id)
+    let mut named = candidates.iter().filter(|(id, fields, row)| {
+        std::iter::once(*id)
             .chain(row.try_get::<&str, _>("name_ko").ok())
             .chain(row.try_get::<&str, _>("name").ok())
-            .map(|name| (name, false));
-        let aliases = fields
-            .iter()
-            .filter_map(|field| field.strip_prefix("호칭:").map(|alias| (alias, true)));
-        for (name, alias) in names.chain(aliases) {
-            if let Some(key) = addressed(&input_text, name, alias) {
-                hits.push((*id, key));
-            }
-        }
-    }
-    let mut named = hits.iter().filter(|(_, key)| {
-        !hits
-            .iter()
-            .any(|(_, other)| other != key && other.contains(key.as_str()))
+            .any(|name| addressed(&input_text, name, false))
+            || fields
+                .iter()
+                .filter_map(|field| field.strip_prefix("호칭:"))
+                .any(|name| addressed(&input_text, name, true))
     });
-    if let Some((id, _)) = named.next() {
-        if named.any(|(other, _)| other != id) {
+    if let Some((id, _, _)) = named.next() {
+        if named.next().is_some() {
             record("ambiguous", None);
             return Err(ok(json!({"ok":false,"reason":"unlisted","ambiguous":true})));
         }
@@ -242,11 +195,10 @@ pub(super) async fn pick_agent(
         ),
     ];
     for (index, (_, fields, _)) in candidates.iter().enumerate() {
-        let keywords = domains(fields).collect::<Vec<_>>().join(", ");
-        let description = if keywords.is_empty() {
+        let description = if fields.is_empty() {
             "분야 미지정".into()
         } else {
-            masked_text(&keywords)
+            masked_text(&fields.join(", "))
         };
         options.push((index.to_string(), description));
     }
@@ -255,7 +207,7 @@ pub(super) async fn pick_agent(
         template_version: "handoff-v1".into(),
         input_text,
         question: Question::Choice {
-            instructions: "다른 이름을 불러 일을 맡기면 분야와 관계없이 unlisted. 이름을 부르지 않으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
+            instructions: "호칭: 뒤는 담당을 부르는 이름이다. 일을 맡긴 담당의 호칭이면 분야와 관계없이 그 담당을 고른다. 목록에 없거나 여러 담당의 이름이면 unlisted. 편지 수신자나 보는 대상은 담당이 아니다. 담당을 부르지 않으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
             options,
         },
     };
