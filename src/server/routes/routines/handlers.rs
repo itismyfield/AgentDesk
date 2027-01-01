@@ -67,10 +67,56 @@ pub async fn list_routines(
             query.agent_id.as_deref(),
             query.status.as_deref(),
             query.caller(&state, true).await?,
+            |agent, mode, choice| {
+                let state = state.clone();
+                Box::pin(async move { overdue_reason(&state, agent, mode, choice).await })
+            },
         )
         .await
         .map_err(request_error)?;
     Ok(Json(RoutineListResponse { routines }))
+}
+
+async fn overdue_reason(
+    state: &AppState,
+    agent: Option<&str>,
+    mode: Option<&str>,
+    choice: &crate::services::routines::provider_choice::ProviderChoice,
+) -> &'static str {
+    use crate::services::chat::status::routine_ports::{RoutineTarget, scheduled_routine_target};
+    const UNKNOWN: &str = "실행할 컴퓨터를 찾지 못했어요.";
+    const OFFLINE: &str = "맡은 컴퓨터에 연결할 수 없어요. 연결되면 실행돼요.";
+    let Some(pool) = state.pg_pool_ref() else {
+        return UNKNOWN;
+    };
+    if let Ok(Some(_)) = crate::db::global_stop::current(pool).await {
+        return "모두 멈춤 상태예요. 다시 시작하면 실행돼요.";
+    }
+    let node = state.cluster_instance_id.as_deref().unwrap_or_default();
+    match scheduled_routine_target(
+        pool,
+        state.health_registry.as_deref(),
+        agent,
+        mode,
+        choice,
+        (node, state.config.cluster.enabled),
+    )
+    .await
+    {
+        Ok(RoutineTarget::Unavailable("gateway_unavailable" | "execution_target_unavailable")) => {
+            OFFLINE
+        }
+        Ok(RoutineTarget::Unavailable("channel_owner_not_reconciled" | "bot_unresolved")) => {
+            "이 채널의 담당 에이전트가 연결되기를 기다려요."
+        }
+        Ok(RoutineTarget::Unavailable(
+            "agent_channel_unresolved" | "agent_channels_unavailable",
+        )) => "담당 에이전트의 채널을 찾지 못했어요. 채널 연결을 확인해 주세요.",
+        Ok(RoutineTarget::Node(_) | RoutineTarget::CallerDefault) => {
+            "컴퓨터가 예약을 시작하기를 기다려요."
+        }
+        _ => UNKNOWN,
+    }
 }
 
 const ROUTINE_RUN_ARCHIVE_MAX_DAYS: i64 = 31;
