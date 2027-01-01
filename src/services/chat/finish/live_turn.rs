@@ -20,7 +20,7 @@ use crate::logging::pg_census::path;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::input_facts::native::Observation;
 use crate::services::turn_orchestrator::native_settlement::AttemptId;
-use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView};
+use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView, TurnOrigin};
 
 const NOTICE_INTERVAL: Duration = Duration::from_secs(1);
 const NOTIFY: &str = "SELECT adk_notify_dashboard('turn', $1::text, NULL, $2::text, NULL,
@@ -341,6 +341,8 @@ impl RunningTurn {
             user_message: self.turn.user_text.clone(),
             assistant_message: answer,
             events,
+            input_origin_ids: self.turn.input_origin_ids.clone(),
+            origin: self.turn.person_wrote.then_some(TurnOrigin::Human),
             created_at: self.started_at().unwrap_or_default(),
             ..TranscriptView::default()
         };

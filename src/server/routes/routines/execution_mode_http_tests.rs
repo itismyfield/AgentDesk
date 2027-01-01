@@ -902,6 +902,7 @@ async fn script_without_a_schedule_consumes_its_due_time_only_on_success_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg() {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("resume.js");
     std::fs::write(&script, r#"agentdesk.routines.register({name:"resume",metadata:{hook:true},tick(ctx){
@@ -912,26 +913,32 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     prompt_agent(&pool).await;
-    let boot = async || {
+    let boot = async |provider: &str| {
         let mut state = conditional_state(pool.clone(), dir.path());
         Arc::make_mut(&mut state.config).cluster.enabled = false;
         let registry = crate::services::chat::outbound::registry::new_registry();
-        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
-        registry.register("claude".into(), shared.clone()).await;
-        state.health_registry = Some(Arc::new(registry));
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider =
+            crate::domain::provider::ProviderKind::from_str(provider).unwrap();
+        registry.register(provider.into(), shared.clone()).await;
+        let registry = Arc::new(registry);
+        state.health_registry = Some(registry.clone());
         let store = super::helpers::routine_store(&state).unwrap();
         let app = conditional_router(state);
-        (app, store, shared)
+        (app, store, shared, registry)
     };
     let mock = MockDiscord::start().await;
-    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
-    let mut body = json!({"name":"hook","agent_id":"prompt-agent","script_ref":"resume.js","hook":true,"execution_mode":"channel"});
-    for scheduled in [false, true] {
+    for (name, provider, channel, scheduled) in [
+        ("hook", "claude", PROMPT_CLAUDE, false),
+        ("daily", "claude", PROMPT_CLAUDE, true),
+        ("daily-agy", "antigravity", PROMPT_AGY, true),
+    ] {
+        let port = PromptInputProbe::new(mock.http.clone(), (provider, channel, false));
+        let mut body = json!({"name":name,"agent_id":"prompt-agent","provider":provider,"script_ref":"resume.js","hook":true,"execution_mode":"channel"});
         if scheduled {
             body["schedule"] = json!("@every 5m");
-            body["name"] = json!("daily");
         }
-        let (app, store, shared) = boot().await;
+        let (app, store, shared, registry) = boot(provider).await;
         let (status, created) = prompt_request(&app, &body).await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         let id = created["routine"]["id"].as_str().unwrap();
@@ -952,8 +959,8 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             .await
             .unwrap()
             .unwrap();
-        drop((app, store, shared));
-        let (app, store, shared) = boot().await;
+        drop((app, store, shared, registry));
+        let (app, store, shared, registry) = boot(provider).await;
         let hook = created["hook"]["path"].as_str().unwrap();
         let (status, _, rejected) =
             conditional_request(&app, "POST", hook, "100.64.0.1:1", "{}").await;
@@ -987,7 +994,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             .clone()
             .oneshot(
                 Request::post(format!(
-                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CLAUDE}"
+                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={channel}"
                 ))
                 .header("x-agent-id", "prompt-agent")
                 .header("x-agentdesk-restart-key", until.to_rfc3339())
@@ -1000,7 +1007,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         let run_now = |agent: &'static str| {
             app.clone().oneshot(
                 Request::post(format!(
-                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CLAUDE}"
+                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={channel}"
                 ))
                 .header("x-agent-id", agent)
                 .body(Body::from("{}"))
@@ -1016,7 +1023,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         assert!(
             adk_chat::services::chat::mailbox_try_start_turn_kinded(
                 &shared,
-                PROMPT_CLAUDE.into(),
+                channel.into(),
                 Arc::new(crate::services::provider::CancelToken::new()),
                 crate::domain::ids::UserId::new(7),
                 crate::domain::ids::MessageId::new(snowflake),
@@ -1024,6 +1031,34 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             )
             .await
         );
+        let asked_at = async || {
+            use crate::services::automation::list::LiveInputs;
+            let inputs = registry.live_inputs(Some(channel)).await.unwrap();
+            let [input] = inputs.as_slice() else {
+                panic!("expected one running turn, got {inputs:?}");
+            };
+            input.human_message_at()
+        };
+        let before = asked_at().await;
+        assert!(before.is_some());
+        #[cfg(unix)]
+        if provider == "antigravity" {
+            let mut turn =
+                adk_chat::services::chat::finish::execution_context::ExecutionContext::new(
+                    shared.provider.clone(),
+                    channel,
+                    7,
+                    snowflake,
+                    "run it again".into(),
+                );
+            turn.receive(None, true);
+            crate::server::routes::agents_input_result::tests::hold_recorded(
+                channel,
+                snowflake,
+                &turn.input_origin_ids,
+            );
+            assert_eq!(asked_at().await, before);
+        }
         assert_eq!(
             run_now("other").await.unwrap().status(),
             StatusCode::CONFLICT

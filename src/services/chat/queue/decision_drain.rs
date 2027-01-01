@@ -84,8 +84,7 @@ fn claim_of(context: Option<&serde_json::Value>) -> Claim<'_> {
     if context["source"] == "routine-runtime"
         && !self_declared(context["source"].as_str(), context.get("metadata"))
         && let Some(origin) = origin
-        && let Some(id) = origin.strip_prefix(decisions::discussion::RESULT_ORIGIN)
-        && let Ok(id) = Uuid::try_parse(id)
+        && let Some(id) = decisions::discussion::request_of_result(origin)
     {
         return Claim::ResultNotice(id, origin);
     }
