@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::a2ui::OPENUI;
 

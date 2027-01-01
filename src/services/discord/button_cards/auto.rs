@@ -1,6 +1,6 @@
 use super::super::local_api::answer_choice;
 use super::*;
-use crate::services::chat::cards::receipt::{ASK, ITEM, answer_token, question};
+use crate::services::chat::cards::receipt::{ASK, ITEM, answer_token, pending_card, question};
 use crate::services::chat::models::auto::{private, work};
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 pub(in crate::services::chat) use cards::advance_answer as advance;
@@ -734,7 +734,13 @@ pub(in crate::services::chat) async fn attach(
             )
             .await?
             {
-                resume(pool, Some(http), &token, &Default::default(), |_| false).await?;
+                if let Some(card) = pending_card(pool, &token).await?
+                    && card.displayed_revision < card.revision
+                    && let Err(error) =
+                        project(pool, http, &token, &card, &Default::default()).await
+                {
+                    tracing::warn!(%error, "card edit deferred");
+                }
             }
         }
         Ok(())

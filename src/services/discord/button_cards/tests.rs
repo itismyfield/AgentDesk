@@ -4,7 +4,8 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::DiscordBotSettings;
 use crate::services::chat::a2ui::OPENUI;
-use crate::services::chat::cards::receipt::{app, recover};
+use crate::services::chat::cards::receipt::{ResendAttachments, app, recover};
+#[cfg(unix)]
 use crate::services::chat::shared_state::ClaudeTurn;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -2292,6 +2293,8 @@ async fn modal_roundtrip(select: bool) {
     let event = FullEvent::InteractionCreate {
         interaction: Interaction::Component(button),
     };
+    let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
+    let edits_before = f.mock.lock().unwrap().edits.len();
     Box::pin(input::handle_event(&ctx, &event, &data))
         .await
         .unwrap();
@@ -2361,6 +2364,7 @@ async fn modal_roundtrip(select: bool) {
             expected["reason"] = json!("late");
         }
         assert_eq!(m.inputs[0]["text"], expected.to_string());
+        assert!(m.edits.len() > edits_before);
     }
     gateway.abort();
     drop(data);

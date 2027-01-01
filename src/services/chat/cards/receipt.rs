@@ -414,6 +414,19 @@ impl SharedData {
     }
 }
 
+pub(in crate::services::chat) async fn pending_card(
+    pool: &PgPool,
+    token: &str,
+) -> Result<Option<Card>, Error> {
+    sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,displayed_revision,snapshot,
+        status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
+        delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
+        pending_payload->>'refused' AS refused, COALESCE(pending_payload ? 'auto_continue',false) AS automatic,
+        pending_payload->>'restored_notice' AS restored_notice,kind IS NOT NULL AS app,discord_view
+        FROM discord_chat_cards WHERE card_token=$1 AND (delivery_state='pending' OR displayed_revision<revision) AND expires_at>now()")
+        .bind(token).fetch_optional(pool).await.map_err(Into::into)
+}
+
 pub(in crate::services::chat) async fn deliver(
     pool: &PgPool,
     cache: &RuntimeHttpCache,
@@ -421,15 +434,7 @@ pub(in crate::services::chat) async fn deliver(
     token: &str,
     delivery_ready: impl Fn(ChannelId) -> bool,
 ) -> Result<bool, Error> {
-    let read = || {
-        sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,displayed_revision,snapshot,
-        status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
-        delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
-        pending_payload->>'refused' AS refused, COALESCE(pending_payload ? 'auto_continue',false) AS automatic,
-        pending_payload->>'restored_notice' AS restored_notice,kind IS NOT NULL AS app,discord_view
-        FROM discord_chat_cards WHERE card_token=$1 AND (delivery_state='pending' OR displayed_revision<revision) AND expires_at>now()")
-        .bind(token).fetch_optional(pool)
-    };
+    let read = || pending_card(pool, token);
     let Some(mut card) = read().await? else {
         return Ok(true);
     };

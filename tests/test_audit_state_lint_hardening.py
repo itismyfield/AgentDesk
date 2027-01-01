@@ -398,6 +398,9 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             f"{routes}/mobile/cards.rs": "use crate::services::chat::cards::receipt::app;\n",
             f"{routes}/agents_turn_deliver/pg_tests.rs": reaching,
             f"{routes}/health_api.rs": reaching,
+            f"{routes}/mobile/wording.rs": (
+                '// chat::button_cards\nconst NOTE: &str = "services::discord and chat::session_choice";\n'
+            ),
             "crates/adk-mobile/Cargo.toml": (
                 '[package]\nname = "adk-mobile"\nversion = "0.1.0"\n\n'
                 '[dependencies]\nadk-discord = { path = "../adk-discord" }\n'
