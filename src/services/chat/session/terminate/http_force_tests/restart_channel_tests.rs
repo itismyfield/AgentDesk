@@ -726,6 +726,7 @@ fn mode_switch_after_retirement_pg() {
             "child",
             "replay",
             "dispatch",
+            "routine",
         ] {
             let home = tempfile::tempdir().unwrap();
             let test = concat!(module_path!(), "::mode_switch_after_retirement_pg");
@@ -805,6 +806,7 @@ fn mode_switch_after_retirement_pg() {
                 receipt = Some(held);
             }
             "dispatch" => {}
+            "routine" => waiting_routine(&node).await,
             _ => {
                 sqlx::query(
                     "UPDATE sessions SET status='idle', active_children=$2 WHERE session_key=$1",
@@ -827,6 +829,7 @@ fn mode_switch_after_retirement_pg() {
             }) as _
         });
         let data = data(&node);
+        let waiting = (case == "routine").then(|| hand_waiting_inputs(&node, false));
         let switch = switch_mode_for_tests(&data, channel(), "900812853", open);
         let told = tokio::time::timeout(WAIT, switch).await.unwrap().unwrap();
         assert!(!core.world().sessions[0].live, "{told:?}");
@@ -844,6 +847,15 @@ fn mode_switch_after_retirement_pg() {
         assert_eq!(state.3, receipt);
         assert_eq!(mode(&provider, CHANNEL), Ok(Mode::Stream), "{told:?}");
         assert_eq!(told.last().unwrap(), "공식 통신 방식으로 바꿨어요.");
+        if let Some((handed, previous)) = waiting {
+            until("the waiting routine input goes on", async || {
+                !handed.lock().unwrap().is_empty()
+            })
+            .await;
+            assert_eq!(*handed.lock().unwrap(), [(WAITING.to_owned(), None)]);
+            assert_eq!(waiting_ids(&node).await, [CHANNEL + 70]);
+            wake_probe::set_owner_wake_for_tests(channel(), previous);
+        }
         if blocked {
             assert_ne!(state.0, "disconnected");
             if case == "child" {
@@ -1289,15 +1301,28 @@ async fn waiting(node: &Node) {
     waiting_id(node, CHANNEL + 71).await;
 }
 
+fn waiting_item(id: u64) -> crate::services::turn_orchestrator::PendingQueueItem {
+    let generation = runtime_store::process_generation();
+    serde_json::from_value(json!({"author_id":7,"message_id":id,
+        "channel_id":CHANNEL,"queued_generation":generation,
+        "source_message_ids":[id],"has_reply_boundary":true,
+        "merge_consecutive":false,"text":WAITING}))
+    .unwrap()
+}
+
+async fn waiting_routine(node: &Node) {
+    let context = json!({"origin":"headless",
+        "source":crate::domain::agent_handoff::ROUTINE_SOURCE,
+        "metadata":{"human_input":{"origin_id":"routine"}}});
+    let mailbox = node.shared.mailbox(channel());
+    let item = waiting_item(CHANNEL + 70);
+    let admitted = mailbox.v2_admit_ticket_with_context(item, "routine".into(), context);
+    admitted.await.unwrap();
+}
+
 async fn waiting_id(node: &Node, id: u64) {
     use crate::services::chat::queue::input_owner::admission::{Admission, AdmissionTicket, admit};
-    let generation = runtime_store::process_generation();
-    let original: crate::services::turn_orchestrator::PendingQueueItem =
-        serde_json::from_value(json!({"author_id":7,"message_id":id,
-            "channel_id":CHANNEL,"queued_generation":generation,
-            "source_message_ids":[id],"has_reply_boundary":true,
-            "merge_consecutive":false,"text":WAITING}))
-        .unwrap();
+    let original = waiting_item(id);
     let mailbox = node.shared.mailbox(channel());
     let admitted = admit(&mailbox, &original, AdmissionTicket::new());
     assert!(matches!(admitted.await, Admission::Accepted(_)));
