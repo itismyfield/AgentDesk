@@ -3466,7 +3466,10 @@ fn survey_answers_once_in_one_card() {
                     component: "1",
                     input: Input::Button,
                 };
-                let access = || desk.rig.shared.choice_access().unwrap();
+                let access = || {
+                    let at = crate::domain::ids::ChannelId::new(id);
+                    desk.rig.shared.choice_access(at).unwrap()
+                };
                 let taken = app_answer(desk.rig.pool(), access(), 77, press("app-1")).await;
                 assert!(matches!(taken, Ok(true)));
                 let again = app_answer(desk.rig.pool(), access(), 77, press("app-2")).await;
