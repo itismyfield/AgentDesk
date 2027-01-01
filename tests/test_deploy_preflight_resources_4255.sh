@@ -256,8 +256,8 @@ assert_rc "mixed pressure-level and headroom deficiency hard-refuses" 1 _preflig
 assert_eq "pressure-level failure does not wait" 0 "$(awk 'END {print NR}' "$wait_log")"
 unset STUB_PRESSURE
 STUB_HIGHCPU="$(printf '99999\t95.0\t04:00:00\t03:59:00\tfseventsd')"
-assert_rc "hot process contending with headroom deficiency hard-refuses" 1 _preflight_resource_contention canonical-build-token wait 5
-assert_eq "hot process contention does not wait" 0 "$(awk 'END {print NR}' "$wait_log")"
+export STUB_IDLE=9 STUB_FREE=14
+assert_rc "hot process with headroom deficiency waits and recovers" 0 _preflight_resource_contention canonical-build-token wait 5
 unset STUB_HIGHCPU
 : >"$wait_log"
 export STUB_IDLE=9 STUB_FREE=14

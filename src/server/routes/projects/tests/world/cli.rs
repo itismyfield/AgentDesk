@@ -132,8 +132,9 @@ async fn a_session_command_waits_for_its_computer_to_recover_pg() {
         assert_eq!(run["node_id"], if explicit { node } else { THREADS });
         if !explicit {
             sqlx::query("INSERT INTO sessions (session_key, agent_id, provider, thread_channel_id,
-                instance_id, status, active_turn_nonce, last_heartbeat)
-                VALUES ('project-seat-thread', 'lab-agent', $1, $2, $3, 'turn_active', 'active', NOW())")
+                instance_id, status, last_heartbeat)
+                SELECT 'project-seat-thread', 'lab-agent', $1, $2, $3, 'idle',
+                MAX(started_at) - INTERVAL '1 second' FROM stage_runs")
                 .bind(&turn.provider)
                 .bind(turn.channel.to_string())
                 .bind(node)
