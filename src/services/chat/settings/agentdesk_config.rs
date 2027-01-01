@@ -5,6 +5,7 @@ use crate::domain::ids::ChannelId;
 
 use super::DispatchProfile;
 use super::settings::PeerAgentInfo;
+pub use crate::config::agent_bot_names;
 use crate::config::config_path::load_agent_setup_config;
 use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::domain::provider::ProviderKind;
@@ -405,83 +406,6 @@ pub fn collect_agent_bot_names() -> HashSet<String> {
         .as_ref()
         .map(agent_bot_names)
         .unwrap_or_default()
-}
-
-pub fn agent_bot_names(config: &Config) -> HashSet<String> {
-    let mut provider_keys = HashSet::new();
-    let mut agent_ids = HashSet::new();
-    let mut concrete_channel_ids = HashSet::new();
-    let mut has_single_channel_agent = false;
-    for agent in &config.agents {
-        agent_ids.insert(agent.id.trim().to_ascii_lowercase());
-        let mut targets = HashSet::new();
-        for (provider_key, channel) in agent.channels.iter() {
-            if let Some(target) = channel.target() {
-                targets.insert(target);
-                provider_keys.insert(provider_key.to_ascii_lowercase());
-            }
-            if let Some(channel_id) = channel
-                .channel_id()
-                .and_then(|value| value.parse::<u64>().ok())
-            {
-                concrete_channel_ids.insert(channel_id);
-            }
-        }
-        has_single_channel_agent |= targets.len() == 1;
-    }
-
-    config
-        .discord
-        .bots
-        .iter()
-        .filter_map(|(name, bot)| {
-            let normalized_name = name.trim().to_ascii_lowercase();
-            let normalized_provider = bot
-                .provider
-                .as_deref()
-                .map(|value| value.trim().to_ascii_lowercase());
-            if normalized_provider
-                .as_deref()
-                .and_then(crate::domain::provider::retired_provider_id)
-                .is_some()
-            {
-                return None;
-            }
-            let normalized_agent = bot
-                .agent
-                .as_deref()
-                .map(|value| value.trim().to_ascii_lowercase());
-            let is_provider_named_bot = provider_keys.contains(&normalized_name);
-            let is_runner_provider_bot = !config.cluster.runtime_profile.is_full()
-                && normalized_provider.as_deref() == Some(normalized_name.as_str())
-                && ProviderKind::from_str(&normalized_name).is_some();
-            let is_provider_alias = if has_single_channel_agent
-                && crate::db::agents::channel_switchable(&[], Some(config)) != Some(false)
-            {
-                crate::config::DiscordConfig::PROVIDER_SLOTS.contains(&normalized_name.as_str())
-            } else {
-                matches!(normalized_name.as_str(), "provider" | "provider_2")
-                    && normalized_provider
-                        .as_ref()
-                        .is_some_and(|p| provider_keys.contains(p))
-            };
-            let has_explicit_agent = normalized_agent
-                .as_deref()
-                .is_some_and(|agent_id| agent_ids.contains(agent_id));
-            let has_agent_channel_allowlist = bot
-                .auth
-                .allowed_channel_ids
-                .as_ref()
-                .is_some_and(|ids| ids.iter().any(|id| concrete_channel_ids.contains(id)));
-
-            (is_provider_named_bot
-                || is_runner_provider_bot
-                || is_provider_alias
-                || has_explicit_agent
-                || has_agent_channel_allowlist)
-                .then(|| name.clone())
-        })
-        .collect()
 }
 
 pub(super) fn load_peer_agents() -> Vec<PeerAgentInfo> {

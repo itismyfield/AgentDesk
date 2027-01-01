@@ -91,7 +91,8 @@ pub(super) async fn expire_pairings(
     sqlx::query(in_pairings!(
         kind,
         "DELETE FROM ",
-        " WHERE expires_at <= NOW() AND created_at <= NOW() - INTERVAL '10 minutes'"
+        " WHERE expires_at <= NOW() AND created_at <= NOW() - INTERVAL '10 minutes'
+           AND (dm_message_id IS NULL OR decided_at IS NOT NULL)"
     ))
     .execute(&mut *conn)
     .await?;
@@ -262,10 +263,28 @@ pub struct ClaimedPairing {
     pub discord_user_id: String,
 }
 
-pub async fn claim_dm(
+pub async fn waiting_dms(
     pool: &PgPool,
     kind: PairingFor,
     owner: u64,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(in_pairings!(
+        kind,
+        "SELECT pairing_id FROM ",
+        " WHERE (user_id <> $2 OR discord_user_id = $1) AND state = 'pending'
+           AND dm_claimed_at IS NULL AND expires_at > NOW() ORDER BY created_at"
+    ))
+    .bind(owner.to_string())
+    .bind(OWNER)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn claim_dm(
+    pool: &PgPool,
+    kind: PairingFor,
+    pairing_id: Uuid,
+    bot: u64,
     button_hash: &str,
 ) -> Result<Option<ClaimedPairing>, sqlx::Error> {
     macro_rules! sql {
@@ -273,13 +292,9 @@ pub async fn claim_dm(
             concat!(
                 "UPDATE ",
                 $table,
-                " SET button_hash = $2, dm_claimed_at = NOW()
-                 WHERE pairing_id = (
-                     SELECT pairing_id FROM ",
-                $table,
-                "    WHERE (user_id <> $3 OR discord_user_id = $1) AND state = 'pending'
-                       AND dm_claimed_at IS NULL AND expires_at > NOW()
-                     ORDER BY created_at LIMIT 1 FOR UPDATE)
+                " SET button_hash = $2, dm_claimed_at = NOW(), dm_bot_id = $3
+                 WHERE pairing_id = $1 AND state = 'pending'
+                   AND dm_claimed_at IS NULL AND expires_at > NOW()
                  RETURNING pairing_id, display_code::TEXT AS display_code, ",
                 $device,
                 " AS device, created_at, discord_user_id"
@@ -291,9 +306,9 @@ pub async fn claim_dm(
         PairingFor::Mobile => sql!("mobile_pairings", "device_name"),
     };
     sqlx::query_as(claim)
-        .bind(owner.to_string())
+        .bind(pairing_id)
         .bind(button_hash)
-        .bind(OWNER)
+        .bind(bot.to_string())
         .fetch_optional(pool)
         .await
 }
@@ -302,16 +317,54 @@ pub async fn settle_dm(
     pool: &PgPool,
     kind: PairingFor,
     pairing_id: Uuid,
-    sent: bool,
+    sent: Option<(u64, u64)>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(in_pairings!(
         kind,
         "UPDATE ",
-        " SET dm_state = $2 WHERE pairing_id = $1"
+        " SET dm_state = $2, dm_channel_id = $3, dm_message_id = $4 WHERE pairing_id = $1"
     ))
     .bind(pairing_id)
-    .bind(if sent { DmState::Sent } else { DmState::Failed })
+    .bind(sent.map_or(DmState::Failed, |_| DmState::Sent))
+    .bind(sent.map(|(channel, _)| channel.to_string()))
+    .bind(sent.map(|(_, message)| message.to_string()))
     .execute(pool)
+    .await
+    .map(drop)
+}
+
+pub async fn lock_lapsed_dm(
+    conn: &mut PgConnection,
+    kind: PairingFor,
+    bot: u64,
+    after: Uuid,
+) -> Result<Option<(Uuid, String, String)>, sqlx::Error> {
+    sqlx::query_as(in_pairings!(
+        kind,
+        "SELECT pairing_id, dm_channel_id, dm_message_id FROM ",
+        " WHERE dm_bot_id = $1 AND pairing_id > $2
+           AND dm_message_id IS NOT NULL AND decided_at IS NULL
+           AND (state = 'expired' OR expires_at <= NOW())
+         ORDER BY pairing_id LIMIT 1 FOR UPDATE SKIP LOCKED"
+    ))
+    .bind(bot.to_string())
+    .bind(after)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn forget_dm(
+    conn: &mut PgConnection,
+    kind: PairingFor,
+    pairing_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(in_pairings!(
+        kind,
+        "UPDATE ",
+        " SET dm_message_id = NULL WHERE pairing_id = $1"
+    ))
+    .bind(pairing_id)
+    .execute(conn)
     .await
     .map(drop)
 }

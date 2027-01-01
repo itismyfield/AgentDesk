@@ -61,7 +61,6 @@ export function countsLine(project: Project, tr: Tr): string {
 
 export const itemNumber = (item: Pick<ProjectItem, "issue">) => (item.issue ? `#${item.issue.number}` : null);
 export const taskName = ({ number, title }: Pick<TaskState, "number" | "title">) => (number ? `#${number}` : plainLine(title));
-export const cardName = (item: ProjectItem | undefined, id: string) => (item ? itemNumber(item) ?? plainLine(item.title) : plainLine(id));
 export const isFinished = (item: Pick<ProjectItem, "board_stage">) => item.board_stage === DONE_STAGE;
 export const personWait = ({ waiting }: Pick<ProjectItem, "waiting">) => (waiting?.reason === "agent_question" ? null : waiting);
 export const needsAttention = (item: Pick<ProjectItem, "waiting">) => Boolean(personWait(item));
@@ -90,6 +89,7 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   repeat_design: ["warn", "새 설계 기다림", "Awaiting a new design"],
   repo_unmapped: ["neutral", "저장소 설정 기다림", "Waiting for repository configuration"],
   no_node: ["neutral", "컴퓨터 기다림", "Waiting for a computer"],
+  node_strained: ["neutral", "컴퓨터 여유 기다림", "Waiting for computer capacity"],
   paused_build_nodes: ["neutral", "컴퓨터 재개 기다림", "Waiting for a computer"],
   budget: ["warn", "예산 확인 기다림", "Awaiting budget"],
   retry_after: ["neutral", "재시도 기다림", "Awaiting retry"],

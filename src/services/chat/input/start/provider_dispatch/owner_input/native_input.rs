@@ -313,7 +313,7 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
     let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
     let owners = shared.restart.native_channel_owners.get();
     let native = writer_turn::owns(&shared.provider, channel)
-        || (matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex)
+        || (shared.provider.supports_tui_hosting()
             && owners.is_some_and(|owners| owners.knows(channel.get())));
     let recovered = async {
         let queue = queue?;

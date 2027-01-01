@@ -37,13 +37,14 @@ pub(in crate::services::chat) async fn hold(
     claim: Option<u64>,
     prefer_person: bool,
 ) -> Attempt {
+    use crate::services::chat::queue::input_owner::origin::joins_text;
     let held = mailbox.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("V2 not adopted")?;
         if claim.is_none_or(|number| owner.owns_claim(&front, number)) {
             owner.end_episode_for_turn(&front)?;
             owner.hold_front(&front)?;
-            if prefer_person && owner.waits_for_turn(0) {
-                owner.prefer_person(&front)?;
+            if prefer_person && (owner.waits_for_turn(0) || !joins_text(&front.1.text)) {
+                owner.prefer_person(&front, joins_text)?;
             }
         }
         Ok(())
@@ -60,34 +61,50 @@ pub(super) async fn wait_for_turn(
     front: &Front,
     context: Option<&serde_json::Value>,
 ) -> Result<bool, Failure> {
-    use crate::domain::ids::MessageId;
+    use crate::domain::{human_input::is_discord_key, ids::MessageId};
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
+    use crate::services::chat::agy_delivery::projection::save_steering;
     use crate::services::chat::input::busy_send::acp_steer;
+    use crate::services::chat::runtime_store::dispatched;
+    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(false);
     };
     let item = &front.1;
     let id = ChannelId::new(channel);
-    if shared.provider == ProviderKind::Antigravity
-        && let Some(seat) = active_for(channel, shared.provider.as_str())
-        && !ingress::restart_held(shared, id)
+    let hand_off = async |claim: FrontClaim| -> Attempt {
+        mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                let claimed = (claim.front(), claim.number());
+                Ok(if is_discord_key(claimed.0.1.message_id) {
+                    owner.transfer_claimed(claimed)
+                } else {
+                    owner.hand_off_claimed(claimed, 0)
+                })
+            })
+            .await??;
+        Ok(())
+    };
+    if let Some(seat) = active_for(channel, shared.provider.as_str())
         && crate::services::chat::queue::input_owner::origin::steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
-        && crate::db::agents::can_join_turn(pool, channel, shared.provider.as_str()).await
+        && shared.joins_turn(channel).await
         && let Some(input) = queued_input(shared, id, item, context).await?
     {
         let claim = claim_turn(mailbox, item.message_id, front)
             .await?
             .ok_or("front changed")?;
         let target = (channel, seat.as_ref());
-        let offer = acp_steer::submit(shared, target, pool, item.message_id, (input, None)).await;
+        let queued = pending_queue_item_to_intervention(
+            item.clone(),
+            std::time::SystemTime::now(),
+            std::time::Instant::now(),
+        );
+        let saved = save_steering(id, &input, &queued);
+        let offer = acp_steer::submit(shared, target, pool, item.message_id, (input, saved)).await;
         if offer == SteeringOffer::Joined {
-            mailbox
-                .v2_request(move |slot| {
-                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    Ok(owner.hand_off_claimed((claim.front(), claim.number()), 0))
-                })
-                .await??;
+            hand_off(claim).await?;
             if context.is_none() {
                 shared
                     .confirm_discord_injection(None, id, MessageId::new(item.message_id))
@@ -121,6 +138,19 @@ pub(super) async fn wait_for_turn(
         && active_for(channel, shared.provider.as_str()).is_none()
         && mailbox.has_active_turn().await == Ok(false)
     {
+        if dispatched::joined(&shared.provider, MessageId::new(item.message_id)) {
+            let claim = claim_turn(mailbox, item.message_id, front)
+                .await?
+                .ok_or("front changed")?;
+            if !dispatched::joined(&shared.provider, MessageId::new(item.message_id)) {
+                let number = Some(claim.number());
+                return hold(mailbox, front.clone(), number, false)
+                    .await
+                    .map(|_| false);
+            }
+            hand_off(claim).await?;
+            return Ok(true);
+        }
         return Ok(false);
     }
     hold(mailbox, front.clone(), None, false)
@@ -158,9 +188,6 @@ async fn queued_input(
                 &body,
             )))
         }
-        (InputOrigin::HttpStart, Some(ctx)) => Ok(
-            super::super::super::headless_turn::queued_steering(&item.text, ctx),
-        ),
         _ => Ok(None),
     }
 }

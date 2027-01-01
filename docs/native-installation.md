@@ -147,6 +147,24 @@ send a message.
    start it again with the same root. For service registration or setup without
    a browser, use the [onboarding guide](onboarding.md).
 
+## If the first answer does not arrive
+
+After [sending the first message](../README.md#send-the-first-message), check
+these in order:
+
+- Check that you invited the provider bot to the selected server and that it
+  can read and send messages in that channel.
+- Reopen setup and check the AI login and channel selection. Sign-in on a
+  different computer or under a different user does not configure this one.
+- Some conversations run in a managed terminal, which a separate terminal
+  program (hc or rex) keeps open. If this one does, check that program with the
+  [session host guide](agent-maintenance/session-hosts.md#check-a-stalled-session).
+  A missing terminal does not turn that conversation into a headless run.
+  Reattaching after a restart requires the original session and process.
+- On the execution computer, run `agentdesk doctor` (use the executable path
+  from your install). Read its guidance before retrying. Don’t send the
+  question again while the first request is still in progress.
+
 ## Source builds
 
 If no archive is published for your target, use the repository’s Rust

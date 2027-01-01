@@ -16,6 +16,8 @@ use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Run, 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
 const RECENT_ROUNDS: usize = 3;
+pub const NODE_STRAINED: &str = "node_strained";
+
 enum Release {
     Clock,
     Event,
@@ -48,6 +50,7 @@ waits! {
     Seat, "seat", Event, "시작할 자리가 나기를 기다려요";
     Resource, "resource", Event, "자원을 쓰는 다른 일감이 끝나기를 기다려요";
     AgentRunsFull, "agent_runs_full", Event, "시작할 자리가 나기를 기다려요";
+    NodeStrained, "node_strained", Event, "컴퓨터의 메모리나 CPU에 여유가 나기를 기다려요";
     ProviderLogin, "provider_login", Clock, "다시 로그인해야 해요.\n이 단계를 실행할 컴퓨터에서 AI 계정에 로그인해 주세요.";
     ProviderLimited, "provider_limited", Clock, "AI 사용 한도가 풀리기를 기다려요";
     ProviderPaused, "provider_paused", Action, "AI 서비스가 멈춰 있어요. 서비스의 일시 정지 설정을 확인해 주세요";
@@ -94,8 +97,13 @@ pub struct PickRequest {
     pub writer: Option<String>,
 }
 
-pub type PickOrder<'a> =
-    dyn Fn(PickRequest) -> Result<Option<ProviderKind>, WaitReason> + Sync + 'a;
+#[derive(Clone, Debug)]
+pub struct Picked {
+    pub provider: ProviderKind,
+    pub reason: Option<String>,
+}
+
+pub type PickOrder<'a> = dyn Fn(PickRequest) -> Result<Option<Picked>, WaitReason> + Sync + 'a;
 
 pub struct Desk<'a> {
     pub only: Option<(&'a str, &'a str)>,
@@ -150,6 +158,7 @@ pub(super) struct Step {
 }
 
 type Place<'a> = (&'a str, &'a str);
+type Assignment = (String, Option<String>);
 
 impl Plan {
     pub(crate) fn wait(&mut self, (stage, key): Place, reason: W, until: Option<DateTime<Utc>>) {
@@ -405,6 +414,7 @@ impl Case {
                 Reserved if evidence["paused_build"] == true => W::PausedBuildNodes,
                 Reserved | Consumed if repo_error => W::RepoUnmapped,
                 Reserved if run.waiting_resource().is_some() => W::Resource,
+                Reserved if evidence[NODE_STRAINED] == true => W::NodeStrained,
                 Consumed | Started if run.session_waits(self.now) => W::Resource,
                 Reserved if evidence["idle"] == true => W::NoNode,
                 Reserved | Consumed | Started | Settled => continue,
@@ -612,8 +622,8 @@ impl Case {
             (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Tool(call), _) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Agent { agent, .. }, _) => {
-                let (by, reason) = self.candidate(stage, key, slot, agent, desk)?;
-                assignment = reason;
+                let (by, reasons) = self.candidate(stage, key, slot, agent, desk)?;
+                assignment = reasons;
                 Executor::Agent(by)
             }
             _ => match self.candidate(stage, key, slot, "triage", desk) {
@@ -635,8 +645,11 @@ impl Case {
         let input = slot.input.clone().unwrap_or_default();
         let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
         let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
-        if let Some(reason) = assignment {
-            run.evidence["assignment_reason"] = json!(reason);
+        if let Some((note, answered)) = assignment {
+            run.evidence["assignment_reason"] = json!(note);
+            if let Some(reason) = answered {
+                run.evidence["pick_reason"] = json!(reason);
+            }
         }
         Ok(run)
     }
@@ -655,7 +668,7 @@ impl Case {
         slot: &Slot,
         role: &str,
         desk: &Desk,
-    ) -> Result<(Candidate, Option<String>), W> {
+    ) -> Result<(Candidate, Option<Assignment>), W> {
         let works = stage.role() == Some(role);
         let blamed = stage.blames();
         let seen = slot.input.iter().flat_map(|input| self.ancestors(input));
@@ -781,6 +794,7 @@ impl Case {
             None
         };
         let preferred = picked.as_ref().and_then(Option::as_ref);
+        let preferred = preferred.map(|answer| &answer.provider);
         let first = |by: &Candidate| preferred.is_some_and(|p| p.as_str() != by.provider);
         let eligible = ranked.iter().any(|(_, by)| !first(by));
         let (_, by) = ranked
@@ -791,7 +805,7 @@ impl Case {
             .ok_or(reason)?;
         let selected = ProviderKind::from_str_or_unsupported(&by.provider);
         let actual = selected.display_name();
-        let note = picked.as_ref().map(|answer| match answer {
+        let note = picked.as_ref().map(|_| match preferred {
             Some(p) if p == &selected => format!("배정 규칙이 {actual}를 골랐어요"),
             Some(p) if companies.iter().any(|name| name.as_str() == p.as_str()) => {
                 let why = match (eligible, unavailable.get(p.as_str())) {
@@ -814,7 +828,8 @@ impl Case {
             ),
             None => format!("배정 규칙의 답이 없어 담당 목록 순서대로 {actual}가 맡았어요"),
         });
-        Ok((by.clone(), note))
+        let answered = picked.flatten().and_then(|answer| answer.reason);
+        Ok((by.clone(), note.map(|note| (note, answered))))
     }
 
     pub(super) fn reserve(

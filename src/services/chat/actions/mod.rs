@@ -111,6 +111,7 @@ pub(in crate::services::chat) mod tuimode;
 pub use tuimode::resume_interrupted;
 #[path = "../../discord/commands/usage_footer.rs"]
 mod usage_footer;
+pub mod waiting_owner;
 
 pub mod channel_settings {
     pub mod notices {

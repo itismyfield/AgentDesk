@@ -2,7 +2,7 @@ use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::db::turns::TerminalOutcome;
 use crate::services::agent_protocol::choice::ChoiceRequest;
-use crate::services::agy_acp::recorded_steering::{SteeringOffer, cancel_recovered};
+use crate::services::agy_acp::recorded_steering::{SteeringOffer, active_for, cancel_recovered};
 use crate::services::agy_acp::relay::{Steered, steering_outcome};
 use crate::services::agy_acp::relay::{retire_quiet, sealed_quiet};
 use crate::services::chat::agy_delivery::autonomous;
@@ -1968,9 +1968,10 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
     restarted_turns(Restart::Sweep);
     for generation in [Generation::Quiet, Generation::Tool, Generation::Partial] {
         for replace in [true, false] {
-            restarted_turns(Restart::Stop(generation, replace));
+            restarted_turns(Restart::Stop(generation, replace, false));
         }
     }
+    restarted_turns(Restart::Stop(Generation::Quiet, false, true));
 }
 
 #[test]
@@ -1988,6 +1989,440 @@ fn agy_answer_after_restart_reaches_discord_once_pg() {
     restarted_turns(Restart::AgyQuestion);
 }
 
+use joined_turn::{Busy, screen_turn_takes_people, switch_ai, wait_behind};
+
+mod joined_turn {
+    use super::{Arc, Path, TestPostgresDb, Value, json};
+    use crate::config::session_hosts::force_config_for_test;
+    use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+    use crate::domain::human_input::native_source::Source;
+    use crate::domain::{ids::ChannelId, provider::ProviderKind};
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage as make;
+    use crate::services::chat::finish::test_support::native_turn::{
+        SupplyCapture, active_owner, b2b_active, codex_input, codex_reply, native_poll,
+        owned_receipts, r3_keyed, receipt_fixture, reserve_receipt,
+    };
+    use crate::services::chat::input::test_fixture::{StoredRuntime, seed_session};
+    use crate::services::chat::queue::input_owner::ingress::enqueue;
+    use crate::services::chat::stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
+    use crate::services::chat::stop::codex_stop_delivery_test_support::Case;
+    use crate::services::chat::{self, SharedData};
+    use crate::services::hosted_admission::{Admission, force_for_test};
+    use crate::services::hosted_launch::{force_writer_accepts, o_store_for_test};
+    use crate::services::session_host::HostKind;
+    use crate::services::session_host::registry::session_core_rig_tests::FakeCore;
+    use crate::services::session_host::registry::session_core_rig_tests::boot_config;
+    use crate::services::session_host::session_fixture_tests::NODE;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+    use crate::services::tui_o::cutover::{boot_ownership, test_override::force_boot};
+    use crate::services::tui_o::{ownership::OwnershipGate, turn_mode::TestConfirmation};
+    use crate::services::tui_o::{shadow::ShadowProvider, writer::host};
+    use crate::services::tui_prompt_dedupe::TEST_LOCK;
+    use crate::services::turn_orchestrator::{
+        QueuePersistenceContext,
+        queued_head::root_test_support::{hydrate, queue},
+        test_support::queue_item,
+    };
+    use ProviderKind::{Claude, Codex};
+    use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+    use poise::serenity_prelude::Http;
+    use std::{fs::File, io::Write, sync::atomic::Ordering};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Busy {
+        RoutineFirst,
+        Subagents,
+        Restarted,
+        Switched,
+    }
+
+    pub(super) async fn switch_ai(
+        pool: &sqlx::PgPool,
+        channel: u64,
+        provider: &ProviderKind,
+        first: u64,
+        (http, session): (&Http, &str),
+    ) {
+        use crate::db::agents::{channel_ai, channel_snapshot, finish_switch, visible};
+        use crate::services::chat::actions::text_command_match::is_text_command;
+        use crate::services::chat::prompt::ChannelRecentContextManifestInput as Context;
+        let other = if *provider == Claude { Codex } else { Claude };
+        let (old, new) = (other.as_str(), provider.as_str());
+        let choose = |change| channel_ai(pool, channel, channel, &other, change);
+        choose(None).await.unwrap();
+        for (name, id) in [(new, first - 3), (old, first - 2)] {
+            visible(pool, channel, name, &[id], None).await.unwrap();
+        }
+        choose(Some(provider)).await.unwrap();
+        finish_switch(pool, channel, &other, provider)
+            .await
+            .unwrap();
+        let target = ChannelId::new(channel);
+        let (http, input) = (Some(http), (first, &[][..]));
+        let session = Some(session);
+        Context::unread(
+            Some(pool),
+            new,
+            http,
+            target,
+            session,
+            input,
+            is_text_command,
+        )
+        .await
+        .unwrap();
+        let state = channel_snapshot(pool, channel).await.unwrap();
+        assert!(!state["read"][new]["from"].is_null(), "{state}");
+    }
+
+    pub(super) async fn wait_behind(
+        shared: &Arc<SharedData>,
+        channel: u64,
+        first: u64,
+        busy: Busy,
+    ) -> (Vec<(u64, String)>, Vec<u64>) {
+        let target = ChannelId::new(channel);
+        let provider = &shared.provider;
+        let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
+        hydrate(&shared.mailbox(target), persistence, target).await;
+        let mut waits = Vec::new();
+        if matches!(busy, Busy::RoutineFirst | Busy::Restarted) {
+            waits = vec![
+                (first + 1, "routine 1".to_owned()),
+                (first + 2, "routine 2".to_owned()),
+                (first + 3, "DISPATCH: separate".to_owned()),
+            ];
+        }
+        for (id, text) in waits.iter().take(2) {
+            let context = json!({"origin":"headless","source":"wake-watch",
+                "metadata":{"routine_id":"fixture","interrupt_policy":"next_turn"}});
+            let item = queue_item(channel, *id, 1, 5, text.clone());
+            shared
+                .mailbox(target)
+                .v2_admit_ticket_with_context(item, format!("routine-{id}"), context)
+                .await
+                .unwrap();
+        }
+        let people: Vec<u64> = (first + 4..first + 11).collect();
+        let texts = people.iter().map(|id| (*id, format!("person {id}")));
+        for (id, text) in waits.iter().skip(2).cloned().chain(texts) {
+            let input = chat::mailbox_ops::soft_input(
+                id.into(),
+                7.into(),
+                text,
+                None,
+                Some("discord"),
+                None,
+            );
+            let queued = enqueue(shared, provider, target, &input).await;
+            assert!(queued.unwrap().enqueued);
+        }
+        (waits, people)
+    }
+
+    pub(super) fn screen_turn_takes_people(provider: ProviderKind, busy: Busy) {
+        let _runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = 125_600 + 10 * u64::from(provider == Codex) + busy as u64;
+        let channel = Case::channel(n).get();
+        let session_root = crate::config::runtime_root().unwrap();
+        let core = FakeCore::start(HostKind::HerdrCore);
+        let config = boot_config(
+            (NODE, &channel.to_string(), &provider),
+            core.kind(),
+            &[&core],
+        );
+        let mut config = serde_json::to_value(config).unwrap();
+        config["tui_o"] = json!({"writer":{"channels":[channel]}, "turn":{"all_owned":false}});
+        let config: crate::config::Config = serde_json::from_value(config).unwrap();
+        let adoption = if provider == Claude {
+            Adoption::Pending
+        } else {
+            Adoption::Committed
+        };
+        let boot = BootChannels::validate(&config).unwrap().adopted(adoption);
+        let (root, stop) = (session_root.clone(), session_root.join("absent-stop"));
+        let install = move || {
+            (
+                TestBindingRoot::enter(Some(&root)),
+                force_boot(boot.clone()),
+                force_for_test(Admission::new(true, Some(stop.clone()))),
+                force_writer_accepts(Some(true)),
+                force_config_for_test(&config).with_screen(),
+            )
+        };
+        let _here = install();
+        let _turns = TestConfirmation::new(channel);
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .on_thread_start(move || std::mem::forget(install()))
+            .build()
+            .unwrap()
+            .block_on(screen_case(provider, n, busy, &core, &session_root));
+    }
+
+    async fn open_turn(
+        shared: &Arc<SharedData>,
+        case: &Case,
+        dir: &Path,
+        record: &HostedExecution,
+    ) -> Fixture {
+        let (channel, now) = (case.channel.get(), chrono::Utc::now);
+        let at = record.location.as_ref().unwrap();
+        let target = json!({"host":at.host, "owner":record.owner.logical_key,
+            "root":at.socket_addr, "execution_nonce":record.execution_nonce});
+        let file = case.path.metadata().unwrap();
+        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&file);
+        let provider = case.provider.as_str();
+        let source = Source {
+            origin: Source::origin(target, provider.into(), "parent".into(), case.path.clone()),
+            file: [dev, ino],
+            offset: 0,
+            binding_watermark: None,
+        };
+        let message = channel + 1;
+        let (id, key) = reserve_receipt(shared, channel, message, &source, "go", true).await;
+        r3_keyed(shared, channel, &id, &key).await;
+        let owner = active_owner(shared, channel).await;
+        let turn = receipt_fixture(&owner, &id, &dir.join("frames.json")).await;
+        let nonce = &turn.ticket.owning_episode.as_ref().unwrap().turn_nonce;
+        sqlx::query(
+            "UPDATE sessions SET status='turn_active', active_turn_nonce=$1 WHERE channel_id=$2",
+        )
+        .bind(nonce)
+        .bind(channel.to_string())
+        .execute(shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+        let rows: Vec<Value> = if case.provider == Claude {
+            vec![
+                json!({"type":"assistant","uuid":"part-0","sessionId":"parent","timestamp":now(),
+                "apiBlockIndex":0,"message":{"id":"reply","role":"assistant","stop_reason":null,
+                "content":[{"type":"text","text":"part 0"}]}}),
+            ]
+        } else {
+            let input = codex_input("turn-a", "go").into_iter();
+            input
+                .chain(codex_reply("turn-a", "part 0", "commentary"))
+                .collect()
+        };
+        for row in rows {
+            case.append_claude_row(row);
+        }
+        let mut capture = SupplyCapture::new(&turn, &dir.join("writer"), true);
+        native_poll(&mut capture, shared).await;
+        assert!(!owned_receipts(&owner, &id).await.is_empty());
+        turn
+    }
+
+    async fn screen_case(
+        provider: ProviderKind,
+        n: u64,
+        busy: Busy,
+        core: &FakeCore,
+        session_root: &Path,
+    ) {
+        use crate::services::chat::input::start::owner_drive_for_test;
+        use crate::services::chat::input::start::provider_dispatch::OwnerTurn;
+        use crate::services::chat::queue::input_owner::{
+            drive,
+            refusal::{Cause, Failure, NoKey},
+        };
+        use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let root = tempfile::tempdir().unwrap();
+        let case = Case::new(make, &pool, session_root, provider.clone(), n).await;
+        let (target, channel) = (case.channel, case.channel.get());
+        let mut record = case.record.clone();
+        let hosts = core.take_over_stored(&pool, &mut record, &[]).await;
+        let _hosts = hosts.with_screen();
+        let output = root.path().join("writer-source.jsonl");
+        std::fs::write(&output, "").unwrap();
+        let source =
+            crate::services::tui_o::shadow::binding_reader::source_id_for("parent", &output)
+                .unwrap();
+        let io = host::test_io::TestHost::new([(channel, source)]);
+        let logical = case.owner.logical_key.clone();
+        io.sessions.lock().unwrap().insert(channel, logical.clone());
+        let gate = Arc::new(OwnershipGate::default());
+        let _writer = (provider == Claude).then(|| {
+            host::start_managed(ShadowProvider::Claude, true, boot_ownership(), || {
+                host::HostParts {
+                    io: io.clone(),
+                    runtime_root: Some(session_root.to_owned()),
+                    gate: gate.clone(),
+                    readiness: host::process_readiness(),
+                }
+            })
+        });
+        let _store = if provider == Claude {
+            gate.acquired();
+            poll_within(
+                async || {
+                    host::channel_accepts(channel)
+                        .then_some(())
+                        .ok_or_else(|| format!("{:?}", io.alarms.0.lock().unwrap()))
+                },
+                WAIT_CAP,
+                "the screen's answer writer",
+            )
+            .await
+            .unwrap();
+            None
+        } else {
+            let (store, era) = o_store_for_test(session_root, &[channel]);
+            let mut opened = store.open_channel(&era, channel).unwrap().unwrap();
+            opened.set_binding_checkpoint(1).unwrap();
+            drop(opened);
+            Some((store, era))
+        };
+        let transcript = case.path.clone();
+        let writes = provider == Claude;
+        {
+            let mut world = core.world();
+            world.sessions[0].report("working");
+            world.on_input = Some(Box::new(move |session| {
+                if writes {
+                    let row = json!({"type":"queue-operation","operation":"enqueue",
+                        "content":session.typed.last(),"sessionId":"parent",
+                        "timestamp":chrono::Utc::now()});
+                    let mut log = File::options().append(true).open(&transcript).unwrap();
+                    writeln!(log, "{row}").unwrap();
+                }
+            }));
+        }
+        let first = 940_000_008_836_000 + 20 * n;
+        let discord = MockDiscord::start_with(Arc::new(|_, path| {
+            path.ends_with("/messages").then(|| (200, json!([])))
+        }))
+        .await;
+        let _http = chat::state::test_rest::install(discord.http.clone());
+        crate::config_live_reload::install(crate::config::Config::default());
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+        if busy == Busy::Switched {
+            switch_ai(&pool, channel, &provider, first, (&discord.http, "parent")).await;
+        }
+        let stored = StoredRuntime::at(root.path());
+        let open = async |previous| {
+            let mut shared = stored.restart(previous).await;
+            let own = Arc::get_mut(&mut shared).unwrap();
+            own.restart.current_generation = 1;
+            own.owner_wake = |_, _| {};
+            own.restart.reconcile_done.store(true, Ordering::Release);
+            seed_session(&shared, target).await;
+            let name = logical.strip_prefix(&format!("AgentDesk-{}-", provider.as_str()));
+            let mut core = shared.core.lock().await;
+            core.sessions.get_mut(&target).unwrap().channel_name = name.map(str::to_owned);
+            drop(core);
+            shared
+        };
+        let mut shared = open(case.shared.clone()).await;
+        let turn = open_turn(&shared, &case, root.path(), &record).await;
+        if busy == Busy::Subagents {
+            case.append_claude_row(if provider == Claude {
+                json!({"type":"assistant","uuid":"child","sessionId":"parent",
+                    "timestamp":chrono::Utc::now(),"message":{"id":"child","role":"assistant",
+                    "stop_reason":"tool_use","content":[{"type":"tool_use","id":"child",
+                    "name":"Agent","input":{"description":"private task","prompt":"look"}}]}})
+            } else {
+                json!({"timestamp":chrono::Utc::now(),"type":"response_item","payload":{
+                    "type":"function_call","name":"spawn_agent","call_id":"child",
+                    "arguments":"{}"}})
+            });
+        }
+        let (mut waits, people) = wait_behind(&shared, channel, first, busy).await;
+        if busy == Busy::Restarted {
+            waits.rotate_right(1);
+            shared = open(shared).await;
+            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+            hydrate(&shared.mailbox(target), persistence, target).await;
+            assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
+        } else {
+            b2b_active(&turn, &shared).await;
+        }
+        assert!(crate::db::agents::can_join_turn(&pool, channel, provider.as_str()).await);
+        let begun = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let started = begun.clone();
+        drive::wake(owner_drive_for_test(
+            (shared.mailbox(target), Some(pool.clone())),
+            (provider.clone(), channel),
+            Arc::new(move |front| {
+                started.lock().unwrap().push(front.1.text.clone());
+                let refusal = NoKey::new(Cause::TurnRunning, "the restored turn still runs");
+                Box::pin(async { Err(Failure::veto(refusal)) })
+            }),
+            Some(shared.clone()),
+        ));
+        poll_within(
+            async || {
+                let typed = core.world().sessions[0].typed.concat();
+                let left = queue(&shared.mailbox(target)).await;
+                let places: Vec<_> = people
+                    .iter()
+                    .map(|id| {
+                        let name = format!("person {id}");
+                        let at = typed.find(&name)?;
+                        (typed.rfind(&name) == Some(at)).then_some(at)
+                    })
+                    .collect();
+                (left == waits
+                    && places.iter().all(Option::is_some)
+                    && places.is_sorted()
+                    && waits.iter().all(|(_, text)| !typed.contains(text)))
+                .then_some(())
+                .ok_or_else(|| {
+                    let handed = OwnerTurn::drive_results(channel);
+                    format!("handed {handed:?} waiting {left:?} typed {typed:?}")
+                })
+            },
+            WAIT_CAP,
+            "every person reaches the running screen once, in order",
+        )
+        .await
+        .unwrap();
+        assert!(begun.lock().unwrap().is_empty(), "{begun:?}");
+        drop(shared);
+        pool.close().await;
+        db.drop().await;
+    }
+}
+
+#[test]
+fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
+    let mut waited = Vec::new();
+    for (dialect, screen) in Dialect::ALL
+        .into_iter()
+        .flat_map(|dialect| [(dialect, false), (dialect, true)])
+    {
+        if dialect == Dialect::Agy && screen {
+            use crate::services::session_host::surface_policy::uses_relay;
+            assert!(
+                uses_relay(&dialect.provider(), CHANNEL),
+                "Antigravity has no screen mode in a channel"
+            );
+            continue;
+        }
+        for busy in [
+            Busy::RoutineFirst,
+            Busy::Subagents,
+            Busy::Restarted,
+            Busy::Switched,
+        ] {
+            let row = || match screen {
+                true => screen_turn_takes_people(dialect.provider(), busy),
+                false => restarted_turns(Restart::Join(dialect, busy)),
+            };
+            if std::panic::catch_unwind(row).is_err() {
+                waited.push((dialect, screen, busy));
+            }
+        }
+    }
+    assert!(waited.is_empty(), "(AI, screen, situation): {waited:?}");
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Generation {
     Quiet,
@@ -1997,7 +2432,8 @@ enum Generation {
 
 #[derive(Clone, Copy)]
 enum Restart {
-    Stop(Generation, bool),
+    Stop(Generation, bool, bool),
+    Join(Dialect, Busy),
     Sweep,
     Adopt,
     AgyQuestion,
@@ -2042,17 +2478,23 @@ fn restarted_turns(restart: Restart) {
         );
         let woken = matches!(restart, Restart::Woken);
         let stop = match restart {
-            Restart::Stop(generation, replace) => Some((generation, replace)),
+            Restart::Stop(generation, replace, leaving) => Some((generation, replace, leaving)),
             _ => None,
         };
         let mut stream = Stream::start_on(dialect, channel, root).await;
+        let join = match restart {
+            Restart::Join(_, busy) => Some(busy),
+            _ => None,
+        };
         let (dir, header) = stream.source();
         let mut owner = stream.relay.launch.plan().owner.clone();
         owner.runtime_root = root.display().to_string();
         owner.logical_key = format!("AgentDesk-{}-hosted", dialect.id());
-        if let Some((generation, replace)) = stop {
-            let offset = 4 * generation as u64 + 2 * u64::from(replace);
+        if let Some((generation, replace, leaving)) = stop {
+            let offset = 4 * generation as u64 + 2 * u64::from(replace) + 16 * u64::from(leaving);
             stream.relay.key.id = NonZeroU64::new(940_000_008_834_000 + offset).unwrap();
+        } else if join.is_some() {
+            stream.relay.key.id = NonZeroU64::new(940_000_008_835_000).unwrap();
         }
         let open = || {
             let owners = ChannelOwners::new(activation.clone()).unwrap();
@@ -2060,8 +2502,12 @@ fn restarted_turns(restart: Restart) {
             let inner = Arc::get_mut(&mut shared).unwrap();
             inner.provider = dialect.provider();
             inner.set_token_hash_for_test(&owner.discord_token_hash);
-            if stop.is_some() {
+            if stop.is_some() || join.is_some() {
                 inner.owner_wake = |_, _| {};
+                inner
+                    .restart
+                    .reconcile_done
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
             assert!(shared.restart.native_channel_owners.set(owners).is_ok());
             shared
@@ -2141,13 +2587,192 @@ fn restarted_turns(restart: Restart) {
                 running.notify_one();
             }
         });
-        if let Some((generation, replace)) = stop {
+        if let Some(busy) = join {
+            use crate::db::agents::can_join_turn;
+            use crate::domain::ids::ChannelId;
+            use crate::services::chat::agy_delivery::{projection::AgyProjection, recover_custody};
+            use crate::services::chat::runtime_store::channel_prefs::{
+                change_surface, restore_direct_mode,
+            };
+            use crate::services::session_host::{
+                HostRecovery,
+                surface_policy::mode,
+                thread_host::{Mode, note_live},
+            };
+            use crate::services::turn_orchestrator::QueuePersistenceContext;
+            use crate::services::turn_orchestrator::queued_head::root_test_support::{
+                hydrate, queue,
+            };
+
+            let target = ChannelId::new(channel);
+            let provider = dialect.provider();
+            let first = key.id.get();
+            let discord = MockDiscord::start_with(Arc::new(|_, path| {
+                path.ends_with("/messages").then(|| (200, json!([])))
+            }))
+            .await;
+            let _http = test_rest::install(discord.http.clone());
+            crate::config_live_reload::install(crate::config::Config::default());
+            let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+            if busy == Busy::Switched {
+                let http = (&*discord.http, stream.agent.session());
+                switch_ai(pool, channel, &provider, first, http).await;
+            }
+            let wanted = Mode::Stream;
+            change_surface(pool, channel, |saved| saved.mode = Some(wanted))
+                .await
+                .unwrap();
+            restore_direct_mode(pool, channel).await.unwrap();
+            note_live(channel, None);
+            assert!(dialect == Dialect::Agy || mode(&provider, channel) == Ok(wanted));
+            let persistence =
+                || QueuePersistenceContext::new(&provider, &owner.discord_token_hash, None);
+            let (waits, people) = wait_behind(&shared, channel, first, busy).await;
+            assert!(can_join_turn(pool, channel, provider.as_str()).await);
+            let steering = if dialect == Dialect::Agy {
+                "session/prompt"
+            } else {
+                "_session/steering"
+            };
+            let join_all = async |agent: &mut Agent,
+                                  shared: &Arc<crate::services::chat::SharedData>,
+                                  prompt: u64| {
+                let mut open = vec![prompt];
+                let mut offer = (shared.runtime_ports.steer_waiting)(shared, target);
+                for id in &people {
+                    let steer = tokio::select! {
+                        biased;
+                        frame = agent.frame() => frame,
+                        early = &mut offer => panic!("{busy:?}: {id} was not steered: {early}"),
+                    };
+                    assert_eq!(steer["method"], steering);
+                    assert!(
+                        steer.to_string().contains(&format!("person {id}")),
+                        "{steer}"
+                    );
+                    if dialect == Dialect::Agy {
+                        open.push(steer["id"].as_u64().unwrap());
+                    } else {
+                        agent
+                            .reply(steer["id"].clone(), json!({"outcome":"injected"}))
+                            .await;
+                    }
+                }
+                assert!(offer.await);
+                assert_eq!(queue(&shared.mailbox(target)).await, waits);
+                agent
+                    .update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t",
+                        "status":"completed"}))
+                    .await;
+                agent.say("joined answer").await;
+                for id in open {
+                    agent.end(id).await;
+                }
+            };
+            let request = stream.relay.request(None);
+            let authority = (gate.as_ref(), stream.epoch);
+            let drive = prompt_recorded(&stream.relay.launch, request, authority, &mut seen);
+            let (done, prompt) = tokio::join!(Box::pin(drive), async {
+                let agent = &mut stream.agent;
+                let prompt = agent.open().await;
+                let mut call = tool();
+                call["status"] = json!("in_progress");
+                if busy == Busy::Subagents && dialect == Dialect::Codex {
+                    let child = format!("{THREAD}:subagent:a");
+                    agent
+                        .update(json!({"sessionUpdate":"subagent_update","sessionId":child,
+                            "capabilities":{},"description":"private task"}))
+                        .await;
+                    agent
+                        .update(child_state(&child, json!({"state":"running"})))
+                        .await;
+                } else if busy == Busy::Subagents {
+                    agent
+                        .update(json!({"sessionUpdate":"tool_call","toolCallId":"child",
+                            "kind":"think","title":"Task","status":"in_progress",
+                            "_meta":{"claudeCode":{"toolName":"Agent"}}}))
+                        .await;
+                }
+                agent.update(call).await;
+                running.notified().await;
+                if busy == Busy::Restarted {
+                    gate.lost();
+                } else {
+                    join_all(agent, &shared, prompt).await;
+                }
+                prompt
+            });
+            if busy == Busy::Restarted {
+                assert!(matches!(done, Err(PromptFailure::Held(_))), "{done:?}");
+                stream.epoch = gate.acquired();
+                stream.relay.reattach();
+                drop(shared);
+                shared = open();
+                hydrate(&shared.mailbox(target), persistence(), target).await;
+                let wire = Wire::default();
+                let projection = AgyProjection(shared.clone());
+                let recovery = async {
+                    loop {
+                        record_custody_scan(root, [channel]);
+                        let host = Some(HostRecovery::SameExecution);
+                        let settled = recover_custody(
+                            root,
+                            channel,
+                            (&dir, &header, host, None),
+                            &gate,
+                            &share(&wire),
+                            &Delivery,
+                            &projection,
+                        )
+                        .await;
+                        if settled.unwrap() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                tokio::join!(Box::pin(recovery), async {
+                    until(|| active_for(channel, dialect.id()).is_some()).await;
+                    join_all(&mut stream.agent, &shared, prompt).await;
+                });
+            } else {
+                done.unwrap();
+            }
+            let steered = people.len();
+            let prompts = if dialect == Dialect::Agy {
+                1 + steered
+            } else {
+                1
+            };
+            assert_eq!(stream.relay.accepted("session/prompt"), prompts);
+            assert_eq!(
+                stream.relay.accepted("_session/steering"),
+                1 + steered - prompts
+            );
+            gate.lost();
+            return;
+        }
+        if let Some((generation, replace, leaving)) = stop {
             use crate::domain::ids::ChannelId;
             use crate::services::chat::{
-                agy_delivery::{projection::AgyProjection, recover_custody},
-                runtime_store::dispatched,
+                agy_delivery::{
+                    projection::{AgyProjection, save_steering},
+                    recover_custody,
+                },
+                input::start::provider_dispatch::owner_input,
+                mailbox_ops::soft_input,
+                queue::{
+                    input_owner::{
+                        drive::{claim_turn, grant_stalled_for_tests},
+                        ingress::enqueue,
+                    },
+                    mailbox_cancel_queued_primary_message,
+                },
+                runtime_store::channel_prefs::{change_surface, restore_direct_mode},
             };
-            use crate::services::tui_input::human_frame;
+            use crate::services::session_host::thread_host::Mode;
+            use crate::services::turn_orchestrator::queued_head::v2::actor::v2_queue;
+            use crate::services::turn_orchestrator::test_support::queue_item;
             use crate::services::turn_orchestrator::{
                 QueuePersistenceContext,
                 queued_head::root_test_support::{hydrate, queue},
@@ -2156,7 +2781,6 @@ fn restarted_turns(restart: Restart) {
             let target = ChannelId::new(channel);
             let message = key.id.get() + 1;
             let body = "followup";
-            let frame = human_frame::idle("user", "7", body);
             let discord = MockDiscord::channel_with_first_post_error(channel, false).await;
             let _http = test_rest::install(discord.http.clone());
             let mut config = crate::config::Config::default();
@@ -2168,7 +2792,43 @@ fn restarted_turns(restart: Restart) {
             let persistence = || {
                 QueuePersistenceContext::new(&dialect.provider(), &owner.discord_token_hash, None)
             };
+            change_surface(pool, channel, |saved| saved.mode = Some(Mode::Stream))
+                .await
+                .unwrap();
+            restore_direct_mode(pool, channel).await.unwrap();
             hydrate(&shared.mailbox(target), persistence(), target).await;
+            let routine = message + 1;
+            shared
+                .mailbox(target)
+                .v2_admit_ticket_with_context(
+                    queue_item(channel, routine, 1, 5, "routine".to_owned()),
+                    "routine".into(),
+                    json!({"origin":"headless","source":"wake-watch",
+                        "metadata":{"routine_id":"fixture"}}),
+                )
+                .await
+                .unwrap();
+            let person = soft_input(
+                message.into(),
+                7.into(),
+                body.into(),
+                None,
+                Some("discord"),
+                None,
+            );
+            let queued = enqueue(&shared, &shared.provider, target, &person).await;
+            assert!(queued.unwrap().enqueued);
+            let drop_routine = async |shared: &Arc<crate::services::chat::SharedData>| {
+                let cancelled = mailbox_cancel_queued_primary_message(
+                    shared,
+                    &shared.provider,
+                    target,
+                    routine.into(),
+                );
+                assert!(cancelled.await.removed.is_some());
+            };
+            let (queue_file, _) = v2_queue(&persistence(), target).unwrap();
+            let before_join = std::fs::read(&queue_file).unwrap();
             let token = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
             let request = stream.relay.request(Some(&token));
             let drive = prompt_recorded(
@@ -2177,33 +2837,59 @@ fn restarted_turns(restart: Restart) {
                 (gate.as_ref(), stream.epoch),
                 &mut seen,
             );
-            let (done, ()) = tokio::join!(Box::pin(drive), async {
+            let (done, mut held) = tokio::join!(Box::pin(drive), async {
                 let agent = &mut stream.agent;
                 let prompt = agent.open().await;
                 let mut call = tool();
                 call["status"] = json!("in_progress");
                 agent.update(call.clone()).await;
                 running.notified().await;
-                let seat = active(channel).unwrap();
-                let offer = seat.offer(
-                    pool,
-                    &shared.token_hash,
-                    message,
-                    (frame, None),
-                    |act| {
-                        act();
+                let mut offer = Box::pin(async {
+                    if !leaving {
+                        return (
+                            (shared.runtime_ports.steer_waiting)(&shared, target).await,
+                            None,
+                        );
+                    }
+                    let mailbox = shared.mailbox(target);
+                    let front = mailbox.v2_request(|slot| {
+                        let owner = slot.as_mut().unwrap();
+                        assert!(owner.promote(1)?);
+                        let front = owner.front().unwrap();
+                        assert!(owner.grant_front(&front)?);
+                        Ok(front)
+                    });
+                    let front = front.await.unwrap();
+                    let claim = claim_turn(&mailbox, message, &front).await.unwrap();
+                    let seat = active_for(channel, dialect.id()).unwrap();
+                    let input = (body.to_owned(), save_steering(target, body, &person));
+                    let token = &shared.token_hash;
+                    let admit = |action: &mut dyn FnMut()| {
+                        action();
                         true
-                    },
-                    dispatched::record_joined,
-                );
-                let (joined, ()) = tokio::join!(offer, async {
-                    let steer = agent.frame().await;
-                    assert_eq!(steer["method"], "_session/steering");
-                    agent
-                        .reply(steer["id"].clone(), json!({"outcome":"injected"}))
+                    };
+                    let joined = seat
+                        .offer(pool, token, message, input, admit, |_, _, _| Ok(()))
                         .await;
+                    (joined == SteeringOffer::Joined, claim)
                 });
-                assert_eq!(joined, SteeringOffer::Joined);
+                let steer = tokio::select! {
+                    (early, _) = &mut offer => panic!("a person behind a routine was not steered: {early}"),
+                    frame = agent.frame() => frame,
+                };
+                assert_eq!(steer["method"], "_session/steering");
+                assert!(steer.to_string().contains(body), "{steer}");
+                agent
+                    .reply(steer["id"].clone(), json!({"outcome":"injected"}))
+                    .await;
+                let (joined, held) = offer.await;
+                assert!(joined);
+                let mut waiting = vec![(routine, "routine".to_owned())];
+                if leaving {
+                    waiting.insert(0, (message, body.to_owned()));
+                }
+                assert_eq!(queue(&shared.mailbox(target)).await, waiting);
+                drop_routine(&shared).await;
                 agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"})).await;
                 match generation {
                     Generation::Quiet => (),
@@ -2216,11 +2902,15 @@ fn restarted_turns(restart: Restart) {
                 token.publish_cancel("explicit_stop");
                 assert_eq!(agent.frame().await["method"], "session/cancel");
                 agent.reply(prompt, json!({"stopReason":"cancelled"})).await;
+                held
             });
             done.unwrap();
             let recorded = snapshot(&stream.relay, key);
             assert!(recorded.user_stopped() && recorded.steered.contains(&message));
-            assert!(queue(&shared.mailbox(target)).await.is_empty());
+            assert_eq!(
+                queue(&shared.mailbox(target)).await.len(),
+                usize::from(leaving)
+            );
             let wire = Wire::default();
             let returned = generation == Generation::Quiet;
             let mut source = source;
@@ -2232,26 +2922,56 @@ fn restarted_turns(restart: Restart) {
                     shared = open();
                 }
                 let mailbox = shared.mailbox(target);
+                let crashed_before_removal = pass == 1 && !returned;
+                if crashed_before_removal {
+                    std::fs::write(&queue_file, &before_join).unwrap();
+                }
                 hydrate(&mailbox, persistence(), target).await;
                 let projection = AgyProjection(shared.clone());
-                let reconcile = async || {
+                let recover = async || {
                     record_custody_scan(root, [channel]);
-                    assert!(
-                        recover_custody(
-                            root,
-                            channel,
-                            (&dir, &header, None, None),
-                            &gate,
-                            &share(&wire),
-                            &Delivery,
-                            &projection
-                        )
-                        .await
-                        .unwrap()
-                    );
+                    recover_custody(
+                        root,
+                        channel,
+                        (&dir, &header, None, None),
+                        &gate,
+                        &share(&wire),
+                        &Delivery,
+                        &projection,
+                    )
+                    .await
+                };
+                let reconcile = async || {
+                    assert!(recover().await.unwrap());
                     assert!(unfinished(root, channel).unwrap().is_empty());
                 };
+                if let Some(claim) = held.take() {
+                    assert!(recover().await.is_err(), "returned before the queue let go");
+                    assert!(!unfinished(root, channel).unwrap().is_empty());
+                    let rows = "SELECT count(*) FROM agy_acp_steering WHERE message_id=$1";
+                    let rows = sqlx::query_scalar::<_, i64>(rows).bind(message.to_string());
+                    assert_eq!(rows.fetch_one(pool).await.unwrap(), 1);
+                    mailbox
+                        .v2_request(move |slot| {
+                            let owner = slot.as_mut().unwrap();
+                            owner
+                                .transfer_claimed((claim.front(), claim.number()))
+                                .unwrap();
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                }
                 reconcile().await;
+                if crashed_before_removal {
+                    drop_routine(&shared).await;
+                    let front = grant_stalled_for_tests(mailbox.clone(), channel).await;
+                    let front = front.unwrap();
+                    assert_eq!(front.1.message_id, message);
+                    (owner_input::drive(&shared, target).handoff)(front)
+                        .await
+                        .unwrap();
+                }
                 if pass == 0 && returned {
                     assert_eq!(
                         queue(&mailbox).await,
@@ -2519,6 +3239,7 @@ fn restarted_turns(restart: Restart) {
     }
 
     let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _steering = crate::services::agy_acp::relay::steering_tests::enable();
     let short = tempfile::tempdir_in("/tmp").unwrap();
     let base = short.path().canonicalize().unwrap();
     let _base = runtime.set_value("AGENTDESK_ROOT_DIR", base.to_str().unwrap());
@@ -2533,7 +3254,10 @@ fn restarted_turns(restart: Restart) {
         [(88341, ClaudeTui), (88342, CodexTui)]
     };
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
-    let agy = matches!(restart, Restart::AgyQuestion);
+    let agy = matches!(
+        restart,
+        Restart::AgyQuestion | Restart::Join(Dialect::Agy, ..)
+    );
     let adopt = matches!(
         restart,
         Restart::Adopt | Restart::AgyQuestion | Restart::Woken
@@ -2578,6 +3302,8 @@ fn restarted_turns(restart: Restart) {
             within(async {
                 if matches!(restart, Restart::Stop(..) | Restart::Woken) {
                     turn(Dialect::Claude, 88341).await;
+                } else if let Restart::Join(dialect, ..) = restart {
+                    turn(dialect, 88341).await;
                 } else if agy {
                     turn(Dialect::Agy, 88341).await;
                 } else {

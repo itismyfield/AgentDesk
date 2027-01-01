@@ -221,7 +221,7 @@ async fn store_on(
     };
     match requests::store_once(tx, &new).await {
         Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
-        Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
+        Ok(Stored::Same(id, publication)) => Ok((id, false, *publication)),
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }

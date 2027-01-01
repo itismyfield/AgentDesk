@@ -45,7 +45,8 @@ use crate::db::postgres::shared_config;
 use crate::db::projects::runs::active_project_thread;
 use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::hook_server::{
-    self, CHOICE_REQUESTS, restore_choice_request, settle_choice_request,
+    self, CHOICE_REQUESTS, ChoiceRequest, restore_choice_request, restore_question,
+    settle_choice_request,
 };
 use crate::services::session_host::model::BlockedKind;
 use crate::services::session_host::registry::CoreExecution;
@@ -53,6 +54,8 @@ use crate::services::session_host::registry::CoreExecution;
 const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
+const SENDING: &str = "답을 전달하는 중이에요. 결과는 카드에 표시할게요.";
+const NEXT_QUESTION: &str = "답을 골랐어요. 카드에서 다음 질문에 답해 주세요.";
 const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 
 const DISCONNECTED: &str = "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.";
@@ -297,10 +300,11 @@ async fn pressed(
     }
 }
 
-fn taken(answer: Result<bool, Refused>) -> Result<bool, Error> {
+fn taken(answer: Result<bool, Refused>, more: bool) -> Result<Option<&'static str>, Error> {
+    let next = if more { NEXT_QUESTION } else { SENDING };
     match answer {
         Err(Refused::Unavailable(error)) => Err(error),
-        answer => Ok(answer.unwrap_or(false)),
+        answer => Ok(answer.unwrap_or(false).then_some(next)),
     }
 }
 
@@ -309,12 +313,12 @@ pub(super) async fn click(
     access: Option<Access>,
     i: &ComponentInteraction,
     provider: &ProviderKind,
-) -> Result<bool, Error> {
+) -> Result<Option<&'static str>, Error> {
     let Some(access) = access else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some((mut row, index)) = pressed(pool, &access, i.into(), provider).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     let card = &row.card;
     let channel = super::ids::channel_id(i.channel_id);
@@ -324,15 +328,17 @@ pub(super) async fn click(
             super::http::channel_message_value(&http, channel, MessageId::new(card.message)).await;
         if !message.is_ok_and(|m| card.delivered(&m).unwrap_or(false)) {
             row.change(pool, Card::incomplete).await?;
-            return Ok(false);
+            return Ok(None);
         }
     }
+    let more = card.prompt.next.is_some();
     let reply = match &i.data.kind {
         Kind::Button => Reply::Button,
         Kind::StringSelect { values } => Reply::Picked(values.clone()),
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
-    taken(row.take(pool, (index, i.user.id.get()), reply, None).await)
+    let person = (index, i.user.id.get());
+    taken(row.take(pool, person, reply, None).await, more)
 }
 
 pub(super) async fn component(
@@ -355,7 +361,7 @@ pub(super) async fn component(
             Ok(Ok(Some(form))) => form,
             other => {
                 let failed = other.unwrap_or_else(|late| Err(late.into()));
-                let content = receipt(failed.map(|_| false));
+                let content = receipt(failed.map(|_| None));
                 json!({"type":4,"data":{"flags":64,"content":content}})
             }
         };
@@ -376,7 +382,7 @@ pub(super) async fn component(
             )
             .await
         }
-        Some(_) => Ok(false),
+        Some(_) => Ok(None),
         None => Err("postgres unavailable".into()),
     };
     i.edit_response(ctx, text_reply::edit().content(receipt(taken)))
@@ -384,10 +390,9 @@ pub(super) async fn component(
     Ok(true)
 }
 
-pub(super) fn receipt(taken: Result<bool, Error>) -> &'static str {
+pub(super) fn receipt(taken: Result<Option<&'static str>, Error>) -> &'static str {
     match taken {
-        Ok(true) => "답을 전달하는 중이에요. 결과는 카드에 표시할게요.",
-        Ok(false) => TAKEN,
+        Ok(taken) => taken.unwrap_or(TAKEN),
         Err(error) if error.is::<NotAllowed>() => "이 봇을 사용할 권한이 없어요.",
         Err(error) => {
             tracing::warn!(%error, "session choice click unconfirmed");
@@ -444,9 +449,9 @@ pub(super) async fn write(
     access: Option<Access>,
     m: &ModalInteraction,
     provider: &ProviderKind,
-) -> Result<bool, Error> {
+) -> Result<Option<&'static str>, Error> {
     let (Some(access), Some(message)) = (access, &m.message) else {
-        return Ok(false);
+        return Ok(None);
     };
     let text = m
         .data
@@ -467,10 +472,13 @@ pub(super) async fn write(
     };
     let Some((text, (mut row, index))) = text.zip(pressed(pool, &access, press, provider).await?)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let person = (index, m.user.id.get());
-    taken(row.take(pool, person, Reply::Written(text), None).await)
+    taken(
+        row.take(pool, person, Reply::Written(text), None).await,
+        false,
+    )
 }
 
 struct Worker {
@@ -585,20 +593,31 @@ impl Worker {
             let card = &row.card;
             let old = card.boot != self.boot;
             let question = window.as_ref().and_then(|w| w.question.as_ref());
+            let gone = |id: &str| question.is_none_or(|q| q.request.1 != id);
+            if let Some(id) = card.live_question()
+                && let Some(kept) = &card.prompt.kept
+                && restore_question(&card.nonce, id, kept)
+            {
+                return Ok(Some(Duration::ZERO));
+            }
+            let asks = card.live_question().is_some();
             let missing = match card.hook() {
-                Some(id) => old && question.is_none_or(|q| q.request.1 != id),
+                Some(id) if asks => gone(id) && hook_server::permission_end(id).is_none(),
+                Some(id) => old && gone(id),
                 None => {
                     old && (seen.is_none()
                         || (card.recorded() || card.prompt.missing_start) && window.is_none())
                 }
             };
-            if missing
-                && card.hook().and_then(hook_server::permission_end) != Some("expired")
-                && let Some(left) = SEEN_AGAIN_WITHIN
-                    .checked_sub(self.lost.get_or_insert_with(Instant::now).elapsed())
-            {
-                self.nonce = Some(card.nonce.clone());
-                return Ok(Some(left.min(RETRY)));
+            if missing && card.hook().and_then(hook_server::permission_end) != Some("expired") {
+                let lost = self.lost.get_or_insert_with(Instant::now).elapsed();
+                if let Some(left) = SEEN_AGAIN_WITHIN.checked_sub(lost) {
+                    self.nonce = Some(card.nonce.clone());
+                    return Ok(Some(left.min(RETRY)));
+                }
+                if let Some(id) = card.live_question().filter(|_| old) {
+                    hook_server::stop_requests(&[id.to_owned()], Utc::now());
+                }
             }
             if let Some(w) = &window
                 && (old || w.opened != card.opened && w.record.is_none())
@@ -607,7 +626,8 @@ impl Worker {
             }
         }
         self.lost = None;
-        let prompt = self.prompt(window.as_ref(), project).await?;
+        let card = row.as_ref().map(|row| &row.card);
+        let prompt = self.prompt(window.as_ref(), project, card).await?;
         let now = window.zip(prompt);
         let http = crate::services::chat::outbound::bot_http::bot(&self.shared.http);
         let http = http.ok_or("discord client unavailable")?;
@@ -630,6 +650,13 @@ impl Worker {
                 self.covered_permission = Some(covered);
             }
             let wait = self.advance(&mut row, same, now.is_none()).await?;
+            if row.card.state == State::Closed
+                && let Some(id) = row.card.live_question()
+                && let Some((w, _)) = &now
+                && w.question.as_ref().is_some_and(|q| q.request.1 == id)
+            {
+                hook_server::stop_requests(&[id.to_owned()], Utc::now());
+            }
             let keep = row.card.permission_window.is_some()
                 || row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
             let retain = same.is_some_and(|(window, _)| window.answers_with(Text) || keep)
@@ -670,10 +697,12 @@ impl Worker {
         });
         let covered = prompt.request.is_none()
             && !window.folder_trust()
-            && window
-                .record
-                .as_ref()
-                .is_some_and(|r| r.kind == Some(BlockedKind::Permission))
+            && window.record.as_ref().is_some_and(|r| {
+                matches!(
+                    r.kind,
+                    Some(BlockedKind::Permission | BlockedKind::Question)
+                )
+            })
             && prompt
                 .reported_at
                 .is_some_and(|stamp| self.covered_permission == Some((window.opened, stamp)));
@@ -714,7 +743,20 @@ impl Worker {
         &self,
         window: Option<&ChoiceWindow>,
         project: bool,
+        card: Option<&Card>,
     ) -> Result<Option<Prompt>, Error> {
+        if let Some(w) = window
+            && let Some(WindowQuestion { request, .. }) = &w.question
+            && let (_, id, ChoiceRequest::Survey(questions)) = request
+            && let Some(card) = card.filter(|card| card.hook() == Some(id))
+        {
+            let answers = &card.answers;
+            let valid = answers.len() < questions.len()
+                && answers.iter().zip(questions).all(|(a, q)| q.accepts(a));
+            return Ok(describe(w, project)
+                .filter(|_| valid)
+                .and_then(|first| answers.iter().try_fold(first, |p, _| p.following())));
+        }
         let prompt = if let Some(w) = window
             && w.record.as_ref().and_then(|r| r.kind) == Some(BlockedKind::Permission)
             && w.question.is_none()
@@ -784,7 +826,7 @@ impl Worker {
                 return Ok(());
             }
         }
-        let Some(mut prompt) = self.prompt(Some(window), project).await? else {
+        let Some(mut prompt) = self.prompt(Some(window), project, Some(card)).await? else {
             return Ok(());
         };
         if !live {
@@ -865,6 +907,7 @@ impl Worker {
             shown: 0,
             picked: None,
             selected: Vec::new(),
+            answers: Vec::new(),
             upload: None,
             result: None,
             prompt,
@@ -1292,6 +1335,7 @@ pub(super) mod tests {
             shown: 1,
             picked: None,
             selected: vec![],
+            answers: vec![],
             upload: None,
             result: None,
             prompt: describe(&window, false).unwrap(),

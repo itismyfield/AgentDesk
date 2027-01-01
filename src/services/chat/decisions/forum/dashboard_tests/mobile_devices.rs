@@ -193,7 +193,13 @@ async fn mobile_pairing_dm_is_claimed_after_a_concurrent_reader_releases_it_pg()
         .unwrap();
     let button = Secret::generate();
     let pool = rig.pool.clone();
-    let claim = claim_dm(&pool, PairingFor::Mobile, OWNER, &button.hash);
+    let claim = claim_dm(
+        &pool,
+        PairingFor::Mobile,
+        id,
+        discord_mock::BOT_ID,
+        &button.hash,
+    );
     tokio::pin!(claim);
     let waiting = poll_within(
         async || {
@@ -221,6 +227,172 @@ async fn mobile_pairing_dm_is_claimed_after_a_concurrent_reader_releases_it_pg()
     reader.commit().await.unwrap();
     let claimed = await_within(claim, WAIT_CAP).await.unwrap().unwrap();
     assert_eq!(claimed.pairing_id, id);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_pairing_dm_follows_the_decision_dm_bot_and_loses_its_buttons_on_expiry_pg() {
+    let rig = Rig::new().await;
+    let (app, server) = rig.servers(false);
+    rig.ask_with(json!({"recipient": {"dm_only": OWNER.to_string()}}))
+        .await;
+    rig.sweep().await;
+    assert_eq!(rig.mock.lock().unwrap().dm_cards.len(), 1);
+    let others = [
+        rig.bot(discord_mock::BOT_ID + 1).await,
+        rig.bot(discord_mock::BOT_ID + 2).await,
+    ];
+
+    rig.open(&server).await;
+    assert_eq!(Phone::new().open(&app).await.status, 201);
+    for other in &others {
+        rig.pairing_turn(&rig.registry, other).await;
+    }
+    assert_eq!(rig.mock.lock().unwrap().dms, Vec::<Value>::new());
+    let (registry, node) = rig.node().await;
+    tokio::join!(
+        rig.pairing_turn(&rig.registry, &rig.shared),
+        rig.pairing_turn(&registry, &node)
+    );
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 2);
+
+    rig.mock.lock().unwrap().dm_edits.clear();
+    rig.sql("UPDATE user_session_pairings SET expires_at = NOW()")
+        .await;
+    rig.sql("UPDATE mobile_pairings SET expires_at = NOW()")
+        .await;
+    for other in &others {
+        rig.pairing_turn(&rig.registry, other).await;
+    }
+    assert_eq!(rig.mock.lock().unwrap().dm_edits, Vec::<Value>::new());
+    for _ in 0..2 {
+        tokio::join!(
+            rig.pairing_turn(&rig.registry, &rig.shared),
+            rig.pairing_turn(&registry, &node)
+        );
+    }
+    {
+        let forum = rig.mock.lock().unwrap();
+        assert_eq!(forum.dms.len(), 2);
+        assert_eq!(forum.dm_edits.len(), 2);
+        for edit in &forum.dm_edits {
+            assert!(edit["content"].as_str().unwrap().contains("시간이 지난"));
+            assert_eq!(edit["components"], json!([]));
+        }
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_pairing_dm_comes_from_the_bot_of_the_ops_alert_decision_agent_pg() {
+    let rig = Rig::with_env_lock().await;
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let mut config = crate::config::Config::default();
+    let workspace = crate::config::WorkspaceConfig {
+        decision_agent: "asker".into(),
+        ops_alerts: true,
+        ..Default::default()
+    };
+    config.workspaces.insert("lab".into(), workspace);
+    crate::config_live_reload::install(config);
+    let (app, server) = rig.servers(false);
+    let other = rig.bot(discord_mock::BOT_ID + 1).await;
+    rig.registry.register("codex".into(), other.clone()).await;
+
+    rig.open(&server).await;
+    rig.pairing_turn(&rig.registry, &other).await;
+    assert_eq!(rig.mock.lock().unwrap().dms, Vec::<Value>::new());
+    rig.pairing_turn(&rig.registry, &rig.shared).await;
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
+    rig.ask_with(json!({"recipient": {"dm_only": OWNER.to_string()}}))
+        .await;
+    rig.sweep().await;
+    assert_eq!(rig.mock.lock().unwrap().dm_cards.len(), 1);
+
+    rig.sql(
+        "UPDATE agents SET provider = 'codex', discord_channel_cdx = discord_channel_id,
+             discord_channel_cc = NULL",
+    )
+    .await;
+    assert_eq!(Phone::new().open(&app).await.status, 201);
+    rig.pairing_turn(&rig.registry, &rig.shared).await;
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
+    rig.pairing_turn(&rig.registry, &other).await;
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 2);
+    drop(live);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_pairing_dm_comes_from_the_default_ai_bot_without_an_ops_alert_workspace_pg() {
+    let rig = Rig::with_env_lock().await;
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    crate::config_live_reload::install(crate::config::Config::default());
+    let (_, server) = rig.servers(false);
+    let other = rig.bot(discord_mock::BOT_ID + 1).await;
+    rig.registry.register("codex".into(), other.clone()).await;
+
+    rig.open(&server).await;
+    rig.pairing_turn(&rig.registry, &other).await;
+    assert_eq!(rig.mock.lock().unwrap().dms, Vec::<Value>::new());
+    rig.pairing_turn(&rig.registry, &rig.shared).await;
+    assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
+    drop(live);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_pairing_dm_comes_from_the_first_registered_ai_when_no_default_is_written_pg() {
+    use crate::config::DiscordConfig;
+
+    let rig = Rig::with_env_lock().await;
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let (_, server) = rig.servers(false);
+    for (registered, switchable, sender) in [
+        (&["codex"][..], &[][..], "codex"),
+        (&["antigravity"][..], &[][..], "antigravity"),
+        (&["antigravity", "codex"][..], &[][..], "codex"),
+        (
+            &["codex", "antigravity", "claude"][..],
+            &["asker"][..],
+            "claude",
+        ),
+    ] {
+        let channels: serde_json::Map<_, _> = registered
+            .iter()
+            .map(|ai| (ai.to_string(), json!({"id": CHANNEL.to_string()})))
+            .collect();
+        let slots: serde_json::Map<_, _> = DiscordConfig::PROVIDER_SLOTS
+            .into_iter()
+            .zip(registered)
+            .map(|(slot, ai)| (slot.to_string(), json!({"provider": ai})))
+            .collect();
+        let config = serde_json::from_value(json!({
+            "server": {},
+            "discord": {"bots": slots, "channel_ai_switch": switchable},
+            "agents": [{"id": "asker", "name": "Asker", "channels": channels}],
+        }));
+        crate::config_live_reload::install(config.unwrap());
+        let registry = crate::services::chat::outbound::registry::new_registry();
+        let mut bots = Vec::new();
+        for (id, ai) in (discord_mock::BOT_ID..).zip(registered) {
+            let bot = rig.bot(id).await;
+            registry.register(ai.to_string(), bot.clone()).await;
+            bots.push((*ai, bot));
+        }
+        rig.mock.lock().unwrap().dms.clear();
+        rig.sql("DELETE FROM user_session_pairings").await;
+
+        rig.open(&server).await;
+        for (ai, bot) in &bots {
+            let before = rig.mock.lock().unwrap().dms.len();
+            rig.pairing_turn(&registry, bot).await;
+            rig.pairing_turn(&registry, bot).await;
+            let sent = rig.mock.lock().unwrap().dms.len() - before;
+            assert_eq!(sent, usize::from(*ai == sender), "{registered:?} {ai}");
+        }
+    }
+    drop(live);
     rig.close().await;
 }
 

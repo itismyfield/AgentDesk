@@ -1027,9 +1027,14 @@ pub fn allows_channel_input(state: &Value, provider: &str) -> bool {
 
 pub async fn can_join_turn(pool: &PgPool, channel: u64, provider: &str) -> bool {
     channel_snapshot(pool, channel).await.is_ok_and(|state| {
+        let read = &state["read"][provider];
+        let taken = &read["pending"];
         allows_channel_input(&state, provider)
             && state["reset"][provider] != true
-            && state["read"][provider]["from"].is_null()
+            && (read["from"].is_null()
+                || taken.is_object()
+                    && taken["from"].is_null()
+                    && taken.get("revision") == Some(&read["revision"]))
     })
 }
 

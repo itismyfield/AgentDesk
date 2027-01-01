@@ -139,7 +139,6 @@ mod live {
     pub(super) fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
         let restart = &shared.restart;
         (!live.text.trim().is_empty() || !live.uploads.is_empty())
-            && !crate::services::chat::actions::is_text_command(live.text)
             && !shared.channel_restart_recovery_pending(live.channel_id)
             && !restart.restart_pending.load(Relaxed)
             && !restart.shutting_down.load(Relaxed)
@@ -174,12 +173,6 @@ mod live {
     }
 }
 pub async fn offered((receiver, data): (&Data, &Data), live: &LiveText<'_>) -> bool {
-    if let Some(pool) = &data.shared.pg_pool
-        && !crate::db::agents::can_join_turn(pool, live.channel_id.get(), data.provider.as_str())
-            .await
-    {
-        return false;
-    }
     if let Some(offer) = self::acp_steer::offer(data, live).await {
         settle((receiver, data), live, offer).await;
         return true;

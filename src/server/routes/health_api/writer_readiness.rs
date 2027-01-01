@@ -1,7 +1,5 @@
 use serde_json::{Value, json};
 
-use crate::domain::provider::ProviderKind;
-use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::mode_evidence;
 use crate::services::session_host::thread_host::reattach_route_for;
 use crate::services::tui_o::cutover::{
@@ -33,12 +31,8 @@ pub(super) fn attach(
     let rows = cutover::boot_ownership()
         .into_iter()
         .filter_map(|(channel, kind, candidate)| {
-            let provider = match kind? {
-                RuntimeHandoffKind::ClaudeTui => ProviderKind::Claude,
-                RuntimeHandoffKind::CodexTui => ProviderKind::Codex,
-                _ => return None,
-            };
-            let [(mode, why), (next_mode, next_why)] = mode_evidence(&provider, channel);
+            let provider = kind?.provider()?;
+            let [(mode, why), (next_mode, next_why)] = mode_evidence(provider, channel);
             let provider = provider.as_str();
             let route = intake_route::route(provider, channel);
             let reason = match route {
@@ -85,6 +79,9 @@ pub(super) fn attach(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::domain::provider::ProviderKind;
+    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::tui_o::cutover::test_override;
 
     #[cfg(unix)]

@@ -47,8 +47,8 @@ pub fn allows_input(enabled: bool, provider: &ProviderKind) -> bool {
     enabled && *provider == ProviderKind::Antigravity
 }
 
-pub fn independent_task(provider: &ProviderKind, text: &str) -> bool {
-    *provider == ProviderKind::Antigravity && text.starts_with("DISPATCH:")
+pub fn independent_task(text: &str) -> bool {
+    text.starts_with("DISPATCH:")
 }
 
 impl ExecutionPlan {

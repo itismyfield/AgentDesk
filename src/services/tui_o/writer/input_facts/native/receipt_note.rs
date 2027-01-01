@@ -2,13 +2,15 @@ use super::{Registration, SourceBinding, Ticket};
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+type Noted = (u64, Option<u64>, u64, &'static str);
+
 pub fn held(
     channel: u64,
     (ticket, binding_seq): (Option<&Ticket>, u64),
     step: &'static str,
     error: &dyn std::fmt::Display,
 ) {
-    static NOTED: OnceLock<Mutex<HashSet<(u64, Option<u64>, u64, &'static str)>>> = OnceLock::new();
+    static NOTED: OnceLock<Mutex<HashSet<Noted>>> = OnceLock::new();
     let user_msg_id = ticket
         .and_then(|ticket| ticket.key.primary())
         .filter(|id| *id != 0);

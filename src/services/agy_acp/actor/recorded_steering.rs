@@ -16,7 +16,7 @@ use crate::services::agy_acp::relay::{
     Header, SteerRequest, Steered, fence_steering, observe_steering_at_barrier, steering_outcome,
     submit_steering,
 };
-use crate::services::agy_acp::steering::{Joined, join, message_owner, retract};
+use crate::services::agy_acp::steering::{Joined, LANE_INPUT, join, message_owner, retract};
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
 use crate::services::tui_o::ownership::{self, OwnershipGate};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
@@ -197,8 +197,10 @@ pub async fn prior_offer(
         Ok(Some((true, false))) => persist(provider, channel, message, record).await,
         Ok(Some((true, true))) => Joined,
         Ok(None) => Queue,
-        Ok(Some((false, _))) if provider == ProviderKind::Antigravity => {
-            let Some(seat) = active_for(channel, provider.as_str()) else {
+        Ok(Some((false, _))) => {
+            let Some(seat) =
+                active_for(channel, provider.as_str()).filter(|seat| !seat.dialect.streams())
+            else {
                 return Held;
             };
             let accepted = match &seat.target {
@@ -220,7 +222,7 @@ pub async fn prior_offer(
                 Held
             }
         }
-        Ok(Some((false, _))) | Err(_) => Held,
+        Err(_) => Held,
     }
 }
 
@@ -318,7 +320,10 @@ impl Active {
         }
         let owner = (self.dialect.id(), token);
         let allowed = || admit(&mut || {});
-        let original = saved.as_deref().unwrap_or(&frame);
+        let original = saved
+            .as_deref()
+            .filter(|saved| streams || *saved == LANE_INPUT)
+            .unwrap_or(&frame);
         let joined = join(pool, key, header, owner, message, original, allowed).await;
         let offer = match joined {
             Ok(Joined::AlreadyOwned) if streams => {

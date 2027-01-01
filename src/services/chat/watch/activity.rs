@@ -765,14 +765,7 @@ struct HostReading {
 #[cfg(unix)]
 impl HostReading {
     fn current(&self, key: &Key, notice: &NoticeObservation) -> bool {
-        reattach_route_for(
-            key.channel,
-            match key.provider {
-                ShadowProvider::Claude => "claude",
-                ShadowProvider::Codex => "codex",
-            },
-        )
-        .as_ref()
+        reattach_route_for(key.channel, key.provider.provider().as_str()).as_ref()
             == Some(&self.route)
             && !matches!(&notice.identity, notice_identity::ExecutionIdentity::Nonce(n) if n != &self.nonce)
             && crate::services::tui_prompt_dedupe::hosted_listing(&key.session)
@@ -1024,7 +1017,7 @@ fn judge_with_policy(
                 Outcome::Source { facts, .. } => facts
                     .resume_point()
                     .cloned()
-                    .map(|resume| Reload::Full(facts.binding().clone(), resume)),
+                    .map(|resume| Reload::Full(Box::new((facts.binding().clone(), resume)))),
                 Outcome::Tail(reader) if reader.facts.resume_point().is_some() => {
                     Some(Reload::Tail(reader))
                 }
@@ -1173,7 +1166,7 @@ fn no_turn_evidence(ports: &dyn Ports, key: &Key) -> Observed {
 
 enum Reload {
     Proof(Outcome),
-    Full(SourceBinding, Resume),
+    Full(Box<(SourceBinding, Resume)>),
     Tail(Box<tail::TailReader>),
 }
 
@@ -1202,7 +1195,8 @@ fn rebuild(
         crate::services::tui_o::shadow::capture::io_trace::take();
         let (outcome, grown) = match resume {
             Some(Reload::Proof(outcome)) => effort_restart::refresh(outcome, worker_ports.as_ref(), &key),
-            Some(Reload::Full(binding, resume)) => {
+            Some(Reload::Full(full)) => {
+                let (binding, resume) = *full;
                 read_from(InputFacts::resume(binding, &resume), false, worker_ports.as_ref(), &key)
             }
             Some(Reload::Tail(mut reader)) => match reader.resume() {

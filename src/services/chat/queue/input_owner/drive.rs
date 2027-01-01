@@ -8,9 +8,8 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
-use super::origin::steerable;
+use super::origin::{joins_text, steerable};
 use super::refusal::{Attempt, Cause, Refusal};
-use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
 use crate::services::chat::grant_fence::GrantFence;
 use crate::services::chat::pg_wakeup;
@@ -856,14 +855,20 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
         .map(|(front, timed, _)| (front, timed))
 }
 
+fn routine(item: &PendingQueueItem) -> bool {
+    item.queued_execution().is_some_and(|ctx| {
+        crate::domain::agent_handoff::is_routine_input(ctx["source"].as_str(), ctx.get("metadata"))
+    })
+}
+
 async fn next_grant<'a>(
     lane: &'a Lane,
     drive: &Drive,
     stalled: bool,
     pass: Pass,
 ) -> Option<(Front, bool, Option<tokio::sync::MutexGuard<'a, ()>>)> {
+    use crate::services::agy_acp::recorded_steering::active_for;
     use crate::services::session_host::surface_policy::uses_relay;
-    use ProviderKind::{Antigravity, Claude, Codex};
 
     if shutting_down(drive.shutdown.as_ref()) {
         return None;
@@ -874,15 +879,15 @@ async fn next_grant<'a>(
     let channel = drive.channel;
     let mut order = None;
     let steering = if let Some(super::delay_notice::DelayNotice::Discord(shared)) = &drive.notice
-        && shared.provider == Antigravity
-        && let Some(pool) = &shared.pg_pool
-        && let Some(seat) =
-            crate::services::agy_acp::recorded_steering::active_for(channel, Antigravity.as_str())
+        && uses_relay(&shared.provider, channel)
+        && shared.pg_pool.is_some()
+        && let Some(seat) = active_for(channel, shared.provider.as_str())
     {
         order = Some(lane.steering.lock().await);
-        crate::db::agents::can_join_turn(pool, channel, Antigravity.as_str())
+        shared
+            .joins_turn(channel)
             .await
-            .then_some(seat)
+            .then(|| (shared.provider.clone(), seat))
     } else {
         None
     };
@@ -894,14 +899,11 @@ async fn next_grant<'a>(
                 return Ok(Err(None));
             }
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            let steering = owner.is_for(&Antigravity)
-                && steering.is_some_and(|seat| {
-                    crate::services::agy_acp::recorded_steering::active_for(
-                        channel,
-                        Antigravity.as_str(),
-                    )
-                    .is_some_and(|active| Arc::ptr_eq(&seat, &active))
-                });
+            let steering = steering.is_some_and(|(provider, seat)| {
+                owner.is_for(&provider)
+                    && active_for(channel, provider.as_str())
+                        .is_some_and(|active| Arc::ptr_eq(&seat, &active))
+            });
             if (stalled || recheck || steering) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));
             }
@@ -919,16 +921,21 @@ async fn next_grant<'a>(
                 return Ok(Err(None));
             }
             let mut front = owner.front();
-            let acp = [Antigravity, Claude, Codex]
-                .iter()
-                .any(|provider| owner.is_for(provider) && uses_relay(provider, channel));
-            if running
-                && eligible.is_none()
-                && let Some(waiting) = (front.as_ref()).filter(|_| acp || owner.waits_for_turn(0))
+            let acp = owner
+                .provider()
+                .is_some_and(|provider| uses_relay(&provider, channel));
+            if eligible.is_none()
+                && let Some(waiting) = front.as_ref()
+                && (running || routine(&waiting.1))
             {
-                if acp || !owner.prefer_person(waiting)? {
+                let source = (waiting.1.message_id, waiting.1.queued_generation);
+                let waits = running && (acp || owner.waits_for_turn(0));
+                let starting = (acp || !waits) && owner.front_outstanding();
+                let moved = !starting
+                    && owner.prefer_person(waiting, |text| !running || acp || joins_text(text))?;
+                if waits && (acp || !moved) {
                     return Ok(Err(Some(FrontState {
-                        source: (waiting.1.message_id, waiting.1.queued_generation),
+                        source,
                         blocked: Some(DriveBlock::TurnRunning),
                     })));
                 }

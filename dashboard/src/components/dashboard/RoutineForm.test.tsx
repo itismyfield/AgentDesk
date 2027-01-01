@@ -235,4 +235,42 @@ describe("RoutineForm labels and helper text accessibility", () => {
     });
     expect(onSaved).toHaveBeenCalledWith(savedRecord);
   });
+
+  async function submitNew(language: "en" | "ko", name: string, description: string) {
+    await act(async () => {
+      root.render(
+        <RoutineForm language={language} t={language === "ko" ? koT : enT} onCancel={vi.fn()} onSaved={vi.fn()} />,
+      );
+    });
+    container.querySelector<HTMLInputElement>('input[name="name"]')!.value = name;
+    container.querySelector<HTMLTextAreaElement>('textarea[name="description"]')!.value = description;
+    container.querySelector<HTMLInputElement>('input[name="script_ref"]')!.value = "water.js";
+    await act(async () => {
+      container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+  }
+
+  it("saves an English name and description on the English screen without showing Korean", async () => {
+    api.createRoutine.mockResolvedValue({ routine: makeRoutine() });
+    await submitNew("en", "Water reminder", "Every hour, remind me to drink water.");
+
+    expect(api.createRoutine).toHaveBeenCalledWith(expect.objectContaining({
+      name: "Water reminder",
+      description: "Every hour, remind me to drink water.",
+    }));
+    expect(container.innerHTML).not.toMatch(/[가-힣]/);
+  });
+
+  it.each([
+    ["ko", "Water reminder", "매시간 물을 마셔요.", "이름을 한국어로 입력해 주세요."],
+    ["ko", "물 마시기", "Every hour.", "언제 무엇을 해 주는지 한국어 한 줄로 입력해 주세요."],
+    ["en", " ", "Every hour.", "Enter a name."],
+    ["en", "Water reminder", " ", "Describe what happens and when in one line."],
+    ["en", "Water reminder", "Every hour.\nDrink water.", "Describe what happens and when in one line."],
+  ] as const)("refuses %s input %j / %j", async (language, name, description, message) => {
+    await submitNew(language, name, description);
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(message);
+    expect(api.createRoutine).not.toHaveBeenCalled();
+  });
 });

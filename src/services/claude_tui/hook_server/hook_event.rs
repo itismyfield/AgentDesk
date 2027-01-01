@@ -6,7 +6,7 @@ pub use crate::services::agent_protocol::choice::{
     CHOICE_REQUESTS, ChoiceRequest, permission_end, permission_open,
 };
 use crate::services::agent_protocol::choice::{
-    Pending, expire_pending, permission_call, stop_pending,
+    Pending, expire_pending, permission_call, stop_pending, stop_requests,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -69,21 +69,43 @@ struct Tool {
     agent: Option<String>,
     agent_type: String,
     input: u64,
-    detail: ChoiceRequest,
+    detail: Option<ChoiceRequest>,
 }
 
 impl Tool {
+    fn shown(&self, shown: impl Fn(&ChoiceRequest) -> bool) -> bool {
+        self.detail.as_ref().is_some_and(shown)
+    }
+
     fn same(&self, other: &Self) -> bool {
         self.agent == other.agent && self.input == other.input && self.detail == other.detail
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeptChoice(Value, String, Tool);
+
+impl PartialEq for KeptChoice {
+    fn eq(&self, other: &Self) -> bool {
+        let stable = |t: &Tool| (t.agent.clone(), t.agent_type.clone(), t.detail.clone());
+        (&self.0, &self.1, stable(&self.2)) == (&other.0, &other.1, stable(&other.2))
+    }
+}
+
+struct Waiting {
+    id: String,
+    started: DateTime<Utc>,
+    prompt: Value,
+    tool: Tool,
+    call: Option<String>,
+    claimed: bool,
+}
 
 #[derive(Default)]
 struct Execution {
     prompt: Value,
+    prompt_at: DateTime<Utc>,
+    waiting: Vec<Waiting>,
     calls: Vec<(String, Tool)>,
     asked: Vec<(u64, Option<String>, Tool)>,
     answers: Vec<(u64, String, Option<String>, Value)>,
@@ -98,7 +120,47 @@ impl Execution {
             .retain(|(_, _, owner, _)| owner.as_deref() != agent);
         self.overflow.remove(&agent.map(str::to_owned));
         let empty = self.calls.is_empty() && self.asked.is_empty() && self.answers.is_empty();
-        empty && self.overflow.is_empty()
+        empty && self.overflow.is_empty() && self.waiting.is_empty()
+    }
+
+    fn end(&mut self, at: DateTime<Utc>, over: impl Fn(&Waiting) -> bool) {
+        let ended = self.waiting.extract_if(.., |w| over(w)).map(|w| w.id);
+        stop_requests(&ended.collect::<Vec<_>>(), at);
+    }
+
+    fn rivals(&self, id: &str) -> impl Iterator<Item = &Waiting> {
+        let own = self.waiting.iter().find(|w| w.id == id);
+        let call = own.and_then(|w| Some((w.call.as_ref()?, &w.tool.agent)));
+        self.waiting.iter().filter(move |w| {
+            w.id != id && call.is_some() && call == w.call.as_ref().zip(Some(&w.tool.agent))
+        })
+    }
+
+    fn bind(&mut self, nonce: &str) {
+        for w in &mut self.waiting {
+            let same = |t: &Tool| t.agent == w.tool.agent && t.input == w.tool.input;
+            let mut matching = self.calls.iter().filter(|(_, call)| same(call));
+            if w.call.is_none() {
+                w.call = matching.next().map(|(id, _)| id.clone());
+                w.call.take_if(|_| matching.next().is_some());
+            }
+            let own = |(id, t): &(String, Tool)| w.call.as_ref() == Some(id) && same(t);
+            if w.prompt.is_null() && w.tool.agent.is_none() && self.calls.iter().any(own) {
+                w.prompt = self.prompt.clone();
+            }
+        }
+        self.end(Utc::now(), |w| {
+            let over =
+                |call| permission_end(&finished(nonce, w.tool.agent.as_deref(), call)).is_some();
+            w.call.as_deref().is_some_and(over)
+        });
+        let late = self.waiting.iter().map(|w| w.id.clone());
+        let late = late.filter(|id| self.rivals(id).any(|w| w.claimed));
+        stop_requests(&late.collect::<Vec<_>>(), Utc::now());
+    }
+
+    fn bound(&self, id: &str) -> bool {
+        self.waiting.iter().any(|w| w.id == id && w.call.is_some())
     }
 }
 
@@ -112,9 +174,23 @@ fn keep<T>(items: &mut Vec<T>, item: T) -> Option<T> {
     lost
 }
 
-pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: DateTime<Utc>) {
+fn question_tool(payload: &Value) -> Option<Tool> {
     use std::hash::BuildHasher;
     static INPUTS: LazyLock<std::hash::RandomState> = LazyLock::new(std::hash::RandomState::new);
+    let input = &payload["tool_input"];
+    (payload["tool_name"] == "AskUserQuestion").then(|| Tool {
+        detail: ChoiceRequest::single(input, "label"),
+        input: INPUTS.hash_one(input),
+        agent: payload["agent_id"].as_str().map(str::to_owned),
+        agent_type: payload["agent_type"].as_str().unwrap_or("").into(),
+    })
+}
+
+fn finished(nonce: &str, agent: Option<&str>, call: &str) -> String {
+    format!("{nonce}/{}/{call}", agent.unwrap_or_default())
+}
+
+pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: DateTime<Utc>) {
     let agent = payload["agent_id"].as_str();
     if !payload["agent_id"].is_null() && agent.is_none_or(str::is_empty) {
         return;
@@ -125,7 +201,10 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
         || (*kind == HookEventKind::SubagentStop && !root)
     {
         stop_pending(nonce, at, Some(&payload["agent_id"]));
-        if executions.get_mut(nonce).is_some_and(|e| e.retire(agent)) {
+        if executions.get_mut(nonce).is_some_and(|e| {
+            e.end(at, |w| w.tool.agent.as_deref() == agent && w.started <= at);
+            e.retire(agent)
+        }) {
             executions.remove(nonce);
         }
         return;
@@ -135,21 +214,10 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
         expire_pending(nonce, payload, at);
         return;
     }
-    let Some(name) = payload["tool_name"].as_str() else {
+    if !payload["tool_name"].is_string() {
         return;
-    };
-    let input = &payload["tool_input"];
-    let tool = || {
-        if name != "AskUserQuestion" {
-            return None;
-        }
-        Some(Tool {
-            detail: ChoiceRequest::single(input, "label")?,
-            input: INPUTS.hash_one((name, input)),
-            agent: agent.map(str::to_owned),
-            agent_type: payload["agent_type"].as_str().unwrap_or("").into(),
-        })
-    };
+    }
+    let tool = || question_tool(payload);
     let execution = executions.entry(nonce.to_owned()).or_default();
     if root
         && matches!(
@@ -162,7 +230,11 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
         && execution.prompt != payload["prompt_id"]
     {
         execution.retire(None);
-        execution.prompt = payload["prompt_id"].clone();
+        let prompt = &payload["prompt_id"];
+        execution.end(at, |w| {
+            w.tool.agent.is_none() && w.prompt.is_string() && w.prompt != *prompt && w.started <= at
+        });
+        (execution.prompt, execution.prompt_at) = (prompt.clone(), at);
     }
     let id = payload["tool_use_id"].as_str().filter(|id| !id.is_empty());
     match (kind, id) {
@@ -173,14 +245,21 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
                 .retain(|(known, call)| known != id || call.agent.as_deref() != agent);
             let lost = keep(&mut execution.calls, (id.to_owned(), tool));
             execution.overflow.extend(lost.map(|(_, t)| t.agent));
+            execution.bind(nonce);
         }
         (HookEventKind::PermissionRequest, _) => {
-            let Some(tool) = tool() else { return };
+            let Some(tool) = tool().filter(|t| t.detail.is_some()) else {
+                return;
+            };
             let seq = SEQ.fetch_add(1, Ordering::Relaxed);
             let lost = keep(&mut execution.asked, (seq, id.map(str::to_owned), tool));
             execution.overflow.extend(lost.map(|(_, _, t)| t.agent));
         }
         (HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure, Some(id)) => {
+            if payload["tool_name"] == "AskUserQuestion" {
+                stop_requests(&[finished(nonce, agent, id)], at);
+                execution.bind(nonce);
+            }
             let same =
                 |(known, call): &(String, Tool)| known == id && call.agent.as_deref() == agent;
             let Some(at) = execution.calls.iter().position(same) else {
@@ -196,7 +275,7 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
             let seq = seq.filter(|_| matched.next().is_none());
             execution.asked.retain(|t| !matches_call(t));
             let answer = match &call.detail {
-                ChoiceRequest::Question { title, .. } if name == "AskUserQuestion" => {
+                Some(ChoiceRequest::Question { title, .. }) => {
                     payload["tool_response"]["answers"][title].clone()
                 }
                 _ => return,
@@ -217,8 +296,8 @@ pub fn choice_request(
 ) -> Option<(u64, String, ChoiceRequest, Option<String>)> {
     let executions = executions();
     let Execution { asked, calls, .. } = executions.get(nonce).filter(|e| e.overflow.is_empty())?;
-    let mut requests = asked.iter().filter(|(_, _, t)| shown(&t.detail));
-    let mut matching = calls.iter().filter(|(_, t)| shown(&t.detail));
+    let mut requests = asked.iter().filter(|(_, _, t)| t.shown(&shown));
+    let mut matching = calls.iter().filter(|(_, t)| t.shown(&shown));
     let (seq, expected, asked) = requests.next()?;
     let (id, call) = matching.next()?;
     let name = if asked.agent_type.is_empty() {
@@ -232,14 +311,60 @@ pub fn choice_request(
         && requests.next().is_none()
         && matching.next().is_none()
         && calls.iter().filter(|(known, _)| known == id).count() == 1)
-        .then(|| (*seq, id.clone(), asked.detail.clone(), agent))
+        .then(|| Some((*seq, id.clone(), asked.detail.clone()?, agent)))
+        .flatten()
 }
 
 pub fn keep_choice_request(nonce: &str, id: &str) -> Option<KeptChoice> {
     let executions = executions();
-    let Execution { prompt, calls, .. } = executions.get(nonce)?;
+    let Execution {
+        prompt,
+        calls,
+        waiting,
+        ..
+    } = executions.get(nonce)?;
+    if let Some(w) = waiting.iter().find(|w| w.id == id) {
+        let call = w.call.clone()?;
+        return Some(KeptChoice(w.prompt.clone(), call, w.tool.clone()));
+    }
     let (_, tool) = calls.iter().find(|(known, _)| known == id)?;
     Some(KeptChoice(prompt.clone(), id.to_owned(), tool.clone()))
+}
+
+pub fn restore_question(nonce: &str, id: &str, kept: &KeptChoice) -> bool {
+    let KeptChoice(prompt, call, _) = kept;
+    let mut executions = executions();
+    let Some(execution) = executions.get_mut(nonce) else {
+        return false;
+    };
+    let mut waiting = execution.waiting.iter_mut();
+    let known = |w: &&mut Waiting| w.id == id && w.call.as_ref().is_none_or(|c| c == call);
+    let Some(w) = waiting
+        .find(known)
+        .filter(|w| w.call.is_none() || w.prompt.is_null() && !prompt.is_null())
+    else {
+        return false;
+    };
+    w.call = Some(call.clone());
+    if w.prompt.is_null() {
+        w.prompt = prompt.clone();
+    }
+    execution.bind(nonce);
+    true
+}
+
+fn claim_question(nonce: &str, id: &str) -> bool {
+    let mut executions = executions();
+    let Some(execution) = executions.get_mut(nonce).filter(|e| e.bound(id)) else {
+        return false;
+    };
+    if execution.rivals(id).any(|w| w.claimed) {
+        return false;
+    }
+    let own = execution.waiting.iter_mut().filter(|w| w.id == id);
+    own.for_each(|w| w.claimed = true);
+    execution.bind(nonce);
+    true
 }
 
 pub fn restore_choice_request(nonce: &str, KeptChoice(prompt, id, tool): KeptChoice) {
@@ -248,7 +373,7 @@ pub fn restore_choice_request(nonce: &str, KeptChoice(prompt, id, tool): KeptCho
     if execution.prompt.is_null() {
         execution.prompt = prompt;
     }
-    if matches!(tool.detail, ChoiceRequest::Question { .. })
+    if matches!(tool.detail, Some(ChoiceRequest::Question { .. }))
         && execution.calls.len() < KEPT_CALLS
         && execution.asked.len() < KEPT_CALLS
         && !execution.calls.iter().any(|(known, _)| *known == id)
@@ -299,11 +424,14 @@ pub fn permission(
     channel: u64,
     preferred: Option<&str>,
 ) -> Option<(String, (u64, String, ChoiceRequest))> {
+    let executions = executions();
+    let bound = |p: &Pending| executions.get(&p.nonce).is_some_and(|e| e.bound(&p.id));
     let requests = CHOICE_REQUESTS.borrow();
     let (&seq, p) = requests
         .live
         .iter()
         .filter(|(_, p)| p.provider == provider && p.channel == channel)
+        .filter(|(_, p)| !matches!(p.question, ChoiceRequest::Survey(_)) || bound(p))
         .min_by_key(|(_, p)| Some(p.id.as_str()) != preferred)?;
     Some((p.nonce.clone(), (seq, p.id.clone(), p.question.clone())))
 }
@@ -314,9 +442,17 @@ pub fn decide(
     id: &str,
     answer: Value,
 ) -> Option<tokio::sync::mpsc::Receiver<bool>> {
+    let same = |p: &Pending| p.nonce == nonce && p.id == id;
+    let asks = {
+        let requests = CHOICE_REQUESTS.borrow();
+        let p = requests.live.get(&seq).filter(|p| same(p))?;
+        matches!(p.question, ChoiceRequest::Survey(_))
+    };
+    if asks && !claim_question(nonce, id) {
+        return None;
+    }
     let mut pending = None;
     CHOICE_REQUESTS.send_if_modified(|requests| {
-        let same = |p: &Pending| p.nonce == nonce && p.id == id;
         if requests.live.get(&seq).is_some_and(same) {
             pending = requests.live.remove(&seq);
         }
@@ -374,16 +510,47 @@ impl Permission {
         })
     }
 
-    fn reply(&self, input: &Value, answer: Value) -> Option<Value> {
-        if answer.is_array() {
-            return match &self.proof {
-                Some((key, attempt)) => {
-                    let signed = receipt::proof(key, &self.id, attempt, &answer);
-                    Some(serde_json::json!({"selected":answer,"proof":signed.to_string()}))
-                }
-                None => receipt::selection(input, answer),
-            };
+    fn enlist(&self, nonce: &str, p: &Value) -> bool {
+        let Some(tool) = question_tool(p) else {
+            return false;
+        };
+        let mut executions = executions();
+        let execution = executions.entry(nonce.to_owned()).or_default();
+        let replaced = tool.agent.is_none()
+            && execution.prompt.is_string()
+            && p["prompt_id"].is_string()
+            && execution.prompt != p["prompt_id"]
+            && self.started <= execution.prompt_at;
+        if replaced {
+            return false;
         }
+        if !execution.waiting.iter().any(|w| w.id == self.id) {
+            let call = p["tool_use_id"].as_str().filter(|id| !id.is_empty());
+            let waiting = Waiting {
+                id: self.id.clone(),
+                started: self.started,
+                prompt: p["prompt_id"].clone(),
+                tool,
+                call: call.map(str::to_owned),
+                claimed: false,
+            };
+            keep(&mut execution.waiting, waiting);
+        }
+        execution.bind(nonce);
+        true
+    }
+
+    fn answers(&self, input: &Value, picked: Value) -> Option<Value> {
+        let reply = receipt::selection(input, picked.clone())?;
+        let Some((key, attempt)) = &self.proof else {
+            return Some(reply);
+        };
+        let selected = receipt::wire(picked);
+        let signed = receipt::proof(key, &self.id, attempt, &selected);
+        Some(serde_json::json!({"selected":selected,"proof":signed.to_string()}))
+    }
+
+    fn reply(&self, answer: Value) -> Option<Value> {
         let allow = answer == "allow";
         Some(match &self.proof {
             None => receipt::decision(allow),
@@ -414,8 +581,13 @@ pub(super) async fn ask(
     {
         return Some(json!({}));
     }
-    let question = if name == "AskUserQuestion" {
-        receipt::multiple(&p)?
+    let asks = name == "AskUserQuestion";
+    let question = if asks {
+        let survey = receipt::survey(input).filter(|q| q.iter().all(ChoiceRequest::whole_on_card));
+        let Some(survey) = survey.filter(|_| live.enlist(nonce, &p)) else {
+            return Some(json!({}));
+        };
+        ChoiceRequest::Survey(survey)
     } else {
         ChoiceRequest::approval(
             name,
@@ -429,7 +601,7 @@ pub(super) async fn ask(
         )
     };
     let unanswered = || match ctx.provider.as_str() {
-        "codex" if current() => live.reply(input, "deny".into()),
+        "codex" if current() => live.reply("deny".into()),
         _ => Some(json!({})),
     };
     let (sender, mut rx) = tokio::sync::oneshot::channel();
@@ -440,7 +612,8 @@ pub(super) async fn ask(
         stopped = requests
             .stopped
             .get(&(nonce.to_owned(), agent.map(str::to_owned)))
-            .is_some_and(|at| *at >= live.started);
+            .is_some_and(|at| *at >= live.started)
+            || requests.stopped.contains_key(&(live.id.clone(), None));
         if let Some(at) = requests.expired.get(&call).copied()
             && at >= live.started
         {
@@ -471,8 +644,12 @@ pub(super) async fn ask(
     loop {
         tokio::select! {
             answer = &mut rx => {
-                if let Ok((answer, receipt)) = answer && current() {
-                    let reply = live.reply(input, answer);
+                if let Ok((answer, receipt)) = answer && current() && permission_end(&live.id).is_none() {
+                    let reply = if asks {
+                        live.answers(input, answer)
+                    } else {
+                        live.reply(answer)
+                    };
                     let _ = receipt.try_send(reply.is_some());
                     return reply;
                 }
