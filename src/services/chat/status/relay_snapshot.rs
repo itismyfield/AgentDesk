@@ -1,5 +1,5 @@
-use super::redaction;
 use super::session_enrichment::SessionEnrichment;
+use crate::domain::ids::ChannelId;
 use crate::services::chat::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, observation_age_secs,
 };
@@ -11,11 +11,12 @@ use crate::{domain::provider::ProviderKind, services::session_host::surface_poli
 
 pub fn build_relay_health_snapshot(
     provider: &str,
-    channel_id: u64,
+    channel: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
     session: &SessionEnrichment,
     tmux_session: Option<String>,
 ) -> (RelayHealthSnapshot, Option<hold_once::FrontWait>) {
+    let channel_id = channel.get();
     let tmux_alive = session
         .tmux_session
         .as_deref()
@@ -37,8 +38,7 @@ pub fn build_relay_health_snapshot(
     } else {
         RelayActiveTurn::Foreground
     };
-    let mailbox_active_user_msg_id =
-        redaction::visible_serenity_message_id(snapshot.active_user_message_id);
+    let mailbox_active_user_msg_id = snapshot.active_user_message_id;
     let mailbox_turn_started_at_ms = snapshot
         .turn_started_at
         .map(|started_at| started_at.timestamp_millis());
@@ -60,14 +60,14 @@ pub fn build_relay_health_snapshot(
     let last_relay_ts_ms = (session.last_relay_ts_ms > 0).then_some(session.last_relay_ts_ms);
     let health = RelayHealthSnapshot {
         provider: provider.to_string(),
-        channel_id,
+        channel_id: channel,
         active_turn,
         tmux_session,
         tmux_alive,
         watcher_attached: session.attached,
         watcher_attached_stale: false,
         watcher_owner_channel_id: session.watcher_owner_channel_id,
-        watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel_id),
+        watcher_owns_live_relay: session.watcher_owner_channel_id == Some(channel),
         delivery_active: writer_active,
         mailbox_has_cancel_token,
         mailbox_active_user_msg_id,

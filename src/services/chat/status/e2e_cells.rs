@@ -13,13 +13,13 @@ pub struct E2eCells {
     #[serde(skip)]
     marked_channels: BTreeSet<u64>,
     alarms: Vec<CellAlarm>,
-    gateway_only_channels: BTreeSet<u64>,
+    gateway_only_channels: BTreeSet<ChannelId>,
 }
 
 #[derive(Debug, Serialize)]
 struct CellAlarm {
     kind: String,
-    channel_id: u64,
+    channel_id: ChannelId,
 }
 
 impl E2eCells {
@@ -66,11 +66,15 @@ impl E2eCells {
     }
 
     pub fn record_gateway_only(&mut self, id: u64) -> bool {
-        if id != 0 && self.contains(ChannelId::new(id)) {
-            self.gateway_only_channels.insert(id);
-            return true;
+        if id == 0 {
+            return false;
         }
-        false
+        let channel = ChannelId::new(id);
+        let contained = self.contains(channel);
+        if contained {
+            self.gateway_only_channels.insert(channel);
+        }
+        contained
     }
 
     pub fn collect_alarms(
@@ -124,7 +128,7 @@ impl E2eCells {
         let channel = ChannelId::new(channel.parse::<NonZeroU64>().ok()?.get());
         self.contains(channel).then(|| CellAlarm {
             kind: kind.to_owned(),
-            channel_id: channel.get(),
+            channel_id: channel,
         })
     }
 }
