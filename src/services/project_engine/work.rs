@@ -3,8 +3,8 @@ use serde_json::{Map, Value, json};
 use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
-    Artifact, BUDGET_STAGE, Candidate, Case, CloudConfig, Criteria, Criterion, Executor, Kind,
-    Outcome, OutputKind, Part, Run, Stage, Work,
+    Artifact, BUDGET_STAGE, Candidate, Case, CloudConfig, Criteria, Criterion, Executor, ITEMS,
+    Kind, Outcome, OutputKind, Part, Run, Stage, Work,
 };
 
 const TITLE_CHARS: usize = 100;
@@ -218,6 +218,18 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
     })
 }
 
+fn split_example() -> Value {
+    json!([
+        {"id": "store", "title": "목록을 저장한다", "body": "할 일과 시험",
+         "acceptance": [{"id": "dod-1", "text": "이슈의 기준을 번호와 글 그대로"}],
+         "input": {"target_files": ["src/a.rs", "src/b.rs"], "new_files": ["src/b.rs"]}},
+        {"id": "show", "title": "목록을 보여 준다", "body": "할 일과 시험",
+         "acceptance": [{"id": "dod-2", "text": "이슈의 기준을 번호와 글 그대로"}],
+         "input": {"target_files": ["src/c.rs"]},
+         "depends_on": ["store"], "required_results": {"store": "먼저 받아야 하는 결과"}}
+    ])
+}
+
 fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value {
     if run.kind == Kind::Triage {
         return json!({"status": "ok", "pick": "retry_stage", "reason": "다시 시도할 이유"});
@@ -231,6 +243,7 @@ fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value 
                     let value = match kind {
                         OutputKind::Commit => json!("0".repeat(40)),
                         OutputKind::File => json!(format!("sha256:{}", "0".repeat(64))),
+                        OutputKind::Data if name == ITEMS && stage.splits() => split_example(),
                         OutputKind::Data => json!([{"key": "example"}]),
                     };
                     (name.clone(), value)
@@ -603,7 +616,9 @@ pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
     let (id, token) = (run.id, run.evidence["token"].as_str().unwrap_or_default());
     let round = open.case.round(run);
     let head = say.unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
-    let setup = if stage.is_some_and(|stage| verifies(stage, run)) {
+    let setup = if run.kind == Kind::Work && stage.is_some_and(Stage::splits) {
+        "\n한 사람이 한 번에 끝내기 어려운 일감이면 items에 작은 일감 2~10개의 목록을 내세요. 이슈의 완료 기준은 번호와 글을 그대로 옮겨 일감 하나에만 넣으세요. 나눌 필요가 없으면 items에 []를 내세요. 이미 배포한 기준을 다시 맡기면 그 일감의 input.repeat_reason에 앞 고침이 모자랐던 이유를 적으세요.\n"
+    } else if stage.is_some_and(|stage| verifies(stage, run)) {
         "\nverification.setup에 따라 확인할 상황을 직접 만드세요. 만들 수 없으면 실패나 구현 반송으로 처리하지 말고 verification.blocked의 question에 실제 이유를 넣어 제출하세요.\n"
     } else {
         ""
