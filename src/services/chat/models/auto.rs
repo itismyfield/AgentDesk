@@ -116,12 +116,15 @@ fn work_channel(agent: &str) -> bool {
     work(agent) && !private(agent)
 }
 
-fn first_message(agent: &str, text: &str) -> Option<String> {
-    (work_channel(agent)
-        && !text.trim().is_empty()
-        && text.len() <= 32768
-        && !sensitive_message(text))
-    .then(|| text.chars().take(1200).collect())
+fn readable(agent: &str, opener: &Opener<'_>, allowed: &[String], owner: Option<u64>) -> bool {
+    work_channel(agent)
+        || allowed.iter().any(|id| id == agent)
+            && matches!(opener, Opener::Person { actor, .. } if owner == Some(actor.get()))
+}
+
+fn first_message(readable: bool, text: &str) -> Option<String> {
+    (readable && !text.trim().is_empty() && text.len() <= 32768 && !sensitive_message(text))
+        .then(|| text.chars().take(1200).collect())
 }
 
 type Candidate = [String; 3];
@@ -209,14 +212,18 @@ fn company(leads: &[(ProviderKind, Option<f64>)], usual: &ProviderKind) -> (usiz
     }
 }
 
-async fn judged_difficulty(gate: &DecisionGate, agent: &str, text: &str) -> Option<String> {
+async fn judged_difficulty(
+    gate: &DecisionGate,
+    (agent, readable): (&str, bool),
+    text: &str,
+) -> Option<String> {
     let channel = if work_channel(agent) {
         "개발·업무"
     } else {
         "개인·생활"
     };
     let mut context = json!({"채널":channel});
-    if let Some(text) = first_message(agent, text) {
+    if let Some(text) = first_message(readable, text) {
         context["첫 글"] = text.into();
     }
     let request = DecisionRequest {
@@ -240,15 +247,16 @@ async fn judged_difficulty(gate: &DecisionGate, agent: &str, text: &str) -> Opti
 async fn difficulty(
     gate: Option<&DecisionGate>,
     opener: &Opener<'_>,
-    (agent, text): (&str, &str),
+    (agent, readable): (&str, bool),
+    text: &str,
     deadline: Instant,
 ) -> String {
     if let Opener::Routine { difficulty } = opener
-        && (difficulty.is_some() || !work_channel(agent))
+        && (difficulty.is_some() || !readable)
     {
         return difficulty.unwrap_or(AUTO_USUAL_DIFFICULTY).into();
     }
-    let judged = async { judged_difficulty(gate?, agent, text).await };
+    let judged = async { judged_difficulty(gate?, (agent, readable), text).await };
     timeout_at(deadline, judged)
         .await
         .ok()
@@ -483,6 +491,18 @@ async fn choose(
     let channel = input.channel;
     let catalog = tokio::task::spawn_blocking(move || candidates(channel, &providers));
     let gate = installed().map(|gate| gate.as_ref());
+    let owner = match registry
+        .shared_for_provider_on_channel(usual, input.parent)
+        .await
+    {
+        Some(shared) => shared.settings.read().await.owner_user_id,
+        None => None,
+    };
+    let config = crate::config_live_reload::current();
+    let allowed = config
+        .as_deref()
+        .map_or(&[][..], |config| &config.discord.auto_reads_owner_text);
+    let readable = readable(input.agent, &input.opener, allowed, owner);
     let settle = deadline - SAVE_MARGIN;
     let recheck = futures::future::join_all(verified.into_iter().map(|(p, profile)| async move {
         let current = timeout_at(settle, candidate_profile(registry, input, &p, danger)).await;
@@ -491,7 +511,13 @@ async fn choose(
             .then_some((p, profile))
     }));
     let (level, verified) = tokio::join!(
-        difficulty(gate, &input.opener, (input.agent, input.text), settle),
+        difficulty(
+            gate,
+            &input.opener,
+            (input.agent, readable),
+            input.text,
+            settle
+        ),
         recheck
     );
     let judged_ms = started.elapsed().as_millis();

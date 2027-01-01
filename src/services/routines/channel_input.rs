@@ -169,12 +169,13 @@ async fn run_ai(
         RunPick::Auto { same_provider_only } => match store.chosen_run_ai(&claimed.run_id).await? {
             Some(chosen) => chosen,
             None => {
+                let prompt = format!("{}\n{prompt}", claimed.display_name);
                 let request = RoutineAiRequest {
                     pool: store.pool(),
                     usual: &route.provider,
                     channel,
                     agent: agent_id,
-                    prompt,
+                    prompt: &prompt,
                     difficulty: choice.difficulty(),
                     same_provider_only,
                 };

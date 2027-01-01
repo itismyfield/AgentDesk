@@ -202,7 +202,9 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
-        let level = judged_difficulty(&gate, agent, input).await.unwrap();
+        let level = judged_difficulty(&gate, (agent, work_channel(agent)), input)
+            .await
+            .unwrap();
         assert_eq!(level, if send { "하" } else { "중" });
     }
     server.abort();
@@ -228,10 +230,43 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
             difficulty: written,
         };
         let deadline = Instant::now() + Duration::from_secs(2);
-        let level = difficulty(Some(&gate), &opener, (agent, "private-marker"), deadline).await;
+        let readable = readable(agent, &opener, &["family".into()], Some(7));
+        let level = difficulty(
+            Some(&gate),
+            &opener,
+            (agent, readable),
+            "private-marker",
+            deadline,
+        )
+        .await;
         assert_eq!(level, expected);
     }
     assert!(asked.try_recv().is_err());
+    let receiver = crate::services::tui_o::ownership::OwnershipGate::default();
+    let plain = MESSAGES.iter().find(|(_, send)| *send).unwrap().0;
+    for (agent, actor, text, sent) in [
+        ("personal-desk", 7, plain, true),
+        ("personal-desk", 8, plain, false),
+        ("personal-desk", 7, "비번은 a2bC", false),
+        ("family", 7, plain, false),
+    ] {
+        let opener = Opener::Person {
+            actor: UserId::new(actor),
+            message_id: 1,
+            receiver_epoch: (&receiver, 1),
+        };
+        let readable = readable(agent, &opener, &["personal-desk".into()], Some(7));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        difficulty(Some(&gate), &opener, (agent, readable), text, deadline).await;
+        let body: Value = serde_json::from_str(&asked.try_recv().unwrap()).unwrap();
+        let context: Value =
+            serde_json::from_str(body["input"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            context["첫 글"].as_str(),
+            sent.then_some(text),
+            "{agent} {actor}"
+        );
+    }
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("models");
     let models = json!({"fetchedAt":chrono::Utc::now().timestamp_millis(),"models":[
@@ -330,7 +365,8 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
         let level = difficulty(
             Some(&gate),
             &Opener::Routine { difficulty: None },
-            ("ch-work", "간단한 요약"),
+            ("ch-work", true),
+            "간단한 요약",
             deadline,
         )
         .await;
