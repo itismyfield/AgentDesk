@@ -674,9 +674,9 @@ impl PromptReader {
                 _ => None,
             };
             if prompt.user_stopped() {
-                for member in fold.members.values_mut().filter(|m| {
-                    m.cancelled == Some(true) || m.cancelled.is_some() && !prompt.cleared
-                }) {
+                let early = !prompt.cleared;
+                let cancelled = |m: &&mut Steering| m.cancelled.is_some_and(|late| late || early);
+                for member in fold.members.values_mut().filter(cancelled) {
                     member.result = Some(Steered::Joined);
                     member.confirm(prompt, fold.session.turn.dialect);
                 }
