@@ -469,6 +469,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/server/routes/desktop_handoff/driver.rs`
 - `src/server/routes/desktop_handoff/mod.rs`
 - `src/services/agents/delegation.rs`
+- `src/services/agy_acp/relay/mod.rs`
 - `src/services/agy_acp/relay/output.rs`
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
@@ -492,6 +493,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/onboarding/mod.rs`
 - `src/services/project_engine/agent.rs`
 - `src/services/project_engine/planner.rs`
+- `src/services/routines/requests.rs`
 - `src/services/session_host/registry.rs`
 - `src/services/tui_o/store/agy_delivery.rs`
 - `src/services/tui_o/store/ledger.rs`
