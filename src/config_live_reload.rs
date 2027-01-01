@@ -39,7 +39,10 @@ pub fn current() -> Option<Arc<Config>> {
 }
 
 pub fn default_channel_provider() -> Option<crate::domain::provider::ProviderKind> {
-    current().unwrap_or_default().effective_default_provider()
+    let config = current().unwrap_or_default();
+    config
+        .onboarding
+        .effective_default_provider(config.registered_providers())
 }
 
 pub fn thinking_translate_endpoint() -> Option<String> {
