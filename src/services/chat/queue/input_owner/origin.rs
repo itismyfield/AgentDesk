@@ -1,3 +1,4 @@
+use crate::services::chat::input::start::provider_isolation::can_steer;
 use crate::services::turn_orchestrator::PendingQueueItem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,8 +30,10 @@ pub(in crate::services::chat) fn joins_text(text: &str) -> bool {
 }
 
 pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
-    item.queued_execution().is_none()
-        && !item.author_is_bot
+    item.queued_execution().is_none_or(|context| {
+        InputOrigin::from_context(Some(context)) == InputOrigin::Imessage
+            && can_steer(context["source"].as_str(), context.get("metadata"))
+    }) && !item.author_is_bot
         && item.pending_uploads.is_empty()
         && joins_text(&item.text)
 }
@@ -87,6 +90,16 @@ impl InputOrigin {
             guid,
             "imsg",
         ))
+    }
+
+    pub fn person_identity(
+        channel: u64,
+        source: Option<&str>,
+        metadata: Option<&serde_json::Value>,
+    ) -> Option<(u64, String)> {
+        crate::domain::human_input::from_person(source, metadata)
+            .then(|| Self::stable_identity(channel, source, metadata))
+            .flatten()
     }
 
     fn hashed_identity(domain: &[u8], channel: u64, key: &str, tag: &str) -> (u64, String) {

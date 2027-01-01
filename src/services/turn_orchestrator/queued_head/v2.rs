@@ -109,11 +109,10 @@ impl ChannelMailboxHandle {
         context.is_none_or(|context| {
             context["origin"] == "imessage"
                 || (context["origin"] == "headless"
-                    && (context["source"] == "imessage"
-                        || Self::decision_input(context)
-                        || (matches!(context["source"].as_str(), Some("a2ui_card" | "handoff"))
-                            && context["metadata"]["human_input"]["source"] == context["source"]))
-                    && context["metadata"].get("routine_id").is_none())
+                    && crate::domain::human_input::from_person(
+                        context["source"].as_str(),
+                        context.get("metadata"),
+                    ))
         })
     }
 

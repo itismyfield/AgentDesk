@@ -15,6 +15,15 @@ impl std::fmt::Display for UserStopped {
 
 impl std::error::Error for UserStopped {}
 
+pub fn from_person(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
+    source.is_some()
+        && !super::agent_handoff::is_routine_input(source, metadata)
+        && metadata
+            .and_then(|fields| fields.pointer("/human_input/source"))
+            .and_then(serde_json::Value::as_str)
+            == source
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HumanInputDelivery {
     Started {
