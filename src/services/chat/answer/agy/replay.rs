@@ -185,8 +185,21 @@ pub struct TranscriptMetadata<'a> {
 
 impl<'a> TranscriptMetadata<'a> {
     pub(super) fn recorded(recorded: &'a Recorded) -> Self {
+        Self {
+            model: recorded.model.as_deref(),
+            final_start: recorded.final_start,
+            permission_timeout: recorded.permission_timeout,
+            answer: None,
+            events: Self::tool_events(&recorded.tool_spans, &recorded.thoughts),
+        }
+    }
+
+    pub(super) fn tool_events(
+        spans: &[crate::services::agy_acp::protocol::RecordedToolSpan],
+        thoughts: &[usize],
+    ) -> Vec<SessionTranscriptEvent> {
         let mut events = Vec::new();
-        for (i, span) in recorded.tool_spans.iter().enumerate() {
+        for (i, span) in spans.iter().enumerate() {
             let ordinal = span.ordinal.unwrap_or(i);
             let event = SessionTranscriptEvent {
                 tool_name: Some(span.tool_name.clone()),
@@ -222,20 +235,14 @@ impl<'a> TranscriptMetadata<'a> {
             events.push(((ordinal, u64::MAX), call));
             events.extend(result);
         }
-        events.extend(recorded.thoughts.iter().map(|&ordinal| {
+        events.extend(thoughts.iter().map(|&ordinal| {
             (
                 (ordinal, u64::MAX),
                 SessionTranscriptEvent::redacted_thinking(),
             )
         }));
         events.sort_by_key(|(position, _)| *position);
-        Self {
-            model: recorded.model.as_deref(),
-            final_start: recorded.final_start,
-            permission_timeout: recorded.permission_timeout,
-            answer: None,
-            events: events.into_iter().map(|(_, event)| event).collect(),
-        }
+        events.into_iter().map(|(_, event)| event).collect()
     }
 
     pub fn events(

@@ -32,7 +32,7 @@ fn app(
     config.server.host = "node-a.tail1234.ts.net".into();
     config.data.dir = dir.join("data");
     let state = state(config, pg_pool, Some(local));
-    crate::server::web_surface::router(state, &dir.join("dashboard"), false)
+    crate::server::web_surface::router(state, &dir.join("dashboard"), false).0
 }
 
 fn state(config: Config, pg_pool: Option<sqlx::PgPool>, local: Option<&str>) -> AppState {

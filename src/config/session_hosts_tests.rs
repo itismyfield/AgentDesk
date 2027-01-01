@@ -276,9 +276,10 @@ fn onboarding_without_an_engine_names_the_node_only_where_relays_run_directly() 
 
 #[test]
 fn onboarding_with_an_engine_names_a_standalone_computer_as_the_server_does() {
+    let root = tempfile::tempdir().unwrap();
     let mut config = Config::default();
     configure_onboarding_core(&mut config, Some("hc"), |_, _| {
-        Some("/tmp/core.sock".into())
+        Some(root.path().join("core.sock"))
     })
     .unwrap();
     assert_eq!(config.cluster.instance_id.as_deref(), Some("single-node"));
