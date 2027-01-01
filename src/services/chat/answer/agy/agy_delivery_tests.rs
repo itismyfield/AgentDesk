@@ -4851,6 +4851,8 @@ fn o_writer_chunks_keep_utf8_ranges_and_every_original_byte() {
     .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 }
 
+pub(crate) use pending::agy_screen_takes_people;
+
 mod pending {
     use super::super::producer::{available, launch_bound, lookup};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
@@ -5810,6 +5812,7 @@ IFS= read -r stop
     }
 
     mod prepared_tests;
+    pub(crate) use prepared_tests::agy_screen_takes_people;
 }
 
 mod thinking_translation;
