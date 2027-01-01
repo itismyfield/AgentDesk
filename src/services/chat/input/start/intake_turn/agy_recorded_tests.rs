@@ -2597,21 +2597,50 @@ async fn check_owned_waiting_inputs() {
         let login = recorded_failure(ProduceFailure::Unsent(login_required.into()));
         attempt(waiting[0], login).await;
     }
-    for charged in 1..=6 {
+    let state = async || {
+        let read = mailbox.v2_request(|slot| {
+            let owner = slot.as_ref().unwrap();
+            let held = owner.retry_waiting(&owner.front().ok_or("no front")?);
+            Ok((held, owner.deadline_due()))
+        });
+        read.await.unwrap()
+    };
+    let mut previous = 0;
+    for _ in 0..3 {
         attempt(waiting[0], "session_mismatch".into()).await;
-        if charged < 6 {
-            attempt(waiting[0], "session_mismatch".into()).await;
-            let due = mailbox.v2_request(|slot| {
-                let owner = slot.as_mut().unwrap();
-                let due = owner.deadline_due().ok_or("no retry due")?;
-                owner.tick(due)
-            });
-            due.await.unwrap();
-        }
+        let (held, due) = state().await;
+        let due = due.expect("a failed setup is retried later");
+        assert!(held && due > previous, "{due} after {previous}");
+        previous = due;
+        let tick = mailbox.v2_request(move |slot| slot.as_mut().unwrap().tick(due));
+        tick.await.unwrap();
+        assert!(!state().await.0);
     }
-    let (next, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
-    assert_eq!(next.claim().front().1.message_id, waiting[1].get());
-    next.settle(OwnedEnd::HandOff).await;
+    attempt(waiting[0], "session_mismatch".into()).await;
+    assert_eq!(state().await, (true, None));
+    let order = waiting.map(MessageId::get);
+    assert_eq!(owned_inputs(&shared, channel).await, order);
+
+    let resumed = mailbox.v2_request(|slot| slot.as_mut().unwrap().resume_waiting());
+    assert_eq!(resumed.await, Ok(true));
+    assert!(!state().await.0);
+    attempt(waiting[0], "session_mismatch".into()).await;
+    assert_eq!(state().await, (true, None));
+
+    let arrived = MessageId::new(100_000_009_307_065);
+    let input = waiting_input(&shared, arrived, "a new input".into());
+    let kept = original(&provider, channel, None, &input).unwrap();
+    let admitted = kept.admit(&mailbox).await;
+    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+    assert!(!state().await.0);
+    let mut delivered = Vec::new();
+    while !owned_inputs(&shared, channel).await.is_empty() {
+        let (next, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        delivered.push(next.claim().front().1.message_id);
+        delivered.extend(next.claim().followers().iter().map(|item| item.message_id));
+        next.settle(OwnedEnd::HandOff).await;
+    }
+    assert_eq!(delivered, [order[0], order[1], arrived.get()]);
     let kept = mailbox
         .v2_request(|slot| {
             let owner = slot.as_ref().unwrap();
@@ -2619,7 +2648,7 @@ async fn check_owned_waiting_inputs() {
             Ok((owner.snapshot.items.len(), kept))
         })
         .await;
-    assert_eq!(kept, Ok((0, 1)));
+    assert_eq!(kept, Ok((0, 0)));
     let handed = waiting[1].get();
     let held = mailbox
         .v2_request(move |slot| Ok(slot.as_ref().unwrap().decision_held(handed, "")))

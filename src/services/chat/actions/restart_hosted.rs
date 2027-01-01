@@ -135,7 +135,7 @@ where
         };
         report(&provider, channel, (command, &requester, &host), ended);
         if let Some(outcome) = outcome {
-            if failed.is_none() {
+            if outcome.succeeded() {
                 resumed.resume_after_settings(channel).await;
             }
             let _cleared = order(channel.get()).await;
