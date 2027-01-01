@@ -689,6 +689,7 @@ impl<'a> LiveReplay<'a> {
             payload: activity.payload,
             attempt: Attempt::Prepared,
         };
+        let posted = card.is_some_and(|index| live.cards[index].receipt.is_some());
         if let Some(index) = card {
             let old = &live.cards[index];
             if old.body_offset != activity.body_offset {
@@ -702,7 +703,7 @@ impl<'a> LiveReplay<'a> {
                 if old.desired == desired && old.activity_end == activity_end {
                     return Ok(Progress::Complete);
                 }
-                return self.commit(|state| {
+                return self.keep(posted, |state| {
                     let card = state.card_mut(index);
                     card.desired = desired;
                     card.activity_end = activity_end;
@@ -710,12 +711,14 @@ impl<'a> LiveReplay<'a> {
             }
             if old.payload == write.payload {
                 if old.activity_end != activity_end {
-                    return self.commit(|state| state.card_mut(index).activity_end = activity_end);
+                    return self.keep(posted, |state| {
+                        state.card_mut(index).activity_end = activity_end
+                    });
                 }
                 return Ok(Progress::Complete);
             }
         }
-        self.commit(|state| {
+        self.keep(posted, |state| {
             let live = state.live.as_mut().expect("open live journal");
             match card {
                 Some(index) => {
@@ -1290,7 +1293,7 @@ impl<'a> LiveReplay<'a> {
                 Err(progress) => return Ok(progress),
             }
         };
-        let result = self.commit(|state| {
+        let result = self.keep(receipt.is_some(), |state| {
             state.reposted.retain(|post| *post != serial);
             let card = state.card_mut(index);
             if let Some(image) = &mut card.image {
@@ -1395,6 +1398,13 @@ impl<'a> LiveReplay<'a> {
 
     fn commit(&mut self, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
         replay::commit((self.gate, self.epoch), &mut self.journal, update)
+    }
+
+    fn keep(&mut self, posted: bool, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
+        if !posted {
+            return self.commit(update);
+        }
+        replay::admitted((self.gate, self.epoch), || self.journal.stage(update))
     }
 }
 

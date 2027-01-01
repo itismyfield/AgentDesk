@@ -685,11 +685,18 @@ impl<'a> Replay<'a> {
 }
 
 pub(super) fn commit(
-    (gate, epoch): (&OwnershipGate, u64),
+    authority: (&OwnershipGate, u64),
     journal: &mut Journal<'_>,
     update: impl FnOnce(&mut State),
 ) -> Result<Progress, Error> {
-    gate.admit(|current| (current == epoch).then(|| journal.commit(update)))
+    admitted(authority, || journal.commit(update))
+}
+
+pub(super) fn admitted(
+    (gate, epoch): (&OwnershipGate, u64),
+    write: impl FnOnce() -> Result<(), StoreError>,
+) -> Result<Progress, Error> {
+    gate.admit(|current| (current == epoch).then(write))
         .flatten()
         .ok_or(Error::Authority)??;
     Ok(Progress::More)
