@@ -312,15 +312,15 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   async function converse(u: Turn, instruction: Instruction, open?: Answering, fill?: FillerGroup, asked = [...open?.asked ?? [], reference(u)]) {
     const uncertain = actions.find(x => x === instruction.uncertain) ?? open?.uncertain
-    const play = player.stream(generation, ownerId, { kind: 'reply', refs: asked }, fill && { group: fill, endMs: u.endMs })
+    let queued = false
+    const stream = player.stream(generation, ownerId, { kind: 'reply', refs: asked }, fill && { group: fill, endMs: u.endMs })
+    const play = Object.assign((clip: SpokenClip) => { if (valid()) { queued = true; stream(clip) } }, stream)
     const mine = work.begin({ asked, uncertain, play })
     const candidate = instruction.draft
     const ready = candidate?.ref === reference(u) && !!candidate.found === (instruction.intent === 'recall') ? candidate : undefined
     ready?.adopt(play.signal)
-    let queued = false
-    const speak = (clip: SpokenClip) => { if (valid()) { queued = true; play(clip) } }
     async function compose(turn: Turn, context: Context, ready?: Draft, receipt?: string) {
-      const result = await answer(scope, turn, config, io, speak, ports.split, play.signal, context, () => {
+      const result = await answer(scope, turn, config, io, play, ports.split, play.signal, context, () => {
         play.texted()
         if (valid()) for (const ref of asked) db.prepare('UPDATE voice_answers SET text_ms=?-end_ms WHERE ref=?').run(Date.now(), ref)
       }, ready, receipt)
@@ -390,7 +390,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         const saved = savedClip(status)
         if (saved) {
           failed()
-          speak(saved)
+          play(saved)
           return send(result.text)
         }
       }
