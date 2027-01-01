@@ -252,15 +252,27 @@ pub(super) async fn run_bot_spawn_recorded_recovery(shared: &Arc<SharedData>) {
     recovery::adopt_restarted_turns(shared, Some(&http)).await;
     let shared = shared.clone();
     let name = format!("{}:recorded_recovery", shared.provider.as_str());
+    let boot = recovery_boot(shared.restart.recovery_started_at);
     crate::services::resident_loops::spawn_resident(name, async move {
         let mut wait = std::time::Duration::from_secs(1);
         while shared.http.gateway.get().is_none() {
             recovery::recover_pending(&http, &shared, None).await;
-            super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
+            super::super::previous_provider_session::IdleScan {
+                shared: &shared,
+                boot,
+            }
+            .run()
+            .await;
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(periodic_catch_up_interval());
         }
     });
+}
+
+fn recovery_boot(started: std::time::Instant) -> std::time::SystemTime {
+    std::time::SystemTime::now()
+        .checked_sub(started.elapsed())
+        .unwrap_or(std::time::UNIX_EPOCH)
 }
 
 pub(super) fn run_bot_spawn_periodic_catch_up(
@@ -270,6 +282,7 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
 ) {
     let shared = shared.clone();
     let provider = provider.clone();
+    let boot = recovery_boot(shared.restart.recovery_started_at);
     task_supervisor::spawn_observed("periodic_catch_up", async move {
         let is_utility_bot = shared.settings.read().await.agent.is_some();
         let cleanup = !is_utility_bot || shared.provider == ProviderKind::Antigravity;
@@ -296,7 +309,12 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
                     )
                     .await;
                     if cleanup {
-                        super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
+                        super::super::previous_provider_session::IdleScan {
+                            shared: &shared,
+                            boot,
+                        }
+                        .run()
+                        .await;
                     }
                 },
             )

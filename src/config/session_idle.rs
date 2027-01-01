@@ -19,7 +19,7 @@ impl Default for SessionIdleConfig {
 }
 
 impl SessionIdleConfig {
-    pub(crate) fn new_session_after(self) -> Duration {
+    pub fn new_session_after(self) -> Duration {
         Duration::from_secs(self.new_session_hours.saturating_mul(3600))
     }
 }

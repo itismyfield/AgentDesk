@@ -10,6 +10,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
+use crate::db::session_transcripts::{PreviousProviderSession, idle_previous};
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::external_sessions::EXTERNAL_OWNED_NOTICE;
@@ -401,10 +402,24 @@ async fn resume_inner(
     if target.dispatch.is_some() {
         return Err(HostedResumeError::ActiveTurn);
     }
-    let placed = target.record.location.as_ref().is_some_and(|location| {
-        location.execution_node == request.execution_node
-            && location.endpoint_config_key == request.endpoint_key
-    });
+    let idle = if request.requested_id.is_none() && request.requested_cwd.is_none() {
+        idle_previous(&target.pool, request.row_id)
+            .await
+            .map_err(|error| HostedResumeError::Database(error.to_string()))?
+    } else {
+        None
+    };
+    let recorded = idle.is_some()
+        && target.record.is_recorded()
+        && crate::services::session_host::surface_policy::uses_relay(provider, channel.get());
+    let placed = match &request.placement {
+        Some((endpoint, node)) => {
+            target.record.location.as_ref().is_some_and(|location| {
+                location.execution_node == *node && location.endpoint_config_key == *endpoint
+            }) || (agy || recorded) && !target.live()
+        }
+        None => recorded && target.record.direct,
+    };
     if target.row.session_id() != request.row_id
         || crate::domain::session_identity::tmux_name_from_session_key(&request.key).as_deref()
             != Some(&target.record.owner.logical_key)
@@ -412,8 +427,8 @@ async fn resume_inner(
             target.record.state,
             HostedState::Bound | HostedState::Retired
         )
-        || !(placed || agy && !target.live())
-        || agy
+        || !placed
+        || (agy || recorded)
             && crate::services::turn_host::expected_owner(
                 provider,
                 channel.get(),
@@ -428,7 +443,9 @@ async fn resume_inner(
         .await
         .map_err(resume_close_error)?;
     match (agy, method) {
-        (true, Conversations) => return resume_agy(&shared, &target, &request, &epoch).await,
+        (true, Conversations) | (false, Projects | Rollouts) if agy || recorded => {
+            return resume_recorded(&shared, &target, &request, &epoch, idle).await;
+        }
         (false, Projects | Rollouts) => (),
         _ => return Err(resume_refusal()),
     }
@@ -446,7 +463,7 @@ async fn resume_inner(
     if !host_clear {
         return Err(resume_refusal());
     }
-    let (pin, auto) = prepare_resume_target(&shared, &target, &request).await?;
+    let (pin, auto) = prepare_resume_target(&shared, &target, &request, idle.as_ref()).await?;
     if request
         .target_is_background(&pin.source.session_id, &expected_logical)
         .await
@@ -479,7 +496,7 @@ async fn resume_inner(
                         let next = pin.clone();
                         tokio::task::spawn_blocking(move || {
                             verify_resume_target(&next)?;
-                            check_age(&next, false)?;
+                            check_age(&next, false, idle.as_ref())?;
                             std::fs::File::open(&next.source.path)
                                 .and_then(|file| file.set_modified(std::time::SystemTime::now()))
                                 .map_err(|error| HostedResumeError::Filesystem(error.to_string()))
@@ -533,11 +550,12 @@ async fn resume_inner(
     applied.0
 }
 
-async fn resume_agy(
+async fn resume_recorded(
     shared: &SharedData,
     target: &Target,
     request: &HostedResumeRequest,
     epoch: &Epoch,
+    idle: Option<PreviousProviderSession>,
 ) -> Result<HostedResumeResult, HostedResumeError> {
     use crate::services::agy_acp::session_files;
     use crate::services::chat::{agy_delivery, official_range::bound_conversation};
@@ -564,8 +582,25 @@ async fn resume_agy(
     let (record, picked) = (target.record.clone(), requested.map(str::to_owned));
     let wanted = request.requested_cwd.clone();
     let channel_folder = request.current_cwd.clone();
+    let provider = request.provider.clone();
+    let channel = request.channel.get();
+    let restoring = idle.is_some();
     let (native, cwd, transcript) = tokio::task::spawn_blocking(move || {
         let real = |cwd: &str| std::fs::canonicalize(cwd).ok().filter(|cwd| cwd.is_dir());
+        if let Some(previous) = idle {
+            let cwd = channel_folder
+                .filter(|cwd| real(cwd).is_some())
+                .ok_or(HostedResumeError::MissingCwd)?;
+            let path = crate::services::chat::previous_provider_session::channel_transcript(
+                &provider,
+                channel,
+                &previous.session_id,
+                Some(std::path::Path::new(&cwd)),
+            )
+            .filter(|path| Some(path) == previous.path.as_ref())
+            .ok_or_else(resume_refusal)?;
+            return Ok((previous.session_id, cwd, Some((path, false))));
+        }
         let recorded = agy_delivery::recorded_conversation(&record);
         let folder = recorded
             .as_ref()
@@ -610,26 +645,53 @@ async fn resume_agy(
     if !epoch.unchanged() {
         return Err(HostedResumeError::TransitionBusy);
     }
-    if !resume_plan::rebind_recorded_pg(
+    if request
+        .target_is_background(&native, &target.record.owner.logical_key)
+        .await
+    {
+        return Err(HostedResumeError::BackgroundSession(native));
+    }
+    let retired;
+    let execution = if restoring && target.live() {
+        retired = agy_delivery::replace_quiet(&target.pool, &target.row)
+            .await
+            .map_err(|_| HostedResumeError::ActiveTurn)?;
+        let hosted_execution::HostedRecord::Known(execution) = &retired.record else {
+            return Err(resume_refusal());
+        };
+        execution
+    } else {
+        &target.record
+    };
+    let Some(rebind) = resume_plan::begin_recorded_rebind_pg(
         &target.pool,
         request.row_id,
-        &target.record,
+        execution,
         clear,
         (&cwd, &native),
     )
     .await
     .map_err(database)?
-    {
+    else {
         return Err(HostedResumeError::HostUnsupported(
-            "the stored agy session changed or another session holds its conversation".into(),
+            "the stored session changed or another session holds its conversation".into(),
         ));
+    };
+    if let Some((path, _)) = transcript {
+        tokio::task::spawn_blocking(move || {
+            std::fs::File::open(path)?.set_modified(std::time::SystemTime::now())
+        })
+        .await
+        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
+        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?;
     }
-    if let Some((path, _)) = transcript
-        && let Err(error) = std::fs::File::open(&path)
-            .and_then(|file| file.set_modified(std::time::SystemTime::now()))
-    {
-        tracing::warn!(%error, path = %path.display(), "resumed agy transcript was not renewed");
+    if !epoch.unchanged() {
+        return Err(HostedResumeError::TransitionBusy);
     }
+    rebind
+        .commit()
+        .await
+        .map_err(|error| HostedResumeError::Database(error.to_string()))?;
     crate::services::chat::session_runtime::rebind_channel_session(
         shared,
         request.channel,
@@ -667,6 +729,7 @@ async fn prepare_resume_target(
     shared: &SharedData,
     current: &Target,
     request: &HostedResumeRequest,
+    idle: Option<&PreviousProviderSession>,
 ) -> Result<(OperatorTarget, bool), HostedResumeError> {
     use super::provider_settings::{inherited_launch_role, resume_channel_labels};
     let owned = current.record.owner.clone();
@@ -716,6 +779,7 @@ async fn prepare_resume_target(
             project = Some((parent, profile));
         }
     }
+    let idle = idle.cloned();
     let target = tokio::task::spawn_blocking(move || {
         find_resume_target(
             request,
@@ -723,6 +787,7 @@ async fn prepare_resume_target(
             (clear_generation, clear_token),
             agent.as_deref(),
             project,
+            idle.as_ref(),
         )
     })
     .await
@@ -762,6 +827,7 @@ fn find_resume_target(
     (clear_generation, clear_token): (i64, Option<uuid::Uuid>),
     agent: Option<&str>,
     project: Option<(u64, Option<String>)>,
+    idle: Option<&PreviousProviderSession>,
 ) -> Result<OperatorTarget, HostedResumeError> {
     use crate::services::tui_prompt_dedupe::{binding_context::execution_context, binding_events};
     use binding_events::BindingTarget;
@@ -790,7 +856,8 @@ fn find_resume_target(
         .requested_id
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty());
+        .filter(|value| !value.is_empty())
+        .or_else(|| idle.map(|previous| previous.session_id.as_str()));
     let known = records.iter().rev().filter_map(|event| {
         if event.channel_id != channel
             || event.provider != record.owner.provider
@@ -870,7 +937,7 @@ fn find_resume_target(
             completed: false,
         };
         verify_worktree(&mut target, &cwds)?;
-        if check_age(&target, requested.is_none())? {
+        if check_age(&target, requested.is_none(), idle)? {
             return Ok(target);
         }
     }
@@ -883,7 +950,11 @@ fn find_resume_target(
     })
 }
 
-fn check_age(target: &OperatorTarget, auto: bool) -> Result<bool, HostedResumeError> {
+fn check_age(
+    target: &OperatorTarget,
+    auto: bool,
+    idle: Option<&PreviousProviderSession>,
+) -> Result<bool, HostedResumeError> {
     use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
     use std::os::unix::fs::MetadataExt;
     let source = &target.source;
@@ -893,6 +964,11 @@ fn check_age(target: &OperatorTarget, auto: bool) -> Result<bool, HostedResumeEr
             .ok_or_else(resume_refusal)?;
     if (metadata.dev(), metadata.ino()) != (source.dev, source.ino) {
         return Err(resume_refusal());
+    }
+    if idle.is_some_and(|previous| {
+        previous.session_id == source.session_id && previous.path.as_ref() == Some(&source.path)
+    }) {
+        return Ok(true);
     }
     if expired && !auto {
         return Err(HostedResumeError::TargetTranscriptMissing(
