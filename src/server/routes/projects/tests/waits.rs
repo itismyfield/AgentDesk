@@ -1263,7 +1263,7 @@ async fn idle_session(world: &World, turn: &Turn) {
 }
 
 #[tokio::test]
-async fn pipeline_save_blocks_work_but_allows_a_finished_items_idle_session_pg() {
+async fn pipeline_save_keeps_running_work_on_its_revision_and_starts_new_work_on_the_next_pg() {
     let mut world = World::open().await;
     world.project("code", thread()).await;
     world.add("code", "work", "초안").await;
@@ -1273,24 +1273,71 @@ async fn pipeline_save_blocks_work_but_allows_a_finished_items_idle_session_pg()
         .until(&turn.run(), "run", |r| r["state"] == "started")
         .await;
     let path = "/projects/code/pipeline";
-    let definition =
-        world.site.get("/projects/code/pipeline/revisions/1").await["pipeline"]["definition"]
-            .take();
-    let save = json!({"definition":definition,"expected_revision":1,"reason":"구조 변경"});
+    let old = world.site.get(path).await["pipeline"].take();
+    let mut definition = old["definition"].clone();
+    definition["stages"][0]["name"] = json!("새 단계");
+    let save = |expected: i64, dry_run: bool| json!({"definition":definition,"expected_revision":expected,"reason":"구조 변경","dry_run":dry_run});
+    let tried = world.site.done("PUT", path, save(1, true)).await;
+    assert_eq!(tried["old_definition_items"], 1);
+    assert_eq!(world.site.get(path).await["pipeline"]["id"], old["id"]);
+    world.site.done("PUT", path, save(1, false)).await;
+    let new = world.site.get(path).await["pipeline"].take();
+    assert_eq!(new["revision"], 2);
+
+    let item = "/projects/code/items/work";
     world
         .site
-        .send("PUT", path, save.clone())
+        .send(
+            "POST",
+            &format!("{item}/repin"),
+            json!({"reason":"새 단계"}),
+        )
         .await
         .refused(409, "project_session_live");
-
+    let revision = world.site.get(item).await["item"]["revision"].take();
+    let rewire = json!({"expected_revision":revision,"depends_on":[]});
+    world
+        .site
+        .send("PATCH", item, rewire)
+        .await
+        .refused(409, "project_session_live");
     world.write(&turn).await;
+    let finished = world.status("code", "work", "done").await;
+    world.add("code", "next", "초안").await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    let started_later = world.status("code", "next", "done").await;
+    for (item, pinned) in [(&finished, &old), (&started_later, &new)] {
+        let runs = world.runs(item).await;
+        assert!(runs.len() > 1);
+        assert!(
+            runs.iter()
+                .all(|r| r["pipeline_revision_id"] == pinned["id"])
+        );
+    }
+
+    world.add("code", "last", "초안").await;
+    let turn = world.turn().await;
+    world
+        .until(&turn.run(), "run", |r| r["state"] == "started")
+        .await;
+    let stop = json!({"mode":"finish","reason":"점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
+    world
+        .site
+        .send("PUT", path, save(2, false))
+        .await
+        .refused(409, "project_stopping");
+    world.write(&turn).await;
+    world
+        .until("/projects/code", "project", |p| p["control"] == "stopped")
+        .await;
     idle_session(&world, &turn).await;
-    world.status("code", "work", "done").await;
-    let controls = &world.site.get("/projects/code").await["project"]["controls"];
-    assert_eq!(controls["sessions"], 1);
-    let saved = world.site.send("PUT", path, save).await;
-    assert_eq!(saved.status.as_u16(), 200, "{}", saved.json());
-    assert!(controls["graph_denied"].is_null());
+    world
+        .site
+        .send("PUT", path, save(2, false))
+        .await
+        .refused(409, "project_session_live");
     world.close(server).await;
 }
 
