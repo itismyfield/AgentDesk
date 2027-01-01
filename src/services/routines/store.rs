@@ -77,7 +77,6 @@ pub use user_stop::{RunRequest, UserStopped};
 mod automation_inventory;
 
 mod definition_writes;
-pub use definition_writes::OriginTaken;
 mod execution_modes;
 mod hook;
 pub use hook::{HookClaim, RunPlacement, hook_token_hash};
@@ -108,8 +107,8 @@ pub(super) use observation_values::bounded_observation_push;
 use observation_values::{precomputed_observation_from_kv, truncate_chars};
 pub(super) use records::CloseOutcome;
 pub use records::{
-    RoutineLifecycle, RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord,
-    RoutineRunSearchRecord, RoutineRunSummary,
+    OriginTaken, RoutineLifecycle, RoutineRecord, RoutineRequester, RoutineRunDayCounts,
+    RoutineRunRecord, RoutineRunSearchRecord, RoutineRunSummary,
 };
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
