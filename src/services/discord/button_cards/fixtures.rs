@@ -865,6 +865,36 @@ mod desk {
             self.interact((77, false), id, data).await
         }
 
+        pub async fn write(
+            &self,
+            (user, bot): (u64, bool),
+            id: u64,
+            card: &Value,
+            text: &str,
+        ) -> &'static str {
+            let (_, custom_id, disabled) = buttons(card).pop().unwrap();
+            assert!(!disabled);
+            let channel = self.rig.channel.to_string();
+            let mut shown = message();
+            shown["id"] = json!(id.to_string());
+            shown["channel_id"] = json!(channel);
+            shown["author"]["bot"] = json!(true);
+            let form = serde_json::from_value(json!({
+                "id":"9001","application_id":"99","type":5,"guild_id":"12",
+                "data":{"custom_id":custom_id,"components":[{"type":1,"components":[
+                    {"type":4,"custom_id":"answer","value":text}]}]},
+                "channel_id":channel,"user":{"id":user.to_string(),"username":"anyone","discriminator":null,"bot":bot},
+                "token":"t","version":1,"locale":"ko","entitlements":[],
+                "authorizing_integration_owners":{},"attachment_size_limit":1,"message":shown
+            }))
+            .unwrap();
+            let shared = &self.rig.shared;
+            let access = shared.choice_access(self.rig.channel);
+            session_choice::receipt(
+                session_choice::write(self.rig.pool(), access, &form, &shared.provider).await,
+            )
+        }
+
         async fn interact(&self, (user, bot): (u64, bool), id: u64, data: Value) -> bool {
             let mut shown = message();
             shown["id"] = json!(id.to_string());

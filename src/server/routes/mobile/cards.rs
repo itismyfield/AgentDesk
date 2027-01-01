@@ -54,6 +54,9 @@ fn refused(refused: CardRefused) -> AppError {
         CardRefused::Invalid => {
             return invalid_request("the answer does not fit this part of the card");
         }
+        CardRefused::TooLong => {
+            return invalid_request("the answer is too long to deliver; shorten it");
+        }
         CardRefused::Unavailable(error) => {
             tracing::warn!(%error, "app card request failed");
             (

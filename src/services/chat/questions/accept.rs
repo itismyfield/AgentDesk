@@ -172,6 +172,9 @@ impl Row {
             (Answer::Write, Reply::Written(text))
                 if !text.trim().is_empty() && text.encode_utf16().count() <= WRITTEN_UNITS =>
             {
+                if !self.card.fits_hook(&text) {
+                    return Err(Refused::TooLong);
+                }
                 vec![text]
             }
             (Answer::Select(_) | Answer::Write, _) => return Err(Refused::Invalid),

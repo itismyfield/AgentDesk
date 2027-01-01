@@ -131,6 +131,22 @@ pub fn permission_open(nonce: &str) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SurveyAnswer {
+    Picked(Vec<String>),
+    Written { written: String },
+}
+
+impl SurveyAnswer {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Picked(labels) => labels.join(", "),
+            Self::Written { written } => written.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChoiceRequest {
     Permission(String, String),
     Approval {
@@ -255,12 +271,19 @@ impl ChoiceRequest {
         text.chars().count() <= QUESTION_CHARS && discord_message_units(&shown) <= QUESTION_UNITS
     }
 
-    pub fn accepts(&self, picked: &[String]) -> bool {
+    pub fn accepts(&self, answer: &SurveyAnswer) -> bool {
         let Self::Question {
-            options, multiple, ..
+            options,
+            multiple,
+            written,
+            ..
         } = self
         else {
             return false;
+        };
+        let picked = match answer {
+            SurveyAnswer::Picked(labels) => labels,
+            SurveyAnswer::Written { written: text } => return *written && !text.trim().is_empty(),
         };
         !picked.is_empty()
             && (*multiple || picked.len() == 1)
