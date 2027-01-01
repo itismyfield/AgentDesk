@@ -2073,6 +2073,10 @@ _preflight_resource_contention() {
       *) continue ;;
     esac
     if [[ "$detail" == *" BELOW "* ]]; then
+      if [ "$metric" = cpu-idle ] && [ "${2:-}" = waitable ]; then
+        advisory_hot+=("$metric $value $detail")
+        continue
+      fi
       findings+=("$metric $value $detail")
       system_pressured=1
     fi
