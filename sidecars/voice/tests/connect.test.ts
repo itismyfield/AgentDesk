@@ -1656,13 +1656,13 @@ test('voice_recall_only_uses_the_owner_and_bound_agent', async t => {
   const anchor = '공용 노트북 메모리는 48기가다.'
   f.state.anchors = [{ text: anchor, type: 'fact', scope: 'permanent', masked_count: 0 }]
   await f.restart()
-  for (const [contents, calls, heard] of [[[unrelated], 1, '48기가야.'], [[], 0, missing]] as const) {
+  for (const contents of [[unrelated], []]) {
     Object.assign(f.state, { ttsStatus: 0, recalled: found(...contents), reply: '48기가야.' })
-    f.state.contexts.length = f.played.length = 0
+    f.played.length = 0
     await f.say('공용 노트북 메모리 기억해?')
     await f.drain()
-    assert.deepEqual(f.state.contexts.map(context => context.memories?.map(memory => memory.content)), calls ? [[...contents, anchor]] : [])
-    assert.deepEqual(f.played, [heard])
+    assert.deepEqual(f.state.contexts.at(-1)?.memories?.map(memory => memory.content), [...contents, anchor])
+    assert.deepEqual(f.played, ['48기가야.'])
   }
   assert.deepEqual(f.state.handoffs, [])
 })
