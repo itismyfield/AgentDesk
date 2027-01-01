@@ -178,7 +178,7 @@ pub(crate) async fn create_thread(
     parent: ChannelId,
     name: String,
     open: ThreadOpen,
-) -> anyhow::Result<ChannelId> {
+) -> Result<ChannelId, (u16, String)> {
     let (private, strict, archive) = match open {
         ThreadOpen::Session => (false, false, AutoArchiveDuration::OneWeek),
         ThreadOpen::Routine { private, strict } => (private, strict, AutoArchiveDuration::OneDay),
@@ -195,15 +195,21 @@ pub(crate) async fn create_thread(
     let thread = admitted(parent.create_thread(http, builder))
         .await
         .map_err(|error| {
-            if strict || archive == AutoArchiveDuration::OneWeek {
-                error.into()
+            let status = match &error {
+                serenity::Error::Http(http) => http.status_code().map(|status| status.as_u16()),
+                _ => None,
+            };
+            let detail = if strict || archive == AutoArchiveDuration::OneWeek {
+                error.to_string()
             } else {
-                anyhow::anyhow!("discord create thread in {}: {error}", parent.get())
-            }
+                format!("discord create thread in {}: {error}", parent.get())
+            };
+            (status.unwrap_or_default(), detail)
         })?;
     let verified = thread.parent_id == Some(parent) && thread.kind == kind && thread.id != parent;
     if !verified && (strict || private) {
-        anyhow::bail!("input thread does not match its parent and requested type");
+        let detail = "input thread does not match its parent and requested type";
+        return Err((0, detail.into()));
     }
     if verified {
         crate::services::channel_roles::config_projection::remember_thread_parent(
@@ -219,11 +225,10 @@ pub fn open_thread(
     parent: ChannelId,
     name: String,
     open: ThreadOpen,
-) -> PortFuture<'_, Result<ChannelId, String>> {
+) -> PortFuture<'_, Result<ChannelId, (u16, String)>> {
     Box::pin(async move {
-        create_thread(&*bot(cache)?, parent, name, open)
-            .await
-            .map_err(|error| error.to_string())
+        let http = bot(cache).map_err(|error| (0, error))?;
+        create_thread(&http, parent, name, open).await
     })
 }
 

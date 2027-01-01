@@ -13,7 +13,7 @@ use super::provider_choice::{
     ProviderRoute, RunAi, RunAiMode, RunPick, channel_snowflake, parse_provider,
     routine_thread_route,
 };
-use super::store::{ClaimedRoutineRun, RoutineStore};
+use super::store::{ClaimedRoutineRun, RoutineStore, StartFailure};
 use super::text::{compact, compact_multiline};
 
 pub(super) enum InputOutcome {
@@ -22,7 +22,7 @@ pub(super) enum InputOutcome {
         error: String,
         result: Value,
         claimed_input: bool,
-        retry_lookup: Option<bool>,
+        failure: StartFailure,
     },
     Inactive,
 }
@@ -37,7 +37,7 @@ pub(super) async fn deliver(
 ) -> InputOutcome {
     let mut result = json!({});
     let mut claimed_input = false;
-    let mut retry_lookup = None;
+    let mut failure = StartFailure::Retry;
     let start = async {
         let (mode, post_prompt, source_message_url, late) =
             store.run_delivery_spec(&claimed.run_id).await?;
@@ -76,7 +76,10 @@ pub(super) async fn deliver(
                     (_, route, _) = agent_channel(store, claimed, None).await?;
                 }
                 Err((status, _)) => {
-                    retry_lookup = Some(!(400..500).contains(&status));
+                    failure = StartFailure::KeepDue.unless_refused(status);
+                    if thread && failure == StartFailure::KeepDue {
+                        result["input_thread_id"] = json!(id.to_string());
+                    }
                     bail!("requested routine thread {id} lookup failed under {parent} (status {status})");
                 }
             }
@@ -98,7 +101,13 @@ pub(super) async fn deliver(
         let name = super::execution_mode::shown_name(name, script, post_prompt);
         let channel = match requested {
             Some(id) => id,
-            None if thread => target.open_thread(parent, name).await?,
+            None if thread => match (target.open)(parent, name.to_owned(), false, true).await {
+                Ok(id) => id,
+                Err((status, error)) => {
+                    failure = StartFailure::Retry.unless_refused(status);
+                    bail!(error);
+                }
+            },
             None => parent,
         };
         if thread {
@@ -167,7 +176,7 @@ pub(super) async fn deliver(
                 error,
                 result,
                 claimed_input,
-                retry_lookup,
+                failure,
             }
         }
     }

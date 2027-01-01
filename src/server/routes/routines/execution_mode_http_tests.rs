@@ -480,7 +480,6 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
     let registry = crate::services::chat::outbound::registry::new_registry();
     registry.register("claude".into(), shared.clone()).await;
     state.health_registry = Some(Arc::new(registry));
-    let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
     let body = json!({"agent_id":"prompt-agent","requester_channel_id":PROMPT_CLAUDE.to_string(),
         "prompt":"stretch now","schedule":"@every 5m","next_due_at":chrono::Utc::now()});
@@ -521,14 +520,11 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
             None,
         ))
         .await;
-    let loader = RoutineScriptLoader::new().unwrap();
-    for _ in 0..4 {
-        let (_, runs) = run_due_tick(&store, &loader, None, None, 1, true)
-            .await
-            .unwrap();
-        assert_eq!(runs[0].status, "failed");
-        elapse_start_retry(&pool, id).await;
-    }
+    sqlx::query("UPDATE routines SET status='paused', pause_reason='failure' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
     start(PROMPT_AGY, owner, 112).await;
     let (status, _, other) = call(PROMPT_AGY, "list").await;
     assert_eq!(status, StatusCode::OK, "{other}");

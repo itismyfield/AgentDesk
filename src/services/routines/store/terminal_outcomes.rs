@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use super::{
     CloseOutcome, CloseRun, NewRequest, PAUSE_REASON_FAILURE, PAUSE_REASON_MANUAL, RoutineStore,
+    StartFailure,
 };
 
 impl RoutineStore {
@@ -182,17 +183,17 @@ impl RoutineStore {
         error: &str,
         result_json: Option<Value>,
         pause: bool,
-        claimed_input: Option<bool>,
-        retry_lookup: Option<bool>,
+        start: Option<(bool, StartFailure)>,
     ) -> Result<CloseOutcome> {
+        let failure = start.map(|(_, failure)| failure);
         self.close_run_guarded(
             run_id,
             CloseRun {
                 run_status: "failed",
-                preserve_due: retry_lookup == Some(true),
-                consume_failed_due: retry_lookup == Some(false),
-                retry_start: claimed_input.is_some() && retry_lookup != Some(false),
-                action: claimed_input.map(|_| "agent"),
+                preserve_due: failure == Some(StartFailure::KeepDue),
+                consume_failed_due: failure == Some(StartFailure::Refused),
+                retry_start: failure.is_some_and(|failure| failure != StartFailure::Refused),
+                action: start.map(|_| "agent"),
                 result_json,
                 error: Some(error),
                 last_result: Some(error),
@@ -201,7 +202,7 @@ impl RoutineStore {
                 pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
                 ..Default::default()
             },
-            Some(claimed_input.unwrap_or(false)),
+            Some(start.is_some_and(|(claimed_input, _)| claimed_input)),
             false,
         )
         .await

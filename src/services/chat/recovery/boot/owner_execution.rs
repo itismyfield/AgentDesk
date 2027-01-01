@@ -1,5 +1,6 @@
 use crate::logging::pg_census;
 use crate::services::chat::*;
+use crate::services::routines::discord_port::RoutineInputClaim;
 use crate::services::tui_o::channel_policy::BootChannels;
 use crate::services::tui_o::{cutover, ownership::execution, writer::host};
 use futures::StreamExt as _;
@@ -159,7 +160,8 @@ async fn prepare_channels(
         let guard = snapshot.lock_execution_refresh(channel).await;
         let result = match (pool, local) {
             (Some(pool), Ok(local)) => {
-                let read = execution::read_observation(pool, provider.as_str(), channel, local);
+                let (name, home) = (provider.as_str(), site_home(provider.as_str(), channel));
+                let read = execution::read_observation_from(pool, name, channel, local, home);
                 let read = read_with_deadline("owner_execution.prepare", read)
                     .await
                     .map_err(|_| {
@@ -197,10 +199,15 @@ pub fn gateway_transport_lost(shared: &SharedData) {
     shared.restart.legacy_lease_lost();
 }
 
+fn site_home(provider: &str, channel: u64) -> Option<String> {
+    cutover::intake_route::site_home(provider, channel).map(|(_, home, _)| home)
+}
+
 pub(in crate::services::chat) async fn claim_routine(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,
     (parent, channel): (u64, u64),
+    admission: &RoutineInputClaim,
 ) -> Result<(), String> {
     use crate::services::cluster::intake_router_hook::owner_record::{
         AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, custody, read_latest_owner_in_tx,
@@ -213,7 +220,7 @@ pub(in crate::services::chat) async fn claim_routine(
         return Ok(());
     };
     let name = provider.as_str();
-    if !execution::away_from_home(name, parent, &local) {
+    if site_home(name, parent).is_none_or(|home| home == local) {
         return Ok(());
     }
     let identity = OwnerIdentity::new(name, &channel.to_string());
@@ -235,6 +242,10 @@ pub(in crate::services::chat) async fn claim_routine(
         }
         Some(_) => {}
         None => {
+            admission
+                .hold(&mut tx)
+                .await
+                .map_err(|error| error.to_string())?;
             if let AcquireOutcome::Blocked { reason } =
                 acquire_owner_in_tx(&mut tx, &identity, &local)
                     .await
@@ -257,7 +268,8 @@ pub(in crate::services::chat) async fn claim_routine(
     }
     let read = async {
         read_mode(pool, provider, channel).await?;
-        execution::read_observation(pool, name, channel, &local).await
+        let home = site_home(name, channel);
+        execution::read_observation_from(pool, name, channel, &local, home).await
     };
     let permit = read
         .await
@@ -334,9 +346,8 @@ async fn read_authority(
                     execution::SessionRef::from_hosted(binding.as_ref(), provider, &ch, node).ok()
                 });
                 let channel = ch.parse().ok()?;
-                let away = executor
-                    .as_deref()
-                    .is_some_and(|node| execution::away_from_home(provider, channel, node));
+                let away = executor.is_some()
+                    && site_home(provider, channel).is_some_and(|home| Some(home) != executor);
                 Some((
                     channel,
                     Authority {
@@ -554,9 +565,9 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
         let (result, pool_wait_us, execution_us) = match (pool, &local) {
             (Some(pool), Ok(local)) => {
                 let read_pool = snapshot.execution_read_pool(pool);
+                let (name, home) = (provider.as_str(), site_home(provider.as_str(), channel));
                 let (result, pool_wait_us, execution_us) =
-                    execution::read_refresh(pool, &read_pool, provider.as_str(), channel, local)
-                        .await;
+                    execution::read_refresh(pool, &read_pool, name, channel, local, home).await;
                 let result = read_mode(&read_pool, provider, channel).await.and(result);
                 (result, Some(pool_wait_us), execution_us)
             }

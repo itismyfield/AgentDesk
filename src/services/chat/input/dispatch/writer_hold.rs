@@ -112,7 +112,8 @@ pub(super) async fn admit(
         && let (Some(pool), Some(local)) = (&deps.shared.pg_pool, snapshot.configured_id())
     {
         let read_pool = snapshot.execution_read_pool(pool);
-        match execution::read_refresh(pool, &read_pool, provider, channel, local)
+        let home = intake_route::site_home(provider, channel).map(|(_, home, _)| home);
+        match execution::read_refresh(pool, &read_pool, provider, channel, local, home)
             .await
             .0
         {

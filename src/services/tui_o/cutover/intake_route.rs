@@ -53,7 +53,7 @@ pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, boo
     read_home(provider, channel, false)
 }
 
-pub(crate) fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+pub fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
     read_home(provider, channel, true)
 }
 

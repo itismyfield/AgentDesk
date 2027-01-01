@@ -126,7 +126,7 @@ impl RoutineStore {
             && !run.from_hook
             && due_started;
         let anchor = run.occurrence.or(run.next_due_at);
-        let mut retry_at = None;
+        let (mut retry_at, mut start_due) = (None, None);
         if start_failed {
             let regular = match run.schedule.as_deref() {
                 Some(schedule) => Some(next_due(
@@ -145,18 +145,19 @@ impl RoutineStore {
                     regular.is_none_or(|due| *at < due)
                         && run.expires_at.is_none_or(|end| *at < end)
                 });
+            start_due = retry_at.or(regular);
             close.preserve_due = false;
             close.consume_failed_due = retry_at.is_none();
         }
-        if close.retry_start && (retry_at.is_some() || close.preserve_due) {
+        if close.retry_start && (start_due.is_some() || close.preserve_due) {
             close.pause_routine = false;
             close.pause_reason = None;
             close.next_due_at = None;
         }
         let scheduled_next_due_at = if run.from_hook || terminal.is_some() || close.preserve_due {
             None
-        } else if retry_at.is_some() {
-            retry_at
+        } else if start_due.is_some() {
+            start_due
         } else if let Some(next_due_at) = close.next_due_at {
             next_due_at
         } else if let Some(schedule) = run.schedule.as_deref()
@@ -373,8 +374,7 @@ mod tests {
                     "expired before admission",
                     None,
                     false,
-                    Some(true),
-                    None,
+                    Some((true, StartFailure::Retry)),
                 )
                 .await
                 .unwrap(),

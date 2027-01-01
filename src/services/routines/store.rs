@@ -474,6 +474,23 @@ fn next_due(
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum StartFailure {
+    Retry,
+    KeepDue,
+    Refused,
+}
+
+impl StartFailure {
+    pub(super) fn unless_refused(self, status: u16) -> Self {
+        if (400..500).contains(&status) && status != 429 {
+            Self::Refused
+        } else {
+            self
+        }
+    }
+}
+
 #[derive(Default)]
 struct CloseRun<'a> {
     run_status: &'a str,

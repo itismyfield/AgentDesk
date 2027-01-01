@@ -13,7 +13,7 @@ use crate::services::agy_acp::recorded_steering::{Active, SteeringOffer};
 
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
 pub type OpenThread =
-    dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
+    dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64, (u16, String)>> + Send + Sync;
 type ReadParent =
     dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (u16, String)>> + Send + Sync;
 type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync;
@@ -24,7 +24,7 @@ type PostNotice = dyn Fn(u64, RoutineNotice) -> BoxFuture<'static, Result<u64>> 
 pub struct RoutineInputTarget {
     pub steer: Option<Box<Steer>>,
     owner: Arc<dyn Send + Sync>,
-    open: Box<OpenThread>,
+    pub(super) open: Box<OpenThread>,
     parent: Box<ReadParent>,
     pub set_archived: Box<dyn Fn(u64, bool) -> BoxFuture<'static, Result<bool>> + Send + Sync>,
     category: Box<ChannelCheck>,
@@ -34,7 +34,7 @@ pub struct RoutineInputTarget {
 impl RoutineInputTarget {
     pub fn new(
         owner: Arc<dyn Send + Sync>,
-        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>>
+        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64, (u16, String)>>
         + Send
         + Sync
         + 'static,
@@ -74,11 +74,13 @@ impl RoutineInputTarget {
     }
 
     pub async fn open_scoped_thread(&self, parent: u64, name: &str, private: bool) -> Result<u64> {
-        (self.open)(parent, name.to_owned(), private, true).await
+        let opened = (self.open)(parent, name.to_owned(), private, true).await;
+        opened.map_err(|(_, error)| anyhow!(error))
     }
 
     pub(super) async fn open_log_thread(&self, parent: u64, name: &str) -> Result<u64> {
-        (self.open)(parent, name.to_owned(), false, false).await
+        let opened = (self.open)(parent, name.to_owned(), false, false).await;
+        opened.map_err(|(_, error)| anyhow!(error))
     }
 
     pub(crate) async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (u16, String)> {
@@ -88,24 +90,43 @@ impl RoutineInputTarget {
 
 type InputLive = dyn Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync;
 
-pub struct RoutineInputClaim(Box<InputLive>);
+pub struct RoutineInputClaim {
+    live: Box<InputLive>,
+    run_id: Option<String>,
+}
 
 impl RoutineInputClaim {
     pub fn new(
         live: impl Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
     ) -> Self {
-        Self(Box::new(live))
+        Self {
+            live: Box::new(live),
+            run_id: None,
+        }
     }
 
     pub fn routine(store: RoutineStore, run_id: String) -> Self {
-        Self::new(move || {
+        let held = Some(run_id.clone());
+        let claim = Self::new(move || {
             let (store, run_id) = (store.clone(), run_id.clone());
             Box::pin(async move { store.input_admission_live(&run_id).await })
-        })
+        });
+        Self {
+            run_id: held,
+            ..claim
+        }
+    }
+
+    pub async fn hold(&self, tx: &mut sqlx::PgConnection) -> Result<()> {
+        sqlx::query("SELECT 1 FROM routine_runs WHERE id = $1 FOR SHARE")
+            .bind(&self.run_id)
+            .execute(tx)
+            .await?;
+        self.check().await
     }
 
     pub async fn check(&self) -> Result<()> {
-        if !(self.0)().await? {
+        if !(self.live)().await? {
             anyhow::bail!("input claim is no longer live");
         }
         Ok(())
