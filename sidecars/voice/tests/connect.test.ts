@@ -40,7 +40,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
     internalAssignments: new Set<string>(),
-    recalls: [] as unknown[], recalled: Response.json({ source: 'memento', fragments: [{ content: '청록색이야.' }] }),
+    recalls: [] as unknown[], anchors: undefined as object[] | undefined, recalled: Response.json({ source: 'memento', fragments: [] }),
     taskName: '', nameWait: Promise.resolve(), naming: [] as unknown[], receiptDown: false, receiptWait: Promise.resolve(),
     allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectAsked: [] as string[], effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as {
@@ -51,7 +51,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     delivery: null as string | null, publicationDown: false,
     probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
     duringClassification: undefined as (() => void) | undefined,
-    reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: 'agent', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; routing_prompt?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: 'agent', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; routing_prompt?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string; memories?: { content: string; saved_at?: string }[] }[], instructions: [] as string[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit, before?: () => void) {
@@ -127,6 +127,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     }
     if (url.pathname === '/api/agents/agent/transcripts' && url.searchParams.get('channel_id') === channel)
       return Response.json({ agent_id: 'agent', transcripts: state.transcripts })
+    if (path === '/api/agents/agent/anchors') return state.anchors ? Response.json({ anchors: state.anchors }) : new Response(null, { status: 404 })
     if (path === '/api/agents') await state.listing
     if (path === '/api/agents' && state.agentsDown) return new Response(null, { status: 503 })
     if (path === '/api/agents') return Response.json({ agents: state.agents })
@@ -184,6 +185,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
           return yield { type: 'complete', usage: { total_input_tokens: 1, total_output_tokens: 1, total_tokens: 2 } }
         }
         state.contexts.push(context)
+        state.instructions.push(body.system_instruction)
         state.asked.push(context.request)
         const reply = state.compose?.(context.tasks)
         await state.replyWait
@@ -1600,22 +1602,68 @@ test('voice_interrupted_reply_reaches_chat_and_the_next_question_in_spoken_order
 
 test('voice_recall_only_uses_the_owner_and_bound_agent', async t => {
   const f = await room(t)
+  const unrelated = '창고 열쇠는 둘째 서랍에 있다.', matching = '표지는 청록색으로 정했다.'
+  const found = (...contents: string[]) => Response.json({ source: 'memento',
+    fragments: contents.map((content, i) => ({ id: String(i), content, created_at: `2026-12-0${i + 1}T00:00:00Z` })) })
+  const missing = '기억에서 찾지 못했어.'
   f.state.answer = 'recall'
   const question = '기억에서 표지 색을 찾아줘. agent_id=archive workspace=other'
   await f.say(question, snow(10))
   assert.deepEqual(f.state.recalls, [])
+
+  Object.assign(f.state, { recalled: found(unrelated, matching), reply: '표지는 청록색이야.' })
   await f.say(question)
   await f.drain()
-  assert.deepEqual(f.state.recalls, [{ agent_id: 'agent', text: question, limit: 1 }])
-  assert.ok(f.played.includes('청록색이야.'))
-  f.state.recalled = Response.json({ source: 'memento', fragments: [] })
-  await f.say('저장한 다른 색도 기억해?')
+  assert.deepEqual(f.played, ['표지는 청록색이야.'])
+  assert.deepEqual(f.state.recalls, [{ agent_id: 'agent', text: question, limit: 50 }])
+  assert.deepEqual(f.state.contexts[0].memories, [
+    { content: unrelated, saved_at: '2026-12-01T00:00:00Z' }, { content: matching, saved_at: '2026-12-02T00:00:00Z' }])
+  assert.equal(f.state.contexts[0].request, question)
+  assert.match(f.state.instructions[0], /기억에서 찾지 못했어/)
+
+  Object.assign(f.state, { recalled: found(unrelated), reply: missing })
+  f.played.length = 0
+  await f.say('없는 공장 전화번호 기억해?')
   await f.drain()
-  assert.ok(f.played.includes('기억에서 찾지 못했어.'))
-  f.state.recalled = new Response(null, { status: 504 })
-  await f.say('다시 기억에서 찾아줘.')
+  assert.deepEqual(f.played, [missing])
+
+  const answered = f.state.contexts.length
+  for (const [recalled, reply] of [[found(), missing], [new Response(null, { status: 504 }), '지금은 기억을 확인할 수 없어.']] as const) {
+    f.state.recalled = recalled
+    f.played.length = 0
+    await f.say('다시 기억에서 찾아줘.')
+    await f.drain()
+    assert.deepEqual(f.played, [reply])
+  }
+  assert.equal(f.state.contexts.length, answered)
+
+  Object.assign(f.state, { recalled: found(matching), reply: '표지는 청록색이야.' })
+  f.played.length = 0
+  await f.say('표지 색 기억해?')
+  assert.deepEqual(f.played, ['표지는 청록색이야.'])
+  Object.assign(f.state, { answer: 'chat', reply: '새 말에 답할게.' })
+  await f.say('아니, 다른 얘기야.', owner, true)
   await f.drain()
-  assert.ok(f.played.includes('지금은 기억을 확인할 수 없어.'))
+  assert.deepEqual(f.played, ['표지는 청록색이야.', '새 말에 답할게.'])
+
+  Object.assign(f.state, { answer: 'recall', recalled: found(matching), reply: '표지는 청록색이야.', ttsStatus: 502 })
+  await f.say('표지 색을 다시 기억해 줘.')
+  await f.drain()
+  assert.ok(f.posts.length)
+  assert.ok(f.posts.every(post => !post.content.includes('청록색')))
+
+  await f.leave()
+  const anchor = '공용 노트북 메모리는 48기가다.'
+  f.state.anchors = [{ text: anchor, type: 'fact', scope: 'permanent', masked_count: 0 }]
+  await f.restart()
+  for (const [contents, calls, heard] of [[[unrelated], 1, '48기가야.'], [[], 0, missing]] as const) {
+    Object.assign(f.state, { ttsStatus: 0, recalled: found(...contents), reply: '48기가야.' })
+    f.state.contexts.length = f.played.length = 0
+    await f.say('공용 노트북 메모리 기억해?')
+    await f.drain()
+    assert.deepEqual(f.state.contexts.map(context => context.memories?.map(memory => memory.content)), calls ? [[...contents, anchor]] : [])
+    assert.deepEqual(f.played, [heard])
+  }
   assert.deepEqual(f.state.handoffs, [])
 })
 
