@@ -103,8 +103,7 @@ impl ChannelBots {
     }
 
     fn for_forwarded_input(self) -> Result<Found, String> {
-        let answering = self.new_input.filter(|_| self.answers_now);
-        answering.ok_or(self.missing)
+        (self.new_input.filter(|_| self.answers_now)).ok_or(self.missing)
     }
 
     pub(super) fn for_existing(self) -> Result<Found, String> {
@@ -254,9 +253,8 @@ pub async fn resolve_intake_worker_runtime(
     let registry = claimant
         .health_registry()
         .ok_or_else(|| "runner runtime registry unavailable".to_string())?;
-    let provider = &claimant.provider;
-    let candidates = registry.all_shared_for_provider(provider).await;
-    let bots = find_channel_bots(&candidates, channel_id, None, provider).await?;
+    let bots = registry.all_shared_for_provider(&claimant.provider).await;
+    let bots = find_channel_bots(&bots, channel_id, None, &claimant.provider).await?;
     let (shared, _) = bots.for_forwarded_input()?;
     let token = shared
         .http
