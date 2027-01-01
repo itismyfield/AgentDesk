@@ -107,7 +107,7 @@ pub async fn offer_body(
     if !steerable(&shared.provider, channel) {
         return None;
     }
-    if crate::services::agy_acp::plan::independent_task(text) {
+    if !crate::services::chat::queue::input_owner::origin::joins_text(text) {
         return Some(Queue);
     }
     let Some(pool) = shared.pg_pool.as_ref() else {

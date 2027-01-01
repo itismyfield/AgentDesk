@@ -3055,7 +3055,7 @@
   {
     "category": "integrations",
     "curl_example": "curl 'http://localhost:8791/api/discord/channels/123456789012345678/messages?limit=5'",
-    "description": "The response is an object with a messages array. Read .messages[].id, .author, .content and .attachments[] on each raw Discord message. Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the command bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the command bot's message request. Check the bot's channel and message history permissions.",
+    "description": "The response is an object with a messages array. Read .messages[].id, .author, .content and .attachments[] on each raw Discord message. Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. Channels in remote_agents.bindings are readable only from the dashboard, or from loopback or with the server token when the request sends neither X-Agent-Id nor X-Channel-Id. The proxy uses the command bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the command bot's message request. Check the bot's channel and message history permissions.",
     "error_example": {
       "request": {
         "path": {
@@ -3460,6 +3460,21 @@
   {
     "category": "routines",
     "description": "List routines. By default detached routines are omitted. Use status=detached to inspect them. last_run is null before the first run. Otherwise it contains id, routine_id, status, action, started_at and result_json limited to reason and input_thread_id. Fetch full records at GET /api/routines/{id}/runs. The display name, saved description, Korean script_description fallback, is_test flag and schedule_timezone are separate from execution inputs.",
+    "error_example": {
+      "request": {
+        "query": {
+          "agent_id": "codex",
+          "caller_channel_id": 123
+        }
+      },
+      "response": {
+        "code": "policy",
+        "context": {},
+        "error": "routine_turn_required"
+      },
+      "scenario": "error",
+      "status": 403
+    },
     "example": {
       "request": {
         "query": {
@@ -3496,10 +3511,16 @@
     "method": "GET",
     "params": {
       "agent_id": {
-        "description": "Filter routines attached to one agent",
+        "description": "Filter routines attached to one agent; required with caller_channel_id",
         "location": "query",
         "required": false,
         "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Current thread or channel of the requesting agent. Lists only the routines that caller may manage. 403 routine_caller_required without agent_id, routine_turn_required without a running turn there, requester_channel_not_of_agent for another agent's channel",
+        "location": "query",
+        "required": false,
+        "type": "integer"
       },
       "status": {
         "description": "Filter by enabled, paused, or detached",
@@ -3670,6 +3691,12 @@
         "required": false,
         "type": "object"
       },
+      "delivery_channel_id": {
+        "description": "Channel or thread of agent_id that receives the input instead of requester_channel_id. Requires channel mode; 422 when it is not under the selected provider's channel, 403 requester_channel_not_of_agent when it is not the agent's",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "description": {
         "description": "Single line of plain text. Empty, omitted or null uses the script default.",
         "location": "body",
@@ -3749,7 +3776,7 @@
         "type": "string"
       },
       "requester_channel_id": {
-        "description": "Channel of agent_id the request came from. The server records the person whose turn is running there as the requester; without such a turn the requester stays unknown",
+        "description": "Channel or thread of agent_id the request came from, otherwise 403 requester_channel_not_of_agent. In channel mode it is also the delivery target. The server records the person whose turn is running there as the requester; without such a turn the requester stays unknown",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3925,8 +3952,38 @@
   {
     "category": "routines",
     "description": "Pause an enabled routine, clear its next due time, and enqueue a best-effort Discord log when an attached agent has a channel.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": "routine-1"
+        },
+        "query": {
+          "agent_id": "codex",
+          "caller_channel_id": 123
+        }
+      },
+      "response": {
+        "code": "policy",
+        "context": {},
+        "error": "routine_turn_required"
+      },
+      "scenario": "error",
+      "status": 403
+    },
     "method": "POST",
     "params": {
+      "agent_id": {
+        "description": "Requesting agent, paired with caller_channel_id",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Current thread or channel of the requesting agent. 403 routine_caller_required when only one of the pair is sent, routine_turn_required without a running turn there, requester_channel_not_of_agent for another agent's channel",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Routine id",
         "location": "path",
@@ -3939,8 +3996,38 @@
   {
     "category": "routines",
     "description": "Resume a paused routine with an optional next due time and best-effort Discord log.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": "routine-1"
+        },
+        "query": {
+          "agent_id": "codex",
+          "caller_channel_id": 123
+        }
+      },
+      "response": {
+        "code": "policy",
+        "context": {},
+        "error": "routine_turn_required"
+      },
+      "scenario": "error",
+      "status": 403
+    },
     "method": "POST",
     "params": {
+      "agent_id": {
+        "description": "Requesting agent, paired with caller_channel_id",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Current thread or channel of the requesting agent. 403 routine_caller_required when only one of the pair is sent, routine_turn_required without a running turn there, requester_channel_not_of_agent for another agent's channel",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Routine id",
         "location": "path",
@@ -3959,8 +4046,38 @@
   {
     "category": "routines",
     "description": "Detach an idle routine and retain its runs. A 409 reports routine_missing (including outside the caller scope), routine_already_detached or routine_running. Discord log failure is returned as discord_log.warning_code/warning.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": "routine-1"
+        },
+        "query": {
+          "agent_id": "codex",
+          "caller_channel_id": 123
+        }
+      },
+      "response": {
+        "code": "policy",
+        "context": {},
+        "error": "routine_requester_thread_required"
+      },
+      "scenario": "error",
+      "status": 403
+    },
     "method": "POST",
     "params": {
+      "agent_id": {
+        "description": "Requesting agent, paired with caller_channel_id",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Current thread or channel of the requesting agent. 403 routine_caller_required when only one of the pair is sent, routine_turn_required without a running turn there, requester_channel_not_of_agent for another agent's channel; routine_requester_thread_required for a turn without an identified user in the registered channel",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Routine id",
         "location": "path",
@@ -8430,13 +8547,13 @@
   },
   {
     "category": "queue",
-    "description": "Cancel, redo or reopen an item. `cancel` in the answer lists runs that still have to be stopped. No action skips a judgement or lifts a limit. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Cancel, redo or reopen an item, or send, pause or resume an open lane run with `{run, turn, seq, lane, text}` instead of `action`. `cancel` in the answer lists runs that still have to be stopped. No action skips a judgement or lifts a limit. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "action": {
-        "description": "cancel, redo or reopen.",
+        "description": "cancel, redo or reopen. Required unless lane is sent.",
         "location": "body",
-        "required": true,
+        "required": false,
         "type": "string"
       },
       "expected": {
@@ -8463,14 +8580,44 @@
         "required": false,
         "type": "string"
       },
-      "reason": {
-        "description": "Non-empty reason, kept in the project events.",
+      "lane": {
+        "description": "send, pause or resume. send needs text and a lane that is not paused; resume needs a paused lane. A run, turn or seq that does not match returns 422 lane_conflict.",
         "location": "body",
-        "required": true,
+        "required": false,
         "type": "string"
+      },
+      "reason": {
+        "description": "Non-empty reason, kept in the project events. Required with action; not accepted with lane.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "run": {
+        "description": "Lane run id. Required with lane.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "seq": {
+        "description": "Last accepted evidence.lane_seq plus one; the first command is 1. Required with lane.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
       },
       "stage": {
         "description": "Stage to redo.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "text": {
+        "description": "Instruction for lane send.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "turn": {
+        "description": "Current evidence.turn_id of the lane run. Required with lane.",
         "location": "body",
         "required": false,
         "type": "string"

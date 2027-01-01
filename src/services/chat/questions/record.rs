@@ -6,6 +6,7 @@ use crate::domain::message_split::byte_index_at_discord_message_units;
 use crate::domain::provider::ProviderKind;
 use crate::domain::tool_summary::CardText::Question as QuestionText;
 use crate::domain::tool_text::CardChanges;
+use crate::services::agent_protocol::choice::{BUTTON_UNITS, MENU_CHARS};
 use crate::services::chat::Error;
 use crate::services::chat::a2ui::OPENUI;
 use crate::services::chat::watch::activity::choice_window::{ChoiceWindow, QuestionInput::Text};
@@ -78,6 +79,8 @@ pub(crate) struct Card {
     #[serde(default)]
     pub(crate) selected: Vec<String>,
     #[serde(default)]
+    pub(crate) answers: Vec<Vec<String>>,
+    #[serde(default)]
     pub(crate) upload: Option<u64>,
     pub(crate) result: Option<String>,
     pub(crate) prompt: Prompt,
@@ -111,13 +114,26 @@ impl Card {
         selected: Vec<String>,
         app: Option<&str>,
     ) {
-        self.selected = selected;
         self.answer_request = app.map(str::to_owned);
+        if let Some(next) = self.prompt.following() {
+            self.answers.push(self.picked_labels(index, &selected));
+            (self.prompt, self.result) = (next, None);
+            self.revision += 1;
+            return;
+        }
+        self.selected = selected;
         self.answered_by = Some(if app.is_some() { "app" } else { "discord" }.into());
         self.state = State::Clicked;
         self.picked = Some((index, user));
         self.result = Some("답을 전달하는 중이에요.".into());
         self.revision += 1;
+    }
+
+    pub(crate) fn picked_labels(&self, index: usize, selected: &[String]) -> Vec<String> {
+        match self.prompt.choices.get(index) {
+            Some(Answer::Option(_, label)) => vec![label.clone()],
+            _ => selected.to_vec(),
+        }
     }
 
     pub(crate) fn start_deadline(&mut self) {
@@ -317,7 +333,7 @@ impl Card {
                         let mut options = Vec::new();
                         for (i, label) in labels.iter().enumerate() {
                             let title = format!("{}. {}", i + 1, named(label));
-                            let shown = if app { usize::MAX } else { 45 };
+                            let shown = if app { usize::MAX } else { MENU_CHARS };
                             let label: String = title.chars().take(shown).collect();
                             options.push(json!({"value":i.to_string(),"label":label}));
                         }
@@ -333,7 +349,7 @@ impl Card {
                         let end = if app {
                             label.len()
                         } else {
-                            byte_index_at_discord_message_units(&label, 80)
+                            byte_index_at_discord_message_units(&label, BUTTON_UNITS)
                         };
                         (label[..end].to_owned(), "primary")
                     }
@@ -365,6 +381,13 @@ impl Card {
         id.starts_with("hook-v1/").then_some(id)
     }
 
+    pub(crate) fn live_question(&self) -> Option<&str> {
+        let asks = self
+            .question_kind()
+            .is_some_and(|(kind, _)| kind == "question");
+        self.hook().filter(|_| asks)
+    }
+
     pub(crate) fn recorded(&self) -> bool {
         self.nonce == self.opened.simple().to_string()
     }
@@ -380,7 +403,10 @@ impl Card {
         {
             return (self.boot != boot || opened == window.opened)
                 && prompt.reported_at == Some(stamp)
-                && record.kind == Some(BlockedKind::Permission)
+                && matches!(
+                    record.kind,
+                    Some(BlockedKind::Permission | BlockedKind::Question)
+                )
                 && !window.folder_trust();
         }
         if self.boot != boot || self.opened != window.opened {
