@@ -43,6 +43,10 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
 use crate::db::projects::runs::active_project_thread;
 use crate::domain::provider::ProviderKind;
+use crate::services::chat::input::{
+    reserve_headless_turn, start::provider_dispatch::owner_admit_start,
+};
+use crate::services::chat::queue::input_owner::{ingress::Intake, start::HeadlessProvenance};
 use crate::services::claude_tui::hook_server::{
     self, CHOICE_REQUESTS, ChoiceRequest, restore_choice_request, restore_question,
     settle_choice_request,
@@ -55,6 +59,7 @@ const PREFIX: &str = "sc:";
 const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
 const SENDING: &str = "답을 전달하는 중이에요. 결과는 카드에 표시할게요.";
 const NEXT_QUESTION: &str = "답을 골랐어요. 카드에서 다음 질문에 답해 주세요.";
+const RESUME_REFUSED: &str = "권한 요청에 10분 동안 답이 없어 거절됐어요. 거절된 일은 다시 요청하거나 돌려서 하지 말고, 허락이 필요 없는 다른 방법으로 남은 일을 이어 가세요. 못 한 것은 답에 적으세요.";
 const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
 
 const DISCONNECTED: &str = "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.";
@@ -1076,9 +1081,43 @@ impl Worker {
             Delivery::Reopened => Ok(pg_wakeup::FALLBACK),
             Delivery::Ended(result, ended) => {
                 self.finish(row, (result, ended), true, false).await?;
+                self.resume_refused_turn(&row.card).await?;
                 Ok(RETRY)
             }
         }
+    }
+
+    async fn resume_refused_turn(&self, card: &Card) -> Result<(), Error> {
+        let refused = card.ended == Some(Ended::Answered) && card.timed_out();
+        if !refused
+            || self.provider != ProviderKind::Antigravity
+            || active_project_thread(&self.pool, self.channel).await?
+        {
+            return Ok(());
+        }
+        let Some(owner) = self.shared.settings.read().await.owner_user_id else {
+            return Ok(());
+        };
+        let channel = ChannelId::new(self.channel);
+        let turn = reserve_headless_turn().turn_id(channel);
+        let context = HeadlessProvenance {
+            owner: (owner, "system"),
+            source: Some("permission_timeout"),
+            metadata: None,
+            channel_hint: None,
+            dm: None,
+        }
+        .json(&turn);
+        let admitted = owner_admit_start(&self.shared, channel, (&turn, RESUME_REFUSED), context);
+        let refused = match Box::pin(admitted).await {
+            Some(Intake::Accepted) => return Ok(()),
+            Some(Intake::Pending(pending)) => pending.to_string(),
+            Some(Intake::Rejected(reason) | Intake::Unpublished(reason)) => reason,
+            Some(Intake::Refused(reason)) => reason.as_str().to_owned(),
+            None => "owner does not take this start".to_owned(),
+        };
+        tracing::warn!(channel = self.channel, %refused, "refused permission left its turn ended");
+        Ok(())
     }
 
     async fn run(mut self) {
@@ -1252,6 +1291,52 @@ pub fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
 pub(super) mod tests {
     use super::*;
     use crate::services::chat::questions::deliver::{Sent, send};
+
+    pub(in crate::services::chat) async fn queued_after_refusal(
+        pool: &PgPool,
+        provider: ProviderKind,
+        card: &str,
+    ) -> Vec<String> {
+        use crate::domain::ids::UserId;
+        use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+        use crate::services::chat::queue::input_owner::ingress::adopt;
+        use crate::services::provider::CancelToken;
+
+        let (nonce, _) = card.rsplit_once('-').unwrap();
+        let row = Row::load(pool, nonce).await.unwrap().unwrap();
+        let channel = ChannelId::new(row.card.channel);
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        shared.settings.write().await.owner_user_id = Some(77);
+        adopt(&shared, &provider, channel).await.unwrap();
+        let mailbox = shared.mailbox(channel);
+        let (running, message) = (Arc::new(CancelToken::new()), MessageId::new(401));
+        assert!(
+            mailbox
+                .try_start_turn(running, UserId::new(77), message)
+                .await
+        );
+        let worker = Worker {
+            shared,
+            pool: pool.clone(),
+            provider,
+            channel: row.card.channel,
+            nonce: None,
+            posting: None,
+            done: None,
+            covered_permission: None,
+            boot: Uuid::new_v4(),
+            lost: None,
+            preferred: None,
+            archived: false,
+        };
+        worker.resume_refused_turn(&row.card).await.unwrap();
+        let queued = mailbox.v2_request(|slot| {
+            let items = slot.iter().flat_map(|owner| &owner.snapshot.items);
+            Ok(items.map(|item| item.text.clone()).collect())
+        });
+        queued.await.unwrap()
+    }
 
     pub(in crate::services::chat) fn agy_pick(
         channel: u64,
