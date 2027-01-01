@@ -806,7 +806,10 @@ impl Definition {
 
     pub fn takes_model(&self, role: &str) -> bool {
         let mut stages = self.stages.iter();
-        stages.any(|stage| stage.role() == Some(role) && self.code_stage(stage))
+        stages.any(|stage| {
+            stage.role() == Some(role)
+                && (self.code_stage(stage) || self.judges_commit(stage, role))
+        })
     }
 
     pub fn judges_commit(&self, stage: &Stage, role: &str) -> bool {
