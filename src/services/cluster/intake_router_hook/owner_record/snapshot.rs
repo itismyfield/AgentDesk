@@ -208,11 +208,7 @@ pub(crate) async fn read_observed(
                         .get("screen_channels")
                         .filter(|channels| channels.is_object())
                         .is_some_and(|channels| {
-                            let bound = &channels[context.policy_channel.as_str()];
-                            bound != id.provider()
-                                && !bound.as_array().is_some_and(|providers| {
-                                    providers.iter().any(|p| p == id.provider())
-                                })
+                            channels[context.policy_channel.as_str()].is_null()
                         });
             if unavailable && context.fixed && index == 0 {
                 refusal = Some(IntakeBlockedReason::StreamRequired);
