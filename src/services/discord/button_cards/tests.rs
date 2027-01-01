@@ -2719,6 +2719,7 @@ fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
                 assert!(attach_command(&wrong).is_none());
             }
             assert_eq!(desk.posts(), 1);
+            assert!(!body.contains("<@77>"));
             if kind == HostKind::HerdrCore {
                 assert!(desk.press(1, &card, 0).await);
                 await_within(desk.keyed.notified(), WAIT_CAP).await;
@@ -2950,6 +2951,97 @@ fn codex_permission_buttons_answer_the_waiting_hook_once_pg() {
             assert_eq!(desk.posts(), 1);
             assert!(desk.keys().is_empty());
             server.abort();
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_permission_notifies_the_owner_once_in_channels_and_threads_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id, parent) in [
+        (HostKind::HerdrCore, 86_032_501, Some(86_032_502)),
+        (HostKind::Rex, 86_032_503, None),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            let hook = desk.permission("Bash", json!({"tool_input":{"command":"touch note"}}));
+            let card = desk.shown(1).await;
+            assert!(desk.press(1, &card, 1).await);
+            await_within(hook, WAIT_CAP).await.unwrap();
+            desk.closed_with(1, "접수").await;
+            let sent = desk.sent.borrow().clone();
+            let notified: Vec<_> = sent
+                .iter()
+                .filter(|(.., body)| body["allowed_mentions"]["users"] == json!(["77"]))
+                .map(|(how, ..)| how.clone())
+                .collect();
+            assert_eq!(notified, [Method::POST]);
+            assert!(sent[0].2["components"].to_string().contains("<@77>"));
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() {
+    use crate::services::session_host::HostKind;
+    use chrono::{Duration, Utc};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Case {
+        Running,
+        ExpiredWhileDown,
+        TimeLeftAfterRestart,
+        PressedFirst,
+    }
+    use Case::*;
+    for (kind, id, parent, case) in [
+        (HostKind::HerdrCore, 86_032_511, Some(86_032_512), Running),
+        (HostKind::Rex, 86_032_513, None, ExpiredWhileDown),
+        (HostKind::HerdrCore, 86_032_514, None, TimeLeftAfterRestart),
+        (HostKind::Rex, 86_032_515, None, PressedFirst),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            let hook = desk.permission("Bash", json!({"tool_input":{"command":"touch note"}}));
+            let card = desk.shown(1).await;
+            if case != Running {
+                desk.stop().await;
+            }
+            if case == PressedFirst {
+                assert!(desk.press(1, &card, 0).await);
+            }
+            let left = Duration::seconds(if case == TimeLeftAfterRestart { 3 } else { -1 });
+            let deadline = Utc::now() + left;
+            sqlx::query(
+                "UPDATE kv_meta SET value=jsonb_set(value::jsonb,'{deadline}',to_jsonb($1::text))::text
+                 WHERE key LIKE 'session_choice:%'",
+            )
+            .bind(deadline.to_rfc3339())
+            .execute(desk.rig.pool())
+            .await
+            .unwrap();
+            if case == Running {
+                desk.tick().await;
+            } else {
+                desk.serving = tokio::spawn(super::super::session_choice::follow(
+                    Arc::downgrade(&desk.rig.shared),
+                    ProviderKind::Claude,
+                ));
+            }
+            let reply = await_within(hook, WAIT_CAP).await.unwrap();
+            assert!(Utc::now() >= deadline);
+            let (behavior, result) = if case == PressedFirst {
+                ("allow", "접수")
+            } else {
+                ("deny", "10분 동안 누르지 않아 거절했어요.")
+            };
+            assert_eq!(
+                reply["hookSpecificOutput"]["decision"]["behavior"],
+                behavior
+            );
+            desk.closed_with(1, result).await;
+            assert!(!desk.press(1, &card, 0).await);
+            assert_eq!(desk.posts(), 1);
+            assert!(desk.keys().is_empty());
         });
     }
 }
