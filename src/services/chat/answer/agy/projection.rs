@@ -74,6 +74,7 @@ impl AgyProjection {
         use crate::services::turn_orchestrator::EnqueueRefusalReason::{
             ClaimedSinceObservation, SourceIdAlreadyQueued, SupersededByClear,
         };
+        use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
         let shared = &self.0;
         let (provider, channel) = (&shared.provider, ChannelId::from(key.destination));
         let id = message.into();
@@ -110,6 +111,12 @@ impl AgyProjection {
             return Err(error);
         }
         match outcome.refusal_reason {
+            Some(ClaimedSinceObservation)
+                if shared.mailbox(channel).v2_input_location(message).await?
+                    == InputLocation::Queued =>
+            {
+                return Err("joined input is still leaving the queue".into());
+            }
             None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => (),
             Some(SupersededByClear) => return Ok(false),
             Some(refused) => return Err(refused.as_str().into()),

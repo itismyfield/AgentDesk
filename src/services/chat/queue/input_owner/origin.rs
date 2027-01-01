@@ -23,7 +23,6 @@ pub enum Execution {
 }
 
 pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
-    use crate::domain::provider::ProviderKind;
     use crate::services::chat::input::start::provider_isolation::can_steer;
     let context = item.queued_execution();
     let eligible = match (InputOrigin::from_context(context), context) {
@@ -37,7 +36,7 @@ pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
         && item.pending_uploads.is_empty()
         && !item.text.trim().is_empty()
         && !crate::services::chat::actions::is_text_command(&item.text)
-        && !crate::services::agy_acp::plan::independent_task(&ProviderKind::Antigravity, &item.text)
+        && !crate::services::agy_acp::plan::independent_task(&item.text)
 }
 
 impl InputOrigin {

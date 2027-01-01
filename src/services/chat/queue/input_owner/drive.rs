@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
-use super::origin::steerable;
+use super::origin::{InputOrigin, steerable};
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
@@ -862,6 +862,7 @@ async fn next_grant<'a>(
     stalled: bool,
     pass: Pass,
 ) -> Option<(Front, bool, Option<tokio::sync::MutexGuard<'a, ()>>)> {
+    use crate::services::agy_acp::recorded_steering::active_for;
     use crate::services::session_host::surface_policy::uses_relay;
     use ProviderKind::{Antigravity, Claude, Codex};
 
@@ -874,15 +875,14 @@ async fn next_grant<'a>(
     let channel = drive.channel;
     let mut order = None;
     let steering = if let Some(super::delay_notice::DelayNotice::Discord(shared)) = &drive.notice
-        && shared.provider == Antigravity
+        && uses_relay(&shared.provider, channel)
         && let Some(pool) = &shared.pg_pool
-        && let Some(seat) =
-            crate::services::agy_acp::recorded_steering::active_for(channel, Antigravity.as_str())
+        && let Some(seat) = active_for(channel, shared.provider.as_str())
     {
         order = Some(lane.steering.lock().await);
-        crate::db::agents::can_join_turn(pool, channel, Antigravity.as_str())
+        crate::db::agents::can_join_turn(pool, channel, shared.provider.as_str())
             .await
-            .then_some(seat)
+            .then(|| (shared.provider.clone(), seat))
     } else {
         None
     };
@@ -894,19 +894,23 @@ async fn next_grant<'a>(
                 return Ok(Err(None));
             }
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            let steering = owner.is_for(&Antigravity)
-                && steering.is_some_and(|seat| {
-                    crate::services::agy_acp::recorded_steering::active_for(
-                        channel,
-                        Antigravity.as_str(),
-                    )
-                    .is_some_and(|active| Arc::ptr_eq(&seat, &active))
-                });
+            let steering = steering.is_some_and(|(provider, seat)| {
+                owner.is_for(&provider)
+                    && active_for(channel, provider.as_str())
+                        .is_some_and(|active| Arc::ptr_eq(&seat, &active))
+            });
             if (stalled || recheck || steering) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));
             }
             let eligible = if steering {
-                owner.snapshot.items.iter().position(steerable)
+                let items = &owner.snapshot.items;
+                let person = |item: &PendingQueueItem| {
+                    InputOrigin::from_context(item.queued_execution()).is_person()
+                };
+                items
+                    .iter()
+                    .position(|item| steerable(item) && person(item))
+                    .or_else(|| items.iter().position(steerable))
             } else {
                 None
             };
@@ -926,9 +930,11 @@ async fn next_grant<'a>(
                 && eligible.is_none()
                 && let Some(waiting) = (front.as_ref()).filter(|_| acp || owner.waits_for_turn(0))
             {
-                if acp || !owner.prefer_person(waiting)? {
+                let source = (waiting.1.message_id, waiting.1.queued_generation);
+                let starting = acp && owner.front_outstanding();
+                if starting || !owner.prefer_person(waiting)? || acp {
                     return Ok(Err(Some(FrontState {
-                        source: (waiting.1.message_id, waiting.1.queued_generation),
+                        source,
                         blocked: Some(DriveBlock::TurnRunning),
                     })));
                 }

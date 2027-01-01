@@ -60,16 +60,17 @@ pub(super) async fn wait_for_turn(
     front: &Front,
     context: Option<&serde_json::Value>,
 ) -> Result<bool, Failure> {
-    use crate::domain::ids::MessageId;
+    use crate::domain::{human_input::is_discord_key, ids::MessageId};
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
+    use crate::services::chat::agy_delivery::projection::save_steering;
     use crate::services::chat::input::busy_send::acp_steer;
+    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(false);
     };
     let item = &front.1;
     let id = ChannelId::new(channel);
-    if shared.provider == ProviderKind::Antigravity
-        && let Some(seat) = active_for(channel, shared.provider.as_str())
+    if let Some(seat) = active_for(channel, shared.provider.as_str())
         && !ingress::restart_held(shared, id)
         && crate::services::chat::queue::input_owner::origin::steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
@@ -80,12 +81,23 @@ pub(super) async fn wait_for_turn(
             .await?
             .ok_or("front changed")?;
         let target = (channel, seat.as_ref());
-        let offer = acp_steer::submit(shared, target, pool, item.message_id, (input, None)).await;
+        let queued = pending_queue_item_to_intervention(
+            item.clone(),
+            std::time::SystemTime::now(),
+            std::time::Instant::now(),
+        );
+        let saved = save_steering(id, &input, &queued);
+        let offer = acp_steer::submit(shared, target, pool, item.message_id, (input, saved)).await;
         if offer == SteeringOffer::Joined {
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    Ok(owner.hand_off_claimed((claim.front(), claim.number()), 0))
+                    let claimed = (claim.front(), claim.number());
+                    Ok(if is_discord_key(claimed.0.1.message_id) {
+                        owner.transfer_claimed(claimed)
+                    } else {
+                        owner.hand_off_claimed(claimed, 0)
+                    })
                 })
                 .await??;
             if context.is_none() {
