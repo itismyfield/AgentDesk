@@ -28,6 +28,7 @@ mod recorded {
         + Send
         + Sync;
     type Answer = dyn Fn(u64, i64, Option<PostedAnswer>) + Send + Sync;
+    type TurnPosted = dyn Fn(u64, Option<&str>) + Send + Sync;
     type Publish = dyn for<'a> Fn(u64, &'a Piece) -> PortFuture<'a, Post> + Send + Sync;
     type Edit =
         dyn for<'a> Fn(u64, NonZeroU64, &'a Piece, &'a Piece) -> PortFuture<'a, Post> + Send + Sync;
@@ -43,6 +44,7 @@ mod recorded {
         store: Option<(sqlx::PgPool, String)>,
         display: Arc<DisplayAnswer>,
         answer: Arc<Answer>,
+        turn_posted: Arc<TurnPosted>,
         bot: Option<NonZeroU64>,
         alarms: Arc<dyn Fn() -> Option<AlarmRouter> + Send + Sync>,
         publish: Arc<Publish>,
@@ -61,6 +63,7 @@ mod recorded {
             let history = port.clone();
             let activity = port.clone();
             let answer = port.clone();
+            let turn_posted = port.clone();
             let display = port.clone();
             Self {
                 store: port
@@ -71,6 +74,9 @@ mod recorded {
                     Box::pin(async move { port.answer_display(ch, at, text).await })
                 }),
                 answer: Arc::new(move |ch, at, post| answer.recorded_answer(ch, at, post)),
+                turn_posted: Arc::new(move |ch, refusal| {
+                    turn_posted.recorded_turn_posted(ch, refusal)
+                }),
                 bot: port.bot(),
                 alarms: Arc::new(move || alarms.alarm_router()),
                 publish: Arc::new(move |channel, piece| {
@@ -113,6 +119,9 @@ mod recorded {
 
         fn recorded_answer(&self, channel: u64, start: i64, posted: Option<PostedAnswer>) {
             (self.answer)(channel, start, posted);
+        }
+        fn recorded_turn_posted(&self, channel: u64, refusal: Option<&str>) {
+            (self.turn_posted)(channel, refusal);
         }
 
         fn bot(&self) -> Option<NonZeroU64> {
@@ -683,6 +692,8 @@ pub mod delivery_fixture {
         pub(in crate::services::chat::agy_delivery) store: Option<(sqlx::PgPool, &'static str)>,
         pub(in crate::services::chat::agy_delivery) answers:
             Mutex<Vec<(i64, Option<i64>, Option<String>)>>,
+        pub(in crate::services::chat::agy_delivery) turn_posts:
+            Arc<Mutex<Vec<(u64, Option<String>)>>>,
         pub(in crate::services::chat::agy_delivery) carded: Option<&'static str>,
         pub(in crate::services::chat::agy_delivery) titles: Arc<Mutex<Vec<Option<&'static str>>>>,
         pub(in crate::services::chat::agy_delivery) attachments: Mutex<Vec<Vec<u8>>>,
@@ -794,6 +805,13 @@ pub mod delivery_fixture {
                     .unwrap()
                     .push((start, posted.through_ms, posted.after_turn_id));
             }
+        }
+
+        fn recorded_turn_posted(&self, channel: u64, refusal: Option<&str>) {
+            self.turn_posts
+                .lock()
+                .unwrap()
+                .push((channel, refusal.map(str::to_owned)));
         }
 
         fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {

@@ -3827,6 +3827,175 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
 }
 
 #[tokio::test]
+async fn provider_refusal_notices_and_posted_turn_effects_survive_recovery() {
+    use crate::services::chat::agy_delivery::{
+        LiveReplay, TranscriptSource, finish_recorded, record_custody_scan, recover_custody,
+    };
+
+    const SAFETY: &str = "안전 검토로 답변이 멈췄어요.";
+    let gate = Arc::new(OwnershipGate::default());
+    let wire = Wire::default();
+    let channel = CHANNEL + 10_000_001;
+    let mut refusal_keys = Vec::new();
+    for (index, (dialect, target, reason, lose_receipt)) in [
+        (Dialect::Claude, channel, "refusal", true),
+        (Dialect::Claude, channel, "refusal", false),
+        (Dialect::Claude, channel, "end_turn", false),
+        (Dialect::Claude, channel, "refusal", false),
+        (Dialect::Claude, channel + 1, "refusal", false),
+        (Dialect::Claude, channel, "error", false),
+        (Dialect::Claude, channel, "auth_required", false),
+        (Dialect::Claude, channel, "quota_exceeded", false),
+        (Dialect::Claude, channel, "session_not_found", false),
+        (Dialect::Claude, channel, "other_session_not_found", false),
+        (Dialect::Claude, channel, "invalid_request", false),
+        (Dialect::Claude, channel, "model_not_found", false),
+        (Dialect::Claude, channel, "cancelled", false),
+        (Dialect::Agy, channel, "refusal", false),
+        (Dialect::Codex, channel, "modelNotFound", false),
+        (Dialect::Codex, channel, "contextWindowExceeded", false),
+        (Dialect::Codex, channel, "cyberPolicy", false),
+        (Dialect::Codex, channel, "responseStreamDisconnected", false),
+        (Dialect::Codex, channel, "other", false),
+        (Dialect::Codex, channel, "refusal", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        within(async {
+            let mut stream = Stream::with_gate(dialect, target, Path::new("/tmp"), gate.clone()).await;
+            stream.relay.key.id = NonZeroU64::new(19 + index as u64).unwrap();
+            let key = stream.relay.key;
+            let lease = TurnLease {
+                key,
+                revision: NonZeroU64::MIN,
+            };
+            let (dir, header) = stream.source();
+            let root = stream.root.path();
+            let transcript = TranscriptSource {
+                resumed: Vec::new(),
+                typing_bot: None,
+                session_key: format!("{}/fixture", dialect.id()),
+                logical_channel: target,
+                channel_name: None,
+                dispatch_id: None,
+                user_text: "original".into(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                channel_context: true,
+                prompt_context: None,
+                default_usage_profile: false,
+                usage_profile_id: None,
+            };
+            let mut live = LiveReplay::reserve_recorded(
+                root, &gate, stream.epoch, lease, (header.execution_nonce, &[], Some(&transcript)), None,
+            ).unwrap();
+            let cancel = Arc::new(CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string())));
+            let request = stream.relay.request(Some(&cancel));
+            let mut seen = Observation::default();
+            let drive = prompt_recorded(&stream.relay.launch, request, (&gate, stream.epoch), &mut seen);
+            let agent = &mut stream.agent;
+            let (done, ()) = tokio::join!(drive, async {
+                let id = agent.open().await;
+                if reason == "end_turn" {
+                    agent.say("normal answer").await;
+                } else if reason == "refusal" && dialect == Dialect::Claude && !lose_receipt {
+                    agent.say("refusal explanation").await;
+                } else if reason == "cancelled" {
+                    cancel_prompt(key, cancel.clone(), "explicit_stop").await;
+                    assert_eq!(agent.frame().await["method"], "session/cancel");
+                }
+                if dialect == Dialect::Codex && reason != "refusal" {
+                    let info = if reason == "responseStreamDisconnected" {
+                        json!({"responseStreamDisconnected":{"httpStatusCode":null}})
+                    } else {
+                        json!(reason)
+                    };
+                    agent.refuse(id, json!({"code":-32603, "message":"Internal error", "data":{"message":"Codex turn failed.","codexErrorInfo":info}})).await;
+                } else if matches!(reason, "session_not_found" | "other_session_not_found") {
+                    let session = if reason == "session_not_found" { agent.session() } else { THREAD };
+                    agent.refuse(id, json!({"code":-32002, "message":"Resource not found", "data":{"sessionId":session}})).await;
+                } else if matches!(reason, "invalid_request" | "model_not_found") {
+                    agent.refuse(id, json!({"code":-32603, "message":"Internal error", "data":{"errorKind":reason}})).await;
+                } else if let Some(code) = match reason {
+                    "error" => Some(-32603),
+                    "auth_required" => Some(-32000),
+                    "quota_exceeded" => Some(-32003),
+                    _ => None,
+                } {
+                    agent.refuse(id, json!({"code":code, "message":reason})).await;
+                } else {
+                    agent.reply(id, json!({"stopReason":reason})).await;
+                }
+            });
+            done.unwrap();
+            let prompt = snapshot(&stream.relay, key);
+            live.capture(root, &prompt.output, prompt.terminal.as_ref()).unwrap();
+            let plan = live.seal(&prompt, None, Default::default(), None).unwrap();
+            drop(live);
+            let claude_refusal = reason == "refusal" && dialect == Dialect::Claude;
+            let safety = claude_refusal || reason == "cyberPolicy";
+            let footer = &plan.footer.payload;
+            assert_eq!(footer.matches(SAFETY).count(), usize::from(safety), "{dialect:?} {reason}: {footer}");
+            match (dialect, reason) {
+                (_, "end_turn") => assert_eq!(plan.outcome(), TerminalOutcome::Completed),
+                (_, "cancelled") => assert_eq!(plan.outcome(), TerminalOutcome::Cancelled),
+                _ => assert_eq!(plan.outcome(), TerminalOutcome::Failed),
+            }
+            if dialect == Dialect::Agy {
+                assert!(footer.contains("계정 사용량 한도에 도달했어요."), "{footer}");
+            }
+            let detail = match (dialect, reason) {
+                (Dialect::Codex, "modelNotFound") => Some("잠시 모델을 부르지 못했어요."),
+                (Dialect::Codex, "contextWindowExceeded") => Some("이어 온 대화를 모델에 더 보낼 수 없어요."),
+                (Dialect::Codex, "responseStreamDisconnected") => Some("모델 서버에 연결하지 못했어요."),
+                (Dialect::Codex, "other" | "refusal") | (_, "error") => Some("답을 끝까지 받지 못했어요."),
+                (_, "auth_required") => Some("계정 인증에 실패했어요."),
+                (_, "quota_exceeded") => Some("계정 사용량 한도에 도달했어요."),
+                (_, "session_not_found") => Some("이어 온 대화를 모델에 더 보낼 수 없어요."),
+                (_, "other_session_not_found" | "invalid_request") => Some("답을 끝까지 받지 못했어요."),
+                (_, "model_not_found") => Some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE),
+                _ => None,
+            };
+            if let Some(detail) = detail {
+                assert!(footer.contains(detail), "{dialect:?} {reason}: {footer}");
+            }
+            let before = wire.turn_posts.lock().unwrap().len();
+            let sent = wire.messages.lock().unwrap().len();
+            if lose_receipt {
+                *wire.lose_ack_for.lock().unwrap() = Some(footer.clone());
+                assert!(!finish_recorded(root, &gate, stream.epoch, &plan, &wire, &Delivery, &Settled).await.unwrap());
+                assert_eq!(wire.turn_posts.lock().unwrap().len(), before);
+                gate.lost();
+                gate.acquired();
+            }
+            record_custody_scan(root, [target]);
+            for _ in 0..2 {
+                assert!(recover_custody(root, target, (&dir, &header, None, None), &gate, &wire, &Delivery, &Settled).await.unwrap());
+            }
+            let messages = wire.messages.lock().unwrap();
+            assert!(messages[sent..].iter().all(|post| post.channel == target));
+            assert_eq!(messages[sent..].iter().filter(|post| post.content == *footer).count(), 1);
+            assert_eq!(messages[sent..].iter().map(|post| post.content.matches(SAFETY).count()).sum::<usize>(), usize::from(safety));
+            drop(messages);
+            let reported = wire.turn_posts.lock().unwrap();
+            if claude_refusal {
+                let [(destination, Some(refusal))] = &reported[before..] else {
+                    panic!("one confirmed refusal expected: {:?}", &reported[before..]);
+                };
+                assert_eq!(*destination, target);
+                assert!(!refusal_keys.contains(refusal));
+                refusal_keys.push(refusal.clone());
+            } else if reason == "end_turn" {
+                assert_eq!(reported[before..], [(target, None)]);
+            } else {
+                assert_eq!(reported.len(), before);
+            }
+        }).await;
+    }
+    assert_eq!(refusal_keys.len(), 4);
+}
+
+#[tokio::test]
 async fn direct_stop_marks_only_tools_that_fail_after_cancel() {
     use crate::services::chat::agy_delivery::LiveReplay;
 

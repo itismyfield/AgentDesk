@@ -845,6 +845,7 @@ impl<'a> LiveReplay<'a> {
             body = "NO_REPLY".into();
         }
         let silent = prompt.followup
+            && (!dialect.streams() || completed)
             && failure.is_none()
             && prompt.output.screen_error.is_none()
             && body.trim().is_empty();
