@@ -316,6 +316,18 @@ struct PendingMembership {
 }
 
 #[cfg(unix)]
+fn stopped_unread<T: Ord>(
+    disposition: &Disposition,
+    registration: &Registration,
+    joined: T,
+    stopped_from: Option<T>,
+) -> bool {
+    *disposition == Disposition::Cancelled
+        && registration.ticket.owning_episode.is_none()
+        && stopped_from.is_some_and(|from| from <= joined)
+}
+
+#[cfg(unix)]
 #[derive(Clone)]
 struct Member {
     absorbed_range: Option<(u64, u64)>,
@@ -419,28 +431,7 @@ mod projection {
         receipt: Option<Box<receipt::Fact>>,
         absorbed_hashes: Option<Hashes>,
         interrupt: Option<Hashes>,
-        interrupted_tool: Option<u64>,
-    }
-    impl Fact {
-        fn closing(range: (u64, u64), disposition: Disposition) -> Self {
-            Self {
-                range,
-                row: None,
-                meta: false,
-                typed: false,
-                notification: false,
-                event: None,
-                boundaries: Box::new([Edge::Closed {
-                    range,
-                    disposition,
-                    partial_refusal: None,
-                }]),
-                receipt: None,
-                absorbed_hashes: None,
-                interrupt: None,
-                interrupted_tool: None,
-            }
-        }
+        stopped_from: Option<u64>,
     }
     pub struct Projection {
         rollout: codex::Rollout,
@@ -450,7 +441,7 @@ mod projection {
         tracker: TurnTracker,
         prompts: OpenPrompts,
         awaiting_first_reply: Option<usize>,
-        tools: fold::Tools,
+        generation: fold::Generation,
         state: super::super::TurnState,
         through: u64,
         closed_through: u64,
@@ -501,7 +492,7 @@ mod projection {
                     tracker: TurnTracker::starting_at(0),
                     prompts: OpenPrompts::default(),
                     awaiting_first_reply: None,
-                    tools: Default::default(),
+                    generation: Default::default(),
                     state: super::super::TurnState::Unknown,
                     through: 0,
                     closed_through: 0,
@@ -771,7 +762,7 @@ mod projection {
             self.tracker = TurnTracker::starting_at(0);
             self.prompts = OpenPrompts::default();
             self.awaiting_first_reply = None;
-            self.tools = Default::default();
+            self.generation = Default::default();
             self.closed_through = range.1;
             true
         }
@@ -937,7 +928,7 @@ mod projection {
                     }
                 }
             }
-            let interrupted_tool = self.tools.observe(claude, range.1, &boundaries);
+            let stopped_from = self.generation.observe(claude, range.1, &boundaries);
             if !boundaries.is_empty()
                 || value["type"] == "Stop"
                 || value["data"]["hookEvent"] == "Stop"
@@ -959,7 +950,7 @@ mod projection {
                         .flatten()
                         .map(Box::new),
                     absorbed_hashes: window::absorbed_hashes(value),
-                    interrupted_tool,
+                    stopped_from,
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries: boundaries.into_boxed_slice(),

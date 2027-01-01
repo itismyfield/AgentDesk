@@ -2641,6 +2641,8 @@ fn stopped_turn_returns_only_unread_joined_posts_in_order_pg() {
                         (ProviderKind::Claude, Unknown),
                         (ProviderKind::Claude, DuringTool),
                         (ProviderKind::Claude, Completed),
+                        (ProviderKind::Claude, NewCall),
+                        (ProviderKind::Claude, NoTool),
                         (ProviderKind::Claude, Parallel),
                         (ProviderKind::Claude, BeforeCall),
                         (ProviderKind::Claude, Background),
@@ -2672,6 +2674,8 @@ enum JoinedGeneration {
     Unknown,
     DuringTool,
     Completed,
+    NewCall,
+    NoTool,
     Parallel,
     BeforeCall,
     Background,
@@ -2728,7 +2732,7 @@ async fn stopped_joined(
         json!({"type":"user","sessionId":"native","uuid":format!("result-{id}"),
         "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]}})
     };
-    if !codex && !matches!(generation, Unknown) {
+    if !codex && !matches!(generation, Unknown | NoTool) {
         let mut call = answer("call", "");
         call["message"]["stop_reason"] = json!("tool_use");
         let tool = |id: &str| json!({"type":"tool_use","id":id,"name":"Bash","input":{"command":"python3 work.py"}});
@@ -2752,12 +2756,14 @@ async fn stopped_joined(
     } else {
         file.metadata().unwrap().len()
     };
-    let quiet = matches!(generation, DuringTool | Parallel | BeforeCall | Background);
+    let quiet = !matches!(generation, Generated | NewCall | Unknown);
     let first = match generation {
         Unknown => "generation unknown",
         Generated => "already read",
         DuringTool => "unread during tool",
-        Completed => "unknown after result",
+        Completed => "joined after result",
+        NewCall => "new call after join",
+        NoTool => "before the next answer",
         Parallel => "second tool still running",
         BeforeCall => "received before call and joined after",
         Background => "work running in background",
@@ -2786,6 +2792,18 @@ async fn stopped_joined(
                 writeln!(file, "{row}").unwrap();
             }
             absorbed_command(&mut file, body);
+            match generation {
+                DuringTool | Parallel => writeln!(file, "{}", result("work")).unwrap(),
+                Unknown => writeln!(file, "{}", result("unmatched")).unwrap(),
+                NewCall => {
+                    let mut next = answer("next", "");
+                    next["message"]["stop_reason"] = json!("tool_use");
+                    next["message"]["content"] =
+                        json!([{"type":"tool_use","id":"new","name":"Bash","input":{}}]);
+                    writeln!(file, "{next}").unwrap();
+                }
+                _ => {}
+            }
         } else {
             busy_rows(&mut file, false, n, body);
         }
