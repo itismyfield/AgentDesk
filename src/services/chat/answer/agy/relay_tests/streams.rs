@@ -1471,16 +1471,28 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
             let mut stream = Stream::settled(dialect).await;
             let wire = Wire::default();
             if dialect == Dialect::Claude {
-                stream
-                    .agent
-                    .update(json!({"sessionUpdate":"async_task_spawned",
-                    "asyncTaskId":"job", "taskType":"shell", "name":"API_KEY=fixture cargo test /fixtures/work"}))
-                    .await;
-                for _ in 0..2 {
+                for (id, name) in [
+                    ("job", "API_KEY=fixture cargo test /fixtures/work"),
+                    ("cancel", ""),
+                    ("build", "cargo build --release"),
+                ] {
+                    stream
+                        .agent
+                        .update(json!({"sessionUpdate":"async_task_spawned",
+                            "asyncTaskId":id, "taskType":"shell", "name":name}))
+                        .await;
+                }
+                for (id, state) in [
+                    ("job", "completed"),
+                    ("job", "completed"),
+                    ("build", "stopped"),
+                    ("cancel", "stopped"),
+                    ("build", "failed"),
+                ] {
                     stream
                         .agent
                         .update(json!({"sessionUpdate":"async_task_state_update",
-                        "asyncTaskId":"job","state":"completed"}))
+                            "asyncTaskId":id,"state":state}))
                         .await;
                 }
             }
@@ -1506,13 +1518,19 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
             assert_eq!(body, "late text", "{dialect:?}");
             let mut posted = contents(&wire);
             if dialect == Dialect::Claude {
-                assert_eq!(
-                    crate::domain::outbound::alert_origin::strip_operational_alert_origin(
-                        &posted.remove(0)
-                    )
-                    .0,
-                    "-# ✅ 완료 · 백그라운드 명령"
-                );
+                for expected in [
+                    "-# ✅ 완료 · 백그라운드 명령",
+                    "-# ❌ 실패 · cargo",
+                    "-# 🛑 멈춤 · 백그라운드 명령",
+                ] {
+                    assert_eq!(
+                        crate::domain::outbound::alert_origin::strip_operational_alert_origin(
+                            &posted.remove(0)
+                        )
+                        .0,
+                        expected
+                    );
+                }
             }
             assert_eq!(posted, [body, footer], "{dialect:?}");
         }
