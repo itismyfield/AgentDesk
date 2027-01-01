@@ -1293,7 +1293,7 @@ async fn several_questions_reach_the_adapter_as_one_answer() {
                                     "_meta":{"codex":{"isSecret":false}}}}}}})).await;
                         let refused = agent.frame().await;
                         assert_eq!(refused["id"], "secret");
-                        assert!(refused["error"].is_object());
+                        assert_eq!(refused["result"], json!({"action":"cancel"}));
                     }
                     agent.say("answered").await;
                     agent.end(id).await;
@@ -1301,6 +1301,87 @@ async fn several_questions_reach_the_adapter_as_one_answer() {
                 .await;
             done.unwrap();
             assert_eq!(stream.replies(), if claude { 1 } else { 2 }, "{dialect:?}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_answerable_form_returns_its_own_fields_and_values() {
+    within(async {
+        let named = |pairs: &[(&str, &str)]| -> Value {
+            pairs.iter().map(|(id, title)| json!({"const":id,"title":title})).collect()
+        };
+        let form = |tool: Option<&str>, meta: Value, properties: Value| {
+            ("elicitation/create", json!({"mode":"form","toolCallId":tool,"message":"Please answer.",
+                "_meta":meta,"requestedSchema":{"type":"object","properties":properties}}))
+        };
+        let server = || form(None, Value::Null, json!({
+            "count":{"type":"integer","title":"Count"},
+            "dry":{"type":"boolean","title":"Dry run"},
+            "env":{"type":"string","title":"Environment","enum":["dev","prod"]}}));
+        let timed = |limit: u64| form(Some("ask"), json!({"codex":{"autoResolutionMs":limit}}),
+            json!({"color":{"type":"string","title":"Color?","enum":["Red","Blue"],
+                "_meta":{"codex":{"isSecret":false}}}}));
+        let refusal = form(None, Value::Null, json!({"choice":{"type":"string",
+            "oneOf":named(&[("retry_fallback","Retry with B"),("cancelled","Keep the refusal")])}}));
+        let several = form(None, Value::Null, json!({
+            "color":{"type":"string","title":"Color?","oneOf":named(&[("1","Red"),("2","Blue")])},
+            "color_other":{"type":"string"},
+            "size":{"type":"string","title":"Size?","oneOf":named(&[("s","Small"),("l","Large")])}}));
+        let secret = form(None, Value::Null, json!({
+            "api_key":{"type":"string"},"env":{"type":"string","enum":["dev"]}}));
+        let option = |kind: &str, id: &str| json!({"kind":kind,"optionId":id,"name":id});
+        let scope = ("session/request_permission", json!({
+            "toolCall":{"toolCallId":"scope","kind":"other","rawInput":{"cwd":"/tmp","permissions":{
+                "network":{"enabled":true},"fileSystem":{"read":null,"write":["/srv/data"]}}}},
+            "options":[option("allow_once","allow_permissions_turn"),
+                option("allow_once","allow_permissions_turn_strict_auto_review"),
+                option("allow_always","allow_permissions_session"),
+                option("reject_once","reject_permissions")]}));
+        let accept = |content: Value| json!({"action":"accept","content":content});
+        let cancel = json!({"action":"cancel"});
+        let steps = [(json!({"written":"many"}), false), (json!({"written":"3"}), true),
+            (json!("예"), true), (json!("prod"), true)];
+        let answered = accept(json!({"count":3,"dry":true,"env":"prod"}));
+        for (name, dialect, (method, mut params), picks, expected) in [
+            ("refusal", Dialect::Claude, refusal, vec![(json!("Retry with B"), true)],
+                accept(json!({"choice":"retry_fallback"}))),
+            ("claude server", Dialect::Claude, server(), steps.to_vec(), answered.clone()),
+            ("codex server", Dialect::Codex, server(), steps.to_vec(), answered),
+            ("timed", Dialect::Codex, timed(600_000), vec![(json!("Blue"), true)],
+                accept(json!({"color":"Blue"}))),
+            ("late", Dialect::Codex, timed(0), vec![], cancel.clone()),
+            ("scope", Dialect::Codex, scope, vec![(json!("allow"), true)],
+                json!({"outcome":{"outcome":"selected","optionId":"allow_permissions_turn"}})),
+            ("several", Dialect::Agy, several,
+                vec![(json!({"written":"teal"}), true), (json!("l"), true)],
+                accept(json!({"color_other":"teal","size":"l"}))),
+            ("secret", Dialect::Claude, secret, vec![], cancel),
+        ] {
+            let mut stream = Stream::start(dialect).await;
+            let request = stream.relay.request(None);
+            let (done, _) = stream.turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                params["sessionId"] = agent.session().into();
+                agent.peer.send(json!({"jsonrpc":"2.0","id":"form","method":method,"params":params})).await;
+                for (picked, accepted) in picks {
+                    let asked = || recorded_state(CHANNEL).filter(|t| t.question.is_some());
+                    until(|| asked().is_some()).await;
+                    let turn = asked().unwrap();
+                    turn.permission_shown();
+                    let mut written = turn.pick(picked.clone(), || {}).expect(name);
+                    assert!(turn.pick(picked, || {}).is_none(), "{name}");
+                    assert_eq!(written.recv().await, Some(accepted), "{name}");
+                }
+                let frame = agent.frame().await;
+                assert_eq!(frame["id"], "form", "{name}");
+                assert_eq!(frame["result"], expected, "{name}");
+                agent.say("answered").await;
+                agent.end(id).await;
+            }).await;
+            done.unwrap();
+            assert_eq!(stream.replies(), 1, "{name}");
         }
     })
     .await;

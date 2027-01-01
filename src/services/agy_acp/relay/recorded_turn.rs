@@ -21,7 +21,7 @@ use super::RelayLaunch;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::agent_protocol::choice::{CHOICE_REQUESTS, ChoiceRequest};
 use crate::services::agy_acp::{
-    dialect::{Asked, Dialect},
+    dialect::{Asked, Dialect, answer_by},
     model::ModelOptions,
     protocol,
     recorded_steering::{SteeringSeat, active_key},
@@ -286,6 +286,7 @@ pub struct TurnDisplay {
     picked: Option<Selection>,
     answers: Option<(u64, Answers)>,
     card_deadline: Option<Instant>,
+    answer_by: Option<Instant>,
     lane_shown: Option<bool>,
     controller: Option<uuid::Uuid>,
     progress: TurnProgress,
@@ -432,6 +433,7 @@ fn begin_display(
             .filter(|old| old.execution == header.execution_nonce)
             .and_then(|old| old.answers.clone()),
         card_deadline: None,
+        answer_by: None,
         lane_shown: header.lane_review.map(|_| false),
         controller: None,
         progress: TurnProgress::default(),
@@ -484,7 +486,8 @@ impl TurnDisplay {
             && turn.card_deadline.is_some_and(|end| Instant::now() < end)
         {
             turn.lane_shown = turn.lane_shown.map(|_| true);
-            turn.card_deadline = Some(Instant::now() + Duration::from_secs(90));
+            let renewed = Instant::now() + Duration::from_secs(90);
+            turn.card_deadline = Some(turn.answer_by.map_or(renewed, |end| end.min(renewed)));
         }
     }
 
@@ -515,7 +518,7 @@ impl TurnDisplay {
 
     fn take_question(&mut self) -> Option<(String, ChoiceRequest, Option<Selection>)> {
         let (_, key, request) = self.question.take()?;
-        self.card_deadline = None;
+        (self.card_deadline, self.answer_by) = (None, None);
         self.lane_shown = self.lane_shown.map(|_| false);
         CHOICE_REQUESTS.send_modify(|_| {});
         Some((key, request, self.picked.take()))
@@ -596,17 +599,22 @@ impl TurnDisplay {
             let (label, notify) = picked?;
             let questions = dialect.questions(p)?;
             let at = questions.iter().position(|q| q.key == key)?;
+            if questions[at].answer(&label).is_none() {
+                turn.ask(cause, &questions[at], p)?;
+                let _ = notify.try_send(false);
+                return Some(None);
+            }
             let mut picked = turn.answers_to(cause);
             picked.insert(key, label);
             if let Some(next) = questions.get(at + 1) {
                 turn.answers = Some((cause, picked));
-                turn.ask(cause, next, dialect);
+                turn.ask(cause, next, p)?;
                 let _ = notify.try_send(true);
                 return Some(None);
             }
             let content: Answers = questions
                 .iter()
-                .filter_map(|q| Some(q.answer(picked.remove(&q.key)?)))
+                .filter_map(|q| q.answer(&picked.remove(&q.key)?))
                 .flatten()
                 .collect();
             return Some(Some((
@@ -625,7 +633,7 @@ impl TurnDisplay {
         let answered = turn.answers_to(cause);
         let next = questions.iter().find(|q| !answered.contains_key(&q.key))?;
         turn.since.get_or_insert_with(chrono::Utc::now);
-        turn.ask(cause, next, dialect);
+        turn.ask(cause, next, p)?;
         Some(None)
     }
 
@@ -637,11 +645,19 @@ impl TurnDisplay {
             .unwrap_or_default()
     }
 
-    fn ask(&mut self, cause: u64, asked: &Asked, dialect: Dialect) {
-        self.card_deadline = (self.lane_shown.is_some() || dialect == Dialect::Claude)
-            .then(|| Instant::now() + QUESTION_SHOW_WITHIN);
+    fn ask(&mut self, cause: u64, asked: &Asked, params: &Value) -> Option<()> {
+        let now = Instant::now();
+        let answer_by = match answer_by(params) {
+            Some(end) => Some(now.checked_add((end - chrono::Utc::now()).to_std().ok()?)?),
+            None => None,
+        };
+        let show_by = (self.lane_shown.is_some() || self.dialect == Dialect::Claude)
+            .then(|| now + QUESTION_SHOW_WITHIN);
+        self.answer_by = answer_by;
+        self.card_deadline = show_by.into_iter().chain(answer_by).min();
         self.question = Some((cause, asked.key.clone(), asked.request.clone()));
         CHOICE_REQUESTS.send_modify(|_| {});
+        Some(())
     }
 }
 
@@ -2222,6 +2238,7 @@ impl Scan {
                 Record::Inbound { raw, .. } => {
                     match rpc::parse(&raw) {
                         Some(Inbound::Request { id, method, params }) => {
+                            let params = wire::with_deadline(params, entry.observed_ms);
                             self.asked.insert(entry.span.start, (id, method, params));
                         }
                         Some(Inbound::Notification { method, params })
@@ -2862,6 +2879,15 @@ impl Driver<'_> {
             return Ok(false);
         }
         let answer = reply.flatten();
+        if method == "elicitation/create" && active && answer.is_none() {
+            let (channel, kind) = (self.header.destination, self.dialect.form_kind(params));
+            tracing::info!(
+                channel,
+                provider = self.dialect.id(),
+                kind,
+                "form sent no card answer"
+            );
+        }
         loop {
             let reply = if permission {
                 let outcome = if grant {
@@ -2876,7 +2902,7 @@ impl Driver<'_> {
             } else if let Some((answer, _)) = &answer {
                 rpc::response(id, answer.clone())
             } else if method == "elicitation/create"
-                && (lane || self.dialect == Dialect::Agy)
+                && (lane || self.dialect.cancels_form(params))
                 && matches
             {
                 rpc::response(id, json!({"action":"cancel"}))
@@ -2962,6 +2988,7 @@ impl Driver<'_> {
         match entry.record {
             Record::Inbound { raw, .. } => match rpc::parse(&raw) {
                 Some(Inbound::Request { id, method, params }) => {
+                    let params = wire::with_deadline(params, entry.observed_ms);
                     pending.insert(entry.span.start, (id, method, params));
                     Ok(None)
                 }

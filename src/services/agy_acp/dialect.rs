@@ -1,6 +1,8 @@
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Days, Local};
+use chrono::{DateTime, Datelike, Days, Local, Utc};
+use regex::Regex;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -30,25 +32,68 @@ pub(super) struct Adapter {
 const QUESTION_UNITS: usize = 2200;
 const OTHER_ANSWER: &str = "None of the above";
 
+const CHOICES: [&str; 3] = ["oneOf", "anyOf", "enum"];
+
+static DIRECT_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)pass ?(?:word|code|phrase)|passwd|secret|credential|token|(?:api|private) ?key|\b(?:otp|pin|cvv|cvc)\b|card ?number|\bpay(?:ment)?\b|billing|\b(?:log|sign) ?in\b|비밀번호|암호|인증 ?번호|카드 ?번호|결제|로그인").unwrap()
+});
+
 pub(super) struct Asked {
     pub(super) key: String,
     pub(super) request: ChoiceRequest,
     note: Option<String>,
     offers_other: bool,
+    kind: Value,
+    values: Vec<(String, Value)>,
 }
 
 impl Asked {
-    pub(super) fn answer(&self, picked: Value) -> Vec<(String, Value)> {
+    pub(super) fn answer(&self, picked: &Value) -> Option<Vec<(String, Value)>> {
         let Some(text) = picked.get("written") else {
-            return vec![(self.key.clone(), picked)];
+            let value = |label: &Value| {
+                let known = self.values.iter().find(|(name, _)| label == name.as_str());
+                known.map_or_else(|| label.clone(), |(_, value)| value.clone())
+            };
+            let value = match picked {
+                Value::Array(labels) => labels.iter().map(value).collect(),
+                label => value(label),
+            };
+            return Some(vec![(self.key.clone(), value)]);
         };
-        let note = self.note.as_ref().unwrap_or(&self.key);
+        let Some(note) = &self.note else {
+            let written = text.as_str()?.trim();
+            let value = match self.kind.as_str() {
+                Some("integer") => written.parse::<i64>().ok()?.into(),
+                Some("number") => serde_json::Number::from_f64(written.parse().ok()?)?.into(),
+                _ => text.clone(),
+            };
+            return Some(vec![(self.key.clone(), value)]);
+        };
         let mut answer = vec![(note.clone(), text.clone())];
         if self.offers_other {
             answer.push((self.key.clone(), OTHER_ANSWER.into()));
         }
-        answer
+        Some(answer)
     }
+}
+
+fn options(field: &Value) -> impl Iterator<Item = &Value> {
+    CHOICES
+        .iter()
+        .filter_map(|key| field[key].as_array())
+        .flatten()
+}
+
+fn secret(field: &Value) -> bool {
+    let marked = &field["_meta"]["codex"]["isSecret"];
+    field["format"] == "password"
+        || field["items"]["format"] == "password"
+        || field["writeOnly"] == true
+        || !marked.is_null() && *marked != false
+}
+
+pub(super) fn answer_by(params: &Value) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(params["_meta"]["codex"]["answerBy"].as_i64()?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,14 +230,6 @@ impl Dialect {
         Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version_num() == version && id.len() == 36)
     }
 
-    fn note(self, name: &str, field: &Value) -> bool {
-        match self {
-            Self::Agy => name.ends_with("_other") && field["type"] == "string",
-            Self::Claude => name.ends_with("_custom") && field["type"] == "string",
-            Self::Codex => field["_meta"]["codex"]["role"] == "user_note",
-        }
-    }
-
     pub(super) fn delivers_later(self, params: &Value) -> bool {
         match self {
             Self::Agy => false,
@@ -201,62 +238,115 @@ impl Dialect {
         }
     }
 
+    fn asks_itself(self, params: &Value) -> bool {
+        self == Self::Agy
+            || params["toolCallId"].is_string()
+            || params["_meta"]["codex"]["delivery"] == "async"
+    }
+
+    pub(super) fn cancels_form(self, params: &Value) -> bool {
+        self != Self::Claude || !self.asks_itself(params)
+    }
+
+    fn direct_only(self, params: &Value, name: &str, field: &Value) -> bool {
+        let marked = &field["_meta"]["codex"]["isSecret"];
+        if secret(field) || self == Self::Codex && self.asks_itself(params) && marked.is_null() {
+            return true;
+        }
+        let typed = field["type"] != "array" && options(field).next().is_none();
+        let words = [
+            name,
+            field["title"].as_str().unwrap_or_default(),
+            field["description"].as_str().unwrap_or_default(),
+        ];
+        marked.is_null()
+            && (typed || !self.asks_itself(params))
+            && DIRECT_ONLY.is_match(&words.join(" ").replace(['_', '-'], " "))
+    }
+
+    fn note_owner<'a>(self, schema: &'a Value, name: &'a str, field: &'a Value) -> Option<&'a str> {
+        let codex = &field["_meta"]["codex"];
+        if codex["role"] == "user_note" {
+            return codex["questionId"].as_str();
+        }
+        let owner = ["_other", "_custom"]
+            .iter()
+            .find_map(|suffix| name.strip_suffix(suffix))?;
+        let asked = &schema["properties"][owner];
+        let required = schema["required"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == owner));
+        (field["type"] == "string"
+            && (options(asked).next().is_some() || asked["type"] == "array")
+            && (self == Self::Agy || !required))
+            .then_some(owner)
+    }
+
+    pub(super) fn form_kind(self, params: &Value) -> &'static str {
+        let fields = params["requestedSchema"]["properties"].as_object();
+        if params["mode"] != "form" {
+            "not_a_form"
+        } else if fields
+            .into_iter()
+            .flatten()
+            .any(|(name, field)| self.direct_only(params, name, field))
+        {
+            "direct_only"
+        } else if self.questions(params).is_none() {
+            "unreadable"
+        } else {
+            "unanswered"
+        }
+    }
+
     pub(super) fn questions(self, params: &Value) -> Option<Vec<Asked>> {
         let schema = &params["requestedSchema"];
         let fields = schema["properties"].as_object()?;
         let (notes, asked): (Vec<_>, Vec<_>) = fields
             .iter()
-            .partition(|(name, field)| self.note(name, field));
-        let numbered = asked.iter().all(|(name, _)| name.starts_with("question_"));
+            .map(|(name, field)| (name, field, self.note_owner(schema, name, field)))
+            .partition(|(_, _, owner)| owner.is_some());
         let required = match &schema["required"] {
             Value::Null => true,
             Value::Array(names) => names
                 .iter()
-                .all(|name| asked.iter().any(|(key, _)| name == key.as_str())),
+                .all(|name| name.as_str().is_some_and(|name| fields.contains_key(name))),
             _ => false,
         };
-        let supported = match self {
-            Self::Agy => {
-                asked.len() == 1
-                    && notes
-                        .iter()
-                        .all(|(name, _)| name.strip_suffix("_other") == Some(asked[0].0.as_str()))
-            }
-            Self::Claude => numbered && params["toolCallId"].is_string(),
-            Self::Codex => {
-                let blocking = params["toolCallId"].is_string()
-                    && params["_meta"]["codex"].get("autoResolutionMs") == Some(&Value::Null);
-                (self.delivers_later(params) && numbered || blocking)
-                    && asked
-                        .iter()
-                        .all(|(_, field)| field["_meta"]["codex"]["isSecret"] == false)
-            }
-        };
-        if params["mode"] != "form" || asked.is_empty() || !required || !supported {
+        let owned = notes.iter().all(|(_, note, owner)| {
+            !secret(note) && asked.iter().any(|q| Some(q.0.as_str()) == *owner)
+        });
+        let limited = !params["_meta"]["codex"]["autoResolutionMs"].is_null();
+        if params["mode"] != "form"
+            || asked.is_empty()
+            || !required
+            || !owned
+            || limited && answer_by(params).is_none()
+            || asked
+                .iter()
+                .any(|(name, field, _)| self.direct_only(params, name, field))
+        {
             return None;
         }
         let many = asked.len();
         asked
             .into_iter()
             .enumerate()
-            .map(|(at, (key, field))| {
-                let note = notes.iter().find(|(name, note)| match self {
-                    Self::Agy => false,
-                    Self::Claude => name.strip_suffix("_custom") == Some(key.as_str()),
-                    Self::Codex => note["_meta"]["codex"]["questionId"] == key.as_str(),
-                });
+            .map(|(at, (key, field, _))| {
+                let note = notes
+                    .iter()
+                    .find(|(_, _, owner)| *owner == Some(key.as_str()));
                 let place = (many > 1).then(|| format!("{}/{many} · ", at + 1));
-                self.question(params, field, note.is_some(), place)
-                    .map(|request| Asked {
-                        key: key.clone(),
-                        request,
-                        note: note.map(|(name, _)| (*name).clone()),
-                        offers_other: ["oneOf", "anyOf", "enum"]
-                            .iter()
-                            .filter_map(|options| field[options].as_array())
-                            .flatten()
-                            .any(|it| it == OTHER_ANSWER || it["const"] == OTHER_ANSWER),
-                    })
+                let (request, values) = self.question(params, field, note.is_some(), place)?;
+                Some(Asked {
+                    key: key.clone(),
+                    request,
+                    note: note.map(|(name, _, _)| (*name).clone()),
+                    offers_other: options(field)
+                        .any(|it| it == OTHER_ANSWER || it["const"] == OTHER_ANSWER),
+                    kind: field["type"].clone(),
+                    values,
+                })
             })
             .collect()
     }
@@ -267,31 +357,40 @@ impl Dialect {
         field: &Value,
         noted: bool,
         place: Option<String>,
-    ) -> Option<ChoiceRequest> {
+    ) -> Option<(ChoiceRequest, Vec<(String, Value)>)> {
         let message = params["message"].as_str();
-        if self == Self::Agy {
-            let message = Some(message.unwrap_or_default());
-            return ChoiceRequest::question(field, "oneOf", "const", message);
-        }
         let mut field = field.clone();
-        if self == Self::Claude {
+        let mut values = Vec::new();
+        if field["type"] == "boolean" {
+            values = vec![
+                ("예".to_owned(), true.into()),
+                ("아니요".to_owned(), false.into()),
+            ];
+        } else if self != Self::Agy {
+            values = named_values(&mut field);
+        }
+        if !self.asks_itself(params) {
+            let mut parts = Vec::new();
+            for part in [
+                message,
+                field["title"].as_str(),
+                field["description"].as_str(),
+            ] {
+                if let Some(part) = part.map(str::trim).filter(|part| !part.is_empty())
+                    && !parts.contains(&part)
+                {
+                    parts.push(part);
+                }
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            field["title"] = parts.join("\n").into();
+        } else if self == Self::Claude {
             field["title"] = field["description"].as_str().or(message)?.into();
         }
-        let free = field["type"] == "string"
-            && field["format"] != "password"
-            && ["oneOf", "anyOf", "enum"]
-                .iter()
-                .all(|options| field.get(options).is_none());
-        let mut request = if free && self == Self::Codex {
-            ChoiceRequest::Question {
-                title: field["title"].as_str()?.to_owned(),
-                options: Vec::new(),
-                multiple: false,
-                written: true,
-            }
-        } else {
-            ChoiceRequest::question(&field, "oneOf", "const", None)?
-        };
+        let message = (self == Self::Agy).then(|| message.unwrap_or_default());
+        let mut request = ChoiceRequest::question(&field, "oneOf", "const", message)?;
         let ChoiceRequest::Question {
             title,
             options,
@@ -303,12 +402,19 @@ impl Dialect {
         };
         *written |= noted;
         title.insert_str(0, place.as_deref().unwrap_or_default());
+        if matches!(field["type"].as_str(), Some("integer" | "number")) {
+            title.push_str("\n숫자로 적어 주세요.");
+        }
+        if let Some(at) = answer_by(params) {
+            let at = at.with_timezone(&Local).format("%H:%M:%S");
+            title.push_str(&format!("\n{at}까지 답해 주세요."));
+        }
         let mut text = title.clone();
         for (label, about) in options {
             text.push_str(&format!("\n00. {label} — {about}"));
         }
         let shown = CardText::Question.render(&text, &mut CardChanges::default());
-        (discord_message_units(&shown) <= QUESTION_UNITS).then_some(request)
+        (discord_message_units(&shown) <= QUESTION_UNITS).then_some((request, values))
     }
 
     pub(super) fn declare(self, mut initialize: Value) -> Value {
@@ -454,6 +560,31 @@ impl Dialect {
     pub(super) fn sent_by_subagent(self, update: &Value) -> bool {
         self == Self::Claude && update["_meta"]["claudeCode"]["parentToolUseId"].is_string()
     }
+}
+
+fn named_values(field: &mut Value) -> Vec<(String, Value)> {
+    let source = if field["type"] == "array" {
+        &mut field["items"]
+    } else {
+        field
+    };
+    let mut named = Vec::new();
+    for it in options(source) {
+        let Some(title) = it["title"].as_str().filter(|name| !name.trim().is_empty()) else {
+            return Vec::new();
+        };
+        if named.iter().any(|(name, _)| name == title) {
+            return Vec::new();
+        }
+        named.push((title.to_owned(), it["const"].clone()));
+    }
+    for key in CHOICES {
+        let listed = source.get_mut(key).and_then(Value::as_array_mut);
+        for it in listed.into_iter().flatten() {
+            it["const"] = it["title"].take();
+        }
+    }
+    named
 }
 
 fn next_fire(cron: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {

@@ -205,6 +205,7 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
     }
 }
 
+const SCOPE_CHARS: usize = 240;
 pub(super) const COMMAND_KEYS: [&str; 4] =
     ["CommandLine", "command_line", "commandLine", "command"];
 pub(super) const CWD_KEYS: [&str; 5] = [
@@ -323,6 +324,62 @@ pub(super) fn permission_outcome(option: Option<&str>) -> Value {
     }
 }
 
+fn permission_scope(asked: &Value) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for (key, value) in asked.as_object()?.iter().filter(|(_, v)| !v.is_null()) {
+        match key.as_str() {
+            "network" => match &value["enabled"] {
+                Value::Bool(true) => parts.push("네트워크 연결".into()),
+                Value::Bool(false) | Value::Null => {}
+                _ => return None,
+            },
+            "fileSystem" => {
+                for (access, paths) in value.as_object()?.iter().filter(|(_, v)| !v.is_null()) {
+                    if access == "globScanMaxDepth" {
+                        continue;
+                    }
+                    for entry in paths.as_array()? {
+                        let (access, path) = match access.as_str() {
+                            "read" | "write" => (access.as_str(), entry.as_str()?.to_owned()),
+                            "entries" => {
+                                let path = &entry["path"];
+                                let path = match path["type"].as_str()? {
+                                    "path" => path["path"].as_str()?.to_owned(),
+                                    "glob_pattern" => path["pattern"].as_str()?.to_owned(),
+                                    "special" => path.get("value")?.to_string(),
+                                    _ => return None,
+                                };
+                                (entry["access"].as_str()?, path)
+                            }
+                            _ => return None,
+                        };
+                        let access = match access {
+                            "read" => "읽기",
+                            "write" => "쓰기",
+                            other => other,
+                        };
+                        let part = format!("{access} {path}");
+                        if !parts.contains(&part) {
+                            parts.push(part);
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    let scope = parts.join(", ");
+    (!scope.is_empty() && scope.chars().count() <= SCOPE_CHARS).then_some(scope)
+}
+
+pub(super) fn with_deadline(mut params: Value, observed_ms: Option<i64>) -> Value {
+    if let Some(limit) = params["_meta"]["codex"]["autoResolutionMs"].as_i64() {
+        params["_meta"]["codex"]["answerBy"] =
+            observed_ms.map(|at| at.saturating_add(limit)).into();
+    }
+    params
+}
+
 pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::ChoiceRequest {
     let call = &p["toolCall"];
     let options = p["options"]
@@ -340,6 +397,8 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
             .then(|| id.to_owned())
     };
     let raw = &call["rawInput"];
+    let asks_scope = raw.get("permissions").is_some();
+    let scope = permission_scope(&raw["permissions"]);
     let unique = |keys: &[&str]| {
         let mut values = keys.iter().filter_map(|key| raw.get(*key));
         let first = values.next()?;
@@ -348,7 +407,7 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
     let input = json!({
         "command":unique(&COMMAND_KEYS),
         "file_path":unique(&PATH_KEYS),
-        "description":unique(&["description", "toolSummary"]),
+        "description":scope.as_deref().map(Value::from).or_else(|| unique(&["description", "toolSummary"]).cloned()),
         "cwd":unique(&CWD_KEYS)
     });
     let kind = call["kind"].as_str().unwrap_or_default();
@@ -367,7 +426,9 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         raw["justification"]
             .as_str()
             .or_else(|| p["permission_reason"].as_str()),
-        once("allow_once", None).filter(|_| identified),
+        once("allow_once", Some("allow_permissions_turn"))
+            .or_else(|| once("allow_once", None))
+            .filter(|_| identified && (!asks_scope || scope.is_some())),
         once("reject_once", Some("decline")).or_else(|| once("reject_once", None)),
     )
 }

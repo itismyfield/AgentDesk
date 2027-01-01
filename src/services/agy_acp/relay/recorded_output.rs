@@ -72,7 +72,7 @@ fn reply_notice(
                 .map(|text| format!("\n{text}"))
                 .unwrap_or_default();
             Some(format!(
-                "\n이 질문은 카드로 답할 수 없어 양식을 취소했어요. 대화에서 다시 물어보도록 요청해 주세요.{message}\n"
+                "\n이 질문은 카드로 답을 받지 못해 양식을 취소했어요. 비밀번호, 로그인, 결제가 필요하면 실행 컴퓨터에서 직접 해 주세요. 그 밖의 질문은 대화에서 다시 물어보도록 요청해 주세요.{message}\n"
             ))
         }
         _ => None,
@@ -920,7 +920,8 @@ impl Fold {
                             (
                                 id.clone(),
                                 method.clone(),
-                                self.session.request_params(params.clone()),
+                                self.session
+                                    .request_params(params.clone(), entry.observed_ms),
                             ),
                         );
                         true
@@ -1257,7 +1258,11 @@ impl Segments {
                 Some(Inbound::Request { id, method, params }) => {
                     self.unanswered.insert(
                         entry.span.start,
-                        (id, method, self.session.request_params(params)),
+                        (
+                            id,
+                            method,
+                            self.session.request_params(params, entry.observed_ms),
+                        ),
                     );
                 }
                 Some(Inbound::Response { id, .. }) => {
