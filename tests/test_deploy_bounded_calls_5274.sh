@@ -72,6 +72,14 @@ measure_case() {
     return "$rc"
 }
 
+notify_source=$(extract_function "$NOTIFY_SH" _notify_channel | sed -n 's/.*AGENTDESK_DEPLOY_REPORT_SOURCE:-\([^}]*\)}.*/\1/p')
+if grep -qF "(\"$notify_source\", LOOPBACK" "$REPO_ROOT/src/domain/outbound/outbox/source.rs"; then
+    echo "deploy notice source accepted by the server: ok ($notify_source)"
+else
+    echo "FAIL: the server refuses the deploy notice source '$notify_source'" >&2
+    FAILURES=$((FAILURES + 1))
+fi
+
 write_notify_case() {
     local source_path="$1"
     local port="$2"

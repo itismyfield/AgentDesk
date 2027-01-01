@@ -207,11 +207,14 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    type ReferencedPost = (String, String, String, String);
+    type ReferencedNoncePost = (String, String, String, String, String);
+
     #[derive(Clone, Default)]
     struct MockClient {
         posts: Arc<Mutex<Vec<(String, String)>>>,
-        referenced_posts: Arc<Mutex<Vec<(String, String, String, String)>>>,
-        referenced_nonce_posts: Arc<Mutex<Vec<(String, String, String, String, String)>>>,
+        referenced_posts: Arc<Mutex<Vec<ReferencedPost>>>,
+        referenced_nonce_posts: Arc<Mutex<Vec<ReferencedNoncePost>>>,
         length_failures_remaining: Arc<Mutex<usize>>,
         send_failures_remaining: Arc<Mutex<usize>>,
         post_delay_ms: Arc<AtomicU64>,
@@ -234,11 +237,11 @@ mod tests {
             self.posts.lock().unwrap().clone()
         }
 
-        fn referenced_posts(&self) -> Vec<(String, String, String, String)> {
+        fn referenced_posts(&self) -> Vec<ReferencedPost> {
             self.referenced_posts.lock().unwrap().clone()
         }
 
-        fn referenced_nonce_posts(&self) -> Vec<(String, String, String, String, String)> {
+        fn referenced_nonce_posts(&self) -> Vec<ReferencedNoncePost> {
             self.referenced_nonce_posts.lock().unwrap().clone()
         }
     }

@@ -81,12 +81,17 @@ pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedW
     cleanup
 }
 
+pub struct MergeConflict {
+    pub revision: String,
+    pub files: Vec<String>,
+}
+
 pub fn project_tree(
     ProjectRepo(repo): ProjectRepo,
     name: &str,
     branch: Option<&str>,
     base: Option<&str>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, Option<MergeConflict>)> {
     use anyhow::{Context, ensure};
     let root = managed_worktrees_root(&repo).context("worktree root")?;
     let mut dirs = std::fs::DirBuilder::new();
@@ -109,8 +114,20 @@ pub fn project_tree(
     }
     lock.try_lock().map_err(std::io::Error::from)?;
     let path = tree.to_str().context("worktree path")?;
-    let git = |dir: &str, args: &[&str]| {
-        git_stdout_trimmed(dir, args).with_context(|| format!("git {} failed", args[0]))
+    let git = |dir: &str, args: &[&str]| -> anyhow::Result<String> {
+        let output = git_command().args(args).current_dir(dir).output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut lines = stderr.lines().chain(stdout.lines()).map(str::trim);
+        ensure!(
+            output.status.success(),
+            "git {} failed: {}",
+            args[0],
+            lines
+                .find(|line| !line.is_empty())
+                .map_or_else(|| output.status.to_string(), str::to_owned)
+        );
+        Ok(stdout.trim().to_owned())
     };
     let base = match base {
         Some(base) => {
@@ -151,22 +168,36 @@ pub fn project_tree(
     );
     let actual = git(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     ensure!(actual == branch.unwrap_or("HEAD"), "worktree branch");
+    let mut conflict = None;
     if branch.is_some() {
         if git(path, &["merge-base", "HEAD", &revision])? != revision {
-            if !git(path, &["status", "--porcelain"])?.is_empty() {
-                git(path, &["add", "--all"])?;
-                git(path, &["commit", "-m", "WIP"])?;
+            let unmerged = || -> anyhow::Result<Vec<String>> {
+                let names = git(path, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
+                let names = names.split('\0').filter(|name| !name.is_empty());
+                Ok(names.map(str::to_owned).collect())
+            };
+            let mut files = unmerged()?;
+            if files.is_empty() {
+                if !git(path, &["status", "--porcelain"])?.is_empty() {
+                    git(path, &["add", "--all"])?;
+                    git(path, &["commit", "-m", "WIP"])?;
+                }
+                if let Err(error) = git(path, &["merge", "--no-edit", &revision]) {
+                    files = unmerged()?;
+                    let aborted = git(path, &["merge", "--abort"]);
+                    if files.is_empty() {
+                        return Err(error);
+                    }
+                    aborted?;
+                }
             }
-            if let Err(error) = git(path, &["merge", "--no-edit", &revision]) {
-                let _ = git(path, &["merge", "--abort"]);
-                return Err(error);
-            }
+            conflict = (!files.is_empty()).then_some(MergeConflict { revision, files });
         }
     } else {
         git(path, &["checkout", "--force", "--detach", &revision])?;
         git(path, &["clean", "-fd"])?;
     }
-    Ok(path.to_owned())
+    Ok((path.to_owned(), conflict))
 }
 
 pub fn clean_review(path: &str, commit: &str) -> bool {

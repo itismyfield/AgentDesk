@@ -1017,7 +1017,7 @@ fn judge_with_policy(
                 Outcome::Source { facts, .. } => facts
                     .resume_point()
                     .cloned()
-                    .map(|resume| Reload::Full(facts.binding().clone(), resume)),
+                    .map(|resume| Reload::Full(Box::new((facts.binding().clone(), resume)))),
                 Outcome::Tail(reader) if reader.facts.resume_point().is_some() => {
                     Some(Reload::Tail(reader))
                 }
@@ -1166,7 +1166,7 @@ fn no_turn_evidence(ports: &dyn Ports, key: &Key) -> Observed {
 
 enum Reload {
     Proof(Outcome),
-    Full(SourceBinding, Resume),
+    Full(Box<(SourceBinding, Resume)>),
     Tail(Box<tail::TailReader>),
 }
 
@@ -1195,7 +1195,8 @@ fn rebuild(
         crate::services::tui_o::shadow::capture::io_trace::take();
         let (outcome, grown) = match resume {
             Some(Reload::Proof(outcome)) => effort_restart::refresh(outcome, worker_ports.as_ref(), &key),
-            Some(Reload::Full(binding, resume)) => {
+            Some(Reload::Full(full)) => {
+                let (binding, resume) = *full;
                 read_from(InputFacts::resume(binding, &resume), false, worker_ports.as_ref(), &key)
             }
             Some(Reload::Tail(mut reader)) => match reader.resume() {

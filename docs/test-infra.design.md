@@ -1,7 +1,5 @@
 # 사용자 결과를 확인하는 시험 기반 통합 설계
 
-<!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
-
 설계 기준: `4e0db0cccd59169a09f25fe162d8cc1b2755e96e` (2026-11-12).
 개정: **r2: 리뷰 CLEAN P2 11 이관·새 방향 단일 호스트 flock 임대·root credential**.
 설계 리뷰는 CLEAN으로 종료됐다. 아래 P2 계약은 각 구현 조각의 RED·수용 시험으로 이관하며 설계 재리뷰 라운드를 열지 않는다.
@@ -74,16 +72,15 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | DB | `src/config.rs:704`의 database 설정; `src/db/postgres.rs:190`에서 `DATABASE_URL`이 config보다 우선 | DB 접속 전에 test manifest endpoint/DB/user와 실제 connect options 일치. 독립 PG 권한으로 운영 DB 연결 자체가 불가능해야 함 |
 | bot token | `src/services/chat/settings/agentdesk_config.rs:141`은 inline/credential fallback; `src/credential.rs:46`은 runtime root 기준; `src/runtime_layout/paths.rs:10`은 `<bot>_bot_token` 경로 | 신규 token_env를 만들지 않음. root credential만 허용, inline/단일 AGENTDESK_TOKEN 상속 금지. canonical ancestor·파일/권한은 별도 검증 |
 | tmux | `src/domain/provider/naming.rs:6`의 고정 `AgentDesk` prefix; `src/services/platform/tmux.rs:30`은 `-u`만 지정 | 공통 command 생성과 raw tmux 진입점 전수 확인. socket·prefix를 launch/scan/attach/cancel/clear/recovery 모두에 전달 |
-| Herdr | `src/services/herdr_launch.rs:59`, `src/config/session_hosts.rs:158`은 host 선택 시 exact channel 조회 | 시험 endpoint 설정과 실제 session host가 일치. 기본 endpoint는 test mode에서 오류 |
+| Herdr | `src/config/session_hosts/boot.rs`의 `core_on`은 host 선택 시 exact channel 조회 | 시험 endpoint 설정과 실제 session host가 일치. 기본 endpoint는 test mode에서 오류 |
 | provider 설정 sync | `src/bootstrap.rs:43`, `src/lib.rs:267`의 일반 RunServer initialize는 MCP sync 수행 | 명시 `dcserver` 경로는 이 initialize를 통과하지 않는 현재 동작 유지. 이를 무조건 발생하는 dcserver 부작용으로 오인하지 않음. HOME·provider home 격리는 별도로 필요 |
 | HOME·host 탐색 | `src/services/provider_auth_profile.rs:189`, `:485`의 profile home; `src/services/codex/tui_session_launch.rs:149`의 HOME fallback; [T3 이전 session discovery](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/cluster/session_discovery.rs#L707)의 tmux 스캔 | test HOME 아래 named profile만 허용. 시험 Herdr home은 개인 경로와 겹치지 않는 격리 형제 경로로 배치. [과거 전용 home 보호 근거](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/path.rs#L47) |
-| store·Herdr default | `src/services/tui_o/store/mod.rs:182`의 root/o_store; `src/config/session_hosts/user_default.rs:31`의 기본 socket | root와 HOME을 모두 강제. 시험 프로필에서 user_default 빈 endpoint 금지 |
+| store | `src/services/tui_o/store/mod.rs:182`의 root/o_store | root와 HOME을 모두 강제 |
 | launchd·doctor | `src/cli/dcserver.rs:15`, `:255`, `:681`, `:734`의 release label/restart fallback; `src/cli/doctor/orchestrator.rs`의 fix restart | 미등록 test label과 고유 `AGENTDESK_RELEASE_TMUX_SESSION` 필수. test startup에서 release/누락 label 거부, 직접 doctor/restart fallback 거부. 후계 dcserver도 supervisor의 lease FD를 받아야 함 |
 | CLI 기본 API | `src/cli/client.rs`의 `api_base()`는 환경변수 또는 설정의 API 주소 사용 | dcserver·provider 자식 모두 시험 API 주소를 명시; HTTP monitoring 등록도 시험 endpoint만 사용 |
 | Memento | `src/config.rs`, `:2354`는 env key만으로 공유 MCP 자동 삽입 가능 | provisioner 외 자식에서 MEMENTO_ACCESS_KEY 제거; test config의 mcp_servers.memento는 startup 거부 |
-| Herdr daemon | `src/services/session_host/herdr/launch_host.rs:641`은 UserDefault에서 autostart; `src/services/session_host/herdr/autostart/spawn.rs:244`는 env_clear/setsid | legacy_dedicated 유지, test mode autostart 금지. wrapper receipt daemon만 사용·정리. env_clear/setsid를 FD close 증거로 쓰지 않음 |
 | keychain·자원 | provider HOME 격리만으로 macOS keychain 항목 분리는 코드에서 입증되지 않음 | 준비 단계에서 값 없이 항목 이름/소유 범위가 독립인지 확인 전 BLOCKED_AUTH. 운영 항목을 이번 조사에서 열지 않음; 동일 호스트 자원 경합은 nice/taskpolicy·headroom·§2 한도로 제한 |
-| 하네스 재시작·CLI | `scripts/e2e/tui_relay/restart_guard.py:10`, `:19`는 미확인 포트를 release로 선택; `scripts/e2e/tui_relay/herdr.py:27`, `:69`, `:247`은 기본 CLI 경로/endpoint 사용 가능 | 신규 instance adapter는 restart target을 receipt PID로만 결정하고 endpoint·lane absolute binary를 전달. 미지정은 시작 전 오류. 기존 release/dev 분기를 시험 인스턴스에 사용하지 않음 |
+| 하네스 재시작·CLI | `scripts/e2e/tui_relay/restart_guard.py:10`, `:19`는 미확인 포트를 release로 선택 | 신규 instance adapter는 restart target을 receipt PID로만 결정하고 endpoint·lane absolute binary를 전달. 미지정은 시작 전 오류. 기존 release/dev 분기를 시험 인스턴스에 사용하지 않음 |
 | 기존 dcserver 중복 정리 | `src/cli/dcserver.rs:291`은 root marker substring 판정, `:454`는 종료 경로; `src/services/dcserver_singleton.rs:36`은 root별 lock | 신규 test startup은 고정 길이 UUID root와 정확한 instance identity 검증을 먼저 적용. substring을 test cleanup 권한으로 쓰지 않음. 기존 일반 경로의 결함 범위는 넓히지 않고 별도 후속으로 남김 |
 | 실행·복원·정리 | 기존 session 이름/host 경로는 여러 소비자가 사용 | up뿐 아니라 서버 재시작·startup recovery·provider respawn·cancel/stop/clear/down에 같은 manifest가 전달되는지 전수표·음성 시험으로 확인 |
 
@@ -92,10 +89,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | 진입점 | 현재 선택 방식·남은 반례 | test mode 계약 |
 | --- | --- | --- |
 | `src/cli/dcserver.rs:305`, `:272`, `:291`, `:454` | pgrep 후보·ps eww·root substring으로 중복 종료 | 전역 duplicate cleanup을 비활성화하고 supervisor/lease 경로만 사용 |
-| `src/services/chat/tmux_reaper.rs` (removed; former lines 700), `:752`, `:776`, `:728` | 전체 ps-axo·ppid1·wrapper argv로 kill, root 검사 없음 | test orphan reaper off. release output-file의 고아 줄을 선택하지 않는 음성 시험; receipt reap만 허용 |
 | `src/services/session_backend.rs`의 `owned_cli_groups` | 전체 PID/PPID에서 wrapper 자식 선택 | receipt wrapper baseline 선확인 후 범위가 제한된 조회 |
-| `src/services/chat/stop/process_table.rs`(삭제됨) | /stop의 보조 PID 탐색 삭제 | 보존 정책에서 토큰 취소·시험 자식 생존을 확인 |
-| `src/services/process.rs:609` → `src/services/provider_cli/session_guard.rs:190` | 전체 ps aux에서 존재 확인 | receipt PID 대상 조회로 대체. 개별 PID의 args/etime/pgid 조회도 같은 소유 경계 적용 |
 
 main의 전역 스캔/정리 동작은 이 조각에서 확대하지 않는다. test 진입점의 차단·범위 제한만 수용하며, 일반 경로의 기존 결함은 후속으로 남긴다.
 
@@ -121,7 +115,7 @@ Notify로 DISPATCH 입력과 자기 public thread 생성을 수행한다. 새 Dr
 역할의 cross-provider dispatch만으로 모든 정규 경로를 대체할 수 없고,
 `src/services/chat/input/start/headless_turn.rs:114`는 shared provider mismatch를 거부한다.
 Driver를 수신 봇과 합치면 `src/services/discord/receive.rs:314`의 자기 메시지 무시 경로에 걸린다.
-Driver ID만 수신 봇의 `allowed_bot_ids`에 넣는다(`intake_gate.rs:352`). 다른 봇의 메시지는 허용하지 않는다.
+Driver ID만 수신 봇의 `allowed_bot_ids`에 넣는다. 다른 봇의 메시지는 허용하지 않는다.
 
 준비 대상은 위 네 앱의 길드 초대·아래 권한·기존 금고 `AgentDesk` 항목이다.
 항목 필드 `자격 증명`을 agent-op stdout→stdin pipe로 fresh instance root에만 provision한다.
@@ -280,13 +274,11 @@ E-14는 기존 thread ID의 stale reattach 시험이지 fresh thread 시험이 �
 네 축은 host(tmux/herdr)×provider(claude/codex)×surface(channel/thread)×state(idle/busy)다.
 기본 실행 노드·managed/native origin·output path는 qualifier로 명시한다. 설정 label이나 세션 이름 추정만으로 host/output을 단언하지 않는다.
 Claude에서 확인한 결함을 Codex에도 존재한다고 단정하지 않되, 양 provider의 대응 조합은 통제군으로 실행한다.
-주입 지연은 기존 첫 prompt→Discord relay body latency(`docs/e2e/multi-provider-e2e.md:482`)와 다른 지표다.
+주입 지연은 기존 첫 prompt→Discord relay body latency(`docs/e2e/multi-provider-e2e.md`의 `relay_latency_within`)와 다른 지표다.
 같은 host monotonic clock의 receipt 차이를 주입 상한에 쓰고, Discord created_at→수신은 별도 외부 전달 지연으로 남긴다.
 
-반응 관측 구현은 **기존 serenity를 쓰는 Rust 관측 전용 example 바이너리 + Python NDJSON 소비**로 확정한다(P2-9).
-신규 경로는 `tests/e2e/tui_relay/discord_observer.rs`, Cargo target은 `e2e-discord-observer`인 명시적 `[[example]]`(test=false/bench=false)다.
-기존 `Cargo.toml:47`의 serenity/client/gateway 및 tokio/serde_json을 재사용하며 Python websocket 구현·새 websocket 의존은 추가하지 않는다.
-시험 호스트 wrapper가 `cargo build --example e2e-discord-observer`로 만든 실행물의 경로·SHA를 receipt에 고정한다. E1 PLAN에서 실제 prod 분류/크기를 측정한다.
+반응 관측 구현은 **기존 serenity를 쓰는 Rust 관측 전용 바이너리 + Python NDJSON 소비**로 확정한다(P2-9).
+기존 `Cargo.toml`의 serenity/client/gateway 및 tokio/serde_json을 재사용하며 Python websocket 구현·새 websocket 의존은 추가하지 않는다.
 Driver credential 파일로 인증하고, 시험 채널/앱 identity를 검증한 뒤 관측한다. 기본 실행/인자 누락은 live 연결하지 않는다.
 
 시험 시작 snapshot과 reaction add/remove 이벤트를 message ID·actor ID·Gateway session/sequence로 보존한다.
@@ -302,7 +294,7 @@ observer ready 이전 입력, 재연결 누락/sequence gap, REST 재동기화�
 현재 제품 Gateway에는 reaction intent가 없다(`src/services/discord/connect.rs:100`, `:685`).
 제품 전체 intent를 늘리는 대신 Driver에 필요한 intent를 부여한다.
 주입/host receipt는 시험 인스턴스의 읽기 전용 observation 경로로 노출하되 비밀·본문은 기록하지 않고, 실제 provider witness와 함께 대조한다.
-Herdr의 기존 N/A 관측을 tmux 증거로 대체하지 않는다(`scripts/e2e/tui_relay/herdr.py:286`, `:676`).
+Herdr의 기존 N/A 관측을 tmux 증거로 대체하지 않는다.
 
 ### 2.3 성공·실패·알림·예산
 
@@ -355,7 +347,7 @@ usage를 얻을 수 없는 provider는 `unknown`으로 두고 턴·시간 상한
 | busy 반응 #8113 | tmux/Claude/channel/busy, managed 턴; 이후 herdr·Codex 통제군 | `src/services/discord/receive.rs`는 기본 옵션, `src/services/chat/input/queue_commit.rs:96`은 QueueState 기본값. 새 이력 단언 필요 |
 | busy 주입 #8114 | herdr/Claude/channel/busy; tmux 및 Codex 대응군 | `src/services/chat/input/start/intake_turn.rs:1109`, 에 Herdr 제외. **이미 있는** `src/services/chat/input/busy_send.rs:90` queued_head_covers의 Herdr 포함은 재구현하지 않음 |
 | 새 스레드 #8115 | tmux/herdr × Claude × thread × idle/unowned, preferred node ready·v1 slots 없음 | `src/services/cluster/intake_router_hook/placement.rs:59`, `:70`의 필터. fresh start의 실제 node/session 확인 필요 |
-| thread host·출력 #8118 | herdr/Claude/thread/idle와 busy; tmux 통제군, Codex 확대 | `src/services/herdr_launch.rs:59` → `src/config/session_hosts.rs:158` exact lookup; `src/services/tui_o/channel_policy.rs:74`에 parent 상속 없음. host뿐 아니라 source binding·tui_o·후속/취소까지 |
+| thread host·출력 #8118 | herdr/Claude/thread/idle와 busy; tmux 통제군, Codex 확대 | `src/config/session_hosts/boot.rs`의 `core_on` exact lookup; `src/services/tui_o/channel_policy.rs:74`에 parent 상속 없음. host뿐 아니라 source binding·tui_o·후속/취소까지 |
 
 #8118의 댓글에 있는 간헐 `source not bound`도 busy thread 계약의 반례로 넣는다.
 E-14의 thread 선언이나 E-50/E-51의 hc cell만으로 위 칸이 채워졌다고 하지 않는다.
@@ -439,9 +431,6 @@ r2 문서 제출을 막는 결정은 없다. 선택은 아래 두 부류로 나�
 운영 접근 없이 알 수 없는 live 권한·앱 생성 상태·provider 비용은 미확인으로 남긴다.
 설계 파일 커밋은 이 결정들의 승인이나 #8120/#8123/#8124의 구현 완료를 뜻하지 않는다.
 
-<!-- doc-path-refs: proposed tests/e2e/tui_relay/discord_observer.rs docs/statecharts/test-instance-lease/ -->
-<!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
-
 ## 6. PR 가짜 Discord와 실제 Herdr 시험 (#9379)
 
 초안이 아닌 Rust 변경 PR(`rust_tests == 'true'`이고 `sweep_cache == ''`)에서 `CI required`는 현재 실행의 `fake_e2e` 성공을 요구한다. 문서만 바뀌거나 이전 검사를 재사용하면 `fake_e2e`를 건너뛴다.
@@ -495,7 +484,7 @@ Gateway, Herdr 서버를 소유한다. 봇 넷과 사람 한 명, 길드 하나,
 
 ### 운영 기록 재생 묶음 (#9969)
 
-가짜 프로바이더(`tests/fixtures/herdr_t14_fake_provider.py`)는 손으로 쓴 분기 없이
+가짜 프로바이더(`tests/fixtures/hc_t14_fake_provider.py`)는 손으로 쓴 분기 없이
 재생 묶음의 사건 목록 하나만 해석한다. 시나리오의 `script.json`과
 `tests/fixtures/e2e_replay/*.json` 묶음은 같은 형식이다(`schema`는 `agentdesk.e2e_replay.v1`).
 

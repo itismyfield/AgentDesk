@@ -264,6 +264,9 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   await openGraph();
   expect(card("implement").textContent).toContain("일감 2개");
   expect(card("implement").textContent).toContain("Claude · Codex · agy");
+  expect(card("implement").textContent).toContain("build");
+  expect(card("implement").textContent).not.toContain("spare");
+  expect(card("review").textContent).toContain("서버가 자동으로 해요");
   expect(container.querySelectorAll("[data-return]")).toHaveLength(0);
   await click(card("implement"));
   expect(container.querySelectorAll("[data-return]")).toHaveLength(1);
@@ -280,6 +283,7 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
     .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b"], ["모델 · small", "agy · c"]]);
   expect(await pick("모델 · 기본", "Codex · d")).toEqual(models.map(({ label, description }) => label + description));
   expect(combo("모델 · 기본").textContent).toBe("Codex · d");
+  expect(card("implement").textContent).toContain("buildspare");
   await fill("표시 이름", "만들기");
   await fill("지시문", "바꾸고 확인해요");
   await click(card("review"));

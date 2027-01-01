@@ -22,7 +22,8 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
                          "expected_transcript":null,"binding_watermark":null}})
     };
     const WINDOW: &str = "preparation window ended";
-    let rows: [(u64, &str, Cause, fn(NoKey) -> Completion, usize); 4] = [
+    type Row = (u64, &'static str, Cause, fn(NoKey) -> Completion, usize);
+    let rows: [Row; 4] = [
         (1_000, WINDOW, Cause::Other, Completion::Refused, 1),
         (700_000, WINDOW, Cause::Other, Completion::Refused, 1),
         (700_001, MODAL, Cause::Modal, Completion::Held, 0),

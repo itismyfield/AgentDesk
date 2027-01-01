@@ -657,15 +657,11 @@ impl<'a> AtomicWriteContext<'a> {
 mod generation_allocation_tests {
     use super::*;
 
-    fn io<F>(
-        path: PathBuf,
-        fsync: F,
-    ) -> GenerationIo<
-        impl FnOnce(&Path) -> Result<GenerationFileLock, String>,
-        impl FnOnce(&Path) -> CounterRead,
-        impl FnOnce(&Path, &str) -> Result<(), String>,
-        F,
-    >
+    type Lock = fn(&Path) -> Result<GenerationFileLock, String>;
+    type Read = fn(&Path) -> CounterRead;
+    type Write = fn(&Path, &str) -> Result<(), String>;
+
+    fn io<F>(path: PathBuf, fsync: F) -> GenerationIo<Lock, Read, Write, F>
     where
         F: FnOnce(&Path) -> std::io::Result<()>,
     {
