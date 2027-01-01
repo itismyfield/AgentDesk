@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "adk-chat"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "adk-base",
  "adk-engine",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "adk-engine"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "adk-base",
  "adk-failure-policy",
@@ -120,7 +120,7 @@ version = "0.1.0"
 
 [[package]]
 name = "adk-mobile"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "adk-runtime"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "adk-base",
  "adk-failure-policy",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "adk-upper-relay"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "adk-chat",
  "adk-engine",
@@ -232,7 +232,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agentdesk"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "adk-base",
  "adk-chat",
