@@ -3,6 +3,10 @@
 배포 뒤 스모크(E-50·E-51)와 같은 서버·같은 시험 채널·같은 로그인 계정을 쓴다. 시험용 토큰을 따로 공급하지 않는다.
 서버 설정 파일은 읽지 않는다. `/api/health/detail`에서 head·boot와 hc 연결 상태를 확인하고, 대상 채널의 `tui_o_writer_readiness` 행에서 `/terminal` 선택을 반영한 엔진과 실행 노드를 확인한다.
 
+Claude·Codex 행의 `mode`는 이 컴퓨터가 아는 현재 방식(`stream` 공식 통신, `tui` 터미널)이고, `mode_reason`은 그 방식을 정한 이유다. `switching`은 전환의 **목적지**, `running`은 도는 실행, `kept_screen`은 미완료 전환에서 보존한 화면이다. `project`는 프로젝트 실행, `other_provider`는 다른 AI 선택, `channel_choice`는 채널 자체 선택이다. 부모에서 온 값은 `parent_switching`·`parent_choice`, 기본값은 `default`(설정이 터미널을 요구하면 `terminal_setting`)다. `next_mode`·`next_mode_reason`은 같은 선택 기록에서 실행과 미완료 전환을 빼고 판정한 값이지, 처음 그 방식으로 켰던 이유나 전환 완료를 확인한 값이 아니다. 판정할 수 없는 값은 `null`·`unknown`이다. `accepts`는 방식이 아니라 입력 가능 여부다.
+
+모든 컴퓨터에서 같은 배포판의 상세 조회와 `/api/agents`를 읽는다. 등록된 Claude·Codex 채널을 기준으로 (AI, 채널 번호)를 한 번만 세고, 등록 목록 밖의 행(과거 스레드 등)은 따로 둔다. 다른 컴퓨터의 실행은 추정하지 않는다. 상세 행이 없거나 방식이 미상이거나 컴퓨터마다 방식이 다르면 미상으로 남긴다. AI별 공식 통신·터미널·미상의 합이 등록 수와 맞는지 확인하고 터미널은 현재 이유와 다음 방식·이유도 적는다. 응답을 못 읽은 컴퓨터가 있으면 전체 집계로 보지 않는다.
+
 ## 구성
 
 | 조각 | 하는 일 |

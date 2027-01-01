@@ -102,14 +102,18 @@ fn sensitive_message(text: &str) -> bool {
             })
 }
 
-fn work_channel(agent: &str) -> bool {
+pub(in crate::services::chat) fn private(agent: &str) -> bool {
     static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?i)family|secretary|assistant|personal|obiseo|reviewer|life|가족|비서|체험단|생활",
         )
         .unwrap()
     });
-    work(agent) && !PRIVATE.is_match(agent)
+    PRIVATE.is_match(agent)
+}
+
+fn work_channel(agent: &str) -> bool {
+    work(agent) && !private(agent)
 }
 
 fn first_message(agent: &str, text: &str) -> Option<String> {

@@ -2,7 +2,6 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -37,11 +36,10 @@ use crate::services::agy_acp::{
             RecordedObserver, RecordedRequest, RelayLaunch, Screen, ScreenHost, last_model_options,
             prompt_on,
         },
-        output::{RecordedPrompt, TurnOutput},
+        output::RecordedPrompt,
     },
     session_files::{Folder, homes},
 };
-use crate::services::chat::runtime_store::usage_footer;
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 #[cfg(unix)]
 use crate::services::hosted_launch::{
@@ -64,11 +62,9 @@ use crate::services::session_host::{
 use crate::services::tui_o::store::agy_delivery::{Journal, TranscriptSource, TurnKey, TurnLease};
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
 use adk_engine::services::session_selector_validity::agy_profile;
-use adk_runtime::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
 use adk_runtime::services::provider_cli::ProviderExecutionContext;
 
 use crate::services::turn_host::{self, TurnHost};
-use crate::services::turn_summary_line::quota::Quota;
 
 pub struct Placement {
     pub(super) execution: ExecutionPlan,
@@ -1469,7 +1465,6 @@ async fn launch_and_prompt(
         delivery,
         selected,
         cancel: turn.cancel.clone(),
-        started: Utc::now(),
         plan: None,
         channel,
     };
@@ -1591,29 +1586,8 @@ struct Writer<'a, 'b, P, L, J> {
     delivery: &'a L,
     selected: Selected<'a, J>,
     cancel: Option<Arc<crate::services::provider::CancelToken>>,
-    started: DateTime<Utc>,
     plan: Option<Plan>,
     channel: u64,
-}
-
-pub async fn footer_quota(
-    pool: &PgPool,
-    channel: u64,
-    overlay: &ProviderAuthOverlay,
-    output: &TurnOutput,
-    now: DateTime<Utc>,
-) -> Option<Quota> {
-    use crate::services::turn_summary_line::quota;
-    if !usage_footer::enabled(Some(pool), channel).await {
-        return None;
-    }
-    if overlay.provider != ProviderKind::Antigravity {
-        let profile = (overlay.provider.as_str(), Some(overlay.profile_id.as_str()));
-        return output.stream_quota(profile, channel, now);
-    }
-    let profile = overlay.is_default().then_some(DEFAULT_PROFILE_ID)?;
-    let model = output.model.as_ref().map(|model| model.id.as_str());
-    quota::antigravity::for_prompt(Some(profile), model, now)
 }
 
 impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
@@ -1736,25 +1710,9 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
                 .await
                 .map_err(problem)?;
         } else {
-            let steering = self.selected.projection.steering(prompt).await?;
-            let ended = prompt.terminal_at.unwrap_or_else(Utc::now);
-            let quota = footer_quota(
-                self.selected.pool,
-                self.channel,
-                &self.selected.request.auth_overlay,
-                &prompt.output,
-                Utc::now(),
-            )
-            .await;
             let plan = self
                 .live
-                .seal_answer(
-                    prompt,
-                    Some((self.started, ended)),
-                    steering,
-                    quota,
-                    self.port,
-                )
+                .seal_answer(self.root, prompt, self.selected.projection, self.port)
                 .await
                 .map_err(problem)?;
             std::mem::take(&mut self.translations)

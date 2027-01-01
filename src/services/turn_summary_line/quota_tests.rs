@@ -791,7 +791,7 @@ fn default_claude_fills_windows_from_usage_whose_weekly_reset_matches_the_sessio
 
 #[test]
 fn antigravity_auto_limits_and_week_follow_the_model_group() {
-    use super::antigravity::{for_prompt, model_at_limit, model_week, publish};
+    use super::antigravity::{Sample, model_at_limit, model_week, publish};
     let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
     let account = Some("default");
     let buckets = [
@@ -813,8 +813,9 @@ fn antigravity_auto_limits_and_week_follow_the_model_group() {
     let later = now + chrono::Duration::minutes(16);
     assert!(!model_at_limit(gemini, 70, later));
     assert_eq!(model_week(gemini, later), None);
-    assert!(for_prompt(account, Some("gpt-5.3"), now).is_none());
-    let footer = for_prompt(account, Some(gemini), now).unwrap();
+    let sample = Sample::observed(account, Some(&buckets), now).unwrap();
+    assert!(sample.for_prompt(account, Some("gpt-5.3"), now).is_none());
+    let footer = sample.for_prompt(account, Some(gemini), now).unwrap();
     assert!(footer.five_hour.is_none());
     assert!(footer.seven_day.is_some());
     publish(Some("other"), Some(&buckets), now);
