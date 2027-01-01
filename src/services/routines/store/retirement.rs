@@ -10,7 +10,7 @@ impl RoutineStore {
     ) -> Result<DetachOutcome> {
         let row: Option<(bool, bool)> = sqlx::query_as(concat!(
             "WITH target AS (
-                SELECT id, status, in_flight_run_id FROM routines WHERE id=$4 AND ",
+                SELECT id, status, in_flight_run_id FROM routines WHERE id=$5 AND ",
             requester_scope!(),
             " FOR UPDATE
              ), changed AS (
@@ -23,6 +23,7 @@ impl RoutineStore {
         .bind(caller.channel_id)
         .bind(caller.agent_id)
         .bind(caller.user_id)
+        .bind(caller.is_owner)
         .bind(routine_id)
         .fetch_optional(&*self.pool)
         .await?;
