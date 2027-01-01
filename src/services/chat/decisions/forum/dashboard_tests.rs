@@ -89,6 +89,15 @@ impl Rig {
     }
 
     fn api_with(&self, owner: Option<u64>, mobile: crate::config::MobileConfig) -> Router {
+        self.api_on(owner, mobile, None)
+    }
+
+    fn api_on(
+        &self,
+        owner: Option<u64>,
+        mobile: crate::config::MobileConfig,
+        registry: Option<Arc<HealthRegistry>>,
+    ) -> Router {
         let mut config = crate::config::Config::default();
         config.mobile = mobile;
         config.discord.owner_id = owner;
@@ -97,7 +106,7 @@ impl Rig {
             config,
             crate::eventbus::new_broadcast(),
             Default::default(),
-            None,
+            registry,
             Some(self.pool.clone()),
         )
     }
