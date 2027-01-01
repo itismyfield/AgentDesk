@@ -13,8 +13,6 @@ use crate::services::git::worktree_cleanup::{
     Preservation, PreservedCounts, Removal, RemovalFailure, RemovalResult, cleanup, log_preserved,
     record_preserved,
 };
-#[cfg(test)]
-use trees::BLOCKING_CALL_SITE_OBSERVER;
 pub use trees::SweepReport;
 pub(super) use trees::has_live_host_owner;
 use trees::{
@@ -553,10 +551,10 @@ mod resumable_keep_set_query_pg_tests {
 
 #[cfg(test)]
 mod blocking_directory_walk_tests {
+    use super::trees::BLOCKING_CALL_SITE_OBSERVER;
     use super::{
-        BLOCKING_CALL_SITE_OBSERVER, RemovalFailure, SweepReport,
-        cleanup_managed_candidate_off_runtime, collect_child_directories_off_runtime,
-        record_removal, remove_orphan_worktree,
+        RemovalFailure, SweepReport, cleanup_managed_candidate_off_runtime,
+        collect_child_directories_off_runtime, record_removal, remove_orphan_worktree,
     };
     use std::sync::mpsc;
     use std::time::Duration;
