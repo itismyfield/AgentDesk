@@ -566,10 +566,11 @@ async fn submit_handoff(
             (body, Some(requester))
         }
     };
-    let (name, secret) = crate::services::chat::local_api::human_press();
-    let pressed = headers.get(name).is_some_and(|sent| sent == secret);
+    use crate::services::chat::local_api::{HUMAN_PRESS, human_pressed_at};
+    let press = headers.get(HUMAN_PRESS).and_then(|sent| sent.to_str().ok());
+    let pressed_at = press.and_then(human_pressed_at);
     if let Some(files) = &body.resend {
-        if !pressed && restart.is_none() && approved.is_none() {
+        if pressed_at.is_none() && restart.is_none() && approved.is_none() {
             return Err(bad_request("attachments_not_allowed"));
         }
         body.prompt = files.prompt().to_owned();
@@ -704,7 +705,7 @@ async fn submit_handoff(
         .await
         .map_err(refuse)?;
         let mut reused = None;
-        if !auto && !pressed {
+        if !auto && pressed_at.is_none() {
             let own = runs_in_own_thread(delegates, from, &to_agent_id);
             (reused, known_key) = delegation_worker(pool, from, &mut prepared, own, key.as_deref())
                 .await
@@ -736,7 +737,7 @@ async fn submit_handoff(
             terms.requester_provider = d.requester_provider.as_str().to_owned();
             let task = respond::trimmed_nonempty(routing_prompt.as_deref());
             terms.set_request(&body.prompt, task);
-            let mut human = pressed.then(chrono::Utc::now);
+            let mut human = pressed_at;
             if let Ok(automations) = Automations::new(state) {
                 let turn = automations
                     .channel_turn(terms.requester_channel)
