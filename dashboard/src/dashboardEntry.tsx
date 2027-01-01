@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router";
 import App from "./App";
+import { HomeVisitBoundary } from "./contexts/HomeVisit";
 import { DashboardAuthGate } from "./app/DashboardAuthGate";
 import { onCredentialChange } from "./api/authState";
 import { clearDashboardResponseStorage } from "./app/responseStorage";
@@ -40,7 +41,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ToastProvider>
-          <DashboardAuthGate><App /></DashboardAuthGate>
+          <DashboardAuthGate><HomeVisitBoundary><App /></HomeVisitBoundary></DashboardAuthGate>
         </ToastProvider>
       </BrowserRouter>
     </QueryClientProvider>

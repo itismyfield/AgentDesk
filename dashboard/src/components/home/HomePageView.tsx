@@ -29,6 +29,8 @@ import {
   TURN_TOPICS,
   loadHomeHealth,
   loadHomeMemento,
+  loadHomeRoutines,
+  useStartCardVisit,
   loadHomeUsage,
   loadRuntimeConfig,
   stopAgentTurn,
@@ -78,6 +80,9 @@ export default function HomePageView({
   const projects = useProjects();
   const waiting = useWaitingItems();
   const decisions = useOpenDecisions();
+  const showStart = useStartCardVisit();
+  const [routineRevision, reloadRoutines] = useState(0);
+  const routines = useLiveRead(loadHomeRoutines, TURN_TOPICS, true, routineRevision);
   const onboarding = useLiveRead(getOnboardingConnectionStatus, NO_TOPICS);
   const health = useLiveRead(loadHomeHealth, TURN_TOPICS);
   const needsSetup = !onboarding.failed && onboarding.data?.completed === false;
@@ -122,10 +127,11 @@ export default function HomePageView({
       buildTodoItems({
         decisions: decisions.data?.decisions,
         waiting: waiting.items,
+        routines: routines.data,
         tr,
         isKo,
       }),
-    [decisions.data, waiting.items, tr, isKo],
+    [decisions.data, waiting.items, routines.data, tr, isKo],
   );
   const now = useNow(60_000);
   const usageRows = useMemo(() => buildUsageRows(usage.data ?? [], isKo, now), [usage.data, isKo, now]);
@@ -177,7 +183,7 @@ export default function HomePageView({
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
         <HomeSetup needed={needsSetup} isKo={isKo} tr={tr} label={setupLabel} />
-        <section data-testid="home-start-actions" className="grid min-w-0 gap-2">
+        {showStart && <section data-testid="home-start-actions" className="grid min-w-0 gap-2">
           <h2 className="m-0 text-sm font-semibold">{tr("이런 일을 시작해요", "Get started")}</h2>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {startActions(isKo).map(({ id, label, hint, path }) => (
@@ -187,7 +193,7 @@ export default function HomePageView({
               </Link>
             ))}
           </div>
-        </section>
+        </section>}
         <div className="flex min-w-0 flex-wrap items-start gap-3 sm:gap-4">
           <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
           <HomeTodoCard
@@ -224,8 +230,8 @@ export default function HomePageView({
           <CardBoundary name={tr("프로젝트", "projects")} isKo={isKo}>
           <HomeProjectsCard projects={projects.data ? scope?.projects ?? projects.data : null} failed={projects.isError} tr={tr} className="flex-[3_1_26.25rem]" />
           </CardBoundary>
-          <CardBoundary name={tr("오늘 루틴", "today's routines")} isKo={isKo}>
-          <HomeRoutinesCard tr={tr} isKo={isKo} className="flex-[2_1_18.75rem]" />
+          <CardBoundary resetKey={routines.at} name={tr("오늘 루틴", "today's routines")} isKo={isKo} onRetry={() => reloadRoutines(value => value + 1)}>
+          <HomeRoutinesCard routines={routines} tr={tr} isKo={isKo} className="flex-[2_1_18.75rem]" />
           </CardBoundary>
           <CardBoundary name={tr("사용량", "usage")} isKo={isKo}>
           <HomeUsageCard tr={tr} isKo={isKo} usageState={usage} runtimeState={runtime} className="flex-[2_1_16.25rem]" />
