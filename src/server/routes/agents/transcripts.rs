@@ -2,8 +2,9 @@ use crate::domain::ids::ChannelId;
 use adk_chat::services::chat::session_runtime::known_thread_parent;
 use adk_runtime::services::transcript_view::{
     LiveTranscriptView, TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode,
-    TranscriptListOptions, TranscriptSearch, get_transcript_pg, list_transcript_channels_pg,
-    list_transcripts_page_pg, search_transcripts_pg, transcript_search_deadline,
+    TranscriptListOptions, TranscriptSearch, fill_live_origins, get_transcript_pg,
+    list_transcript_channels_pg, list_transcripts_page_pg, search_transcripts_pg,
+    transcript_search_deadline,
 };
 use axum::{
     Json,
@@ -353,7 +354,7 @@ pub(super) async fn read_live_turns(
             Some(_) => {}
         }
     }
-    let (mut turns, mut error) = (Vec::new(), None);
+    let (mut local_turns, mut error) = (Vec::new(), None);
     if let Some(registry) = state.health_registry.as_ref() {
         for (channel, provider) in here {
             let (Ok(number), Some(provider)) =
@@ -362,14 +363,18 @@ pub(super) async fn read_live_turns(
                 continue;
             };
             let (live, unreadable) = registry.live_turns(&provider, number, params.after).await;
-            let owned = |live: &&LiveTranscriptView| live.turn.agent_id.as_deref() == Some(id);
-            turns.extend(live.iter().filter(owned).map(|live| json!(live)));
+            let owned = |live: &LiveTranscriptView| live.turn.agent_id.as_deref() == Some(id);
+            local_turns.extend(live.into_iter().filter(owned));
             if let Some(detail) = unreadable {
                 tracing::warn!(channel_id = number, %detail, "running turn not readable");
                 error = Some("session_transcript_unreadable".to_owned());
             }
         }
     }
+    fill_live_origins(pool, &mut local_turns)
+        .await
+        .map_err(|e| AppError::database(format!("live origins: {e}")))?;
+    let mut turns: Vec<Value> = local_turns.iter().map(|live| json!(live)).collect();
     let context = ForwardCallerContext::from(state);
     let remote = futures::future::join_all(elsewhere.iter().map(|owner| {
         let read = session_node_turns(&context, pool, owner, id, params);

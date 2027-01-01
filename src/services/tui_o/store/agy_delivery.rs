@@ -186,6 +186,8 @@ pub struct TranscriptSource {
     pub default_usage_profile: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_wrote: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1055,6 +1057,28 @@ pub fn active(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
     }
     Ok(all)
 }
+pub fn open_transcript(
+    root: &Path,
+    provider: &str,
+    key: TurnKey,
+    execution: Uuid,
+) -> Result<Option<TranscriptSource>, StoreError> {
+    let Some(dir) = scoped(root, key.destination.get(), provider, false)? else {
+        return Ok(None);
+    };
+    Ok(read_state(&dir.join(format!("{}.json", key.id)))?
+        .filter(|state| {
+            state.key == key
+                && !state.sealed()
+                && state.ended.is_none()
+                && READABLE_VERSIONS.contains(&state.version)
+                && state.valid_live()
+        })
+        .and_then(|state| state.live)
+        .filter(|live| live.execution_nonce == execution)
+        .and_then(|live| live.transcript))
+}
+
 pub fn active_for(root: &Path, channel: u64, provider: &str) -> Result<Vec<State>, StoreError> {
     let Some(dir) = scoped(root, channel, provider, false)? else {
         return Ok(Vec::new());

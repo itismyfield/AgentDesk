@@ -15,6 +15,10 @@ server:
 #   public_origin: https://mobile.example.com
 #   link_required: false
 #   cards: false
+# A second loopback-only port for connected phones. Every request there needs a device
+# signature; access read opens seven dashboard addresses, none opens nothing.
+#   listen_port: 8792
+#   access: none
 
 decision_gate:
   enabled: true
