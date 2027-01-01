@@ -6,6 +6,7 @@ pub struct RuntimeServices {
     pub(in crate::services::chat) token_hash: String,
     pub(in crate::services::chat) api_port: u16,
     pub(in crate::services::chat) health_registry: Arc<status::HealthRegistry>,
+    pub(in crate::services::chat) live_intakes: Arc<shared_state::LiveIntakes>,
     pub(in crate::services::chat) pg_pool: Option<sqlx::PgPool>,
 }
 
@@ -27,6 +28,7 @@ impl RuntimeServices {
             token_hash,
             api_port: reconcile.api_port(),
             health_registry: reconcile.registry().clone(),
+            live_intakes: reconcile.live_intakes.clone(),
             pg_pool,
         }
     }
@@ -58,6 +60,7 @@ pub fn run_bot_build_shared_data(
         token_hash,
         api_port,
         health_registry,
+        live_intakes,
         pg_pool,
     } = services;
     crate::services::chat::status::runtime_registry::publish_runtime_registry(&health_registry);
@@ -120,7 +123,7 @@ pub fn run_bot_build_shared_data(
             gateway_lease_diagnostics: Default::default(),
             gateway_handback_health: Arc::default(),
         },
-        dispatch: DispatchRoutingState::default(),
+        dispatch: DispatchRoutingState::with_live_intakes(live_intakes),
         bot_connected: std::sync::atomic::AtomicBool::new(false),
         overrides: SessionOverrideState {
             model_overrides: {
@@ -174,6 +177,7 @@ pub(in crate::services::chat) mod tests {
                 token_hash: "registry-bootstrap".to_owned(),
                 api_port: 9,
                 health_registry: registry.clone(),
+                live_intakes: Arc::default(),
                 pg_pool,
             },
             ProcessLifecycleCounters {

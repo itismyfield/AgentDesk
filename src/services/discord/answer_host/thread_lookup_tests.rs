@@ -10,6 +10,7 @@ fn shared() -> Arc<SharedData> {
             token_hash: "thread-lookup-fixture".into(),
             api_port: 9,
             health_registry: Arc::new(crate::services::chat::outbound::registry::new_registry()),
+            live_intakes: Arc::default(),
             pg_pool: None,
         },
         ProcessLifecycleCounters {
