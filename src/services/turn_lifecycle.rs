@@ -315,11 +315,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         };
         if let Some(runtime) = runtime {
             use crate::services::runtime_ports::InflightDisposition;
-            if runtime.inflight == InflightDisposition::PreservedByNativeStop {
-                let (path, free) = (runtime.lifecycle_path, runtime.mailbox_foreground_free);
-                let observed = tmux_session_observed;
-                return stop_result::native_preserved(path, runtime.queue_depth, free, observed);
-            }
             if runtime.inflight == InflightDisposition::PreservedByHostGuard {
                 return kept_by_host_guard(tmux_session_observed);
             }

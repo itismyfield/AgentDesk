@@ -3,17 +3,8 @@ use super::text_command_match::TEXT_COMMANDS;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::a2ui::command::reply;
 
-fn provider_limits(provider: &ProviderKind) -> Option<&'static str> {
-    match provider {
-        ProviderKind::Claude | ProviderKind::Unsupported(_) => None,
-        ProviderKind::Codex => Some("Codex 채널에 없는 것: 자리를 비운 사이 요약, 예약 글 안내"),
-        ProviderKind::Antigravity => Some(
-            "Antigravity 채널 미지원: 빠른 모드, 하위 에이전트 카드, 백그라운드 작업 완료 카드(종료까지 턴 유지), 부재중 요약, 예약 글 안내, 터미널 직접 입력, 읽기 도구 전용 채널",
-        ),
-    }
-}
-
 fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> String {
+    let entry = provider.descriptor().ok();
     let mut groups: [Vec<String>; 6] = Default::default();
     for command in commands {
         let (section, task) = match command.name.as_ref() {
@@ -32,7 +23,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
             "restart" => (2, "다시 시작"),
             "model" => (3, "모델 · `/model auto` 오토"),
             "effort" => (3, "추론 강도"),
-            "fast" if matches!(provider, ProviderKind::Antigravity) => continue,
+            "fast" if entry.is_some_and(|entry| entry.session_features.fast.is_err()) => continue,
             "fast" => (3, "빠른 모드"),
             "tool-call" => (3, "도구 카드 표시"),
             "thinking" => (3, "생각 줄 표시"),
@@ -75,7 +66,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
         .collect::<Vec<_>>()
         .join(" · ");
     lines.push(format!("**에이전트용 글 명령**\n{text}"));
-    lines.extend(provider_limits(provider).map(str::to_owned));
+    lines.extend(entry.and_then(|entry| entry.help_limits).map(str::to_owned));
     lines.push(super::command_policy::risk_tier_summary_for_help());
     lines.join("\n")
 }

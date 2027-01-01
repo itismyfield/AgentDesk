@@ -182,10 +182,6 @@ static TOTALS: [[AtomicUsize; 2]; 1] = [const { [const { AtomicUsize::new(0) }; 
 pub struct Gauge<const KIND: usize>([AtomicUsize; 2]);
 
 impl<const KIND: usize> Gauge<KIND> {
-    pub const fn new() -> Self {
-        Self([const { AtomicUsize::new(0) }; 2])
-    }
-
     pub fn set(&self, entries: usize, bytes: usize) {
         for (index, value) in [entries, bytes].into_iter().enumerate() {
             let old = self.0[index].swap(value, Ordering::Relaxed);
@@ -197,17 +193,6 @@ impl<const KIND: usize> Gauge<KIND> {
 impl<const KIND: usize> Drop for Gauge<KIND> {
     fn drop(&mut self) {
         self.set(0, 0);
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Boot {
-    pub fn for_test(id: String, started_at_ms: i64, monotonic: std::time::Instant) -> Self {
-        Self {
-            id,
-            started_at_ms,
-            monotonic,
-        }
     }
 }
 

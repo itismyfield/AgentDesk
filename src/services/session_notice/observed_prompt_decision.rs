@@ -34,8 +34,3 @@ pub fn relay_observed_prompt_injected_prompt_decision(
         local_only_control,
     }
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn is_local_only_slash_command_prompt(prompt: &str) -> bool {
-    classify_local_only_slash_control(prompt).is_some()
-}
