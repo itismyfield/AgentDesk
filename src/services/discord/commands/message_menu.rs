@@ -2,7 +2,6 @@ use super::super::{Data, Error};
 use crate::config_live_reload::current as live_config;
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::db::{chat_cards, intake_outbox, my_tasks};
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
 use crate::domain::human_input::resend_token;
 use crate::domain::ids::ChannelId;
 use crate::domain::message_split::byte_index_at_discord_message_units;
@@ -12,15 +11,10 @@ use crate::services::channel_roles::config_projection::{
 use crate::services::chat::bot_runtime::UPLOAD_MAX_AGE;
 use crate::services::chat::button_cards;
 use crate::services::chat::formatting::text_reply;
-use crate::services::chat::handoff::handoff_channel;
 use crate::services::chat::ids;
 use crate::services::chat::input::receive::forwarded_message;
 use crate::services::chat::local_api::{self, IntakeFailure};
 use crate::services::chat::queue::waiting_inputs::load_waiting_queue;
-use crate::services::cluster::intake_router_hook::SessionOwnerResolution;
-use crate::services::cluster::node_registry::list_worker_nodes;
-use crate::services::session_forwarding::ForwardCallerContext;
-use crate::services::session_host::thread_host;
 use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
 use chrono::{DateTime, Days, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use poise::serenity_prelude::{
@@ -322,7 +316,7 @@ async fn submit(
     }
     let answer = match due {
         Some(due) => press.schedule(data, id, due).await,
-        None => press.hand_off(data, id, text, *modal.id.created_at()).await,
+        None => press.hand_off(data, id, text).await,
     };
     finish(ctx, event.1, answer).await
 }
@@ -551,13 +545,12 @@ impl Press {
             .join("\n")
     }
 
-    async fn prompt(&self, data: &Data, note: &str) -> Result<String, &'static str> {
-        let text = [note, &self.text(), &format!("원래 글: {}", self.link())]
+    fn request(&self, note: &str) -> String {
+        [note, &self.text(), &format!("원래 글: {}", self.link())]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
-            .join("\n\n");
-        button_cards::stored_prompt(data, self.channel(), &self.original(), text).await
+            .join("\n\n")
     }
 
     async fn make_task(&self, data: &Data, id: u64) -> String {
@@ -626,7 +619,10 @@ impl Press {
         if !self.attachments().is_empty() && due > Utc::now() + kept {
             return "첨부 파일은 사흘까지만 보관해요. 첨부가 있는 글은 더 가까운 시각으로 예약해 주세요.".into();
         }
-        let prompt = match self.prompt(data, "").await {
+        let original = self.original();
+        let prompt =
+            button_cards::stored_prompt(data, self.channel(), &original, self.request("")).await;
+        let prompt = match prompt {
             Ok(prompt) => prompt,
             Err(reason) => return reason.into(),
         };
@@ -651,38 +647,25 @@ impl Press {
         }
     }
 
-    async fn hand_off(
-        &self,
-        data: &Data,
-        id: u64,
-        note: &str,
-        pressed_at: DateTime<Utc>,
-    ) -> String {
+    async fn hand_off(&self, data: &Data, id: u64, note: &str) -> String {
         let (Some(from), Some(agent)) = (self.owner(), self.agent.as_deref()) else {
             return UNBOUND.into();
         };
-        if !self.attachments().is_empty() {
-            match runs_here(data, agent).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    return "받을 에이전트가 다른 컴퓨터에서 실행 중이라 첨부를 넘기지 못해요. 그 에이전트 채널에 직접 올려 주세요.".into();
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "message menu handoff owner unavailable");
-                    return "받을 에이전트의 실행 컴퓨터를 확인하지 못해 보내지 않았어요.".into();
-                }
+        let prompt = self.request(note);
+        let resend = if self.attachments().is_empty() {
+            None
+        } else {
+            match button_cards::stored_files(data, &self.original(), prompt.clone()).await {
+                Ok(files) => Some(files),
+                Err(reason) => return reason.into(),
             }
-        }
-        let prompt = match self.prompt(data, note).await {
-            Ok(prompt) => prompt,
-            Err(reason) => return reason.into(),
         };
         let body = json!({
             "from_agent_id": from, "requester_channel_id": self.channel().to_string(),
             "prompt": prompt, "source": NAME, "origin_id": format!("{NAME}-{id}"),
-            "delegation": true, "expect_reply": false,
+            "delegation": true, "expect_reply": false, "resend": resend,
         });
-        match local_api::hand_off(agent, &body, pressed_at).await {
+        match local_api::hand_off(agent, &body).await {
             Ok(answer) => match sent_to(&answer) {
                 Some(channel) => format!("<#{channel}>에 보냈어요."),
                 None => format!("{agent}에게 보냈어요."),
@@ -743,35 +726,4 @@ impl Press {
 
 fn sent_to(answer: &Value) -> Option<u64> {
     answer["channel_id"].as_str()?.parse().ok()
-}
-
-async fn runs_here(data: &Data, agent: &str) -> Result<bool, String> {
-    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent)
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or("agent not found")?;
-    let kind = AgentHandoffChannelKind::parse(None)?;
-    let (_, provider, channel) =
-        handoff_channel(&bindings, agent, kind).map_err(|error| error.body().to_string())?;
-    let context = ForwardCallerContext::from_live_globals(Some(pool.clone()));
-    if !context.config.cluster.enabled {
-        return Ok(true);
-    }
-    let local = context.cluster_instance_id.as_deref().unwrap_or_default();
-    let owner = SessionOwnerResolution::handoff_owner(
-        pool,
-        agent,
-        provider.as_str(),
-        &channel.to_string(),
-        local,
-        list_worker_nodes(pool, context.config.cluster.lease_ttl_secs),
-    )
-    .await?
-    .or_else(|| {
-        thread_host::execution_for(channel, &provider)
-            .endpoint()
-            .map(|endpoint| endpoint.execution_node)
-    });
-    Ok(owner.is_none_or(|owner| owner == local))
 }

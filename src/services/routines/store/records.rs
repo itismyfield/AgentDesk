@@ -122,10 +122,6 @@ pub struct RoutineRequester {
     pub is_owner: bool,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("origin_id belongs to another routine")]
-pub struct OriginTaken;
-
 #[derive(Debug, Clone, Default)]
 pub struct RoutineLifecycle {
     pub requester: RoutineRequester,

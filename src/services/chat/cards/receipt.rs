@@ -42,8 +42,7 @@ pub(in crate::services::chat) fn bound(id: u64, agent: &str) -> bool {
 
 const MENU_RESEND: u64 = 2;
 pub(in crate::services::chat) const NOTICE: &str = "resend-notice";
-pub(in crate::services::chat) const MISSING_FILES: &str =
-    "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
+pub const MISSING_FILES: &str = "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
 
 pub(in crate::services::chat) fn menu_token(press: u64) -> String {
     uuid::Uuid::from_u64_pair(MENU_RESEND, press)
@@ -75,6 +74,10 @@ pub(in crate::services::chat) fn resend_model(prompt: String, uploads: PendingUp
 impl ResendAttachments {
     pub(in crate::services::chat) fn new(uploads: PendingUploads, prompt: String) -> Self {
         Self { uploads, prompt }
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
     }
 
     pub async fn prepare(self, pool: &PgPool, channel: ChannelId) -> Option<String> {

@@ -19,9 +19,9 @@ use super::provider_choice::{AgentProviderChannels, ProviderChoice, ProviderRout
 use super::run_diagnostics::{self, RunEntryPath};
 use super::runtime::{RoutineRunOutcome, execute_claimed_script_run};
 use super::store::{
-    ClaimedRoutineRun, DetachOutcome, HookClaim, NewRoutine, OriginTaken, RoutineLifecycle,
-    RoutinePatch, RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord,
-    RoutineRunSearchRecord, RoutineRunSummary, RoutineStore, RunPlacement, hook_token_hash,
+    ClaimedRoutineRun, DetachOutcome, HookClaim, NewRoutine, RoutineLifecycle, RoutinePatch,
+    RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
+    RoutineRunSummary, RoutineStore, RunPlacement, hook_token_hash,
     is_resume_routine_requires_next_due_at, source_message_channel, validate_routine_schedule,
 };
 use super::{builtin_check, script_refs, trigger};
@@ -148,7 +148,7 @@ pub enum AttachRequestError<E> {
 }
 
 pub fn definition_failure(error: anyhow::Error) -> RoutineRequestError {
-    if is_definition_constraint_violation(&error) || error.is::<OriginTaken>() {
+    if is_definition_constraint_violation(&error) {
         return RoutineRequestError::Conflict(error.to_string());
     }
     error.into()
@@ -758,6 +758,7 @@ impl<'a> Routines<'a> {
         let name = body.name.unwrap_or_else(|| fallback_name(name));
         let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
         let token_hash = token.as_deref().map(hook_token_hash);
+        let asked = (agent_id.clone(), body.source_message_url.clone());
         let routine = self
             .store
             .attach_routine_with_choice(
@@ -794,6 +795,12 @@ impl<'a> Routines<'a> {
             )
             .await
             .map_err(definition_failure)?;
+        if (&routine.agent_id, &routine.source_message_url) != (&asked.0, &asked.1) {
+            return Err(RoutineRequestError::Conflict(
+                "origin_id belongs to another routine".into(),
+            )
+            .into());
+        }
         Ok((routine, token, first_check))
     }
 

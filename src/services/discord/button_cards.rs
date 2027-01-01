@@ -459,21 +459,30 @@ async fn original_input(
     Ok((excerpt, resend_model(prompt, uploads)))
 }
 
+pub async fn stored_files(
+    data: &Data,
+    message: &poise::serenity_prelude::Message,
+    prompt: String,
+) -> Result<ResendAttachments, &'static str> {
+    use super::input::dispatch::attachment::prepare_catch_up_uploads;
+    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, message)
+        .await
+        .map_err(|_| MISSING_FILES)?;
+    Ok(ResendAttachments::new(uploads, prompt))
+}
+
 pub async fn stored_prompt(
     data: &Data,
     channel: ChannelId,
     message: &poise::serenity_prelude::Message,
     prompt: String,
 ) -> Result<String, &'static str> {
-    use super::input::dispatch::attachment::prepare_catch_up_uploads;
     if message.attachments.is_empty() {
         return Ok(prompt);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or(MISSING_FILES)?;
-    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, message)
-        .await
-        .map_err(|_| MISSING_FILES)?;
-    ResendAttachments::new(uploads, prompt)
+    stored_files(data, message, prompt)
+        .await?
         .prepare(pool, channel)
         .await
         .ok_or(MISSING_FILES)

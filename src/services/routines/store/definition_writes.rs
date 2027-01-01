@@ -5,9 +5,9 @@ use super::super::{
     execution_mode::{PROMPT, RunnerSpec, map_definition_write_error},
 };
 use super::{
-    DateTime, ExecutionDefinition, NewRoutine, OriginTaken, ProviderChoice, Result,
-    RoutineLifecycle, RoutinePatch, RoutineRecord, RoutineStore, Utc, Uuid, anyhow, json,
-    next_due_on, normalize_optional_text, source_message_channel, validate_routine_schedule,
+    DateTime, ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutineLifecycle,
+    RoutinePatch, RoutineRecord, RoutineStore, Utc, Uuid, anyhow, json, next_due_on,
+    normalize_optional_text, source_message_channel, validate_routine_schedule,
 };
 
 macro_rules! editable_routine {
@@ -151,14 +151,6 @@ impl RoutineStore {
             None => Uuid::new_v4(),
         }
         .to_string();
-        let asked = lifecycle.origin_id.as_ref().map(|_| {
-            let input = runner
-                .as_ref()
-                .map(|runner| runner["$adk"]["check_input"].clone());
-            let channel = lifecycle.requester.channel_id.clone();
-            let source = new_routine.source_message_url.clone();
-            (new_routine.agent_id.clone(), source, channel, input)
-        });
         let mut tx = self.pool.begin().await?;
         let inserted = sqlx::query(
             r#"
@@ -204,23 +196,6 @@ impl RoutineStore {
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))?;
         if inserted.rows_affected() == 0 {
-            let (agent, source, channel, input) = asked.ok_or(OriginTaken)?;
-            let same: bool = sqlx::query_scalar(
-                "SELECT agent_id IS NOT DISTINCT FROM $2 AND source_message_url IS NOT DISTINCT FROM $3
-                    AND requester_channel_id IS NOT DISTINCT FROM $4
-                    AND runner #> '{$adk,check_input}' IS NOT DISTINCT FROM $5
-                 FROM routines WHERE id = $1",
-            )
-            .bind(&id)
-            .bind(agent)
-            .bind(source)
-            .bind(channel)
-            .bind(input)
-            .fetch_one(&mut *tx)
-            .await?;
-            if !same {
-                return Err(OriginTaken.into());
-            }
             return finish_write(tx, &id, None, None, None).await;
         }
         finish_write(
