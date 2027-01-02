@@ -400,7 +400,10 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
         return;
     };
     let mut before = std::mem::take(&mut state(&mut lock(&LIVE), shared, channel).announced);
-    let mut notices = Vec::new();
+    let recorded = shared.recorded_live(channel, None).await.ok().flatten();
+    let mut notices: Vec<_> = (recorded.into_iter())
+        .map(|live| ("updated", live.turn.turn_id, live.turn.agent_id))
+        .collect();
     let mut announced = Vec::new();
     for (revision, turn, answer) in turns {
         let known = (before.iter().position(|b| b.turn_id == turn.turn_id))
@@ -441,18 +444,23 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
         return;
     };
     for (op, turn_id, agent_id) in notices {
-        let sent = sqlx::query(NOTIFY)
-            .bind(turn_id)
-            .bind(op)
-            .bind(agent_id)
-            .bind(channel.to_string())
-            .bind(op != "deleted")
-            .execute(pool)
-            .instrument(path("live_turn.notice"))
-            .await;
-        if let Err(error) = sent {
-            tracing::warn!(channel_id = channel, %error, "running turn change not announced");
-        }
+        notify(pool, channel, (op, &turn_id, agent_id.as_deref())).await;
+    }
+}
+
+pub async fn notify(pool: &sqlx::PgPool, channel: u64, notice: (&str, &str, Option<&str>)) {
+    let (op, turn_id, agent_id) = notice;
+    let sent = sqlx::query(NOTIFY)
+        .bind(turn_id)
+        .bind(op)
+        .bind(agent_id)
+        .bind(channel.to_string())
+        .bind(op != "deleted")
+        .execute(pool)
+        .instrument(path("live_turn.notice"))
+        .await;
+    if let Err(error) = sent {
+        tracing::warn!(channel_id = channel, %error, "running turn change not announced");
     }
 }
 
