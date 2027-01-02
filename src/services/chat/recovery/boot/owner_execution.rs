@@ -96,7 +96,7 @@ pub(crate) async fn read_mode(
     provider: &ProviderKind,
     channel: u64,
 ) -> Result<(), execution::ReadError> {
-    if *provider == ProviderKind::Antigravity {
+    if provider.stream_only() {
         return Ok(());
     }
     read_switch_mode(pool, channel).await
@@ -440,9 +440,7 @@ fn local_channels(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
 ) -> Option<Vec<u64>> {
-    if !provider.is_supported()
-        || *provider == ProviderKind::Antigravity && !snapshot.agy_acp_enabled()
-    {
+    if !provider.is_supported() || provider.stream_only() && !snapshot.agy_acp_enabled() {
         return None;
     }
     snapshot.refresh_child_records();

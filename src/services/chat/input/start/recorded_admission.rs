@@ -26,7 +26,7 @@ pub struct ReadyChannel {
 
 pub fn selected(provider: &ProviderKind, channel: ChannelId) -> bool {
     let enabled = &crate::services::agy_acp::ENABLED;
-    (*provider != ProviderKind::Antigravity || enabled.load(Ordering::Relaxed))
+    (!provider.stream_only() || enabled.load(Ordering::Relaxed))
         && uses_relay(provider, channel.get())
 }
 

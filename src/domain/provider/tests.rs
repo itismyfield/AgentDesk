@@ -117,6 +117,12 @@ fn terminal_kinds_round_trip_only_for_terminal_capable_providers() {
     for id in ["agy", "Antigravity", " antigravity ", "unknown", ""] {
         assert!(!ProviderKind::stream_only_canonical_id(id));
     }
+    for id in ["claude", "codex"] {
+        assert!(ProviderKind::supports_tui_hosting_canonical_id(id), "{id}");
+    }
+    for id in ["antigravity", "Claude", " claude ", "agy", "unknown", ""] {
+        assert!(!ProviderKind::supports_tui_hosting_canonical_id(id), "{id}");
+    }
 }
 
 #[test]
