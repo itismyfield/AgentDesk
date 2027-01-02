@@ -315,6 +315,7 @@ pub struct TurnOutput {
     pub notice_ends: BTreeSet<usize>,
     pub screen_error: Option<&'static str>,
     pub screen_inputs: Vec<u64>,
+    pub answered_inputs: BTreeSet<u64>,
     pub body: String,
     pub activity: Vec<(usize, Activity)>,
     thought_starts: BTreeSet<usize>,
