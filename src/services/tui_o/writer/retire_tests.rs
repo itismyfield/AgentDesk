@@ -835,7 +835,7 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     let range = 0..prompt.len() as u64;
     writer
         .store()
-        .backfill_replay(&source, scope, std::slice::from_ref(&range))
+        .backfill_replay(&source, scope, std::slice::from_ref(&range), false)
         .unwrap();
     assert!(!writer.store().settled_replay_allows_gc(&source));
     drop((sources, writer, deriver, owed));
@@ -929,7 +929,7 @@ async fn spool_gc_fixture(hole: bool) -> (Harness, SourceId, SourceId, Arc<FakeB
             .unwrap();
         writer
             .store()
-            .backfill_replay(&old, scope, &[0..body.len() as u64])
+            .backfill_replay(&old, scope, &[0..body.len() as u64], false)
             .unwrap();
         assert!(!writer.store().settled_replay_allows_gc(&old));
     }
@@ -1092,7 +1092,7 @@ async fn recent_retired_orphan_spool_is_collected_without_a_reader_but_latest_is
     let mut writer = h.writer();
     writer
         .store()
-        .backfill_replay(&old, (0, 0, 0), &[])
+        .backfill_replay(&old, (0, 0, 0), &[], false)
         .unwrap();
     let mut actor = crate::services::tui_o::writer::actor::Actor::new_for_test(
         writer,
@@ -1816,7 +1816,7 @@ async fn a_closed_turn_its_last_input_row_reopens_at_the_proof_end_expires_at_se
         let scope = (0, 0, deriver.replay_projection());
         let store = writer.store();
         store
-            .backfill_replay(&a, scope, std::slice::from_ref(&hole))
+            .backfill_replay(&a, scope, std::slice::from_ref(&hole), false)
             .unwrap();
         assert!(store.full_spool_proof(&a, scope), "[setup] certified");
         assert_eq!(store.cursor(&a).unwrap().captured_through, hole.end);
