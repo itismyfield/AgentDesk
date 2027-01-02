@@ -178,6 +178,32 @@ async fn completed_turn(
 }
 
 impl Projection for AgyProjection {
+    async fn resume_turn(
+        &self,
+        lease: TurnLease,
+        cancel: Arc<crate::services::provider::CancelToken>,
+    ) -> bool {
+        use crate::domain::ids::UserId;
+        use crate::services::chat::{
+            bot_runtime::increment_global_active, mailbox_finish::mailbox_clear_recovery_marker,
+        };
+        let shared = &self.0;
+        let owner = UserId::new(shared.settings.read().await.owner_user_id.unwrap_or(1));
+        let channel = ChannelId::from(lease.key.destination);
+        let id = Some(lease.key.id.into());
+        let kickoff = shared
+            .mailboxes
+            .with_current_mailbox(channel, |mailbox| async move {
+                mailbox.recovery_kickoff(cancel, owner, id).await
+            })
+            .await;
+        if kickoff.activated_turn() {
+            increment_global_active(shared, "agy_restarted_turn");
+            mailbox_clear_recovery_marker(shared, channel).await;
+        }
+        kickoff.activated_turn()
+    }
+
     #[cfg(unix)]
     fn progressed(&self, channel: u64) {
         crate::services::chat::finish::live_turn::changed(&self.0, channel);
@@ -395,6 +421,7 @@ impl Projection for AgyProjection {
             confirmed_at,
         };
         let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
+        let answered_inputs = metadata.answered_inputs;
         let events = metadata.events(provider, outcome, body);
         let sourced = match source {
             Some(row) => {
@@ -453,9 +480,9 @@ impl Projection for AgyProjection {
                 .await
                 .map_err(|error| error.to_string())?;
             let mut failure = None;
-            let joined = originals
-                .into_iter()
-                .filter(|(message, _)| steered.contains(message));
+            let joined = originals.into_iter().filter(|(message, _)| {
+                steered.contains(message) && answered_inputs.binary_search(message).is_err()
+            });
             for (message, saved) in joined.chain(resumed.iter().cloned()) {
                 let (original, _) = original(saved);
                 let (body, input) = if let Some((author, text)) = author_and_body(&original) {

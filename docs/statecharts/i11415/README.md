@@ -34,6 +34,19 @@
 | 게시 중 경계 변경 | `restore`에서 `Window::update`로 확인한 경계가 바뀌면 다시 읽는다. |
 | 감시가 끊긴 채 해제 보류 | `binding::settle_ended`에서 채널 복구를 깨운다. `recover_pending` → `recover_channels`로 이어진다. |
 
+## Discord에서 시작한 관리 화면 턴의 완료
+
+[완료 모델](AgyScreenFinish.tla)과 [검사 설정](AgyScreenFinish.cfg)은 같은 턴에 합류한 글 두 개까지를 다룬다. `Reply`는 도구 호출이 없고 게시할 본문이 있는 완료 답이다. `Rest`는 화면 휴지나 다음 독립 입력으로 확인한 경계다. `Read`는 온전한 기록 한 묶음을 읽고 중지 요청까지 대조하는 시점이다. 여기서 `child`는 명령의 백그라운드 작업이다. 위임 결과를 요청자에게 보내기 위한 별도 조건은 기존 모델의 `WaitForOwnJob`이 다룬다.
+
+| 전이 | 구현 | 불변식과 진행 조건 |
+|---|---|---|
+| Join, Consume, Reply | `ScreenTurn::consume`, `ScreenTurn::apply` | 다음 글이 와도 앞선 답에 대응하는 번호는 보존한다. |
+| Rest, ExitChild, Read | `Screen::follow` | `FinalSeals`, `NoEarlySeal`, `NoChildWait`로 모든 합류 글과 완료 경계를 확인한 뒤 명령 종료를 기다리지 않고 답을 확정하는지 검사한다. |
+| Crash, Adopt, Read | `adopt_restarted_turns`, `ResumedTurn::observed`, `AgyProjection::resume_turn` | `NoRevival`은 이미 끝난 턴의 기록을 읽기 전에 메일함을 활성화하면 깨진다. |
+| Read, Crash, Deliver | `LiveReplay::save_seal`, `Plan::restore`, `AgyProjection::confirm_delivery` | `OnlyUnanswered`는 취소 안내의 대상이 미응답 글과 정확히 일치하는지 검사한다. `Settles`와 `QueueReleased`는 전달이 계속 가능할 때 정산 뒤 대기열과 입력 표시가 풀리는지 검사한다. |
+
+`Fixed = FALSE`로 바꾸면 위임 턴의 명령 대기, 읽기 전 메일함 재활성화, 취소 시 전체 글 안내가 재현된다. 실제 전송 실패, 불완전한 파일과 강제 중단의 타이밍은 이 모델에서 제외한다.
+
 ## 모델 전이와 구현
 
 | 전이 | 구현 | 판정 |
