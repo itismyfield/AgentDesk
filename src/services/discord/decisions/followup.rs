@@ -285,7 +285,10 @@ pub async fn confirm(
     if !message.author.bot {
         return Ok(());
     }
-    let reference = message.message_reference.as_ref().and_then(|r| r.message_id);
+    let reference = message
+        .message_reference
+        .as_ref()
+        .and_then(|r| r.message_id);
     let Some(row) = posted.iter().find(|row| match &row.result_digest {
         Some(hash) => reference == reply_to && digest(&message.content) == *hash,
         None => message.content.ends_with(&footer(row.followup_id)),
@@ -293,7 +296,8 @@ pub async fn confirm(
         return Ok(());
     };
     let message_id = message.id.to_string();
-    crate::services::message_outbox::routine_incident::confirm(pool, row.outbox_id, &message_id).await
+    crate::services::message_outbox::routine_incident::confirm(pool, row.outbox_id, &message_id)
+        .await
 }
 
 fn footer(id: Uuid) -> String {
