@@ -338,13 +338,141 @@ pub(super) async fn provider_data(
     .await
 }
 
+fn error_causes(error: &anyhow::Error) -> Vec<String> {
+    let mut causes = error.chain().map(ToString::to_string).collect::<Vec<_>>();
+    causes.dedup();
+    causes
+}
+
+fn log_event_error(event: &serenity::FullEvent, error: Error) {
+    use poise::serenity_prelude::{ComponentInteractionDataKind as Kind, FullEvent};
+
+    let mut private = Vec::new();
+    let mut custom_id = None;
+    let mut actor = None;
+    let (kind, channel) = match event {
+        FullEvent::InteractionCreate { interaction } => {
+            private.push(interaction.token());
+            match interaction {
+                Interaction::Component(c) => {
+                    custom_id = Some(c.data.custom_id.as_str());
+                    actor = Some((&c.user, c.member.as_ref().and_then(|m| m.nick.as_deref())));
+                    private.push(&c.message.content);
+                    let kind = match &c.data.kind {
+                        Kind::Button => "button",
+                        Kind::StringSelect { values } => {
+                            private.extend(values.iter().map(String::as_str));
+                            "select"
+                        }
+                        Kind::Unknown(_) => "component",
+                        _ => "select",
+                    };
+                    (kind, Some(c.channel_id))
+                }
+                Interaction::Modal(m) => {
+                    custom_id = Some(m.data.custom_id.as_str());
+                    actor = Some((&m.user, m.member.as_ref().and_then(|m| m.nick.as_deref())));
+                    for field in m.data.components.iter().flat_map(|row| &row.components) {
+                        if let serenity::ActionRowComponent::InputText(input) = field {
+                            private.extend(input.value.as_deref());
+                        }
+                    }
+                    ("modal", Some(m.channel_id))
+                }
+                _ => (event.snake_case_name(), None),
+            }
+        }
+        FullEvent::Message { new_message: msg } => {
+            actor = Some((
+                &msg.author,
+                msg.member.as_ref().and_then(|m| m.nick.as_deref()),
+            ));
+            private.push(&msg.content);
+            ("message", Some(msg.channel_id))
+        }
+        FullEvent::ThreadDelete { thread, .. } => (event.snake_case_name(), Some(thread.id)),
+        _ => (event.snake_case_name(), None),
+    };
+    if let Some((user, nick)) = actor {
+        private.push(&user.name);
+        private.extend(user.global_name.as_deref());
+        private.extend(nick);
+    }
+    let custom_id_prefix = custom_id.map(|id| {
+        id.chars()
+            .take(24)
+            .take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .collect::<String>()
+    });
+    private.extend(custom_id);
+    private.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
+    let mut causes = error_causes(&anyhow::Error::from_boxed(error));
+    for cause in &mut causes {
+        for value in &private {
+            let value = value.trim();
+            if !value.is_empty() && cause.contains(value) {
+                *cause = cause.replace(value, "[redacted]");
+            }
+        }
+        *cause = crate::utils::redact::redact_text(cause);
+    }
+    tracing::error!(
+        event = event.snake_case_name(),
+        kind,
+        channel_id = channel.map(|id| id.get()),
+        custom_id_prefix,
+        ?causes,
+        "Discord event handler failed"
+    );
+}
+
+async fn notify_unanswered(ctx: &serenity::Context, interaction: &Interaction) {
+    let kind = interaction.kind();
+    let http = &ctx.http;
+    match http
+        .get_original_interaction_response(interaction.token())
+        .await
+    {
+        Ok(_) => return,
+        Err(e) if chat::http::is_unknown_message(&e) => {}
+        Err(serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(r)))
+            if r.status_code.as_u16() == 404 && r.error.code == 10015 => {}
+        Err(_) => {
+            tracing::warn!(?kind, "Could not check Discord interaction response");
+            return;
+        }
+    }
+    if answer_interaction(ctx, interaction, "처리하지 못했어요. 다시 눌러 주세요")
+        .await
+        .is_err()
+    {
+        tracing::warn!(?kind, "Could not send Discord interaction error notice");
+    }
+}
+
 pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
     let (ctx, content) = match error {
+        poise::FrameworkError::EventHandler {
+            framework,
+            event,
+            error,
+            ..
+        } => {
+            log_event_error(event, error);
+            if let serenity::FullEvent::InteractionCreate { interaction } = event
+                && matches!(
+                    interaction,
+                    Interaction::Component(_) | Interaction::Modal(_)
+                )
+            {
+                notify_unanswered(framework.serenity_context, interaction).await;
+            }
+            return;
+        }
         poise::FrameworkError::CommandCheckFailed { error: None, .. } => return,
         poise::FrameworkError::Command { ctx, error, .. } => {
             let error = anyhow::Error::from_boxed(error);
-            let mut causes = error.chain().map(ToString::to_string).collect::<Vec<_>>();
-            causes.dedup();
+            let causes = error_causes(&error);
             tracing::error!(?causes, "Discord command failed");
             let content = causes
                 .into_iter()

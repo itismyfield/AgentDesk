@@ -66,6 +66,7 @@ impl Rig {
         let (backend, gateway, server) = discord_mock::start(mock.clone()).await;
         let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = replies.clone();
+        let callbacks = replies.clone();
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
         let extra_writes = writes.clone();
         let messages = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -102,6 +103,7 @@ impl Rig {
                 let client = client.clone();
                 let backend = backend.clone();
                 let extra_writes = extra_writes.clone();
+                let callbacks = callbacks.clone();
                 let extra_messages = extra_messages.clone();
                 async move {
                     let method = request.method().clone();
@@ -122,6 +124,14 @@ impl Rig {
                         && request_uri_is_webhook(&uri)
                         && uri.ends_with("/messages/@original")
                     {
+                        if uri.contains("/event-fixture/") && callbacks.lock().unwrap().is_empty() {
+                            return (
+                                axum::http::StatusCode::NOT_FOUND,
+                                axum::body::Bytes::from_static(
+                                    br#"{"code":10008,"message":"Unknown Message"}"#,
+                                ),
+                            );
+                        }
                         return (
                             axum::http::StatusCode::OK,
                             axum::body::Bytes::from(
@@ -259,6 +269,25 @@ impl Rig {
         bot
     }
 
+    fn shard_manager(&self) -> Arc<serenity::gateway::ShardManager> {
+        let (manager, _) =
+            serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
+                data: self.ctx.data.clone(),
+                event_handlers: vec![],
+                raw_event_handlers: vec![],
+                framework: Arc::new(std::sync::OnceLock::new()),
+                shard_index: 0,
+                shard_init: 0,
+                shard_total: 1,
+                ws_url: Arc::new(tokio::sync::Mutex::new("ws://127.0.0.1:1".into())),
+                cache: self.ctx.cache.clone(),
+                http: self.ctx.http.clone(),
+                intents: serenity::GatewayIntents::empty(),
+                presence: None,
+            });
+        manager
+    }
+
     async fn invoke_inner(
         &self,
         data: &Data,
@@ -289,21 +318,7 @@ impl Rig {
         let options = run_bot_framework_options(commands);
         let registered = options.commands.iter().find(|c| c.name == name).unwrap();
         let command_tree = [registered];
-        let (manager, _) =
-            serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
-                data: self.ctx.data.clone(),
-                event_handlers: vec![],
-                raw_event_handlers: vec![],
-                framework: Arc::new(std::sync::OnceLock::new()),
-                shard_index: 0,
-                shard_init: 0,
-                shard_total: 1,
-                ws_url: Arc::new(tokio::sync::Mutex::new("ws://127.0.0.1:1".into())),
-                cache: self.ctx.cache.clone(),
-                http: self.ctx.http.clone(),
-                intents: serenity::GatewayIntents::empty(),
-                presence: None,
-            });
+        let manager = self.shard_manager();
         let raw_options = focused.map_or(json!([]), |(parameter, value)| {
             let choice = registered
                 .parameters
@@ -465,6 +480,135 @@ fn data(provider: ProviderKind) -> Data {
         token: "fixture-token".into(),
         provider,
     }
+}
+
+fn failed_event(kind: &str, answered: bool) -> (String, Vec<Value>) {
+    let mut callbacks = Vec::new();
+    let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+        isolated(async {
+            let rig = Rig::new().await;
+            let mut message = discord_mock::history_message_json(7678003, "private-input", false);
+            message["author"]["username"] = json!("private-name");
+            let event = if kind == "message" {
+                serenity::FullEvent::Message {
+                    new_message: serde_json::from_value(message).unwrap(),
+                }
+            } else {
+                let payload = match kind {
+                    "button" => json!({"custom_id":"a2c:private-id:1", "component_type":2}),
+                    "select" => json!({"custom_id":"a2c:private-id:2", "component_type":3,
+                        "values":["private-choice"]}),
+                    "modal" => json!({"custom_id":"a2m:private-id:3", "components":[
+                        {"type":1,"components":[{"type":4,"custom_id":"comment","value":"private-note"}]}]}),
+                    _ => unreachable!(),
+                };
+                let interaction: Interaction = serde_json::from_value(json!({
+                    "type": if kind == "modal" {5} else {3},
+                    "id":"7678004", "application_id":discord_mock::BOT_ID.to_string(),
+                    "channel_id":discord_mock::CHANNEL_ID.to_string(), "guild_id":COMMAND_GUILD.to_string(),
+                    "user":message["author"], "message":message, "data":payload,
+                    "token":"event-fixture", "version":1, "locale":"ko",
+                    "entitlements":[], "attachment_size_limit":8388608
+                })).unwrap();
+                if answered {
+                    interaction
+                        .as_message_component()
+                        .unwrap()
+                        .create_response(
+                            &rig.ctx.http,
+                            Response::Message(
+                                serenity::CreateInteractionResponseMessage::new().content("done"),
+                            ),
+                        )
+                        .await
+                        .unwrap();
+                }
+                serenity::FullEvent::InteractionCreate { interaction }
+            };
+            let mut options = run_bot_framework_options(Vec::new());
+            options.event_handler = |_, event| {
+                Box::pin(async move {
+                    let cause = match event {
+                        serenity::FullEvent::Message { new_message } => {
+                            anyhow::anyhow!("disk full for {}", new_message.content)
+                        }
+                        serenity::FullEvent::InteractionCreate {
+                            interaction: Interaction::Modal(_),
+                        } => {
+                            anyhow::anyhow!("disk full for private-note")
+                        }
+                        serenity::FullEvent::InteractionCreate {
+                            interaction: Interaction::Component(c),
+                        } if matches!(
+                            c.data.kind,
+                            serenity::ComponentInteractionDataKind::StringSelect { .. }
+                        ) =>
+                        {
+                            anyhow::anyhow!("disk full for private-choice")
+                        }
+                        _ => anyhow::anyhow!("disk full"),
+                    };
+                    Err(cause.context("save failed for private-name").into())
+                })
+            };
+            poise::dispatch_event(
+                poise::FrameworkContext {
+                    serenity_context: &rig.ctx,
+                    options: &options,
+                    user_data: &data(ProviderKind::Claude),
+                    shard_manager: &rig.shard_manager(),
+                },
+                event,
+            )
+            .await;
+            callbacks = rig.replies.lock().unwrap().clone();
+            assert!(rig.writes.lock().unwrap().is_empty());
+        });
+    });
+    (logs, callbacks)
+}
+
+#[test]
+fn event_handler_logs_cause_chain_without_discord_input() {
+    for (kind, prefix) in [
+        ("button", "a2c"),
+        ("select", "a2c"),
+        ("modal", "a2m"),
+        ("message", ""),
+    ] {
+        let (logs, callbacks) = failed_event(kind, false);
+        assert!(
+            logs.lines().any(|line| {
+                line.contains("save failed")
+                    && line.contains("disk full")
+                    && line.contains(&discord_mock::CHANNEL_ID.to_string())
+                    && line.contains(kind)
+                    && line.contains(prefix)
+            }),
+            "{kind}: {logs}"
+        );
+        assert!(!logs.contains("private-"), "{kind}: {logs}");
+        if kind == "message" {
+            assert!(callbacks.is_empty());
+        }
+    }
+}
+
+#[test]
+fn event_handler_replies_privately_only_when_unanswered() {
+    for kind in ["button", "select", "modal"] {
+        let (_, replies) = failed_event(kind, false);
+        assert_eq!(replies.len(), 1, "{kind}: {replies:?}");
+        assert_eq!(replies[0]["type"], 4);
+        assert_eq!(replies[0]["data"]["flags"].as_u64().unwrap() & 64, 64);
+        assert_eq!(
+            replies[0]["data"]["content"],
+            "처리하지 못했어요. 다시 눌러 주세요"
+        );
+    }
+    let (_, replies) = failed_event("button", true);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["data"]["content"], "done");
 }
 
 #[test]
