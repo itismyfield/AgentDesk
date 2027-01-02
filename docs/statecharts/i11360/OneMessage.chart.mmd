@@ -1,0 +1,57 @@
+stateDiagram-v2
+    state ChannelAI {
+        [*] --> Idle
+        %% src/services/chat/settings/validation.rs:676, src/db/agents.rs:838
+        Idle --> Draining: 선택을 B로 저장하고 이전 AI A를 남김
+        %% src/services/chat/queue/input_owner/ingress.rs:906, src/services/chat/queue/input_owner/ingress.rs:964
+        Draining --> Draining: 각 컴퓨터가 자기 A 대기열의 글을 자기 B 대기열로 옮김
+        %% src/services/chat/queue/input_owner/ingress.rs:1048, src/db/agents.rs:894
+        Draining --> Draining: 접수 기록이 있는 A 줄이 끝나지 않았으면 기다림
+        %% src/services/chat/queue/input_owner/ingress.rs:1052, src/db/agents.rs:943, src/db/agents.rs:971
+        Draining --> Idle: 접수 기록 없는 A 줄은 보지 않고 전환을 끝냄
+    }
+    state ForwardedRow {
+        %% src/services/cluster/intake_router_hook.rs:549
+        [*] --> pending: 접수 기록 없이 적음
+        %% src/services/cluster/intake_router_hook/owner_record/custody.rs:134
+        [*] --> held: 접수 기록과 함께 적음
+        %% src/services/cluster/intake_router_hook/owner_record/custody.rs:162
+        held --> pending: 담당 확정
+        %% src/db/intake_outbox/worker_status.rs:102
+        pending --> claimed: 대상 컴퓨터의 같은 AI 작업자가 가져감
+        %% src/db/intake_outbox/worker_status.rs:408
+        claimed --> pending: 수락 전에 멈춘 줄을 되돌림
+        %% src/services/cluster/intake_worker.rs:333, src/services/cluster/intake_worker.rs:336
+        claimed --> failed_pre_accept: 지금은 자기 설정으로 AI를 다시 정해 거절
+        %% src/db/intake_outbox/pre_accept_sweep.rs:317
+        failed_pre_accept --> pending: 지금은 다음 차례도 A로 적음
+        %% src/services/cluster/pre_accept_sweep.rs:36, src/services/message_outbox/forward_exhausted.rs:11
+        failed_pre_accept --> [*]: 차례가 다하면 다시 보내 달라고 안내
+        %% src/services/cluster/intake_worker.rs:400, src/services/cluster/intake_worker.rs:419
+        claimed --> spawned: 수락. 고친 뒤에는 공유 저장소의 선택이 B면 B의 대기열로 받음
+        %% src/services/chat/input/start/intake_turn/worker_entry.rs:40, src/services/cluster/intake_worker.rs:443
+        spawned --> done: 대기열에 넣음. 아직 실행 시작이 아님
+        %% src/db/intake_outbox_delivery_proof.rs:121
+        spawned --> unknown: 대기열에 넣는 도중 컴퓨터가 꺼짐
+        %% src/db/agents.rs:1100
+        held --> unknown: 옮긴 글의 앞 접수를 닫음
+    }
+    state LocalQueue {
+        [*] --> QueuedA: 선택이 A일 때 받음
+        [*] --> QueuedB: 선택이 B일 때 받음
+        %% src/services/chat/queue/input_owner/ingress.rs:964
+        QueuedA --> QueuedB: 전환 이관
+        %% src/services/cluster/intake_router_hook/owner_record/input_start.rs:18, src/services/chat/input/start/provider_dispatch/owner_input.rs:131
+        QueuedA --> QueuedA: 선택이 바뀌어 시작하지 않음
+        %% src/services/chat/input/dispatch/queued.rs:131
+        QueuedA --> RunningA: 선택이 A이고 전환 중이 아님
+        %% src/services/chat/input/dispatch/queued.rs:131
+        QueuedB --> RunningB: 선택이 B이고 전환이 끝났으며 B 세션이 이 컴퓨터
+        %% src/services/cluster/intake_router_hook.rs:483
+        QueuedB --> ForwardedB: 고친 뒤. B 세션이 다른 컴퓨터면 다음 차례 번호로 다시 보냄
+        %% src/services/cluster/intake_router_hook.rs:582, src/services/chat/input/dispatch/queued.rs:168, src/services/chat/input/dispatch/queued.rs:196
+        QueuedB --> Lost: 지금. 같은 차례 번호와 겹쳐 안내 없이 대기열에서 빠짐
+        ForwardedB --> [*]: B 줄로 ForwardedRow를 다시 거침
+        RunningA --> [*]: A가 끝까지 답함
+        RunningB --> [*]: B가 답함
+    }
