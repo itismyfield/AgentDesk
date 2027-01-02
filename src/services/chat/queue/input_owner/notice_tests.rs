@@ -93,7 +93,7 @@ async fn a_setup_notice_is_owed_removal_once_its_input_starts_a_turn_pg() {
     admit(&handle, item(1, &[1], None), "held").await;
     exhaust_setup(&handle).await;
     assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
-    let claim = || claim_pending(&pool, "test-relay", 60, ("fixture", 60));
+    let claim = || claim_pending(&pool, "test-relay", 60, 60);
     let rows = claim().await.unwrap();
     assert_eq!(rows.len(), 1);
     let id: i64 = rows[0].get("id");
@@ -188,7 +188,7 @@ async fn a_setup_notice_is_removed_once_only_after_its_input_was_delivered_pg() 
     admit(&handle, item(2, &[2], None), "held-newest").await;
     exhaust_setup(&handle).await;
     assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
-    let claim = || claim_pending(&pool, "test-relay", 60, ("fixture", 60));
+    let claim = || claim_pending(&pool, "test-relay", 60, 60);
     let rows = claim().await.unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];

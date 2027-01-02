@@ -772,6 +772,17 @@ fn only_a_started_terminal_switch_resumes_the_held_input_pg() {
         let told = told.unwrap().unwrap();
         assert!(switching(CHANNEL).is_none(), "{told:?}");
         assert!(holds_waiting_input(&node).await, "{told:?}");
+        until("the refused switch's owner pass settles", async || {
+            use crate::services::chat::queue::input_owner::drive::running_for_test;
+            let told: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice'",
+            )
+            .fetch_one(&node.pool)
+            .await
+            .unwrap();
+            told == 1 && !running_for_test(CHANNEL)
+        })
+        .await;
 
         sqlx::query("ALTER TABLE kv_meta DROP CONSTRAINT unsaved")
             .execute(&node.pool)
