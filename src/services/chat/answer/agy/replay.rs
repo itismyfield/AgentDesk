@@ -137,6 +137,21 @@ pub struct Evidence {
     pub content: String,
 }
 
+impl Evidence {
+    fn observed(self) -> ObservedMessage {
+        ObservedMessage {
+            id: self.id.get(),
+            channel_id: self.channel,
+            author_id: self.bot,
+            content: self.content,
+            rich_embeds: 0,
+            notice: None,
+            footers: Vec::new(),
+            nonce: None,
+        }
+    }
+}
+
 pub trait Transport {
     fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
         None
@@ -164,6 +179,13 @@ pub trait Transport {
         channel: u64,
         before: Option<NonZeroU64>,
     ) -> impl Future<Output = Result<Vec<Evidence>, String>> + Send;
+    fn history_message(
+        &self,
+        _: u64,
+        _: NonZeroU64,
+    ) -> impl Future<Output = Result<Option<Evidence>, String>> + Send {
+        std::future::ready(Err("recorded message lookup unavailable".into()))
+    }
     fn check_history_access(&self, channel: u64)
     -> impl Future<Output = Result<(), String>> + Send;
 }
@@ -916,6 +938,7 @@ async fn confirm_piece(
         let mut immediate: Option<ProbeSession> = None;
         let mut proof_ids = Vec::new();
         loop {
+            let primed = immediate.is_some();
             if let Some(session) = immediate.as_mut().or(timed.as_mut()) {
                 match session.advance(&reader, &run, &snapshot).await {
                     Pass::Partial => continue,
@@ -937,12 +960,14 @@ async fn confirm_piece(
                             .map(Some)
                             .ok_or_else(|| missing("matching_message_missing"));
                     }
-                    Pass::Absent(_) => return Ok(None),
+                    Pass::Absent(_) if allowed && !primed => return Ok(None),
+                    Pass::Absent(_) => return Err(missing("matching_message_missing")),
                     Pass::FirstPassDone { .. } => break,
-                    Pass::Incomplete(_) if reader.started.load(Relaxed) => {
+                    Pass::Incomplete(_) if reader.started.load(Relaxed) || primed => {
                         return Err(missing("history_unavailable"));
                     }
-                    Pass::Incomplete(_) | Pass::Waiting { .. } => {}
+                    Pass::Incomplete(_) => timed = None,
+                    Pass::Waiting { .. } => {}
                 }
             }
             proof_ids = reader.prime(channel, from).await?;
@@ -956,8 +981,14 @@ async fn confirm_piece(
             ));
         }
         if allowed {
-            let mut session =
-                timed.unwrap_or_else(|| ProbeSession::new(scope, Vec::new(), Instant::now()));
+            let mut session = timed.unwrap_or_else(|| {
+                let use_floor = anchored && (proof_ids.is_empty() || after == HistoryFloor::Empty);
+                ProbeSession::for_recorded_attempt(
+                    scope,
+                    Instant::now(),
+                    use_floor.then_some(after),
+                )
+            });
             session.update_proof_ids(&proof_ids);
             lost().push((slot, epoch, session));
         }
@@ -982,19 +1013,10 @@ impl<P: Transport + Sync> HistoryReader<'_, P> {
     ) -> Result<Vec<ObservedMessage>, String> {
         let before = before.and_then(NonZeroU64::new);
         let page = self.port.history_before(channel, before).await?;
-        Ok(page
-            .into_iter()
-            .map(|message| ObservedMessage {
-                id: message.id.get(),
-                channel_id: message.channel,
-                author_id: message.bot,
-                content: message.content,
-                rich_embeds: 0,
-                notice: None,
-                footers: Vec::new(),
-                nonce: None,
-            })
-            .collect())
+        if page.iter().any(|m| m.channel != channel) {
+            return Err("agy history differs from destination".into());
+        }
+        Ok(page.into_iter().map(Evidence::observed).collect())
     }
 
     async fn prime(&mut self, channel: u64, from: u64) -> Result<Vec<u64>, Error> {
@@ -1011,9 +1033,14 @@ impl<P: Transport + Sync> HistoryReader<'_, P> {
                 .iter()
                 .filter(|m| m.author_id == self.bot.get() && m.channel_id == channel);
             let ids: Vec<_> = own.take(PROOF_IDS).map(|m| m.id).collect();
-            before = page.iter().map(|m| m.id).min();
-            if !ids.is_empty() || page.len() < HISTORY_PAGE || before.is_some_and(|id| id < from) {
+            let oldest = page.iter().map(|m| m.id).min();
+            let done =
+                !ids.is_empty() || page.len() < HISTORY_PAGE || oldest.is_some_and(|id| id < from);
+            if before.is_none() {
                 self.head = page;
+            }
+            before = oldest;
+            if done {
                 return Ok(ids);
             }
         }
@@ -1025,9 +1052,26 @@ impl<P: Transport + Sync> ProbeRead for HistoryReader<'_, P> {
         self.bot.to_string()
     }
 
+    async fn recorded_floor(
+        &self,
+        channel: u64,
+        floor: HistoryFloor,
+    ) -> Result<Option<ObservedMessage>, String> {
+        self.started.store(true, Relaxed);
+        self.port.check_history_access(channel).await?;
+        match floor {
+            HistoryFloor::Empty => Ok(None),
+            HistoryFloor::After(id) => Ok(self
+                .port
+                .history_message(channel, id)
+                .await?
+                .map(Evidence::observed)),
+        }
+    }
+
     async fn message(&self, channel: u64, id: u64) -> Result<Option<ObservedMessage>, String> {
-        if !self.head.is_empty() {
-            return Ok(self.head.iter().find(|m| m.id == id).cloned());
+        if let Some(found) = self.head.iter().find(|m| m.id == id) {
+            return Ok(Some(found.clone()));
         }
         let page = self.page(channel, id.checked_add(1)).await?;
         Ok(page.into_iter().find(|message| message.id == id))

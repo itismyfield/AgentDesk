@@ -1,0 +1,5 @@
+[
+  "function:adk_notify_dashboard_routine",
+  "trigger:routine_runs:adk_dashboard_routine_added",
+  "trigger:routine_runs:adk_dashboard_routine_ended"
+]

@@ -1393,11 +1393,14 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
             assert!(prompt.contains("ExitPlanMode. If another instruction"));
             !prompt.contains("Do NOT call AskUserQuestion")
         };
+        let forms = cfg!(unix);
         for channel in [41, 42] {
             assert!(asks(&Claude, channel, false), "{channel}");
-            assert!(!asks(&Codex, channel, false) && !asks(&Antigravity, channel, false));
+            assert_eq!(asks(&Codex, channel, false), forms, "{channel}");
+            assert!(!asks(&Antigravity, channel, false));
         }
-        assert!(!asks(&Claude, 41, true) && !asks(&Claude, 43, false));
+        assert!(!asks(&Claude, 41, true) && !asks(&Codex, 43, false));
+        assert_eq!(asks(&Claude, 43, false), forms);
         thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Tui)));
         assert!(asks(&Claude, 42, false));
         assert!(!asks(&Codex, 42, false));
@@ -1407,7 +1410,6 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
                 .render(ChannelId::new(42), None, "/tmp", "full", false)
                 .unwrap()
                 .text;
-            let forms = cfg!(unix);
             let single = !forms && provider == &Claude;
             assert_eq!(
                 prompt.contains("facts only, related questions in one call"),

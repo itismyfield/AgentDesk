@@ -1,4 +1,6 @@
-use crate::config::session_hosts::boot::{core_on, has_core_assignment, hosting_request};
+use crate::config::session_hosts::boot::{
+    bound_to_another, core_on, has_core_assignment, hosting_request,
+};
 use crate::domain::{ids::ChannelId, provider::ProviderKind};
 use std::sync::OnceLock;
 
@@ -73,6 +75,11 @@ fn resolve_modes<const N: usize>(
     let provider = provider.map_or("", ProviderKind::as_str);
     let project = project_execution(channel);
     let choices = choices();
+    let other_provider = !provider.is_empty()
+        && [channel, policy]
+            .iter()
+            .find_map(|id| choices.selected.get(id))
+            .map_or_else(|| bound_to_another(provider, policy), |own| own != provider);
     let saved = |id| choices.modes.get(&id).cloned().unwrap_or(Ok(None));
     let default = Mode::running(automatic || !local);
     let fallback = (
@@ -116,12 +123,7 @@ fn resolve_modes<const N: usize>(
         if project {
             return Ok((Mode::Stream, "project"));
         }
-        if !provider.is_empty()
-            && choices
-                .selected
-                .get(&channel)
-                .is_some_and(|p| p != provider)
-        {
+        if other_provider {
             return Ok((Mode::Stream, "other_provider"));
         }
         if let Some(mode) = own {

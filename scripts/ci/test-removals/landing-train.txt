@@ -1,1 +1,2 @@
+adk-chat services::chat::button_cards::tests::card_fold_routes_only_authorized_current_menu_item_once_pg | removed | landing-train (landing train): test removed by the item, justification row restored at assembly
 adk-chat services::chat::button_cards::tests::claude_continue_button_delivers_once_across_restart_pg | removed | landing-train (landing train): test removed by the item, justification row restored at assembly

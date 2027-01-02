@@ -89,6 +89,14 @@ pub(in super::super) async fn pending_child(
     {
         return Ok(false);
     }
+    terminal_works(host, channel, idle).await
+}
+
+pub(in crate::services::chat) async fn terminal_works(
+    host: Box<HostedExecution>,
+    channel: ChannelId,
+    idle: bool,
+) -> anyhow::Result<bool> {
     Ok(tokio::task::spawn_blocking(move || {
         if crate::services::claude_tui::activity::pending_child(
             &host.owner.logical_key,
