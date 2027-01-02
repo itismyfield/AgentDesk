@@ -1404,7 +1404,7 @@ pub async fn open_recorded(
     let recorded = RecordedRequest {
         prompt: "",
         cancel: Some(cancel),
-        ..recorded_request(key, request, placement.selector.as_deref())
+        ..recorded_request(key, request, placement.selector.as_deref(), &[])
     };
     prompt_on(
         (&placement.launch, screen.as_ref()),
@@ -1419,6 +1419,7 @@ pub(super) fn recorded_request<'a>(
     key: TurnKey,
     request: &'a ProviderTurnRequest,
     resume: Option<&'a str>,
+    inputs: &[String],
 ) -> RecordedRequest<'a> {
     RecordedRequest {
         key,
@@ -1431,6 +1432,7 @@ pub(super) fn recorded_request<'a>(
         resume,
         cancel: None,
         budget: request.timeout,
+        project: crate::services::project_engine::agent::project_input(inputs).is_some(),
     }
 }
 
@@ -1486,6 +1488,7 @@ async fn launch_and_prompt(
             turn.lease.key,
             turn.request,
             turn.placement.selector.as_deref(),
+            turn.inputs,
         )
     };
     prompt_on(
