@@ -304,11 +304,11 @@ Usage: `agentdesk screen-handoff [OPTIONS]`
 | `--task <TASK>` | `String` |  | Public task, one or two lines |
 | `--tried <TRIED>` | `String` |  | What you tried before requesting help |
 | `--blocked <BLOCKED>` | `String` |  | Public reason you could not continue, one line |
-| `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification (a code sent to the phone or an approval on the phone), captcha or trust. Try the autofill-login skill first for logins and terms |
+| `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification, captcha or trust (try autofill-login first for logins) |
 | `--title <TITLE>` | `String` |  | Unique part of the window title |
 | `--window-id <WINDOW_ID>` | `u64` |  | Exact window number |
-| `--expect-text <EXPECT_TEXT>` | `String` |  | Only post if this text appears in the active view. Use a unique phrase from the page. For ego lite use --ego-space instead |
-| `--ego-space <EGO_SPACE>` | `String` |  | Exact ego lite task space name. The space opens when the user presses the button, so do not call task.handOff() first (conflicts with `expect_text`) |
+| `--expect-text <EXPECT_TEXT>` | `String` |  | Required for browser cards unless --ego-space is set. Verified before posting and when opened |
+| `--ego-space <EGO_SPACE>` | `String` |  | Exact ego lite task space name (required with --ego-tab for ego lite cards; do not call task.handOff() first) (conflicts with `expect_text`) |
 | `--ego-tab <EGO_TAB>` | `String` |  | Page label in that task space, such as p1 |
 | `--dir <DIR>` | `PathBuf` |  | Start macOS Terminal here |
 | `--command <COMMAND>` | `String` |  | Shell command for the new Terminal window |

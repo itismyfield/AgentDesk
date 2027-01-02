@@ -7,11 +7,13 @@ pub(super) type Reply = (StatusCode, Json<Value>);
 
 const CLOSED_MESSAGE: &str =
     "이 링크는 닫혔어요. 일을 마쳤다면 아이메시지로 \"했어\"라고 답해 주세요";
+pub(crate) const BROWSER_TARGET_REQUIRED: &str = "브라우저 창 카드는 기대한 글자(--expect-text)나 ego lite 작업 공간(--ego-space, --ego-tab)이 필요해요.";
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum HandoffError {
     Forbidden,
     BadRequest,
+    BrowserTargetRequired,
     Reason(&'static str),
     Remote(&'static str),
     Closed,
@@ -51,6 +53,9 @@ impl HandoffError {
             Self::Reason(_) => (StatusCode::BAD_REQUEST, "handoff_reason_required"),
             Self::Remote(message) => return remote_error(message),
             Self::BadRequest => (StatusCode::BAD_REQUEST, "invalid_handoff_request"),
+            Self::BrowserTargetRequired => {
+                (StatusCode::BAD_REQUEST, "handoff_browser_target_required")
+            }
             Self::Closed => (StatusCode::GONE, "handoff_closed"),
             Self::OtherDevice => {
                 let body = json!({"error":"handoff_other_device",
@@ -67,6 +72,7 @@ impl HandoffError {
             Self::NoFocusedTextInput => (StatusCode::CONFLICT, "no_focused_text_input"),
         };
         let message = match self {
+            Self::BrowserTargetRequired => Some(BROWSER_TARGET_REQUIRED),
             Self::Reason(message) => Some(message),
             Self::Closed => Some(CLOSED_MESSAGE),
             Self::Restarting => Some("배포나 재시작이 끝난 뒤 다시 요청해 주세요."),

@@ -662,6 +662,10 @@ if tool == "bring_to_front":
     print(json.dumps({"activated": activated}))
     sys.exit()
 if tool == "list_windows":
+    override = context.with_name("windows.json")
+    if override.exists():
+        print(override.read_text())
+        sys.exit()
     frame = context.with_name("frame")
     bounds = json.loads(frame.read_text()) if frame.exists() else {"x":1300,"y":10,"width":500,"height":300}
     windows = [{"pid":41,"window_id":93,"title":"Workspace","bounds":bounds,"is_on_screen":not context.with_name("offscreen").exists()}]
@@ -2067,6 +2071,15 @@ esac
             }
             request["channel_id"] = json!(destination);
             let response = post(request).await;
+            if case == "no driver" {
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                let refused = json_body(response).await;
+                assert_eq!(refused["error"], "screen_failed");
+                assert!(bot.every_write().is_empty());
+                assert!(dispatch.every_write().is_empty());
+                drop(app);
+                continue;
+            }
             assert_eq!(response.status(), StatusCode::CREATED);
             let body = json_body(response).await;
             let url = body["url"].as_str().unwrap();
@@ -2793,14 +2806,11 @@ esac
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(
-            calls
-                .iter()
-                .map(|call| call[0].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["get_window_state", "end_session"]
-        );
-        assert_eq!(calls[0][1]["session"], calls[1][1]["session"]);
+        let names: Vec<_> = calls.iter().map(|call| call[0].as_str().unwrap()).collect();
+        assert!(names.contains(&"get_window_state"), "{names:?}");
+        assert_eq!(names.last().copied(), Some("end_session"), "{names:?}");
+        let session = &calls[0][1]["session"];
+        assert!(calls.iter().all(|call| &call[1]["session"] == session));
         assert_eq!(
             json_body(
                 send(
@@ -3381,11 +3391,13 @@ esac
         assert_eq!(named("end_session").len(), 1);
         let session = &named("end_session")[0][1]["session"];
         for call in calls.iter().filter(|call| call[0] != "end_session") {
-            assert_eq!(
-                (call[1]["pid"].as_u64(), call[1]["window_id"].as_u64()),
-                (Some(41), Some(93)),
-                "{call}"
-            );
+            if call[0] != "list_windows" {
+                assert_eq!(
+                    (call[1]["pid"].as_u64(), call[1]["window_id"].as_u64()),
+                    (Some(41), Some(93)),
+                    "{call}"
+                );
+            }
             assert_eq!(&call[1]["session"], session, "{call}");
         }
 
@@ -3461,6 +3473,231 @@ esac
         .unwrap();
         wait_for_closed_card(&guards.1, "시간이 지나").await;
         drop((app, restarted, guards));
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn handoff_preflight_rejects_browser_without_target_obstructed_windows_and_changed_open_view_pg()
+     {
+        use crate::services::chat::status::queue_texts;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some("7896451"),
+            None,
+        )
+        .await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
+        let bot = card_bot(&registry).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        let _busy = crate::services::chat::status::hold_busy_channel(&runtime, 7_896_451).await;
+        remote_tool(dir);
+        let remote_app = handoff_app(
+            dir,
+            Some(pool.clone()),
+            Some(registry.clone()),
+            SERVING,
+            Fake::mac(dir),
+        );
+        let local_app = handoff_app(
+            dir,
+            Some(pool.clone()),
+            Some(registry),
+            SERVING,
+            Fake::default(),
+        );
+        let write_windows = |windows: Value| {
+            std::fs::write(
+                dir.join("windows.json"),
+                json!({"windows": windows}).to_string(),
+            )
+            .unwrap();
+        };
+        let safari_target = || {
+            json!({
+                "pid": 41, "window_id": 93, "title": "Checkout",
+                "bundle_id": "com.apple.Safari",
+                "bounds": {"x": 4, "y": 8, "width": 500, "height": 300},
+                "is_on_screen": true, "layer": 0, "z_index": 10
+            })
+        };
+        let plain_target = |on_screen: bool| {
+            json!({
+                "pid": 41, "window_id": 93, "title": "Workspace",
+                "bounds": {"x": 4, "y": 8, "width": 500, "height": 300},
+                "is_on_screen": on_screen, "layer": 0, "z_index": 10
+            })
+        };
+
+        write_windows(json!([safari_target()]));
+        for app in [&remote_app, &local_app] {
+            let refused = post_card(app, card_request(false)).await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+            let body = json_body(refused).await;
+            assert_eq!(body["error"], "handoff_browser_target_required");
+            let message = body["message"].as_str().unwrap();
+            assert!(
+                message.contains("--expect-text") && message.contains("--ego-space"),
+                "{message}"
+            );
+        }
+        assert!(bot.every_write().is_empty());
+
+        for (case, windows, expected_msg, forbidden) in [
+            (
+                "offscreen",
+                json!([plain_target(false)]),
+                "화면에 보이지 않아요",
+                None,
+            ),
+            (
+                "same-app-modal",
+                json!([
+                    plain_target(true),
+                    {
+                        "pid": 41, "window_id": 95, "title": "패스키 확인",
+                        "kind": "modal", "layer": 8, "is_on_screen": true,
+                        "bounds": {"x": 60, "y": 60, "width": 320, "height": 200}
+                    }
+                ]),
+                "95번",
+                None,
+            ),
+            (
+                "same-app-window",
+                json!([
+                    plain_target(true),
+                    {
+                        "pid": 41, "window_id": 96, "title": "설정",
+                        "layer": 0, "z_index": 20, "is_on_screen": true,
+                        "bounds": {"x": 100, "y": 100, "width": 400, "height": 300}
+                    }
+                ]),
+                "96번",
+                None,
+            ),
+            (
+                "other-app-window",
+                json!([
+                    plain_target(true),
+                    {
+                        "pid": 99, "window_id": 120, "title": "SECRET_PRIVATE_MAIL",
+                        "layer": 0, "z_index": 20, "is_on_screen": true,
+                        "bounds": {"x": 100, "y": 100, "width": 400, "height": 300}
+                    }
+                ]),
+                "다른 앱의 창이 대상 창을 가리고 있어요",
+                Some("SECRET_PRIVATE_MAIL"),
+            ),
+        ] {
+            write_windows(windows);
+            for app in [&remote_app, &local_app] {
+                let refused = post_card(app, card_request(false)).await;
+                assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE, "{case}");
+                let body = json_body(refused).await;
+                assert_eq!(body["error"], "screen_failed", "{case}: {body}");
+                let message = body["message"].as_str().unwrap();
+                assert!(message.contains(expected_msg), "{case}: {message}");
+                if let Some(secret) = forbidden {
+                    assert!(!body.to_string().contains(secret), "{case}: {body}");
+                }
+            }
+        }
+        assert!(bot.every_write().is_empty());
+
+        let clean_safari_windows = || {
+            json!([
+                safari_target(),
+                {
+                    "pid": 41, "window_id": 97, "title": "Sharing",
+                    "kind": "window_sharing_indicator", "layer": 8, "z_index": 50,
+                    "is_on_screen": true, "bounds": {"x": 4, "y": 8, "width": 200, "height": 40}
+                },
+                {
+                    "pid": 41, "window_id": 98, "title": "Toast",
+                    "kind": "passive_popup", "layer": 0, "z_index": 40,
+                    "is_on_screen": true, "bounds": {"x": 4, "y": 8, "width": 200, "height": 40}
+                },
+                {
+                    "pid": 99, "window_id": 121, "title": "Side App",
+                    "layer": 0, "z_index": 30, "is_on_screen": true,
+                    "bounds": {"x": 700, "y": 8, "width": 400, "height": 300}
+                }
+            ])
+        };
+        write_windows(clean_safari_windows());
+        std::fs::write(
+            dir.join("page"),
+            json!({"observations": [{"role": "AXStaticText", "value": "결제 승인 요청"}]})
+                .to_string(),
+        )
+        .unwrap();
+        let mut safari_req = card_request(false);
+        safari_req["expect_text"] = json!("결제 승인");
+        let created = post_card(&remote_app, safari_req).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let id = json_body(created).await["close_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let mut blocked_open = clean_safari_windows();
+        blocked_open.as_array_mut().unwrap().push(json!({
+            "pid": 99, "window_id": 122, "title": "SECRET_OPEN_CHAT",
+            "layer": 0, "z_index": 60, "is_on_screen": true,
+            "bounds": {"x": 20, "y": 20, "width": 300, "height": 200}
+        }));
+        write_windows(blocked_open);
+        let (status, body) = open_card(&remote_app, &id).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"], "screen_failed");
+        assert_eq!(body["agent_notified"], true);
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("다른 앱의 창이 대상 창을 가리고 있어요")
+        );
+        assert!(!body.to_string().contains("SECRET_OPEN_CHAT"));
+        let notified = queue_texts(&runtime, 7_896_451).await;
+        assert_eq!(notified.len(), 1);
+        assert!(!notified[0].contains("SECRET_OPEN_CHAT"));
+
+        write_windows(clean_safari_windows());
+        std::fs::write(
+            dir.join("page"),
+            json!({"observations": [{"role": "AXStaticText", "value": "개인 메일"}]}).to_string(),
+        )
+        .unwrap();
+        let (status, body) = open_card(&remote_app, &id).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"], "screen_failed");
+        assert_eq!(body["agent_notified"], true);
+        assert!(body["message"].as_str().unwrap().contains("찾지 못했어요"));
+        assert!(!body.to_string().contains("개인 메일"));
+        assert_eq!(queue_texts(&runtime, 7_896_451).await.len(), 2);
+
+        std::fs::write(
+            dir.join("page"),
+            json!({"observations": [{"role": "AXStaticText", "value": "결제 승인 요청"}]})
+                .to_string(),
+        )
+        .unwrap();
+        let (status, opened) = open_card(&remote_app, &id).await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        assert_eq!(
+            opened,
+            json!({"url": "https://node-a.tail1234.ts.net:7443/display/virtual", "shared": false})
+        );
+
+        drop((remote_app, local_app, _busy, _listener));
         pool.close().await;
         db.drop().await;
     }
