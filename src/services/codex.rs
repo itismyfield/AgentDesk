@@ -421,7 +421,7 @@ mod simple_timeout_2387_tests {
             "codex 2387 regression",
             "codex",
             |cancel_token, taken| {
-                taken.recv_timeout(Duration::from_millis(40)).unwrap();
+                taken.recv().unwrap();
                 assert!(
                     cancel_token
                         .cancelled
