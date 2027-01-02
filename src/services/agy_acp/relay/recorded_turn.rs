@@ -1516,7 +1516,12 @@ impl Screen {
                 prompt.terminal = None;
             }
             read = step.end;
-            turn.apply(step, prompt.ownership().0.id, &mut prompt.output, &mut prompt.steered);
+            turn.apply(
+                step,
+                prompt.ownership().0.id,
+                &mut prompt.output,
+                &mut prompt.steered,
+            );
         }
         let until = until?;
         let finished = turn.answered && (turn.over || self.at_rest().await);
