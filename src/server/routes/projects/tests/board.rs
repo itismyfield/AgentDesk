@@ -2544,3 +2544,120 @@ async fn a_shared_column_is_named_and_only_a_changed_source_stage_offers_an_upda
     );
     site.close().await;
 }
+
+#[tokio::test]
+async fn agent_item_create_requires_acceptance_while_human_draft_stays_allowed_pg() {
+    use crate::db::user_sessions::{self, Secret};
+    use crate::server::routes::request_actor::OriginRule;
+
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    let items = "/projects/code/items";
+
+    for body in [
+        json!({"id": "no-acc", "title": "기준 생략", "priority": "1"}),
+        json!({
+            "id": "empty-acc",
+            "title": "기준 비움",
+            "priority": "1",
+            "acceptance": [],
+            "repo": "Owner/Repo",
+            "issue_number": 7438,
+            "closes_issue": true
+        }),
+    ] {
+        let refused = site
+            .send("POST", items, body)
+            .await
+            .refused(422, "acceptance_required");
+        assert_eq!(refused["error"], "완료 기준이 없어요");
+    }
+    assert_eq!(site.get(items).await["items"], json!([]));
+
+    let [browser, button, session] = std::array::from_fn(|_| Secret::generate());
+    let user_sessions::Opened::Created(pair) =
+        user_sessions::open_pairing(&site.pool, 1, None, None, &browser.hash, "draft")
+            .await
+            .unwrap()
+    else {
+        panic!("fixture pairing was not opened");
+    };
+    let claimed = user_sessions::claim_dm(
+        &site.pool,
+        user_sessions::PairingFor::Browser,
+        pair.pairing_id,
+        1,
+        &button.hash,
+    );
+    assert!(claimed.await.unwrap().is_some());
+    user_sessions::press(
+        &site.pool,
+        user_sessions::PairingFor::Browser,
+        &button.hash,
+        1,
+        true,
+    )
+    .await
+    .unwrap();
+    user_sessions::redeem(
+        &site.pool,
+        (pair.pairing_id, &browser.hash),
+        1,
+        (&session.hash, true),
+    )
+    .await
+    .unwrap();
+    let cookie = format!("adk_user_session={}", session.token);
+    let origin = OriginRule::new(|_| Some("https://example.test".into()));
+    let human_app = site.app.clone().layer(axum::Extension(origin));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(items)
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"id": "human-draft", "title": "대시보드 초안"}).to_string(),
+        ))
+        .unwrap();
+    let (parts, body) = human_app.oneshot(request).await.unwrap().into_parts();
+    let reply = Reply {
+        status: parts.status,
+        headers: parts.headers,
+        bytes: to_bytes(body, 1 << 20).await.unwrap().to_vec(),
+    };
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json());
+    assert_eq!(reply.json()["item"]["status"], "draft");
+
+    let held_draft = site
+        .done(
+            "POST",
+            items,
+            json!({
+                "id": "agent-draft",
+                "title": "우선순위 미지정 초안",
+                "acceptance": [{"id": "c1", "text": "완료 기준"}]
+            }),
+        )
+        .await;
+    assert_eq!(held_draft["item"]["status"], "draft");
+
+    let ready = site
+        .done(
+            "POST",
+            items,
+            json!({
+                "id": "agent-ready",
+                "title": "기준 있는 일감",
+                "priority": "1",
+                "acceptance": [{"id": "c1", "text": "완료 기준"}],
+                "repo": "Owner/Repo",
+                "issue_number": 7438,
+                "closes_issue": true
+            }),
+        )
+        .await;
+    assert_eq!(ready["item"]["status"], "ready");
+
+    site.close().await;
+}
