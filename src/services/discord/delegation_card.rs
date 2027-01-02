@@ -341,13 +341,19 @@ pub async fn send_notice(
     notice: &CardNotice,
     guild: u64,
     key: &str,
+    quiet: bool,
 ) -> serenity::Result<serenity::Message> {
     let guild = &guild.to_string();
-    let payload = notice_payload(notice, guild, key, false);
-    match http::dispatch_channel_card(http, channel, &payload).await {
+    let payload = |plain| {
+        let mut payload = notice_payload(notice, guild, key, plain);
+        if quiet {
+            payload["flags"] = (payload["flags"].as_u64().unwrap_or_default() | 4096).into();
+        }
+        payload
+    };
+    match http::dispatch_channel_card(http, channel, &payload(false)).await {
         Err(error) if card_refused(&error) => {
-            let payload = notice_payload(notice, guild, key, true);
-            http::dispatch_channel_card(http, channel, &payload).await
+            http::dispatch_channel_card(http, channel, &payload(true)).await
         }
         sent => sent,
     }

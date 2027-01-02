@@ -10,6 +10,12 @@ export const DECISIONS_KEY = ["decisions"] as const;
 export const decisionPath = (id: string) => `/decisions?id=${encodeURIComponent(id)}`;
 export const isTestDecision = ({ agent_id: id }: Pick<Decision, "agent_id">) => isTestAgent({ id });
 
+export function decisionHeading(decision: Decision): string {
+  const line = (value?: string | null) => value?.replace(/\s+/g, " ").trim() || "";
+  const project = [line(decision.project_name), line(decision.item_title)].filter(Boolean).join(" / ");
+  return [line(decision.agent_name) || line(decision.agent_id), project].filter(Boolean).join(" · ");
+}
+
 const useViewer = () => useDeviceSession().data?.user?.id ?? null;
 
 const LIVE = { gcTime: 0, refetchOnWindowFocus: true, retry: false, staleTime: 5_000 } as const;

@@ -3,7 +3,8 @@ use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Row};
 use uuid::Uuid;
 
-use super::requests::{Image, Lifecycle, lifecycle};
+use super::discussion::related_joins;
+use super::requests::{Image, Lifecycle, agent_name, lifecycle};
 
 #[derive(Clone, Debug, serde::Serialize)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -78,6 +79,12 @@ pub struct Entry {
     title: String,
     context: String,
     agent_id: String,
+    agent_name: String,
+    project_name: Option<String>,
+    item_title: Option<String>,
+    #[serde(skip)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    frozen_display: bool,
     record_only: bool,
     multiple: bool,
     pub created_at: DateTime<Utc>,
@@ -104,10 +111,24 @@ pub struct Entry {
     opinions: Option<Vec<Opinion>>,
 }
 
+impl Entry {
+    pub fn resolve_agent_name(&mut self, config: Option<&crate::config::Config>) {
+        if !self.frozen_display {
+            self.agent_name = agent_name(config, &self.agent_id);
+        }
+    }
+}
+
 const ENTRIES: &str = concat!(
     "SELECT q.*, q.not_selectable_reason IS NULL AS selectable FROM (
          SELECT r.request_id, r.request_ref, r.title, r.context, r.requester_agent_id AS agent_id,
-                r.record_only, r.multiple, r.created_at, r.images, r.conclusion, r.closed_at, ",
+                r.record_only, r.multiple, r.created_at, r.images, r.conclusion, r.closed_at,
+                COALESCE(display_pub.display->>'agent_name',r.requester_agent_id) AS agent_name,
+                display_pub.display IS NOT NULL AS frozen_display,
+                CASE WHEN display_pub.display IS NULL THEN NULLIF(btrim(display_project.name),'')
+                     WHEN display_project.id=display_pub.display->>'project_id' THEN display_pub.display->>'project_name' END AS project_name,
+                CASE WHEN display_pub.display IS NULL AND display_project.id IS NOT NULL THEN NULLIF(btrim(display_item.title),'')
+                     WHEN display_project.id=display_pub.display->>'project_id' THEN display_pub.display->>'item_title' END AS item_title, ",
     lifecycle!(),
     ",
                 CASE WHEN s.event_id IS NOT NULL THEN 'already_selected'
@@ -140,9 +161,10 @@ const ENTRIES: &str = concat!(
          JOIN decision_publication_status p USING (request_id)
          LEFT JOIN decision_forums f ON f.forum_id = p.forum_id
          LEFT JOIN decision_publications d ON d.request_id = r.request_id AND d.place = 'dm' AND d.deleted_at IS NULL
+         LEFT JOIN decision_publications display_pub ON display_pub.request_id=r.request_id AND display_pub.place=p.preferred
          LEFT JOIN decision_input_events s
                 ON s.request_id = r.request_id AND s.kind = 'selection'
-         LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id
+         LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id ", related_joins!(), "
          WHERE (r.scope <> 'dm' OR r.recipient_user_id=$6)
      ) q
      WHERE ($1::UUID IS NULL OR q.request_id = $1)

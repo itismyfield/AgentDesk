@@ -18,11 +18,13 @@ pub(crate) async fn create_forum(
     category_id: Option<&str>,
     topic: Option<&str>,
 ) -> Result<Value, String> {
-    let raw = category_id.ok_or("--kind forum needs --category-id")?;
-    let category = raw
-        .parse()
-        .map(serenity::ChannelId::new)
-        .map_err(|err| format!("invalid category id {raw:?}: {err}"))?;
+    let category = category_id
+        .map(|raw| {
+            raw.parse::<std::num::NonZeroU64>()
+                .map(serenity::ChannelId::from)
+                .map_err(|err| format!("invalid category id {raw:?}: {err}"))
+        })
+        .transpose()?;
     let pool =
         (state.pg_pool.as_ref()).ok_or("--kind forum needs PostgreSQL for its create journal")?;
     let config = &state.config.discord.decisions;
@@ -35,7 +37,7 @@ pub(crate) async fn create_forum(
         "id": forum.id.to_string(),
         "name": forum.name,
         "kind": "forum",
-        "category_id": category.get().to_string(),
+        "category_id": category.map(|id|id.to_string()),
         "created": forum.created,
     }))
 }

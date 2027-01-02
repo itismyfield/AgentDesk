@@ -215,6 +215,7 @@ mod forum {
     const CHANNEL: u64 = 8_211_400_001;
     const CHILD: u64 = 8_211_400_002;
     const FORUM: u64 = 711;
+    const QUIET_FORUM: u64 = 712;
     const OWNER: u64 = 100;
     const STRANGER: u64 = 101;
     const DM: u64 = 909;
@@ -230,6 +231,8 @@ mod forum {
         thread: Option<u64>,
         archived: bool,
         child_archived: bool,
+        child_private: bool,
+        thread_members: Option<Vec<u64>>,
         locked: bool,
         lock_requests: usize,
         messages: Vec<(u64, u64, String)>,
@@ -249,6 +252,9 @@ mod forum {
         fail_post: bool,
         forbid_post: bool,
         refuse_image_post: Option<StatusCode>,
+        refuse_tag_post: bool,
+        posted_forum: Option<u64>,
+        applied_tags: Vec<Value>,
         refused_images: Vec<Value>,
         partial_archive: bool,
         limit_post: bool,
@@ -272,20 +278,31 @@ mod forum {
     fn channel_json(id: u64, forum: &Forum) -> Value {
         use serenity::ChannelType::{Forum as ForumKind, PublicThread, Text};
         let (kind, parent) = match id {
-            CHANNEL => (Text, CATEGORY),
-            CHILD => (PublicThread, CHANNEL),
-            FORUM => (ForumKind, CATEGORY),
-            _ => (PublicThread, FORUM),
+            CHANNEL => (Text, Some(CATEGORY)),
+            CHILD => (
+                if forum.child_private {
+                    serenity::ChannelType::PrivateThread
+                } else {
+                    PublicThread
+                },
+                Some(CHANNEL),
+            ),
+            FORUM => (ForumKind, None),
+            QUIET_FORUM => (ForumKind, Some(CATEGORY)),
+            _ => (PublicThread, Some(forum.posted_forum.unwrap_or(FORUM))),
         };
         let mut channel = serenity::GuildChannel::default();
         channel.id = serenity::ChannelId::new(id);
         channel.guild_id = serenity::GuildId::new(GUILD);
         channel.name = forum.name.unwrap_or("decision").into();
         channel.kind = kind;
-        channel.parent_id = Some(serenity::ChannelId::new(parent));
+        channel.parent_id = parent.map(serenity::ChannelId::new);
         channel.owner_id = Some(serenity::UserId::new(discord_mock::BOT_ID));
         let mut channel = serde_json::to_value(channel).unwrap();
-        if kind == PublicThread {
+        if kind == ForumKind {
+            channel["available_tags"] = json!([{"id":"1001","name":"작업 공간","moderated":false,"emoji_id":null,"emoji_name":null}]);
+        }
+        if matches!(kind, PublicThread | serenity::ChannelType::PrivateThread) {
             channel["thread_metadata"] = json!({
                 "archived": (id == CHILD && forum.child_archived) || (forum.archived && Some(id) == forum.thread),
                 "locked": forum.locked && Some(id) == forum.thread,
@@ -309,7 +326,11 @@ mod forum {
         (status, Json(json!({"message": "refused", "code": 0}))).into_response()
     }
 
-    async fn create_post(State(mock): State<Mock>, form: axum::body::Bytes) -> Response {
+    async fn create_post(
+        State(mock): State<Mock>,
+        Path(forum_id): Path<u64>,
+        form: axum::body::Bytes,
+    ) -> Response {
         let wire = form.to_vec();
         let form = String::from_utf8_lossy(&form);
         let form = form
@@ -323,6 +344,12 @@ mod forum {
         let body: Value = serde_json::from_str(payload).unwrap();
         let mut forum = mock.lock().unwrap();
         forum.post_attempts.push(std::time::Instant::now());
+        forum.applied_tags.push(body["applied_tags"].clone());
+        if body["applied_tags"].is_array() && std::mem::take(&mut forum.refuse_tag_post) {
+            return (StatusCode::BAD_REQUEST, Json(json!({"message":"Invalid Form Body", "code":50035,
+                "errors":{"applied_tags":{"0":{"_errors":[{"code":"INVALID_TAG","message":"Unknown tag"}]}}}
+            }))).into_response();
+        }
         if std::mem::take(&mut forum.limit_post) {
             let limit = [("retry-after", "0.5"), ("x-ratelimit-global", "true")];
             return (limit, refused(StatusCode::TOO_MANY_REQUESTS)).into_response();
@@ -342,6 +369,7 @@ mod forum {
         forum.wire = wire;
         forum.initial = body["message"].clone();
         forum.posts += 1;
+        forum.posted_forum = Some(forum_id);
         forum.thread = Some(800);
         forum.starter = body["message"].clone();
         let content = body["message"]["content"]
@@ -561,6 +589,81 @@ mod forum {
         Json(message_json(1, discord_mock::BOT_ID, ""))
     }
 
+    fn member_json(user_id: u64, roles: &[u64]) -> Value {
+        let mut member = serenity::Member::default();
+        member.guild_id = serenity::GuildId::new(GUILD);
+        member.user.id = serenity::UserId::new(user_id);
+        member.roles = roles.iter().copied().map(serenity::RoleId::new).collect();
+        serde_json::to_value(member).unwrap()
+    }
+
+    async fn guild_info(State(mock): State<Mock>) -> Response {
+        if mock.lock().unwrap().thread_members.is_none() {
+            return refused(StatusCode::NOT_FOUND);
+        }
+        let mut guild = serenity::Guild::default();
+        guild.id = serenity::GuildId::new(GUILD);
+        guild.owner_id = serenity::UserId::new(discord_mock::BOT_ID);
+        let mut everyone = serenity::Role::default();
+        everyone.id = serenity::RoleId::new(GUILD);
+        everyone.permissions = serenity::Permissions::VIEW_CHANNEL
+            | serenity::Permissions::READ_MESSAGE_HISTORY
+            | serenity::Permissions::SEND_MESSAGES_IN_THREADS;
+        guild.roles.insert(everyone.id, everyone);
+        let mut admin = serenity::Role::default();
+        admin.id = serenity::RoleId::new(700);
+        admin.permissions = serenity::Permissions::ADMINISTRATOR;
+        guild.roles.insert(admin.id, admin);
+        Json(serenity::PartialGuild::from(guild)).into_response()
+    }
+
+    async fn current_user(State(mock): State<Mock>) -> Response {
+        if mock.lock().unwrap().thread_members.is_none() {
+            return refused(StatusCode::NOT_FOUND);
+        }
+        let mut me = serenity::User::default();
+        me.id = serenity::UserId::new(discord_mock::BOT_ID);
+        Json(me).into_response()
+    }
+
+    async fn guild_member(State(mock): State<Mock>) -> Response {
+        if mock.lock().unwrap().thread_members.is_none() {
+            return refused(StatusCode::NOT_FOUND);
+        }
+        Json(member_json(discord_mock::BOT_ID, &[700])).into_response()
+    }
+
+    async fn guild_members(State(mock): State<Mock>) -> Response {
+        if mock.lock().unwrap().thread_members.is_none() {
+            return refused(StatusCode::NOT_FOUND);
+        }
+        Json(json!([
+            member_json(discord_mock::BOT_ID, &[700]),
+            member_json(OWNER, &[]),
+            member_json(STRANGER, &[]),
+        ]))
+        .into_response()
+    }
+
+    async fn thread_members(State(mock): State<Mock>, Path(id): Path<u64>) -> Response {
+        let Some(ids) = mock.lock().unwrap().thread_members.clone() else {
+            return refused(StatusCode::NOT_FOUND);
+        };
+        Json(Value::Array(
+            ids.into_iter()
+                .map(|uid| {
+                    json!({
+                        "id": id.to_string(),
+                        "user_id": uid.to_string(),
+                        "join_timestamp": "2027-01-01T00:00:00Z",
+                        "flags": 0,
+                    })
+                })
+                .collect(),
+        ))
+        .into_response()
+    }
+
     struct Rig {
         db: TestPostgresDb,
         pool: PgPool,
@@ -581,6 +684,11 @@ mod forum {
         }
 
         async fn on(_root: crate::config::TestRuntimeRootGuard) -> Self {
+            if crate::config::snapshot().is_none() {
+                let mut config = crate::config::Config::default();
+                config.data.dir = _root.path().join("data");
+                crate::config_live_reload::install(config);
+            }
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
@@ -593,10 +701,19 @@ mod forum {
             .unwrap();
             let mock = Mock::default();
             let app = Router::new()
+                .route("/api/v10/guilds/{g}", get(guild_info))
+                .route("/api/v10/users/@me", get(current_user))
+                .route("/api/v10/guilds/{g}/members/{u}", get(guild_member))
+                .route("/api/v10/guilds/{g}/members", get(guild_members))
+                .route("/api/v10/channels/{id}/thread-members", get(thread_members))
                 .route(
                     "/api/v10/guilds/{g}/channels",
                     get(async |State(mock): State<Mock>| {
-                        Json(json!([channel_json(FORUM, &mock.lock().unwrap())]))
+                        let forum = mock.lock().unwrap();
+                        Json(json!([
+                            channel_json(FORUM, &forum),
+                            channel_json(QUIET_FORUM, &forum)
+                        ]))
                     }),
                 )
                 .route("/api/v10/guilds/{g}/threads/active", get(threads))
@@ -628,10 +745,7 @@ mod forum {
                         Json(json!({"threads": [], "members": [], "has_more": partial}))
                     }),
                 )
-                .route(
-                    &format!("/api/v10/channels/{FORUM}/threads"),
-                    post(create_post),
-                )
+                .route("/api/v10/channels/{id}/threads", post(create_post))
                 .route("/api/v10/channels/{id}/messages", get(history).post(send))
                 .route(
                     "/api/v10/channels/{id}/messages/{message}",
@@ -1547,7 +1661,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             &http,
             &Default::default(),
             serenity::GuildId::new(GUILD),
-            serenity::ChannelId::new(CATEGORY),
+            None,
             name,
             None,
         )
@@ -1584,13 +1698,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(rig.mock.lock().unwrap().posts, 1);
         let (text, disabled) = rig.starter();
         let lines = [
-            "<@100> **배포**",
+            "asker",
+            "**배포** <@100>",
             "배경",
             "**1. 진행** · 추천 70%",
             "**2. 축소** · 추천 30%",
             "**3. 보류** · 추천 0%",
             "**4. 취소** · 추천 0%",
-            "-# asker · ref=r1",
+            "-# ref=r1",
             "-# 선택 대기 중",
             &format!("-# Decision {id}"),
         ];
@@ -2824,6 +2939,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 forum.last_send["allowed_mentions"]["users"],
                 expected_users(quiet)
             );
+            if quiet {
+                assert_eq!(forum.last_send["flags"].as_u64().unwrap() & 4096, 4096);
+                assert_eq!(forum.last_send["allowed_mentions"]["parse"], json!([]));
+                assert_eq!(forum.last_send["allowed_mentions"]["roles"], json!([]));
+                assert_eq!(forum.last_send["allowed_mentions"]["replied_user"], false);
+            }
         }
 
         async fn post_ask(&self, extra: Value) -> (StatusCode, Value) {
@@ -2955,6 +3076,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             );
             for case in [
                 "start",
+                "legacy",
                 "late",
                 "reject",
                 "tamper",
@@ -3105,6 +3227,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             link.starts_with("외부 요청 · Gemini · <https://discord.com/channels/")
                 && !link.contains("첫 줄")
         );
+        if case == "legacy" {
+            sqlx::query("UPDATE decision_publications SET display=NULL, rendered=NULL WHERE forum_thread_id='800'")
+                .execute(pool).await.unwrap();
+            rig.sweep().await;
+        }
         let request = requests::of_thread(pool, 800).await.unwrap().unwrap();
         let entry = json!(
             decisions::inbox::detail(pool, request.request_id, None)
@@ -3192,8 +3319,15 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 Refused
             );
         } else if case == "tamper" {
-            rig.mock.lock().unwrap().starter["components"][0]["components"][0]["content"] =
-                json!("replaced");
+            {
+                let mut forum = rig.mock.lock().unwrap();
+                let heading = &mut forum.starter["components"][0]["components"][0]["content"];
+                let raw = heading.as_str().unwrap().split_once('\n').unwrap().1;
+                *heading = json!(format!(
+                    "<@{OWNER}> {}",
+                    raw.replace(&format!(" <@{OWNER}>"), "")
+                ));
+            }
             assert_eq!(
                 discussion::select(&pressed(OWNER, 0), &rig.shared)
                     .await
@@ -3590,7 +3724,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             ),
             "thread" => (
                 CHILD,
-                json!({"quiet_categories": [CATEGORY.to_string()]}),
+                json!({"quiet_categories": [CATEGORY.to_string()], "quiet_forums_by_category": {(CATEGORY.to_string()): QUIET_FORUM.to_string()}, "workspace_by_channel": {(CHANNEL.to_string()): "w"}}),
                 true,
             ),
             _ => unreachable!(),
@@ -3599,6 +3733,16 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let mut config = crate::config::Config::default();
         config.data.dir = rig._root.path().join("data");
         config.discord.decisions = serde_json::from_value(configured.clone()).unwrap();
+        if case == "thread" {
+            config.workspaces.insert(
+                "w".into(),
+                crate::domain::pipeline::WorkspaceConfig {
+                    name: "작업 공간".into(),
+                    ..Default::default()
+                },
+            );
+            rig.mock.lock().unwrap().refuse_tag_post = true;
+        }
         let serialized = json!(config.discord.decisions);
         crate::config_live_reload::install(config);
         #[cfg(unix)]
@@ -3618,12 +3762,34 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(status, StatusCode::CREATED, "{asked}");
         let id: Uuid = asked["request_id"].as_str().unwrap().parse().unwrap();
         let initial = rig.mock.lock().unwrap().initial.clone();
+        if case == "thread" {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.applied_tags, [json!(["1001"]), Value::Null]);
+            assert_eq!(forum.posts, 1);
+        }
         let (starter, _) = rig.starter();
         assert_eq!(initial["allowed_mentions"]["users"], expected_users(quiet));
+        assert_eq!(
+            initial["flags"].as_u64().unwrap() & 4096,
+            if quiet { 4096 } else { 0 }
+        );
+        assert_eq!(initial["allowed_mentions"]["replied_user"], false);
+        assert_eq!(
+            initial["components"][0]["components"][0]["content"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .next(),
+            Some("asker")
+        );
         assert_eq!(serialized, configured);
         let stored = rig.read(id).await;
         assert_eq!(stored.logical_channel_id, CHANNEL.to_string());
         assert_eq!(stored.target_channel_id, target.to_string());
+        assert_eq!(
+            stored.publication.forum_id,
+            Some((if quiet { QUIET_FORUM } else { FORUM }).to_string())
+        );
 
         rig.age_publication().await;
         rig.sweep().await;
@@ -3682,6 +3848,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .decisions
                 .quiet_categories
                 .push(CATEGORY.to_string());
+            crate::config_live_reload::install(config);
+        }
+        if quiet {
+            let mut config = (*crate::config::snapshot().unwrap()).clone();
+            config.discord.decisions.quiet_categories.clear();
             crate::config_live_reload::install(config);
         }
         rig.check_followup("추가 정보", quiet || case == "default")
@@ -3790,6 +3961,139 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(
             discussion::select(&listed, &rig.shared).await.unwrap(),
             discussion::Selection::Refused
+        );
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn private_thread_does_not_publish_until_forum_viewers_fit_thread_audience_pg() {
+        let rig = Rig::new().await;
+        let http = super::super::publication::command(bot_http::clients(&rig.registry)).unwrap();
+        chat::decision_forums::resolve_or_create(
+            &rig.pool,
+            &http,
+            &Default::default(),
+            serenity::GuildId::new(GUILD),
+            None,
+            "decision",
+            None,
+        )
+        .await
+        .unwrap();
+        rig.mock.lock().unwrap().child_private = true;
+        let id = rig.ask().await;
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
+        assert!(rig.mock.lock().unwrap().post_attempts.is_empty());
+        assert_eq!(
+            rig.read(id).await.publication.publication,
+            PublicationState::Pending
+        );
+        assert!(rig.read(id).await.publication.forum_thread_id.is_none());
+
+        rig.mock.lock().unwrap().thread_members = Some(vec![discord_mock::BOT_ID, OWNER]);
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
+        assert!(rig.mock.lock().unwrap().post_attempts.is_empty());
+        assert_eq!(
+            rig.read(id).await.publication.publication,
+            PublicationState::Pending
+        );
+        assert!(rig.read(id).await.publication.forum_thread_id.is_none());
+
+        rig.mock.lock().unwrap().thread_members = Some(vec![discord_mock::BOT_ID, OWNER, STRANGER]);
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
+        let receipt = rig.read(id).await.publication;
+        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+        assert_eq!(receipt.forum_id.as_deref(), Some("711"));
+        assert_eq!(receipt.forum_thread_id.as_deref(), Some("800"));
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn root_forum_registration_preserves_old_published_forum_guild_link_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        assert!(
+            requests::claim(
+                &rig.pool,
+                id,
+                Some(QUIET_FORUM),
+                None,
+                (12, 13),
+                &["a".into(), "b".into()],
+            )
+            .await
+            .unwrap()
+        );
+        requests::settle_publication(
+            &rig.pool,
+            id,
+            requests::PublicationOutcome::Disabled {
+                thread_id: 801,
+                message_id: 801,
+            },
+        )
+        .await
+        .unwrap();
+        let http = super::super::publication::command(bot_http::clients(&rig.registry)).unwrap();
+        let mut cfg = crate::config::decisions::DecisionsConfig::default();
+        cfg.root_forums_by_guild
+            .insert(GUILD.to_string(), FORUM.to_string());
+        chat::decision_forums::resolve_publication(
+            &rig.pool,
+            &http,
+            &cfg,
+            serenity::GuildId::new(GUILD),
+            Some(serenity::ChannelId::new(CATEGORY)),
+        )
+        .await
+        .unwrap();
+        let old = rig.read(id).await.publication;
+        assert_eq!(old.forum_thread_id.as_deref(), Some("801"));
+        assert_eq!(old.guild_id.as_deref(), Some("500"));
+        let entry = crate::db::decisions::inbox::entry(&rig.pool, id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            json!(entry)["discord"]["thread_url"],
+            "https://discord.com/channels/500/801"
+        );
+        cfg.quiet_categories.push(CATEGORY.to_string());
+        cfg.quiet_forums_by_category
+            .insert(CATEGORY.to_string(), QUIET_FORUM.to_string());
+        assert_eq!(
+            chat::decision_forums::resolve_publication(
+                &rig.pool,
+                &http,
+                &cfg,
+                serenity::GuildId::new(GUILD),
+                Some(serenity::ChannelId::new(CATEGORY)),
+            )
+            .await
+            .unwrap()
+            .id,
+            QUIET_FORUM
         );
         rig.close().await;
     }
