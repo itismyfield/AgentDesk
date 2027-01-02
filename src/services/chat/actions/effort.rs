@@ -144,6 +144,7 @@ pub async fn update_channel_effort(
 ) -> io::Result<bool> {
     check_entry(shared, provider, channel).await?;
     let (name, cwd) = session_facts(shared, channel).await;
+    let inherited = shared.inherited_overrides(channel).await.0;
     let mut settings = shared.settings.write().await;
     let key = channel.to_string();
     let mut candidate = settings.clone();
@@ -163,11 +164,10 @@ pub async fn update_channel_effort(
             .get(&channel)
             .map(|value| value.clone());
         let model = model_for_write(
-            shared,
             provider,
             channel,
             name.as_deref(),
-            explicit.as_deref(),
+            explicit.as_deref().or(inherited.as_deref()),
         );
         for_model(provider, model.as_deref(), channel, cwd.as_deref())
             .supports(level)

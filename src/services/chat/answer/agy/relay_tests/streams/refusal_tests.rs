@@ -1,16 +1,21 @@
 use super::*;
 
 #[tokio::test]
-async fn codex_rejected_setting_and_login_keep_the_first_message_until_new_input() {
-    rejected_inputs(&[(8_834_614, -32602), (8_834_615, -32000)], false).await;
+async fn codex_login_waits_for_new_input_and_a_rejected_setting_waits_for_a_change() {
+    let cases = [
+        (8_834_614, -32602, false),
+        (8_834_615, -32000, false),
+        (8_834_617, -32602, true),
+    ];
+    rejected_inputs(&cases, false).await;
 }
 
 #[tokio::test]
 async fn codex_model_reset_resumes_rejected_message_without_new_input() {
-    rejected_inputs(&[(8_834_616, -32602)], true).await;
+    rejected_inputs(&[(8_834_616, -32602, false)], true).await;
 }
 
-async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
+async fn rejected_inputs(cases: &[(u64, i32, bool)], reset: bool) {
     use crate::domain::ids::ChannelId;
     use crate::services::chat::actions::provider_settings::update_channel_model_override;
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
@@ -28,7 +33,7 @@ async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
         runtime.path(),
     );
     let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-    for &(channel, code) in cases {
+    for &(channel, code, project) in cases {
         within(async {
             let dialect = Dialect::Codex;
             let mut shared = make_shared_data_for_tests();
@@ -45,7 +50,8 @@ async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
                 .await
                 .unwrap()
             };
-            if reset {
+            let setting = code == -32602;
+            if setting {
                 assert!(save(Some("unavailable".into())).await.is_some());
             }
             let mailbox = shared.mailbox(destination);
@@ -106,7 +112,7 @@ async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
                 LiveReplay::reserve_recorded(root, &stream.gate, stream.epoch, lease, source, None)
                     .unwrap();
             let projection = AgyProjection(shared.clone());
-            let (plan, live) = failed_recorded(done.unwrap_err(), live, &projection, None, false)
+            let (plan, live) = failed_recorded(done.unwrap_err(), live, &projection, None, project)
                 .await
                 .unwrap();
             drop(live);
@@ -137,9 +143,13 @@ async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
             }
             let notices = contents(&wire);
             assert_eq!(notices.len(), 1, "{notices:?}");
-            assert_eq!(notices[0].contains("로그인"), code == -32000);
-            assert_eq!(notices[0].contains("설정을 바꾸면"), code == -32602);
-            let expected = if reset {
+            assert_eq!(notices[0].contains("로그인"), !setting);
+            assert_eq!(notices[0].contains("설정을 바꾸면"), setting);
+            if !reset {
+                admit(first + 1, "followup").await;
+            }
+            if setting {
+                assert!(claim().await.is_none());
                 assert!(save(Some("unavailable".into())).await.is_none());
                 assert!(claim().await.is_none());
                 let wake = Arc::new(tokio::sync::Notify::new());
@@ -148,14 +158,12 @@ async fn rejected_inputs(cases: &[(u64, i32)], reset: bool) {
                     destination,
                     Some(Arc::new(move || sent.notify_one())),
                 );
+                assert!(save(Some("fixture".into())).await.is_some());
                 assert!(save(None).await.is_some());
                 wake.notified().await;
                 set_owner_wake_for_tests(destination, previous);
-                vec!["reply original"]
-            } else {
-                admit(first + 1, "followup").await;
-                vec!["reply original", "reply followup"]
-            };
+            }
+            let expected = &["reply original", "reply followup"][..2 - usize::from(reset)];
             let mut replies = Vec::new();
             for _ in 0..expected.len() {
                 let front = claim().await.unwrap();

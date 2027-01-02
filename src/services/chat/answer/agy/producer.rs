@@ -1089,8 +1089,9 @@ pub(super) async fn failed_recorded<'a>(
     let login =
         matches!(&failure, ProduceFailure::Unsent(reason) if agy_acp::login_required(reason));
     let setting = matches!(failure, ProduceFailure::SettingRefused(_));
-    let waiting = if (login || setting) && !project {
-        projection.wait_for_login(live.lease).await?
+    let waiting = if setting || login && !project {
+        let until = u64::from(setting) * u64::MAX;
+        projection.wait_for_login(live.lease, until).await?
     } else {
         None
     };
@@ -1110,6 +1111,7 @@ pub(super) async fn failed_recorded<'a>(
     let channel = live.lease.key.destination.get();
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
     let plan = match &failure {
+        ProduceFailure::SettingRefused(_) if waiting == Some(true) => live.seal_recovered(true),
         ProduceFailure::Refused(notice) | ProduceFailure::SettingRefused(notice) => live.seal_refused(notice),
         _ if login && waiting.is_none() => live.seal_unsent(FailureCause::Authentication),
         _ if login => live.seal_refused("계정 인증에 실패했어요. 계정에 다시 로그인한 뒤 새 글을 쓰거나 /node로 컴퓨터를 바꾸면 대기 중인 글부터 보내요."),

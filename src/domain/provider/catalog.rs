@@ -47,6 +47,18 @@ pub struct ModelTiers {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillLayout {
+    CommandFiles,
+    SkillDirs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedKnowledgePlacement {
+    SystemPrompt,
+    InitialTurnContext,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderDescriptor {
     pub id: &'static str,
     pub aliases: &'static [&'static str],
@@ -69,6 +81,8 @@ pub struct ProviderDescriptor {
     pub supports_restricted_tool_policy: bool,
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
+    pub skill_layout: Option<SkillLayout>,
+    pub shared_knowledge_placement: SharedKnowledgePlacement,
     pub model_tiers: ModelTiers,
 }
 
@@ -190,6 +204,8 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: true,
         supports_tui_hosting: true,
         system_prompt_transport: "native",
+        skill_layout: Some(SkillLayout::CommandFiles),
+        shared_knowledge_placement: SharedKnowledgePlacement::SystemPrompt,
         model_tiers: ModelTiers {
             id_prefix: "claude",
             highest_requires_work: false,
@@ -234,6 +250,8 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: true,
         supports_tui_hosting: true,
         system_prompt_transport: "native",
+        skill_layout: Some(SkillLayout::SkillDirs),
+        shared_knowledge_placement: SharedKnowledgePlacement::InitialTurnContext,
         model_tiers: ModelTiers {
             id_prefix: "gpt",
             highest_requires_work: false,
@@ -277,6 +295,8 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: false,
         supports_tui_hosting: false,
         system_prompt_transport: "envelope",
+        skill_layout: Some(SkillLayout::SkillDirs),
+        shared_knowledge_placement: SharedKnowledgePlacement::InitialTurnContext,
         model_tiers: ModelTiers {
             id_prefix: "gemini",
             highest_requires_work: true,
