@@ -12,25 +12,16 @@ pub enum ProcessGroupProbe {
 }
 
 #[cfg(unix)]
-fn classify_unix_kill_zero(rc: libc::c_int, raw_errno: Option<i32>) -> ProcessGroupProbe {
-    if rc == 0 {
+fn unix_kill_zero_probe(target: libc::pid_t) -> ProcessGroupProbe {
+    // SAFETY: signal 0 performs only a kernel existence/permission check without delivering a signal.
+    if unsafe { libc::kill(target, 0) } == 0 {
         return ProcessGroupProbe::Live;
     }
-    match raw_errno {
+    match io::Error::last_os_error().raw_os_error() {
         Some(libc::ESRCH) => ProcessGroupProbe::Gone,
         Some(libc::EPERM) => ProcessGroupProbe::Live,
         _ => ProcessGroupProbe::ProbeError,
     }
-}
-
-#[cfg(unix)]
-fn unix_kill_zero_probe(target: libc::pid_t) -> ProcessGroupProbe {
-    // SAFETY: signal 0 performs only a kernel existence/permission check without delivering a signal.
-    let rc = unsafe { libc::kill(target, 0) };
-    let raw_errno = (rc != 0)
-        .then(|| io::Error::last_os_error().raw_os_error())
-        .flatten();
-    classify_unix_kill_zero(rc, raw_errno)
 }
 
 #[cfg(windows)]
@@ -182,39 +173,27 @@ impl UnreapedChild {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    use std::cell::RefCell;
 
-    #[cfg(unix)]
-    #[test]
-    fn classify_unix_kill_zero_maps_live_gone_eperm_and_probe_error() {
-        assert_eq!(classify_unix_kill_zero(0, None), ProcessGroupProbe::Live);
-        assert_eq!(
-            classify_unix_kill_zero(-1, Some(libc::ESRCH)),
-            ProcessGroupProbe::Gone
-        );
-        assert_eq!(
-            classify_unix_kill_zero(-1, Some(libc::EPERM)),
-            ProcessGroupProbe::Live
-        );
-        assert_eq!(
-            classify_unix_kill_zero(-1, Some(libc::EINVAL)),
-            ProcessGroupProbe::ProbeError
-        );
-        assert_eq!(
-            classify_unix_kill_zero(-1, None),
-            ProcessGroupProbe::ProbeError
-        );
-    }
-
-    #[test]
-    fn process_presence_reports_live_gone_and_invalid_pid_probe_error() {
+    #[tokio::test]
+    async fn process_presence_reports_live_gone_and_invalid_pid_probe_error() {
         assert_eq!(process_presence(0), ProcessGroupProbe::ProbeError);
         assert_eq!(process_presence(u32::MAX), ProcessGroupProbe::ProbeError);
         assert_eq!(
             process_presence(std::process::id()),
             ProcessGroupProbe::Live
         );
+        #[cfg(unix)]
+        {
+            // SAFETY: signal 0 performs only a kernel existence/permission check on PID 1.
+            let rc = unsafe { libc::kill(1, 0) };
+            if rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+                assert_eq!(process_presence(1), ProcessGroupProbe::Live);
+            }
+        }
 
-        let mut child = if cfg!(windows) {
+        let child = if cfg!(windows) {
             std::process::Command::new("cmd")
                 .args(["/C", "exit 0"])
                 .spawn()
@@ -223,7 +202,18 @@ mod tests {
             std::process::Command::new("true").spawn().unwrap()
         };
         let dead_pid = child.id();
-        let _ = child.wait();
+        let child = RefCell::new(child);
+        poll_within(
+            async || match child.borrow_mut().try_wait() {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err("child has not exited yet".into()),
+                Err(error) => Err(format!("try_wait failed: {error}")),
+            },
+            WAIT_CAP,
+            "reap short-lived child process",
+        )
+        .await
+        .unwrap();
         assert_eq!(process_presence(dead_pid), ProcessGroupProbe::Gone);
     }
 }

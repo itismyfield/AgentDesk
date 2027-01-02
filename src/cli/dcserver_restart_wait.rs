@@ -466,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn s5b_probe_error_keeps_waiting_while_gone_terminates_without_proof() {
+    fn probe_error_keeps_waiting_while_gone_terminates_without_proof() {
         let root = tempfile::tempdir().unwrap();
         write_pid(root.path());
         let marker = create_quick_restart_marker_for_attempt(
@@ -489,8 +489,10 @@ mod tests {
         assert_eq!(gone_result, WaitTermination::ProcessGoneWithoutProof);
     }
 
-    #[test]
-    fn production_liveness_probe_does_not_treat_unreadable_or_eperm_pid_as_gone() {
+    #[tokio::test]
+    async fn production_liveness_probe_does_not_treat_unreadable_or_eperm_pid_as_gone() {
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+
         let root = tempfile::tempdir().unwrap();
         let runtime = root.path().join("runtime");
         fs::create_dir_all(&runtime).unwrap();
@@ -528,7 +530,7 @@ mod tests {
             "current live process must not be reported as gone"
         );
 
-        let mut child = if cfg!(windows) {
+        let child = if cfg!(windows) {
             std::process::Command::new("cmd")
                 .args(["/C", "exit 0"])
                 .spawn()
@@ -537,7 +539,18 @@ mod tests {
             std::process::Command::new("true").spawn().unwrap()
         };
         let dead_pid = child.id();
-        let _ = child.wait();
+        let child = RefCell::new(child);
+        poll_within(
+            async || match child.borrow_mut().try_wait() {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err("child has not exited yet".into()),
+                Err(error) => Err(format!("try_wait failed: {error}")),
+            },
+            WAIT_CAP,
+            "reap short-lived child process",
+        )
+        .await
+        .unwrap();
         fs::write(&pid_path, format!("{dead_pid}\n")).unwrap();
         assert!(
             process_is_gone(root.path(), &effects),

@@ -230,9 +230,11 @@ fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    use std::cell::RefCell;
 
-    #[test]
-    fn host_os_exists_maps_live_gone_and_invalid_pid() {
+    #[tokio::test]
+    async fn host_os_exists_maps_live_gone_and_invalid_pid() {
         assert_eq!(HostOs.exists(std::process::id()), Ok(true));
         assert_eq!(HostOs.exists(0), Err(RestoreUnverified::ProcessUnreadable));
         assert_eq!(
@@ -240,7 +242,7 @@ mod tests {
             Err(RestoreUnverified::ProcessUnreadable)
         );
 
-        let mut child = if cfg!(windows) {
+        let child = if cfg!(windows) {
             std::process::Command::new("cmd")
                 .args(["/C", "exit 0"])
                 .spawn()
@@ -249,7 +251,18 @@ mod tests {
             std::process::Command::new("true").spawn().unwrap()
         };
         let dead_pid = child.id();
-        let _ = child.wait();
+        let child = RefCell::new(child);
+        poll_within(
+            async || match child.borrow_mut().try_wait() {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err("child has not exited yet".into()),
+                Err(error) => Err(format!("try_wait failed: {error}")),
+            },
+            WAIT_CAP,
+            "reap short-lived child process",
+        )
+        .await
+        .unwrap();
         assert_eq!(HostOs.exists(dead_pid), Ok(false));
     }
 }
