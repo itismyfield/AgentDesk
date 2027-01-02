@@ -25,6 +25,34 @@ impl Drop for ScreenMenu<'_> {
     }
 }
 
+fn is_missing_watch_dir(error: &notify::Error) -> bool {
+    matches!(error.kind, notify::ErrorKind::PathNotFound)
+        || matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == ErrorKind::NotFound)
+}
+
+fn observe_screen_dir(
+    channel: u64,
+    parent: &std::path::Path,
+    tx: watch::Sender<bool>,
+) -> Option<(notify::RecommendedWatcher, PathBuf)> {
+    match watch_directory(parent, tx) {
+        Ok(watch) => {
+            if watch.1 == parent {
+                watches().missing_screen_dirs.remove(parent);
+            }
+            Some(watch)
+        }
+        Err(error) => {
+            let should_warn = !is_missing_watch_dir(&error)
+                || watches().missing_screen_dirs.insert(parent.to_path_buf());
+            if should_warn {
+                tracing::warn!(channel, %error, "agy screen watch unavailable");
+            }
+            None
+        }
+    }
+}
+
 pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
     scope: &RecoveryScope<'_>,
     ports: impl Fn() -> (D, AgyProjection),
@@ -90,13 +118,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
             let _menu = host
                 .as_ref()
                 .map(|(_, r)| ScreenMenu(channel, &r.execution_nonce));
-            let observe = || {
-                watch_directory(&parent, tx.clone())
-                    .inspect_err(
-                        |error| tracing::warn!(channel,%error,"agy screen watch unavailable"),
-                    )
-                    .ok()
-            };
+            let observe = || observe_screen_dir(channel, &parent, tx.clone());
             let mut directory = observe()?;
             let shared = &watcher.projection.0;
             let mut owner = watcher.gate.subscribe();

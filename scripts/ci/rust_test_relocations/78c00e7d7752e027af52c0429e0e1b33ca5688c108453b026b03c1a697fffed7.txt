@@ -1,1 +1,1 @@
-adk-discord src/services/discord/a2ui/tests.rs services::discord::a2ui::tests::card_fold_preserves_content_at_discord_limits adk-chat src/services/discord/a2ui/tests.rs services::chat::a2ui::tests::card_fold_preserves_content_at_discord_limits
+adk-discord src/services/discord/a2ui/tests.rs services::discord::a2ui::tests::card_fold_preserves_content_at_discord_limits adk-chat src/services/chat/a2ui/tests.rs services::chat::a2ui::tests::card_fold_preserves_content_at_discord_limits

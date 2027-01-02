@@ -31,6 +31,9 @@ pub(in crate::services::chat) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
         Box::pin(drive::steer_waiting(owner_input::drive(shared, channel)))
     },
     prepare_attachments: |_, _, _| unexpected_port("prepare_attachments"),
+    queue_reaction_failed: |channel, shared, message| {
+        Box::pin(crate::services::chat::outbound::reaction_control::ensure_queue_reaction_or_fallback_http(channel, shared, message, false))
+    },
     routine_owner: |cache| offline(cache, "routine_owner", None),
     #[cfg(unix)]
     start_observing: || {},
@@ -40,6 +43,7 @@ pub(in crate::services::chat) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
 };
 
 pub(in crate::services::chat) const MESSENGER: Messenger = Messenger {
+    post_url: crate::services::chat::messenger::post_url,
     fallback_notice: |cache| offline(cache, "fallback_notice", None),
     deliver_card: |_, _, _, _| unexpected_port("deliver_card"),
     draw_card: |cache, _, _, _| Box::pin(async move { offline(cache, "draw_card", Ok(())) }),
@@ -64,12 +68,15 @@ pub(in crate::services::chat) const MESSENGER: Messenger = Messenger {
         Box::pin(async move { no_http(cache, "marked_message").map_err(|error| (error, false)) })
     },
     thread_starter: |cache, _| Box::pin(async move { offline(cache, "thread_starter", None) }),
+    original: |cache, _| Box::pin(async move { offline(cache, "original", Err("unavailable")) }),
     user_name: |cache, _| Box::pin(async move { offline(cache, "user_name", None) }),
     safety_refused: |cache, _, _| offline(cache, "safety_refused", ()),
     archive_threads: |cache, _| offline(cache, "archive_threads", ()),
     safety_reset: |_| None,
     typing: |cache, _| Box::pin(async move { no_http(cache, "typing") }),
-    open_thread: |cache, _, _, _| Box::pin(async move { no_http(cache, "open_thread") }),
+    open_thread: |cache, _, _, _| {
+        Box::pin(async move { no_http(cache, "open_thread").map_err(|error| (0, error)) })
+    },
     close_thread: |cache, _| Box::pin(async move { no_http(cache, "close_thread") }),
 };
 

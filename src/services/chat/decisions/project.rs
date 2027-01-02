@@ -15,8 +15,8 @@ use crate::domain::pipeline::{Draft, Kind, OutputKind, Run, Work, digest};
 use crate::services::chat::local_api;
 use crate::services::project_engine::{
     DecisionClose, DecisionConclusion,
-    agent::parent_of,
-    decision::{asker, review_options},
+    agent::owner_route,
+    decision::{asker, review_options, worker_question},
     rules::{answer_goals, check_group, prepare},
 };
 
@@ -108,7 +108,7 @@ pub async fn submit(
     let mut ready = None;
     loop {
         let (channel, mut ask, files) =
-            match submit_once(pool, config, id, auth, report, ready).await? {
+            match Box::pin(submit_once(pool, config, id, auth, report, ready)).await? {
                 Break(reply) => return Ok(reply),
                 Continue(check) => check,
             };
@@ -148,25 +148,23 @@ async fn submit_once(
     } else {
         None
     };
-    let provider = pending
-        .as_ref()
-        .filter(|_| goal.is_some())
-        .and_then(|(_, r)| r["recipient"][1].as_str());
-    let route = parent_of(&mut *tx, actor, provider)
-        .await
-        .map_err(|_| denied())?;
-    let recipient = json!([actor, route.0, route.1]);
-    let valid = |p: &projects::Project, r: &Value| {
+    let valid = |p: &projects::Project, r: &Value, recipient: Value| {
         (p.live() || goal.is_some() && p.status == crate::domain::pipeline::ProjectStatus::Active)
             && asker(config, p) == actor
             && r["recipient"] == recipient
             && r["token"] == digest(&token)
     };
     let spec = &report["decision"];
-    let channel = route.1;
     let mut created = None;
     if let Some((p, mut review)) = pending {
-        if !valid(&p, &review) || review["proposals"] == json!([]) {
+        let second = review["recipient"][1]
+            .as_str()
+            .filter(|_| goal.is_some() && review["goals"][0]["step"] == "second");
+        let route = owner_route(&mut *tx, actor, Some(&p), second)
+            .await
+            .map_err(|_| denied())?;
+        let channel = route.1;
+        if !valid(&p, &review, route.recipient(actor)) || review["proposals"] == json!([]) {
             return Err(denied());
         }
         if goal.is_some() {
@@ -229,16 +227,23 @@ async fn submit_once(
     let index = open.case.runs.iter().position(active).ok_or_else(denied)?;
     let run = &open.case.runs[index];
     let review = &run.evidence["limit_review"];
-    if !open.admits(run) || !valid(&open.project, review) {
+    let route = owner_route(&mut *tx, actor, Some(&open.project), None)
+        .await
+        .map_err(|_| denied())?;
+    let channel = route.1;
+    if !open.admits(run) || !valid(&open.project, review, route.recipient(actor)) {
         return Err(denied());
     }
-    let (retry, escalate) = review_options(&open, run);
-    if hold.is_some() || report["choice"] == "retry" {
+    let (retry, owner_only) = review_options(&open, run);
+    let short = worker_question(run) && owner_only.is_none();
+    if hold.is_some() || report.get("choice").is_some() {
         let reason = report["reason"]
             .as_str()
             .filter(|why| !why.trim().is_empty());
         let pending = review["escalation"].is_null();
-        let choice = if let Some(hold) = hold {
+        let choice = if short && hold.is_none() && pending && report["forward"] != true {
+            report["choice"].as_str().ok_or_else(denied)?
+        } else if let Some(hold) = hold {
             if !run.evidence["hold_review"].is_object() || !pending {
                 return Err(denied());
             }
@@ -252,7 +257,7 @@ async fn submit_once(
             }
             choice
         } else {
-            if !retry || reason.is_none() || !pending {
+            if report["choice"] != "retry" || !retry || reason.is_none() || !pending {
                 let why = "재시도는 허용된 일감마다 이유를 적어 한 번만 가능합니다.";
                 return Err(invalid("retry_refused", why));
             }
@@ -263,11 +268,9 @@ async fn submit_once(
         tx.commit().await?;
         return Ok(Break(json!({"accepted":accepted})));
     }
-    if !escalate {
-        return Err(conflict(
-            "implementation_pending",
-            "구현 커밋이 나오기 전에는 담당 에이전트만 판단합니다.",
-        ));
+    if let Some(scope) = owner_only {
+        let (reason, why) = scope.refusal();
+        return Err(conflict(reason, why));
     }
     let ask = run.input.ask.as_ref().ok_or_else(denied)?;
     let (mut keys, mut images) = (BTreeMap::new(), Vec::new());
@@ -283,7 +286,24 @@ async fn submit_once(
         }
     }
     chosen_images(&open, run, &mut images);
-    let ask = ask_for_run(actor, id, spec, keys, owner, true)?;
+    let ask = if report["forward"] == true {
+        if !short || !requester::well_formed(owner) || !spec.is_null() {
+            return Err(denied());
+        }
+        Ask {
+            agent_id: actor.to_owned(),
+            record_only: true,
+            request_ref: id.to_string(),
+            title: open.item.title.chars().take(100).collect(),
+            context: ask.question.clone(),
+            options: ask.options.clone(),
+            stage_run_id: Some(id),
+            images: images::empty(),
+            ..Default::default()
+        }
+    } else {
+        ask_for_run(actor, id, spec, keys, owner, true)?
+    };
     let check = (channel, ask, images);
     let Some(ready) = ready else {
         tx.rollback().await?;

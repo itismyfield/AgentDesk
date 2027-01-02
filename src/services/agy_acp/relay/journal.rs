@@ -106,14 +106,23 @@ pub(super) fn create_directory(dir: &Path) -> io::Result<()> {
 }
 
 pub(super) fn socket_address(dir: &Path) -> io::Result<PathBuf> {
-    let socket = dir.join(SOCKET);
     match crate::config::test_instance::current().map_err(io::Error::other)? {
-        None => Ok(socket),
-        Some(instance) => instance_socket_address(dir, &instance.root, &std::env::current_dir()?),
+        None => Ok(dir.join(SOCKET)),
+        Some(instance) => instance_socket_address(
+            dir,
+            &instance.root,
+            &std::env::current_dir()?,
+            instance.claude_login_slot(),
+        ),
     }
 }
 
-pub(super) fn instance_socket_address(dir: &Path, root: &Path, cwd: &Path) -> io::Result<PathBuf> {
+pub(super) fn instance_socket_address(
+    dir: &Path,
+    root: &Path,
+    cwd: &Path,
+    claude_slot: Option<&Path>,
+) -> io::Result<PathBuf> {
     let relative = dir
         .strip_prefix(root)
         .map_err(|_| invalid("relay endpoint is outside the test instance"))?;
@@ -131,14 +140,29 @@ pub(super) fn instance_socket_address(dir: &Path, root: &Path, cwd: &Path) -> io
     {
         return Err(invalid("relay test endpoint is not canonical"));
     }
+    let (base, name) = if cwd.starts_with(root) {
+        (root, SOCKET)
+    } else if claude_slot.is_some_and(|slot| cwd == slot.join("workspace")) {
+        let dev = root
+            .ancestors()
+            .nth(2)
+            .ok_or_else(|| invalid("invalid instance root"))?;
+        (dev, if cfg!(unix) { "s" } else { SOCKET })
+    } else {
+        return Err(invalid(
+            "relay test working directory is outside the instance",
+        ));
+    };
     let depth = cwd
-        .strip_prefix(root)
-        .map_err(|_| invalid("relay test working directory is outside the instance"))?
+        .strip_prefix(base)
+        .map_err(io::Error::other)?
         .components()
         .count();
     let mut address = PathBuf::new();
     address.extend(std::iter::repeat_n("..", depth));
-    Ok(address.join(relative).join(SOCKET))
+    Ok(address
+        .join(dir.strip_prefix(base).map_err(io::Error::other)?)
+        .join(name))
 }
 
 #[cfg(windows)]
@@ -251,7 +275,8 @@ pub(super) fn check_socket(dir: &Path) -> io::Result<PathBuf> {
     check_directory(dir)?;
     let endpoint = socket_address(dir)?;
     if let Some(instance) = crate::config::test_instance::current().map_err(io::Error::other)? {
-        let (pid, identity): (u32, (u64, u64)) = serde_json::from_reader(open_private(&endpoint)?)?;
+        let (pid, identity): (u32, (u64, u64)) =
+            serde_json::from_reader(open_private(&dir.join(SOCKET))?)?;
         check_directory(&instance.root.join("tmp"))?;
         check_directory(&instance.root.join("tmp/cc-socks"))?;
         let path = pane_address(&endpoint, pid)?;

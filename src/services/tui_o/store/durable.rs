@@ -186,6 +186,11 @@ impl LockedFile {
         Ok(Self(file))
     }
 
+    pub(super) fn lock_shared(file: File) -> io::Result<Self> {
+        file.lock_shared()?;
+        Ok(Self(file))
+    }
+
     pub(super) fn try_shared(file: File) -> io::Result<Self> {
         file.try_lock_shared().map_err(io::Error::from)?;
         Ok(Self(file))

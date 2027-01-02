@@ -10,6 +10,20 @@ use poise::serenity_prelude as serenity;
 use serenity::http::{LightMethod, Request, Route};
 use serenity::{CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags};
 
+pub(super) const NOTICE_COLOR: u32 = 0x3498DB;
+
+pub(super) fn notice_card_embed(notice: &crate::domain::outbound::NoticeCard) -> serde_json::Value {
+    let mut embed = serde_json::json!({"title":notice.title,"color":NOTICE_COLOR});
+    if let Some(footer) = &notice.footer {
+        embed["footer"] = serde_json::json!({"text":footer});
+    }
+    embed
+}
+
+pub(super) fn notice_embed(title: &str) -> serde_json::Value {
+    notice_card_embed(&crate::domain::outbound::NoticeCard::new(title))
+}
+
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
 
 fn message_is_idle_recap_card(message: &serenity::Message) -> bool {
@@ -252,8 +266,7 @@ pub async fn send_notice(
             message = message.button(resend_button(original.id.get()));
         }
     }
-    let embed = crate::domain::outbound::intent::notice_embed(title);
-    post_embedded(http, channel, message, Some(&embed)).await
+    post_notice(http, channel, message, title).await
 }
 
 pub async fn send_channel_message_reply(
@@ -280,7 +293,7 @@ pub async fn send_channel_message_pinging_only(
     let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged.map(sdk_user)));
-    let embed = title.map(crate::domain::outbound::intent::notice_embed);
+    let embed = title.map(notice_embed);
     post_embedded(http, channel_id, message, embed.as_ref()).await
 }
 
@@ -386,10 +399,10 @@ pub async fn channel_message_value(
     discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
 
-pub(super) const MISSING_ORIGINAL: &str = "원래 글이 삭제됐거나 읽을 수 없어요.";
+pub const MISSING_ORIGINAL: &str = "원래 글이 삭제됐거나 읽을 수 없어요.";
 pub(super) const UNAUTHORIZED_ORIGINAL: &str = "원래 글을 다시 보낼 권한이 없어요.";
 
-pub(super) async fn human_original(
+pub async fn human_original(
     http: &serenity::Http,
     channel: ChannelId,
     message: u64,
@@ -407,7 +420,7 @@ pub(super) async fn human_original(
     Ok(original)
 }
 
-pub(super) enum Handoff {
+pub enum Handoff {
     Ordinary,
     Received(Box<Message>),
     Duplicate,
@@ -460,7 +473,7 @@ pub(super) fn handoff_token(message: &Message) -> Option<&str> {
     custom_id.strip_prefix(HANDOFF_TAG)
 }
 
-pub(super) async fn original_handoff(
+pub async fn original_handoff(
     pool: Option<&sqlx::PgPool>,
     message: &Message,
     command: Option<u64>,
@@ -553,7 +566,7 @@ pub async fn dispatch_channel_card(
     channel_id: ChannelId,
     card: &impl serde::Serialize,
 ) -> serenity::Result<Message> {
-    post_message(http, channel_id, without_link_previews(card)?).await
+    post_message(http, channel_id, with_text_flags(card, None)?).await
 }
 
 pub async fn dispatch_channel_card_once(
@@ -561,7 +574,7 @@ pub async fn dispatch_channel_card_once(
     channel_id: ChannelId,
     card: &impl serde::Serialize,
 ) -> serenity::Result<()> {
-    let payload = serde_json::to_vec(&without_link_previews(card)?)?;
+    let payload = serde_json::to_vec(&with_text_flags(card, None)?)?;
     let request = post_request(channel_id).body(Some(payload));
     super::outbound::rest::discord_request_with_retry(http, request, "post", false)
         .await
@@ -582,7 +595,7 @@ pub(super) fn notice_bytes(
     title: Option<&str>,
     resend_to: Option<u64>,
 ) -> serde_json::Result<Vec<u8>> {
-    let embed = title.map(crate::domain::outbound::intent::notice_embed);
+    let embed = title.map(notice_embed);
     let mut payload = with_embed(serde_json::to_value(message)?, embed.as_ref());
     if title == Some("답변 확인")
         && let Some(id) = resend_to
@@ -600,7 +613,6 @@ pub(super) fn notice_bytes(
 }
 
 pub(super) fn notice_card(embeds: &[serenity::Embed]) -> Option<&serenity::Embed> {
-    use crate::domain::outbound::intent::NOTICE_COLOR;
     let [card] = embeds else { return None };
     (card.colour == Some(serenity::Colour::new(NOTICE_COLOR))
         && card.title.is_some()
@@ -608,11 +620,11 @@ pub(super) fn notice_card(embeds: &[serenity::Embed]) -> Option<&serenity::Embed
     .then_some(card)
 }
 
-pub(super) fn message_text(message: &Message) -> &str {
+pub fn message_text(message: &Message) -> &str {
     visible_text(&message.content, &message.embeds)
 }
 
-pub(super) fn visible_text<'a>(text: &'a str, embeds: &'a [serenity::Embed]) -> &'a str {
+pub fn visible_text<'a>(text: &'a str, embeds: &'a [serenity::Embed]) -> &'a str {
     if text.is_empty()
         && let Some(card) = notice_card(embeds)
     {
@@ -633,6 +645,16 @@ pub(super) fn with_embed(
         payload["allowed_mentions"] = serde_json::json!({"parse":[],"replied_user":false});
     }
     payload
+}
+
+pub(super) async fn post_notice(
+    http: &serenity::Http,
+    channel: ChannelId,
+    message: CreateMessage,
+    title: &str,
+) -> serenity::Result<Message> {
+    let embed = notice_embed(title);
+    post_embedded(http, channel, message, Some(&embed)).await
 }
 
 pub(super) async fn post_embedded(
@@ -690,10 +712,13 @@ fn text_flags(
     })
 }
 
-fn without_link_previews(message: impl serde::Serialize) -> serde_json::Result<serde_json::Value> {
+fn with_text_flags(
+    message: impl serde::Serialize,
+    agent_channel: Option<ChannelId>,
+) -> serde_json::Result<serde_json::Value> {
     let mut payload = serde_json::to_value(message)?;
     if (payload["content"].is_string() || payload["flags"].is_number())
-        && let Some(flags) = text_flags(&payload, None)
+        && let Some(flags) = text_flags(&payload, agent_channel)
     {
         payload["flags"] = flags.bits().into();
     }
@@ -706,21 +731,23 @@ pub async fn dispatch_channel_edit(
     message_id: MessageId,
     edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
-    dispatch_channel_edit_as(http, channel_id, message_id, edit).await
+    patch_message(http, channel_id, message_id, edit, None).await
 }
 
-pub(super) async fn dispatch_channel_edit_as<T: serde::de::DeserializeOwned + Send>(
+pub(super) async fn patch_message<T: serde::de::DeserializeOwned + Send>(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,
     edit: impl serde::Serialize,
+    agent_channel: Option<ChannelId>,
 ) -> serenity::Result<T> {
     let route = Route::ChannelMessage {
         channel_id: sdk_channel(channel_id),
         message_id: sdk_message(message_id),
     };
     let request = Request::new(route, LightMethod::Patch);
-    Box::pin(write_message(http, request, without_link_previews(edit)?)).await
+    let payload = with_text_flags(edit, agent_channel)?;
+    Box::pin(write_message(http, request, payload)).await
 }
 
 async fn write_message<T: serde::de::DeserializeOwned + Send>(

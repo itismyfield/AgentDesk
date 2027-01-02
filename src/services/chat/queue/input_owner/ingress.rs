@@ -515,7 +515,7 @@ pub enum IntakeSource {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::chat) enum Arrival {
     Live,
-    Returned(u64),
+    Returned(Option<u64>),
     Recovered {
         restarting: bool,
         observed: crate::services::turn_orchestrator::ClaimObservation,
@@ -583,7 +583,9 @@ async fn admit_raw(
         .with_current_mailbox(channel, |handle| async move {
             let persistence = shared.queue_persistence_context(provider);
             if !adopt_on(&persistence, channel, &handle).await? {
-                let (Arrival::Queued, Some(pool)) = (arrival, &shared.pg_pool) else {
+                let (Arrival::Queued | Arrival::Returned(None), Some(pool)) =
+                    (arrival, &shared.pg_pool)
+                else {
                     return Ok(None);
                 };
                 let selection = crate::db::agents::channel_selection(pool, channel.get())
@@ -594,6 +596,34 @@ async fn admit_raw(
                 }
                 handle.v2_ensure_channel(&persistence, channel).await?;
             }
+            let message = raw.message_id.get();
+            if let Arrival::Returned(resumed) = arrival
+                && !crate::domain::human_input::is_discord_key(message)
+            {
+                let (author, text) = (raw.author_id.get(), raw.text.clone());
+                let generation = handle
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        owner.return_handed_off(message, resumed, |context, generation| {
+                            let mut item = super::routine::synthetic_item(
+                                message,
+                                channel.get(),
+                                &text,
+                                author,
+                                generation,
+                            )?;
+                            item.author_is_bot =
+                                !super::origin::InputOrigin::from_context(Some(context))
+                                    .is_person();
+                            Ok(item)
+                        })
+                    })
+                    .await?;
+                return Ok(Some((
+                    (Intake::Accepted, Some(generation), false, None),
+                    handle,
+                )));
+            }
             let mut original = original(provider, channel, None, raw)?;
             let (history, observed) = match arrival {
                 Arrival::Recovered {
@@ -601,7 +631,7 @@ async fn admit_raw(
                     observed,
                 } => (restarting, Some(observed)),
                 Arrival::Transfer => (true, None),
-                Arrival::Returned(turn) => {
+                Arrival::Returned(Some(turn)) => {
                     original.item.resumed_from = Some(turn);
                     (true, None)
                 }
@@ -774,12 +804,14 @@ impl SharedData {
             .await
     }
 
-    pub(in crate::services::chat) async fn accepts_command(
+    pub async fn accepts_command(
         &self,
-        user: &poise::serenity_prelude::User,
+        author: crate::domain::ids::UserId,
+        author_is_bot: bool,
     ) -> bool {
-        let driver = user.bot && matches!(crate::config::test_instance::current(), Ok(Some(_)));
-        self.accepts_author(user.id.get(), driver).await
+        let driver =
+            author_is_bot && matches!(crate::config::test_instance::current(), Ok(Some(_)));
+        self.accepts_author(author.get(), driver).await
     }
 
     async fn accepts_author(&self, id: u64, bot: bool) -> bool {
@@ -828,6 +860,8 @@ impl SharedData {
         let mut delay = None;
         let mut refresh_error = None;
         let mut wake = None;
+        #[cfg(unix)]
+        let mut left = None;
         let result: Result<bool, Error> = async {
             use crate::db::agents::{
                 answering_beyond as answering, channel_selection, channel_snapshot,
@@ -914,9 +948,10 @@ impl SharedData {
                 }
             }
             use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-            let target = self.channel_runtime(channel, &next).await?.shared;
-            let source = match self.channel_runtime(channel, &previous).await {
-                Ok(runtime) => runtime.shared,
+            let runtime = self.channel_runtime(channel, &next).await?;
+            let target = runtime.shared.clone();
+            let departing = match self.channel_runtime(channel, &previous).await {
+                Ok(runtime) => runtime,
                 Err(_) if prior.is_some() && !remote && owned() && bot_removed(&previous) => {
                     crate::db::agents::finish_switch(pool, channel.get(), &previous, &next).await?;
                     if refresh().await? {
@@ -926,6 +961,7 @@ impl SharedData {
                 }
                 Err(error) => return Err(error),
             };
+            let source = departing.shared.clone();
             let lock = source.session_transition_locks.lock(channel);
             let _serial = lock.lock().await;
             if channel_selection(pool, channel.get()).await? != Some((next.clone(), prior.clone()))
@@ -1049,6 +1085,10 @@ impl SharedData {
                 delay = Some("source_answer_pending");
             } else {
                 if prior.is_some() && owned() && !remote {
+                    #[cfg(unix)]
+                    if let Err(error) = runtime.leave_terminal(channel).await {
+                        tracing::warn!(%channel, %error, "returning AI terminal not closed");
+                    }
                     finish_switch_with_background(
                         pool,
                         channel.get(),
@@ -1057,6 +1097,10 @@ impl SharedData {
                         snapshot.cancel_token.is_some(),
                     )
                     .await?;
+                    #[cfg(unix)]
+                    {
+                        left = Some(departing);
+                    }
                 }
                 match refresh().await {
                     Ok(false) => {
@@ -1083,6 +1127,10 @@ impl SharedData {
             }
         } else if wake.is_some() {
             DELAYS.record(channel, String::new());
+        }
+        #[cfg(unix)]
+        if let Some(departed) = left {
+            departed.close_departed_terminal(channel);
         }
         if let Some(target) = &wake {
             target.owner_wake(channel);

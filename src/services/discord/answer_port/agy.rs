@@ -194,6 +194,14 @@ impl Transport for GatewayPort {
         Ok(messages.into_iter().map(evidence).collect())
     }
 
+    async fn history_message(
+        &self,
+        channel: u64,
+        id: NonZeroU64,
+    ) -> Result<Option<Evidence>, String> {
+        crate::services::chat::agy_delivery::LiveTransport::activity(self, channel, id).await
+    }
+
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
         let http = &*self.http;
         let mut channel = match admitted(http.get_channel(serenity::ChannelId::new(channel)))
@@ -267,7 +275,7 @@ impl crate::services::chat::agy_delivery::LiveTransport for GatewayPort {
             let edit = serenity::EditMessage::new()
                 .content(payload)
                 .allowed_mentions(serenity::CreateAllowedMentions::new());
-            let embed = title.map(crate::domain::outbound::intent::notice_embed);
+            let embed = title.map(crate::services::chat::http::notice_embed);
             let edit =
                 crate::services::chat::http::with_embed(serde_json::json!(edit), embed.as_ref());
             match crate::services::chat::http::dispatch_channel_edit(

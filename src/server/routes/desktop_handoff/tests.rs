@@ -422,3 +422,190 @@ pub(in crate::server::routes) mod fixture {
         }
     }
 }
+
+#[cfg(unix)]
+mod ego_spaces {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const DRIVER: &str = r#"#!/usr/bin/env python3
+import json, struct, sys, zlib
+from pathlib import Path
+root = Path(__file__).parent
+mode = (root / "mode").read_text()
+tool, args = sys.argv[2], json.load(sys.stdin)
+state = root / "state"
+page = state.read_text() if state.exists() else "other"
+result = {}
+if tool == "list_windows":
+    result = {"windows":[{"pid":41,"window_id":93,"is_on_screen":True}]}
+elif tool == "bring_to_front":
+    result = {"code":"security_prompt_protected"} if mode == "blocked" else {"activated":True}
+elif tool == "click":
+    if mode == "fg_escalate":
+        if page == "other":
+            if args.get("element_token") == "s00000001:5" and args.get("delivery_mode") == "background":
+                assert "window_id" not in args
+                (root / "ax_tried").touch()
+                result = {"ok": True, "effect": "unverifiable"}
+            elif (
+                (root / "ax_tried").exists()
+                and args.get("delivery_mode") == "foreground"
+                and args.get("coordinate_space") == {"width": 100, "height": 100}
+                and (args.get("x"), args.get("y")) == (15, 15)
+            ):
+                state.write_text("list")
+                result = {"ok": True, "effect": "unverifiable"}
+        elif page == "list":
+            assert args.get("coordinate_space") == {"width": 100, "height": 100}
+            x, y = args["x"], args["y"]
+            if abs(x - 70) < 1 and abs(y - 28) < 1:
+                if args.get("delivery_mode") == "background":
+                    (root / "bg_tried").touch()
+                elif (root / "bg_tried").exists() and args.get("delivery_mode") == "foreground":
+                    state.write_text("open")
+                result = {"ok": True, "effect": "unverifiable"}
+    elif mode == "ellipsis":
+        assert args.get("coordinate_space") == {"width": 100, "height": 100}
+        x, y = args["x"], args["y"]
+        if page == "other" and (x, y) == (15, 15):
+            state.write_text("list")
+        elif page == "list" and abs(x - 50) < 1 and abs(y - 43) < 1:
+            state.write_text("open")
+    else:
+        x, y = args["x"], args["y"]
+        if page == "other":
+            initial = "below" if mode == "scroll" else "list"
+            state.write_text(initial if (x,y) == (15,15) else "wrong")
+        elif page == "list" and mode == "buttons" and abs(x - 70) < 1 and abs(y - 28) < 1:
+            state.write_text("open")
+        elif page == "list" and mode in ("hint","scroll") and 30 <= x < 70 and 50 <= y < 90 and not 58 <= y < 82:
+            state.write_text("open")
+elif tool == "scroll":
+    assert set(args) <= {"session","pid","window_id","x","y","direction","by","amount","delivery_mode"}
+    assert args["direction"] == "down" and args["by"] in ("line","page") and 1 <= args["amount"] <= 50
+    assert args["window_id"] == 93 and args["pid"] == 41
+    if args["delivery_mode"] == "background":
+        result = {"code":"background_unavailable","effect":"refused"}
+    elif args["delivery_mode"] == "foreground" and page == "below":
+        state.write_text("list")
+elif tool == "get_window_state":
+    assert args["window_id"] == 93 and args["pid"] == 41
+    rows = []
+    if page == "other":
+        if mode == "buttons":
+            rows.append({"role":"AXButton","label":"Open Space in new window","description":"Open Space","screenshot_frame":{"x":80,"y":10,"w":10,"h":10}})
+        button = {"role":"Button","label":"Spaces","description":"Open Space (Alt+S)"} if mode == "scroll" else {"role":"AXButton","label":"Open Space (⌥S)"}
+        if mode == "fg_escalate":
+            button["element_token"] = "s00000001:5"
+        rows.append({**button,"screenshot_frame":{"x":10,"y":10,"w":10,"h":10}})
+    if page in ("list","below"):
+        rows.extend({"role":"AXStaticText","value":name,"screenshot_frame":{"x":20*i,"y":30,"w":18,"h":5}}
+                    for i,name in enumerate(["0","1","hand-test-b","dots"]))
+        if mode == "ellipsis":
+            rows.append({"role":"AXStaticText","value":"duet 3 app…","screenshot_frame":{"x":40,"y":40,"w":20,"h":6}})
+        if mode not in ("buttons", "fg_escalate"):
+            rows.append({"role":"AXStaticText","value":"Hold ⌥ and press S repeatedly to quick-switch Spaces.","screenshot_frame":{"x":25,"y":66,"w":50,"h":8}})
+    if mode == "ellipsis" and args.get("query"):
+        terms = args["query"].casefold().split("|")
+        rows = [r for r in rows if any(t in (r.get("value") or r.get("label") or "").casefold() for t in terms)]
+    def marked(x,y):
+        if page == "open":
+            return y < 25
+        if page != "list" or mode in ("blocked", "ellipsis"):
+            return False
+        if mode in ("buttons", "fg_escalate"):
+            return 60 <= x < 80 and 20 <= y < 37
+        return 30 <= x < 70 and 50 <= y < 90 and not 66 <= y < 74
+    data = b"".join(b"\0" + b"".join(b"\xff\0\xc8" if marked(x,y) else b"\xff\xff\xff" for x in range(100)) for y in range(100))
+    def chunk(kind, body):
+        return struct.pack(">I",len(body)) + kind + body + struct.pack(">I",zlib.crc32(kind + body))
+    Path(args["screenshot_out_file"]).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">IIBBBBB",100,100,8,2,0,0,0)) + chunk(b"IDAT",zlib.compress(data)) + chunk(b"IEND",b""))
+    result = {"pid":41,"window_id":93,"elements":rows,"screenshot_width":100,"screenshot_height":100}
+print(json.dumps(result))
+"#;
+
+    async fn open_space(
+        mode: &str,
+        name: &str,
+        others: &[&str],
+    ) -> Result<Value, super::super::error::Reply> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let reply = json!({"id": 5, "fault": null, "others": others});
+        let ego = format!("#!/bin/sh\necho 'adk:{reply}'\n");
+        for (file, script) in [("driver", DRIVER), ("ego-browser", ego.as_str())] {
+            let path = root.join(file);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(root.join("mode"), mode).unwrap();
+        let cards = root.join(driver::CARDS);
+        std::fs::create_dir_all(&cards).unwrap();
+        let hash = "31".repeat(32);
+        let target = json!({"pid":41,"window_id":93,"title":"ego lite","space":{"id":5,"name":name,"tab":"p1"}});
+        std::fs::write(cards.join(&hash), format!("card\n{target}")).unwrap();
+        let desktop = Arc::new(driver::Desktop {
+            driver_bin: Arc::new(root.join("driver")),
+            tailremote: root.join("tailremote"),
+            creation_root: Some(root.to_owned()),
+            backend: Arc::new(fixture::Fake::windows()),
+            cards: Default::default(),
+            opening: Default::default(),
+        });
+        desktop
+            .open(
+                &hash,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(27),
+                &mut driver::CardOpens::default(),
+            )
+            .await
+    }
+
+    async fn open(mode: &str) -> Result<Value, super::super::error::Reply> {
+        open_space(mode, "fifth", &["0", "1", "hand-test-b", "dots"]).await
+    }
+
+    #[tokio::test]
+    async fn space_list_wins_over_new_window() {
+        assert!(open("buttons").await.unwrap()["url"].is_string());
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_fifth_space_refuses_link() {
+        let (_, Json(body)) = open("blocked").await.unwrap_err();
+        assert_eq!(body["error"], "screen_failed");
+        assert!(body.get("url").is_none());
+    }
+
+    #[tokio::test]
+    async fn offscreen_space_opens_after_background_scroll_refusal() {
+        assert!(open("scroll").await.unwrap()["url"].is_string());
+    }
+
+    #[tokio::test]
+    async fn fifth_space_opens_around_hint() {
+        assert!(open("hint").await.unwrap()["url"].is_string());
+    }
+
+    #[tokio::test]
+    async fn background_no_op_escalates_to_foreground_with_coordinate_space() {
+        assert!(open("fg_escalate").await.unwrap()["url"].is_string());
+    }
+
+    #[tokio::test]
+    async fn truncated_space_name_opens_only_when_prefix_is_unambiguous() {
+        let (unique, ambiguous) = tokio::join!(
+            open_space(
+                "ellipsis",
+                "duet 3 approve",
+                &["0", "1", "hand-test-b", "dots"]
+            ),
+            open_space("ellipsis", "duet 3 approve", &["duet 3 apply", "dots"]),
+        );
+        assert!(unique.unwrap()["url"].is_string());
+        let (_, Json(body)) = ambiguous.unwrap_err();
+        assert_eq!(body["error"], "screen_failed");
+        assert!(body.get("url").is_none());
+    }
+}

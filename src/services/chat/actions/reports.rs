@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use crate::domain::ids::ChannelId;
+use crate::services::chat::shared_state::PostUrl;
 
 use crate::db::dispatched_sessions::load_session_event_payload_pg;
 use crate::db::session_status::{AWAITING_BG, DISCONNECTED, is_active_status};
@@ -368,7 +369,8 @@ pub async fn build_queue_report(
     provider: &ProviderKind,
     current: ChannelId,
     visible: Option<&std::collections::HashSet<String>>,
-    guild: &str,
+    guild: Option<u64>,
+    post_url: PostUrl,
 ) -> (String, Option<String>) {
     let mut queues = mailbox_queue_snapshots(shared).await;
     let mut incomplete = false;
@@ -393,13 +395,14 @@ pub async fn build_queue_report(
             }
         }
     }
-    queue_report(&queues, visible.is_some(), guild, incomplete)
+    queue_report(&queues, visible.is_some(), guild, post_url, incomplete)
 }
 
-pub(super) fn queue_report(
+pub fn queue_report(
     queues: &std::collections::HashMap<ChannelId, Vec<Intervention>>,
     show_all: bool,
-    guild: &str,
+    guild: Option<u64>,
+    post_url: PostUrl,
     incomplete: bool,
 ) -> (String, Option<String>) {
     let mut items: Vec<_> = queues
@@ -441,7 +444,7 @@ pub(super) fn queue_report(
             format!("\n{author} · {minutes}분 전\n")
         } else {
             let time = message.created_at().timestamp();
-            let url = format!("https://discord.com/channels/{guild}/{id}/{message}");
+            let url = post_url(guild, *id, Some(message));
             format!("\n{author} · <t:{time}:R> · [원문]({url})\n")
         };
         let text = crate::services::chat::session_notice::public_input(&item.text);

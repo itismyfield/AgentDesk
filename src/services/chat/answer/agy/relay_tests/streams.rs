@@ -2123,7 +2123,13 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
     restarted_turns(Restart::Sweep);
     for generation in [Generation::Quiet, Generation::Tool, Generation::Partial] {
         for replace in [true, false] {
-            restarted_turns(Restart::Stop(Dialect::Claude, generation, replace, false));
+            restarted_turns(Restart::Stop(
+                Dialect::Claude,
+                generation,
+                replace,
+                false,
+                false,
+            ));
         }
     }
     restarted_turns(Restart::Stop(
@@ -2131,16 +2137,31 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
         Generation::Quiet,
         false,
         true,
+        false,
     ));
     for dialect in [Dialect::Codex, Dialect::Agy] {
         for generation in [Generation::Quiet, Generation::Partial] {
             for replace in [true, false] {
-                restarted_turns(Restart::Stop(dialect, generation, replace, false));
+                restarted_turns(Restart::Stop(dialect, generation, replace, false, false));
             }
         }
     }
     for generation in [Generation::Quiet, Generation::Partial] {
         restarted_turns(Restart::CancelledFirst(generation));
+    }
+    for generation in [Generation::Quiet, Generation::Partial] {
+        for replace in [true, false] {
+            restarted_turns(Restart::Stop(
+                Dialect::Agy,
+                generation,
+                replace,
+                false,
+                true,
+            ));
+        }
+    }
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        restarted_turns(Restart::Stop(dialect, Generation::Quiet, true, false, true));
     }
 }
 
@@ -2239,7 +2260,7 @@ mod joined_turn {
             target,
             session,
             input,
-            is_text_command,
+            (is_text_command, crate::services::chat::messenger::post_url),
         )
         .await
         .unwrap();
@@ -2288,7 +2309,7 @@ mod joined_turn {
         for id in ids {
             let text = format!("person {id}");
             let sent = if id % 2 == 0 {
-                admit_phone(shared, channel, &text).await
+                admit_phone(shared, channel, &text).await.0
             } else {
                 send(shared, channel, std::iter::once((id, text.clone()))).await;
                 id
@@ -2622,7 +2643,8 @@ enum Generation {
 
 #[derive(Clone, Copy)]
 enum Restart {
-    Stop(Dialect, Generation, bool, bool),
+    Synthetic,
+    Stop(Dialect, Generation, bool, bool, bool),
     CancelledFirst(Generation),
     Join(Dialect, Busy),
     Sweep,
@@ -2631,11 +2653,16 @@ enum Restart {
     Woken,
 }
 
+#[test]
+fn agy_restart_returns_a_synthetic_input_on_its_original_ticket_pg() {
+    restarted_turns(Restart::Synthetic);
+}
+
 async fn admit_phone(
     shared: &Arc<crate::services::chat::SharedData>,
     channel: u64,
     text: &str,
-) -> u64 {
+) -> (u64, String) {
     use crate::services::chat::queue::input_owner::{
         admission::{Admission, admit_with_context},
         start::{HeadlessProvenance, original},
@@ -2653,8 +2680,10 @@ async fn admit_phone(
         .await
         .unwrap();
     let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
-    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
-    item.message_id
+    let Admission::Accepted(ticket) = admitted else {
+        panic!("{admitted:?}")
+    };
+    (item.message_id, ticket.as_str().to_owned())
 }
 
 fn write_stopped_rollout(root: &Path, relay: &TestRelay, steer: &Value, generation: Generation) {
@@ -2719,12 +2748,17 @@ fn restarted_turns(restart: Restart) {
             Restart::Adopt | Restart::AgyQuestion | Restart::Woken
         );
         let woken = matches!(restart, Restart::Woken);
+        let synthetic = matches!(restart, Restart::Synthetic);
         let stop = match restart {
-            Restart::Stop(_, generation, replace, leaving) => Some((generation, replace, leaving)),
+            Restart::Synthetic => Some((Generation::Quiet, true, false)),
+            Restart::Stop(_, generation, replace, leaving, _) => {
+                Some((generation, replace, leaving))
+            }
             Restart::CancelledFirst(generation) => Some((generation, true, false)),
             _ => None,
         };
         let cancelled_first = matches!(restart, Restart::CancelledFirst(_));
+        let errored = matches!(restart, Restart::Stop(.., true));
         let mut stream = Stream::start_on(dialect, channel, root).await;
         let join = match restart {
             Restart::Join(_, busy) => Some(busy),
@@ -2738,8 +2772,14 @@ fn restarted_turns(restart: Restart) {
             let offset = 4 * generation as u64
                 + 2 * u64::from(replace)
                 + 16 * u64::from(leaving || cancelled_first)
-                + 32 * dialect as u64;
-            stream.relay.key.id = NonZeroU64::new(940_000_008_834_000 + offset).unwrap();
+                + 32 * dialect as u64
+                + 128 * u64::from(errored);
+            stream.relay.key.id = NonZeroU64::new(if synthetic {
+                9_100_000_000_000_009_001
+            } else {
+                940_000_008_834_000 + offset
+            })
+            .unwrap();
         } else if join.is_some() {
             stream.relay.key.id = NonZeroU64::new(940_000_008_835_000).unwrap();
         }
@@ -3046,6 +3086,36 @@ fn restarted_turns(restart: Restart) {
                 .unwrap();
             restore_direct_mode(pool, channel).await.unwrap();
             hydrate(&shared.mailbox(target), persistence(), target).await;
+            if synthetic {
+                use crate::services::chat::queue::input_owner::{
+                    admission::{Admission, admit_with_context},
+                    start::original,
+                };
+                let mailbox = shared.mailbox(target);
+                let turn = format!("discord:{channel}:{}", key.id);
+                let mut context = json!({"origin":"headless","source":"wake-watch",
+                    "request_owner":1,"metadata":{"routine_id":"opening"}});
+                let (item, ticket) =
+                    original(&mailbox, (&turn, channel, &source.user_text), &mut context)
+                        .await
+                        .unwrap();
+                assert_eq!(item.message_id, key.id.get());
+                let admitted = admit_with_context(&mailbox, &item, ticket, context).await;
+                assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+                mailbox
+                    .v2_request(move |slot| {
+                        let queue = slot.as_mut().unwrap();
+                        let front = queue.front().unwrap();
+                        assert!(queue.grant_front(&front)?);
+                        let claimed = queue.claim_turn(item.message_id, &front).unwrap();
+                        queue
+                            .hand_off_claimed((&claimed, queue.claim_number()), 0)
+                            .unwrap();
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+            }
             let routine = message + 1;
             shared
                 .mailbox(target)
@@ -3065,8 +3135,14 @@ fn restarted_turns(restart: Restart) {
                 Some("discord"),
                 None,
             );
-            let queued = enqueue(&shared, &shared.provider, target, &person).await;
-            assert!(queued.unwrap().enqueued);
+            let (message, original_ticket) = if synthetic {
+                let (id, ticket) = admit_phone(&shared, channel, body).await;
+                (id, Some(ticket))
+            } else {
+                let queued = enqueue(&shared, &shared.provider, target, &person).await;
+                assert!(queued.unwrap().enqueued);
+                (message, None)
+            };
             let drop_routine = async |shared: &Arc<crate::services::chat::SharedData>| {
                 let cancelled = mailbox_cancel_queued_primary_message(
                     shared,
@@ -3172,14 +3248,25 @@ fn restarted_turns(restart: Restart) {
                 if dialect == Dialect::Codex {
                     write_stopped_rollout(root, &stream.relay, &steer, generation);
                 }
-                if dialect != Dialect::Agy || cancelled_first {
+                let error = json!({"code":-32603,"message":"Internal error"});
+                if dialect != Dialect::Agy && errored {
+                    agent.refuse(prompt, error).await;
+                } else if dialect != Dialect::Agy || cancelled_first {
                     agent.reply(prompt, cancelled).await;
                 } else if replace {
-                    agent.reply(prompt, cancelled.clone()).await;
+                    if errored {
+                        agent.refuse(prompt, error).await;
+                    } else {
+                        agent.reply(prompt, cancelled.clone()).await;
+                    }
                     agent.reply(steer["id"].clone(), cancelled).await;
                 } else {
                     agent.reply(steer["id"].clone(), cancelled).await;
-                    agent.end(prompt).await;
+                    if errored {
+                        agent.refuse(prompt, error).await;
+                    } else {
+                        agent.end(prompt).await;
+                    }
                 }
                 held
             });
@@ -3260,10 +3347,14 @@ fn restarted_turns(restart: Restart) {
                         [(message, body.to_owned())],
                         "quiet stop must return the joined message once (replace={replace})"
                     );
+                    let expected = original_ticket.clone();
                     let item = mailbox
                         .v2_request(move |slot| {
                             let queue = slot.as_mut().unwrap();
                             let front = queue.front().unwrap();
+                            if let Some(ticket) = expected {
+                                assert_eq!(front.0, Some(ticket));
+                            }
                             assert!(queue.grant_front(&front)?);
                             let claimed = queue.claim_turn(message, &front).unwrap();
                             queue
@@ -3320,6 +3411,7 @@ fn restarted_turns(restart: Restart) {
                 for (text, expected) in [
                     ("followup answer", returned),
                     ("partial answer", generation == Generation::Partial),
+                    ("답변을 멈췄어요", true),
                 ] {
                     assert_eq!(
                         answers.iter().filter(|a| a.contains(text)).count(),
@@ -3545,6 +3637,7 @@ fn restarted_turns(restart: Restart) {
     let agy = matches!(
         restart,
         Restart::AgyQuestion
+            | Restart::Synthetic
             | Restart::CancelledFirst(_)
             | Restart::Join(Dialect::Agy, ..)
             | Restart::Stop(Dialect::Agy, ..)

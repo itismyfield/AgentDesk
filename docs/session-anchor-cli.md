@@ -10,9 +10,10 @@ windows belong to the operator's shell profile; AgentDesk does not install or
 rewrite them.
 
 On a new CLI process the helper reads the configured Memento MCP endpoint and
-credential environment variable, initializes MCP, and reads `context`. Only the
-complete `[ANCHOR MEMORY]` section is appended. Claude uses
-`--append-system-prompt`; Codex uses `developer_instructions`. Existing custom
+credential environment variable, initializes MCP, and reads `context`. It builds
+the `[ANCHOR MEMORY]` section from `anchors.permanent[]` verbatim and appends
+only that section. Claude uses `--append-system-prompt`; Codex uses
+`developer_instructions`. Existing custom
 system prompts, appended instructions, model/permission options, and user prompts
 are preserved. Codex user/profile/trusted-project developer instructions are
 merged before the anchor addition. Built-in system instructions are not replaced.
@@ -26,6 +27,8 @@ an additional `recall(isAnchor=true, excludeSeen=false)` requests explicit works
 metadata, verifies its count against context, and retains only `workspace:null`
 fragments. Missing metadata/count mismatches fail open without injecting a partial
 or mixed scope. `MEMENTO_MCP_URL` can explicitly override the configured endpoint.
+
+The helper only reads anchors. For global writes, pass `workspace=""` (an empty string) and `agentId=default` to `remember`. See [memory scopes](memory-scope.md).
 
 An existing tmux session is only attached. Resume/continue/fork use saved provider
 instructions without fetching or retrofitting anchors, with a short notice.

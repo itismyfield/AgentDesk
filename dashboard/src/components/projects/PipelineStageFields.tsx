@@ -71,6 +71,8 @@ interface Props {
   edit: (next: Definition) => void;
   replace: (next: Stage) => void;
   creating?: boolean;
+  readonlyStage?: boolean;
+  linkedStages?: ReadonlySet<string>;
   roster: Agent[];
   language: UiLanguage;
 }
@@ -117,7 +119,7 @@ function Assignment({ def, s, options, edit, patch, creating, roster, language }
   </div>;
 }
 
-export function PipelineStageFields({ def, s, options, edit, replace, before, connect, creating = false, roster, language }: Props) {
+export function PipelineStageFields({ def, s, options, edit, replace, before, connect, creating = false, roster, language, readonlyStage = false, linkedStages = new Set() }: Props) {
   const patch = (changes: Partial<Stage>) => replace({ ...s, ...changes });
   const action = workOf(s, options);
   const agent = s.run?.agent;
@@ -128,12 +130,14 @@ export function PipelineStageFields({ def, s, options, edit, replace, before, co
   const available = earlier.filter(t => !needs.includes(t.value) && t.value !== s.judges);
   const following = earlier.filter(t => {
     const next = def.stages.find(n => n.id === t.value)!;
-    return !before(t.value, s.id) && (next.needs?.length ?? 0) < 10;
+    return !linkedStages.has(t.value) && !next.needs?.includes(s.id) && !before(t.value, s.id) && (next.needs?.length ?? 0) < 10;
   });
   const returns = routes(s);
   const allowed = stages.filter(t => t.value === s.id || (makers.includes(t) && before(s.id, t.value)));
   const classes = action?.failures?.filter(c => !(c.value in returns)) ?? [];
   return <>
+    {readonlyStage && <span>가져온 단계는 읽기만 할 수 있어요. 연결을 바꾸거나 떼어 내세요.</span>}
+    <fieldset disabled={readonlyStage} className="grid min-w-0 grid-cols-1 gap-4 border-none p-0">
     <TextField label="표시 이름" aria-label="표시 이름" value={s.name} maxLength={60} onChange={e => patch({ name: e.target.value })} />
     {s.run?.decision ? <span>사람이 결정해요 · {s.run.decision.ask}</span> :
       <Choose label="하는 일" value={action?.value ?? s.run?.tool} choices={options.actions}
@@ -157,7 +161,6 @@ export function PipelineStageFields({ def, s, options, edit, replace, before, co
       {!needs.length && !s.judges && !s.each && <span>바로 시작해요.</span>}
       {!!available.length && needs.length < 10 && <Choose label="앞 단계 추가" choices={available} set={id => patch({ needs: [...needs, id] })} />}
     </div>
-    {!!following.length && <Choose label="다음 단계 연결" choices={following} set={to => connect(s.id, to)} />}
     {creating && s.outputs && <div className={section}>
       <h4>결과물</h4>
       {Object.entries(s.outputs).map(([name, kind]) => <span key={name}>{name} · {kind}</span>)}
@@ -187,5 +190,7 @@ export function PipelineStageFields({ def, s, options, edit, replace, before, co
           replace(next);
         }} />}
     </div>
+    </fieldset>
+    {!!following.length && <Choose label="다음 단계 연결" choices={following} set={to => connect(s.id, to)} />}
   </>;
 }

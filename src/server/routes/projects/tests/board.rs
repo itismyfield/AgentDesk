@@ -139,7 +139,7 @@ impl Site {
         self.done("POST", "/projects", body).await;
     }
 
-    async fn sql(&self, change: &'static str) -> u64 {
+    pub(super) async fn sql(&self, change: &'static str) -> u64 {
         let changed = sqlx::query(change).execute(&self.pool).await.unwrap();
         changed.rows_affected()
     }
@@ -721,7 +721,12 @@ async fn an_issue_belongs_to_one_project_by_request_and_by_constraint_pg() {
     let known: Vec<String> = known.fetch_all(&site.pool).await.unwrap();
     assert_eq!(known, ["Owner/Listed", "Owner/Mapped", "Owner/Repo"]);
     assert_eq!(make("docs", "Owner/Repo", 3).await.status.as_u16(), 201);
-    let closing = |id: &str, issue: i64| json!({"id": id, "title": id, "repo": "Owner/Repo", "issue_number": issue, "closes_issue": true});
+    let closing = |id: &str, issue: i64| {
+        json!({
+            "id": id, "title": id, "repo": "Owner/Repo", "issue_number": issue,
+            "closes_issue": true, "acceptance": [{"id": "done", "text": "된다"}]
+        })
+    };
     let add = async |project: &str, item: Value| {
         let path = format!("/projects/{project}/items");
         site.send("POST", &path, item).await
@@ -827,7 +832,10 @@ async fn a_sub_issue_taken_off_the_umbrella_leaves_only_what_never_began_pg() {
     let site = Site::open().await;
     site.umbrella().await;
     site.synced(&[child(2), child(3)]).await;
-    let mine = json!({"id": "issue-4", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4, "closes_issue": true});
+    let mine = json!({
+        "id": "issue-4", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4,
+        "closes_issue": true, "acceptance": [{"id": "done", "text": "된다"}]
+    });
     site.done("POST", "/projects/code/items", mine).await;
     site.synced(&[child(2), child(3), child(4)]).await;
     let made = json!({"status": "ok", "outputs": {"doc": 1}});
@@ -1614,7 +1622,10 @@ async fn periodic_sync_leaves_disabled_repositories_alone_pg() {
         .await;
     site.synced(&[child(2)]).await;
     assert!(site.pages("limit=50").await.is_empty());
-    let mine = json!({"id": "mine", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4});
+    let mine = json!({
+        "id": "mine", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4,
+        "acceptance": [{"id": "done", "text": "된다"}]
+    });
     site.done("POST", "/projects/code/items", mine).await;
     site.sql("UPDATE projects SET repo = NULL, umbrella_issue = NULL")
         .await;
@@ -1693,7 +1704,11 @@ async fn project_controls_track_only_related_live_sessions_through_both_stops_pg
         assert!(facts["edit_denied"].is_null());
         let items = "/projects/code/items";
         let draft = site
-            .done("POST", items, json!({"id":"c","title":"새 일감"}))
+            .done(
+                "POST",
+                items,
+                json!({"id":"c","title":"새 일감","acceptance":[{"id":"done","text":"된다"}]}),
+            )
             .await;
         assert_eq!(draft["item"]["status"], "draft");
         let patch =
@@ -1711,7 +1726,11 @@ async fn project_controls_track_only_related_live_sessions_through_both_stops_pg
         site.done(
             "POST",
             items,
-            json!({"id":"d","title":"후속","depends_on":["c"],"required_results":{"c":"구현 결과"}}),
+            json!({
+                "id":"d","title":"후속","depends_on":["c"],
+                "required_results":{"c":"구현 결과"},
+                "acceptance":[{"id":"done","text":"된다"}]
+            }),
         )
         .await;
         edge("c", "d").await.refused(422, "dependency_cycle");
@@ -1936,7 +1955,14 @@ async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
             let site = &world.site;
             let items = "/projects/code/items";
             let next = site
-                .done("POST", items, json!({"id":"next","title":"새 일감"}))
+                .done(
+                    "POST",
+                    items,
+                    json!({
+                        "id":"next","title":"새 일감",
+                        "acceptance":[{"id":"done","text":"된다"}]
+                    }),
+                )
                 .await;
             let edge = json!({"expected_revision":next["item"]["revision"],"depends_on":["fix"],"required_results":{"fix":"수정본"}});
             site.done("PATCH", "/projects/code/items/next", edge).await;
@@ -1944,7 +1970,11 @@ async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
             site.done(
                 "POST",
                 items,
-                json!({"id":"later","title":"후속","depends_on":["next"],"required_results":{"next":"후속 결과"}}),
+                json!({
+                    "id":"later","title":"후속","depends_on":["next"],
+                    "required_results":{"next":"후속 결과"},
+                    "acceptance":[{"id":"done","text":"된다"}]
+                }),
             )
             .await;
             assert_eq!(site.item("later").await["depends_on"], json!(["next"]));
@@ -1962,7 +1992,7 @@ async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
             site.send(
                 "POST",
                 "/projects/code/items",
-                json!({"id":"b","title":"대기"}),
+                json!({"id":"b","title":"대기","acceptance":[{"id":"done","text":"된다"}]}),
             )
             .await
             .refused(409, "project_stopping");
@@ -2104,7 +2134,9 @@ async fn an_item_merged_elsewhere_resumes_at_merge_and_is_rebuilt_only_after_ver
     world.lift("merge-fix.hold");
     let steps = world.steps("code", "fix").await;
     let lines = item_lines(&world).await;
-    let merged = lines.iter().filter(|line| line.contains("합쳐졌어요"));
+    let merged = lines
+        .iter()
+        .filter(|line| line.contains("1개 머지됐어요 · "));
     assert_eq!(merged.count(), 1, "{lines:?}");
     let begun = [
         "make rejected",
@@ -2477,5 +2509,185 @@ async fn a_reopened_split_issue_is_designed_again_before_it_closes_pg() {
     site.finish("big", "close", ok(json!({"done": 2}))).await;
     assert_eq!(site.item("big").await["status"], "done");
     assert_eq!(site.item("after").await["status"], "ready");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_shared_column_is_named_and_only_a_changed_source_stage_offers_an_update_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    site.sql(
+        "INSERT INTO project_items (uid, project_id, id, title, status, board_stage)
+         SELECT gen_random_uuid(), 'doc', 'n' || n, 'n', 'ready', 'check' FROM generate_series(1, 3) n",
+    )
+    .await;
+    let shown = site.get("/projects/doc").await["project"].take();
+    let board = shown["board"].as_array().unwrap().iter();
+    let board: Vec<_> = board.map(|by| (&by["id"], &by["shared"])).collect();
+    let (none, named) = (Value::Null, json!("검사 묶음"));
+    let ids = ["$todo", "write", "check", "$done"].map(|id| json!(id));
+    let expected = [(0, &none), (1, &none), (2, &named), (3, &none)];
+    assert_eq!(board, expected.map(|(at, shared)| (&ids[at], shared)));
+    assert_eq!(shown["counts"]["total"], 3);
+
+    let path = "/projects/doc/pipeline";
+    let mut source = pipeline("checked");
+    source["stages"][0]["name"] = json!("새로 만들기");
+    site.save_pipeline("base", 1, &source).await;
+    assert!(site.get(path).await.get("updates").is_none());
+    source["stages"][1]["pass"][0]["value"] = json!(8);
+    site.save_pipeline("base", 2, &source).await;
+    let offered = site.get(path).await;
+    assert_eq!(
+        offered["updates"],
+        json!([{"name": "검사 묶음", "revision": 3}])
+    );
+    assert_eq!(
+        offered["pipeline"]["definition"]["stages"][1]["pass"][0]["value"],
+        5
+    );
+
+    site.hide_base().await;
+    for read in ["", "/revisions", "/revisions/1"] {
+        let shown = site.get(&format!("{path}{read}")).await;
+        assert!(shown.get("updates").is_none());
+        assert!(shown.to_string().contains("검사 묶음"));
+        assert!(!shown.to_string().contains("base"), "{shown}");
+    }
+    let mut own = offered["pipeline"]["definition"].clone();
+    own["stages"][1]["pass"][0]["value"] = json!(1);
+    let save = json!({"definition": own, "expected_revision": 1, "reason": "합격선"});
+    let refused = site.send("PUT", path, save).await;
+    let refused = refused.refused(422, "shared_stage_changed");
+    assert!(!refused.to_string().contains("base"), "{refused}");
+    site.sql("UPDATE projects SET private = false WHERE id = 'base'")
+        .await;
+
+    site.save_pipeline("doc", 1, &with_shared(shared_check("base", 3)))
+        .await;
+    let raised = site.get(path).await;
+    assert!(raised.get("updates").is_none());
+    assert_eq!(raised["pipeline"]["uses"][0]["revision"], 3);
+    assert_eq!(
+        raised["pipeline"]["definition"]["stages"][1]["pass"][0]["value"],
+        8
+    );
+    site.close().await;
+}
+
+#[tokio::test]
+async fn agent_item_create_requires_acceptance_while_human_draft_stays_allowed_pg() {
+    use crate::db::user_sessions::{self, Secret};
+    use crate::server::routes::request_actor::OriginRule;
+
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    let items = "/projects/code/items";
+
+    for body in [
+        json!({"id": "no-acc", "title": "기준 생략", "priority": "1"}),
+        json!({
+            "id": "empty-acc",
+            "title": "기준 비움",
+            "priority": "1",
+            "acceptance": [],
+            "repo": "Owner/Repo",
+            "issue_number": 7438,
+            "closes_issue": true
+        }),
+    ] {
+        let refused = site
+            .send("POST", items, body)
+            .await
+            .refused(422, "acceptance_required");
+        assert_eq!(refused["error"], "완료 기준이 없어요");
+    }
+    assert_eq!(site.get(items).await["items"], json!([]));
+
+    let [browser, button, session] = std::array::from_fn(|_| Secret::generate());
+    let user_sessions::Opened::Created(pair) =
+        user_sessions::open_pairing(&site.pool, 1, None, None, &browser.hash, "draft")
+            .await
+            .unwrap()
+    else {
+        panic!("fixture pairing was not opened");
+    };
+    let claimed = user_sessions::claim_dm(
+        &site.pool,
+        user_sessions::PairingFor::Browser,
+        pair.pairing_id,
+        1,
+        &button.hash,
+    );
+    assert!(claimed.await.unwrap().is_some());
+    user_sessions::press(
+        &site.pool,
+        user_sessions::PairingFor::Browser,
+        &button.hash,
+        1,
+        true,
+    )
+    .await
+    .unwrap();
+    user_sessions::redeem(
+        &site.pool,
+        (pair.pairing_id, &browser.hash),
+        1,
+        (&session.hash, true),
+    )
+    .await
+    .unwrap();
+    let cookie = format!("adk_user_session={}", session.token);
+    let origin = OriginRule::new(|_| Some("https://example.test".into()));
+    let human_app = site.app.clone().layer(axum::Extension(origin));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(items)
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({"id": "human-draft", "title": "대시보드 초안"}).to_string(),
+        ))
+        .unwrap();
+    let (parts, body) = human_app.oneshot(request).await.unwrap().into_parts();
+    let reply = Reply {
+        status: parts.status,
+        headers: parts.headers,
+        bytes: to_bytes(body, 1 << 20).await.unwrap().to_vec(),
+    };
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json());
+    assert_eq!(reply.json()["item"]["status"], "draft");
+
+    let held_draft = site
+        .done(
+            "POST",
+            items,
+            json!({
+                "id": "agent-draft",
+                "title": "우선순위 미지정 초안",
+                "acceptance": [{"id": "c1", "text": "완료 기준"}]
+            }),
+        )
+        .await;
+    assert_eq!(held_draft["item"]["status"], "draft");
+
+    let ready = site
+        .done(
+            "POST",
+            items,
+            json!({
+                "id": "agent-ready",
+                "title": "기준 있는 일감",
+                "priority": "1",
+                "acceptance": [{"id": "c1", "text": "완료 기준"}],
+                "repo": "Owner/Repo",
+                "issue_number": 7438,
+                "closes_issue": true
+            }),
+        )
+        .await;
+    assert_eq!(ready["item"]["status"], "ready");
+
     site.close().await;
 }

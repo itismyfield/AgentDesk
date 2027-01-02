@@ -5,7 +5,8 @@ use crate::services::chat::outbound::channel::turn_io;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use crate::services::chat::a2ui::{DiscordMessage, command::reply};
+use crate::a2ui::command::reply;
+use crate::services::chat::discord_a2ui::DiscordMessage;
 use poise::serenity_prelude as serenity;
 use serde_json::json;
 
@@ -91,7 +92,7 @@ fn build_node_picker_components(
 
 #[doc = "이 채널에서 대화를 실행할 컴퓨터를 고릅니다"]
 #[poise::command(slash_command, rename = "node")]
-pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/node");
 
     ctx.defer().await?;
@@ -174,7 +175,7 @@ pub(in crate::services::chat) async fn cmd_node(ctx: Context<'_>) -> Result<(), 
     Ok(())
 }
 
-pub(in crate::services::chat) async fn handle_node_picker_interaction(
+pub async fn handle_node_picker_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,

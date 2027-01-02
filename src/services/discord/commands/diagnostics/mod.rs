@@ -1,19 +1,21 @@
-use super::super::a2ui::command::reply;
 use super::super::{Error, formatting::Context};
+use crate::a2ui::command::reply;
 use crate::services::chat::ids;
 
 #[cfg(test)]
 mod report_tests {
-    pub(in crate::services::chat) use crate::services::chat::actions::reports::*;
+    pub(crate) use crate::services::chat::actions::reports::*;
     #[cfg(test)]
-    use crate::services::chat::{ChannelId, Intervention, ProviderKind, runtime_store};
+    use crate::services::chat::{Intervention, runtime_store};
+    #[cfg(test)]
+    use crate::{ChannelId, ProviderKind};
     #[cfg(test)]
     use std::fs;
     #[cfg(test)]
     mod queue_report_tests {
         use super::*;
+        use crate::commands::cancel_queued::parse_queued_message_id;
         use crate::domain::ids::{MessageId, UserId};
-        use crate::services::chat::actions::control::cancel_queued::parse_queued_message_id;
         use crate::services::chat::status::test_support::queued_at_generation;
         use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
@@ -49,8 +51,24 @@ mod report_tests {
             items[1].text = "루틴의 고정 지시\n[감지 내용]\n새 글 두 건".into();
             items[2].text = "사용자가 쓴 말".into();
             items[3].text = "요청 본문\n\n──────────\n📨 **회신 필수 계약**: 숨길 내용".into();
-            assert!(queue_report(&queues, true, "42", false).0.contains("<#7>"));
-            let (front, full) = queue_report(&queues, false, "42", false);
+            assert!(
+                queue_report(
+                    &queues,
+                    true,
+                    Some(42),
+                    crate::services::chat::messenger::post_url,
+                    false
+                )
+                .0
+                .contains("<#7>")
+            );
+            let (front, full) = queue_report(
+                &queues,
+                false,
+                Some(42),
+                crate::services::chat::messenger::post_url,
+                false,
+            );
             assert!(!front.contains("<#7>"));
             let full = full.unwrap();
             for view in [&front, &full] {
@@ -91,7 +109,15 @@ mod report_tests {
             )
             .unwrap();
 
-            let (empty, _) = build_queue_report(&shared, &provider, channel, None, "42").await;
+            let (empty, _) = build_queue_report(
+                &shared,
+                &provider,
+                channel,
+                None,
+                Some(42),
+                crate::services::chat::messenger::post_url,
+            )
+            .await;
             assert!(empty.contains("대기 중인 글 없음"), "{empty}");
 
             let item: crate::services::turn_orchestrator::PendingQueueItem =
@@ -120,7 +146,15 @@ mod report_tests {
                 "{health}"
             );
             assert!(status.contains("interventions `1`"), "{status}");
-            let (report, _) = build_queue_report(&shared, &provider, channel, None, "42").await;
+            let (report, _) = build_queue_report(
+                &shared,
+                &provider,
+                channel,
+                None,
+                Some(42),
+                crate::services::chat::messenger::post_url,
+            )
+            .await;
             assert!(
                 report.contains("<@2>")
                     && report.contains("<t:")
@@ -139,8 +173,15 @@ mod report_tests {
             fs::write(file, "[").unwrap();
             for ids in [vec![channel], vec![unreadable], vec![channel, unreadable]] {
                 let visible = ids.iter().map(ToString::to_string).collect();
-                let (all, _) =
-                    build_queue_report(&shared, &provider, channel, Some(&visible), "42").await;
+                let (all, _) = build_queue_report(
+                    &shared,
+                    &provider,
+                    channel,
+                    Some(&visible),
+                    Some(42),
+                    crate::services::chat::messenger::post_url,
+                )
+                .await;
                 assert_eq!(all.contains("읽지 못"), ids.contains(&unreadable), "{all}");
                 assert_eq!(
                     all.contains("waiting V2 prompt"),
@@ -161,7 +202,7 @@ use crate::services::chat::actions::reports::{
 
 #[doc = "서버 전체 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "health")]
-pub(in crate::services::chat) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/health");
 
     run_health(ctx).await
@@ -175,7 +216,7 @@ pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
 
 #[doc = "이 채널의 실행 컴퓨터와 현재 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "status")]
-pub(in crate::services::chat) async fn cmd_status(
+pub(crate) async fn cmd_status(
     ctx: Context<'_>,
     #[description = "볼 수 있는 채널 전체 보기"] all: Option<bool>,
 ) -> Result<(), Error> {
@@ -194,12 +235,11 @@ pub(in crate::services::chat) async fn cmd_status(
 
 pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let (mut text, details) = build_status_report(
-        &ctx.data().shared,
-        &ctx.data().provider,
-        ids::channel_id(ctx.channel_id()),
-    )
-    .await;
+    let channel = ids::channel_id(ctx.channel_id());
+    let (user, name) = (ids::user_id(ctx.author().id), &ctx.author().name);
+    let selected = ctx.data().selected_for_command(channel, user, name).await?;
+    let data = selected.as_ref().unwrap_or(ctx.data());
+    let (mut text, details) = build_status_report(&data.shared, &data.provider, channel).await;
     if let Some(pool) = &ctx.data().shared.pg_pool
         && let Some((next, Some(old))) =
             crate::db::agents::channel_selection(pool, ctx.channel_id().get()).await?
@@ -211,7 +251,7 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
             text.state
         );
     }
-    super::super::a2ui::command::report(
+    crate::a2ui::command::report(
         ctx,
         &text.state,
         Some(&text.environment),
@@ -224,7 +264,7 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
 
 #[doc = "처리를 기다리는 글을 확인합니다"]
 #[poise::command(slash_command, rename = "queue")]
-pub(in crate::services::chat) async fn cmd_queue(
+pub(crate) async fn cmd_queue(
     ctx: Context<'_>,
     #[description = "모든 채널 보기"] all: Option<bool>,
 ) -> Result<(), Error> {
@@ -258,15 +298,14 @@ pub(in crate::services::chat) async fn cmd_queue(
         ctx.defer().await?;
         None
     };
-    let guild = ctx
-        .guild_id()
-        .map_or_else(|| "@me".into(), |g| g.to_string());
+    let guild = ctx.guild_id().map(|g| g.get());
     let (text, details) = build_queue_report(
         &ctx.data().shared,
         &ctx.data().provider,
         ids::channel_id(ctx.channel_id()),
         visible.as_ref(),
-        &guild,
+        guild,
+        crate::services::chat::messenger::post_url,
     )
     .await;
     reply(ctx, &text, details, vec![]).await?;

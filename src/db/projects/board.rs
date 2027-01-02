@@ -12,7 +12,7 @@ use super::phases::{listed, progress};
 use super::{Activity, Control, Workspaces, missing, runs};
 use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
-use crate::domain::pipeline::{ItemStatus, Priority, ProjectStatus, StopMode, WAIT_LABELS};
+use crate::domain::pipeline::{ItemStatus, Priority, ProjectStatus, StopMode, Use, WAIT_LABELS};
 
 pub const TODO: &str = "$todo";
 pub const DONE: &str = "$done";
@@ -72,6 +72,9 @@ pub struct Column {
     name: String,
     #[serde(default)]
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    shared: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -110,6 +113,7 @@ pub struct ProjectCard {
     control_epoch: i64,
     max_active_items: i32,
     decision_agent: Option<String>,
+    owner_channel_id: Option<String>,
     wake_owner: bool,
     paid_cap_usd: Option<f64>,
     private: bool,
@@ -326,7 +330,7 @@ pub async fn projects(
                     'status', p.status, 'control', p.control, 'stop_mode', p.stop_mode,
                     'control_epoch', p.control_epoch,
                     'max_active_items', p.max_active_items, 'decision_agent', p.decision_agent,
-                    'wake_owner', p.wake_owner,
+                    'owner_channel_id', p.owner_channel_id, 'wake_owner', p.wake_owner,
                     'paid_cap_usd', p.paid_cap_usd, 'private', p.private, 'repo', p.repo,
                     'revision', p.revision, 'pipeline_revision', p.pipeline_revision,
                     'created_at', p.created_at, 'updated_at', p.updated_at,
@@ -459,8 +463,9 @@ pub async fn project(
         .await?
         .pop()
         .ok_or_else(|| missing("project", id))?;
-    let (description, Json(stages)): (String, Json<Vec<Column>>) = sqlx::query_as(
-        "SELECT p.description, r.definition->'stages' FROM projects p
+    type Shared = Option<Json<Vec<Use>>>;
+    let (description, Json(stages), uses): (String, Json<Vec<Column>>, Shared) = sqlx::query_as(
+        "SELECT p.description, r.definition->'stages', r.uses FROM projects p
          JOIN project_pipeline_revisions r ON r.project_id = p.id AND r.revision = p.pipeline_revision
          WHERE p.id = $1",
     )
@@ -473,9 +478,19 @@ pub async fn project(
         id: id.to_owned(),
         name: name.to_owned(),
         kind: kind.to_owned(),
+        shared: None,
+    };
+    let uses = uses.map_or_else(Vec::new, |uses| uses.0);
+    let active = |by: &Column| {
+        let mut uses = uses.iter();
+        let from = uses.find(|shared| shared.ids().any(|id| id == by.id));
+        Column {
+            shared: from.map(|shared| shared.name.clone()),
+            ..column(&by.id, &by.name, "active")
+        }
     };
     let mut board = vec![column(TODO, "시작 전", "todo")];
-    board.extend(stages.iter().map(|by| column(&by.id, &by.name, "active")));
+    board.extend(stages.iter().map(active));
     board.push(column(DONE, "끝남", "done"));
     for StageCount { board_stage, .. } in &card.stage_counts {
         if !board.iter().any(|by| by.id == *board_stage) {

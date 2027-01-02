@@ -1,4 +1,4 @@
-use super::{CHANNEL_ID, RelayE2eHarness};
+use super::{CHANNEL_ID, GatewayEvent, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::input::replay_admission;
@@ -64,25 +64,24 @@ async fn queued_ids(harness: &RelayE2eHarness) -> Vec<u64> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg() {
-    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(concat!(
-        module_path!(),
-        "::producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg"
-    )) {
+pub async fn producer_off_lookup_failure_keeps_gateway_custody_until_recovery_pg(
+    receive: GatewayEvent,
+    test_name: &str,
+) {
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(test_name) {
         return;
     }
-    lookup_failure_keeps_custody_until_recovery().await;
+    lookup_failure_keeps_custody_until_recovery(receive).await;
 }
 
-async fn lookup_failure_keeps_custody_until_recovery() {
+async fn lookup_failure_keeps_custody_until_recovery(receive: GatewayEvent) {
     const INPUT: &str = "a request while the replay lookup is down";
     let (harness, database, lookup_definition) = harness_with_replay_lookup_down().await;
     harness.register_channel_in_role_map();
     harness.cache_relay_transport();
 
     harness
-        .deliver_user_message(MESSAGE_ID, INPUT)
+        .deliver_user_message(MESSAGE_ID, INPUT, receive)
         .await
         .expect("the held message is handled");
 

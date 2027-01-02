@@ -60,7 +60,7 @@ fn lane_pending<'a>(e: &'a Value, consumed: &[String]) -> Vec<&'a str> {
         .collect()
 }
 
-fn thread_of(run: &Run) -> Option<u64> {
+pub(super) fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
 }
 
@@ -120,6 +120,43 @@ pub async fn parent_of<'e>(
 ) -> Result<(String, u64)> {
     let channels = AgentProviderChannels::load(pool, agent).await?;
     registered_parent(&channels, agent, by)
+}
+
+#[derive(Clone, PartialEq)]
+pub struct OwnerRoute(pub String, pub u64, pub Option<u64>);
+
+impl OwnerRoute {
+    pub fn target(&self) -> u64 {
+        self.2.unwrap_or(self.1)
+    }
+
+    pub fn recipient(&self, who: &str) -> Value {
+        json!([who, self.0, self.target()])
+    }
+}
+
+pub async fn owner_route<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    who: &str,
+    project: Option<&crate::db::projects::Project>,
+    second: Option<&str>,
+) -> Result<OwnerRoute> {
+    let selected = project
+        .filter(|_| second.is_none())
+        .and_then(|p| Some((p.owner_channel_id.as_deref()?, p.owner_parent_id.as_deref())));
+    let Some((id, parent)) = selected else {
+        let (provider, channel) = parent_of(db, who, second).await?;
+        return Ok(OwnerRoute(provider, channel, None));
+    };
+    let channel = channel_snowflake(parent.unwrap_or(id)).context("담당 채널이 없어요")?;
+    let thread = parent
+        .map(|_| channel_snowflake(id).context("담당 스레드가 없어요"))
+        .transpose()?;
+    let channels = AgentProviderChannels::load(db, who).await?;
+    let (provider, _) = channels
+        .registered_parent(channel, None)
+        .context("담당의 채널이 아니에요")?;
+    Ok(OwnerRoute(provider.as_str().to_owned(), channel, thread))
 }
 
 pub fn registered_parent(
@@ -830,6 +867,9 @@ impl Engine {
     }
 
     async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {
+        if let Some(bots) = &self.bots {
+            bots.drop_ended_runs(&self.pool).await;
+        }
         if let Some(thread) = thread_of(run)
             && self.over(run, by).await?.is_none()
         {
@@ -844,6 +884,9 @@ impl Engine {
             };
             if accepted && (self.agent_ports.end_turn)(thread).await != Ok(false) {
                 return Ok(());
+            }
+            if let Some(bot) = self.bots.as_deref() {
+                bot.withdraw_input(thread, origin(run)).await?;
             }
         }
         end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await

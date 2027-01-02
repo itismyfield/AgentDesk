@@ -44,14 +44,24 @@ function pairsById<T extends { id: string }>(earlier: T[], latest: T[]) {
 
 const criteriaOf = (stage?: Stage) => Array.isArray(stage?.criteria) ? stage.criteria : [];
 
-function RevisionChanges({ projectId, previous, stages, tr }: { projectId: string; previous: number; stages: Stage[]; tr: Tr }) {
+function sharedUpgrades(before?: Pipeline, after?: Pipeline) {
+  return (after?.uses ?? []).flatMap(by => {
+    const old = before?.uses?.find(use => use.name === by.name);
+    return old && old.revision !== by.revision ? [`${by.name} ${old.revision} → ${by.revision}`] : [];
+  });
+}
+
+function RevisionChanges({ projectId, previous, pipeline, stages, tr }: { projectId: string; previous: number; pipeline: Pipeline; stages: Stage[]; tr: Tr }) {
   const query = usePipelineRevision(projectId, previous);
   if (query.isError) {
     return <SectionErrorRetry message={tr("앞 판을 불러오지 못했어요.", "Could not load the previous revision.")} retryLabel={tr("다시 시도", "Retry")} onRetry={() => void query.refetch()} />;
   }
   if (!query.data) return <CardSkeleton label={tr("앞 판과 비교하는 중", "Comparing revisions")} />;
   const earlier = stagesOf(query.data);
-  return earlier && <StageChanges earlier={earlier} stages={stages} tr={tr} />;
+  return <>
+    {sharedUpgrades(query.data, pipeline).map(text => <Cap key={text}>{text}</Cap>)}
+    {earlier && <StageChanges earlier={earlier} stages={stages} tr={tr} />}
+  </>;
 }
 
 function describe(value: unknown): string {
@@ -138,7 +148,7 @@ function RevisionDetail({ projectId, revision, previous, isKo, tr }: { projectId
         <span>{pipeline.reason}</span>
         <Cap>{savedBy(pipeline, momentLabel(pipeline.created_at, isKo))}</Cap>
       </div>
-      {stages && previous !== undefined ? <RevisionChanges projectId={projectId} previous={previous} stages={stages} tr={tr} /> : null}
+      {stages && previous !== undefined ? <RevisionChanges projectId={projectId} previous={previous} pipeline={pipeline} stages={stages} tr={tr} /> : null}
       {stages ? (
         <KitCard as="section" aria-label={tr("단계", "Stages")}>
           <ol className="m-0 list-none p-0">
@@ -178,6 +188,7 @@ export function PipelineHistory({ projectId, isKo, tr }: { projectId: string; is
                   {index === 0 ? <Chip tone="accent">{tr("지금 정의", "Current")}</Chip> : null}
                 </span>
                 <span className="truncate text-[13px] leading-5 text-[var(--fg-dim)]">{plainLine(revision.reason)}</span>
+                {sharedUpgrades(query.data?.[index + 1], revision).map(text => <Cap key={text}>{text}</Cap>)}
                 <Cap className="truncate">{savedBy(revision, momentLabel(revision.created_at, isKo))}</Cap>
               </span>
               <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-faint)]" />

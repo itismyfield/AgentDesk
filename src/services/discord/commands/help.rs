@@ -1,7 +1,7 @@
 use super::super::{Data, Error, formatting::Context};
 use super::text_command_match::TEXT_COMMANDS;
+use crate::a2ui::command::reply;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::a2ui::command::reply;
 
 fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> String {
     let entry = provider.descriptor().ok();
@@ -74,7 +74,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
 
 #[doc = "사용할 수 있는 명령을 하는 일별로 살펴봅니다"]
 #[poise::command(slash_command, rename = "help")]
-pub(in crate::services::chat) async fn cmd_help(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_help(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
     let text = guide(&ctx.data().provider, &ctx.framework().options().commands);
     reply(ctx, &text, None, vec![]).await.map(drop)

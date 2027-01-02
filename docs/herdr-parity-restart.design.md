@@ -110,7 +110,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 
 ### 1.1 재시작 처리
 
-`/restart`와 `!restart`는 [같은 함수](../src/services/discord/commands/restart/channel.rs)에서
+`/restart`와 `!restart`는 [같은 함수](../src/services/chat/actions/channel_restart.rs)에서
 실행 호스트를 확인한다. 호스트가 관리하는 세션의 종료와 재개는
 [재시작 처리 코드](../src/services/chat/actions/restart_hosted.rs)에서 확인할 수 있다.
 

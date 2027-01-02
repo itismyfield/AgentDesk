@@ -20,6 +20,8 @@ mod board;
 #[cfg(unix)]
 mod loops;
 #[cfg(unix)]
+mod owner_channel;
+#[cfg(unix)]
 mod rules;
 #[cfg(unix)]
 mod waits;
@@ -384,6 +386,8 @@ impl Site {
         if let Some(port) = source["server"]["port"].as_u64() {
             config.server.port = port as u16;
         }
+        let base = source["cluster"]["api_base_url"].as_str();
+        config.cluster.api_base_url = base.map(str::to_owned);
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
         config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
         if let Some(agents) = source.get("agents") {
@@ -810,23 +814,62 @@ fn tick_engine(
 
 #[cfg(unix)]
 async fn item_lines(world: &world::World) -> Vec<String> {
+    let mut config = (*world.site.config).clone();
+    config.cluster.api_base_url = Some("https://desk.example.com".into());
     for _ in 0..3 {
         tick_engine(world, Some(world.bots()))
-            .tick(&world.site.config)
+            .tick(&config)
             .await
             .unwrap();
     }
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target, content FROM message_outbox WHERE reason_code = 'project_item' ORDER BY id",
+    let rows: Vec<(String, String, Option<Value>)> = sqlx::query_as(
+        "SELECT target || ' ' || bot, content, session_notice FROM message_outbox
+         WHERE reason_code IN ('project_item', 'project_merges') ORDER BY id",
     )
     .fetch_all(&world.site.pool)
     .await
     .unwrap();
     assert!(
-        rows.iter().all(|(target, _)| target == "channel:4242"),
+        rows.iter()
+            .all(|(target, ..)| target == "channel:4242 claude"),
         "{rows:?}"
     );
-    rows.into_iter().map(|(_, content)| content).collect()
+    let line = |(_, content, card): (String, String, Option<Value>)| {
+        let card = card.expect("every project notice is a card");
+        for part in ["title", "project", "reason"] {
+            assert!(content.contains(card[part].as_str().unwrap_or_default()));
+        }
+        assert!(
+            !content.contains("http") && !content.contains("<#"),
+            "{content}"
+        );
+        let links = card["links"].as_array().unwrap();
+        assert!(links.len() <= 1, "{card}");
+        let button = links.first().map(|link| link[0].as_str().unwrap());
+        let body = card["body"].as_str().unwrap_or_default();
+        let order = ["결정 보기", "PR 보기", "작업 대화 보기", "일감 보기"];
+        let first = order
+            .into_iter()
+            .find(|label| button == Some(*label) || body.contains(*label));
+        assert_eq!(button, first, "{card}");
+        if let Some(label) = button {
+            assert!(!body.contains(label), "{card}");
+        }
+        match card["kind"].as_str().unwrap() {
+            "merges" => assert!(card["items"][0]["url"].is_string(), "{card}"),
+            "stalled" => {
+                assert_eq!(button, Some("작업 대화 보기"), "{card}");
+                assert_eq!(
+                    body,
+                    "[일감 보기](<https://desk.example.com/projects?id=code&item=old>)"
+                );
+            }
+            "returned" => assert_eq!(button, Some("작업 대화 보기"), "{card}"),
+            _ => {}
+        }
+        content
+    };
+    rows.into_iter().map(line).collect()
 }
 
 #[cfg(unix)]
@@ -1028,7 +1071,7 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
+async fn a_finished_project_is_recorded_once_even_after_a_restart_pg() {
     let world = world::World::open().await;
     world.flag("land-two.hold");
     let server = world.serve(world::SOON);
@@ -1040,46 +1083,21 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.called("land-two", 1).await;
     world.lift("land-two.hold");
     world.steps("code", "two").await;
-    world.told(&[("4242", "code")]).await;
+    world.finished(&["code"]).await;
     drop(server);
     let server = world.serve(world::SOON);
-    let hidden = ["fixture", "value"].join("-");
-    let next = format!("B 완료 일감 <@42> password={hidden} {}", "가".repeat(120));
-    world.add("code", "again", &next).await;
+    world.add("code", "again", "B 완료 일감").await;
     world.steps("code", "again").await;
-    world.told(&[("4242", "code"), ("4242", "code")]).await;
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT content, session_key FROM message_outbox WHERE reason_code = 'project_done' ORDER BY id",
-    )
-    .fetch_all(&world.site.pool)
-    .await
-    .unwrap();
-    assert_eq!(rows.len(), 2);
-    let titles = rows
-        .iter()
-        .map(|(message, _)| {
-            let (_, end) = message.split_once("마지막 일감 ‘").unwrap();
-            end.strip_suffix("’까지 마쳤어요. 따로 하실 일은 없어요.")
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(titles[0], "A 완료 일감");
-    let title = titles[1];
-    assert!(title.starts_with("B 완료 일감"));
-    assert_eq!(title.chars().count(), 100);
-    assert!(!title.contains("<@42>"));
-    assert!(!title.contains(hidden.as_str()));
-    assert!(
-        rows.iter()
-            .all(|(_, key)| key.starts_with("project:code:done:"))
-    );
-    assert_ne!(rows[0].1, rows[1].1);
+    world.finished(&["code", "code"]).await;
     world.project("followup", world::headless()).await;
     world.add("followup", "three", "초안").await;
     world.steps("followup", "three").await;
-    world
-        .told(&[("4242", "code"), ("4242", "code"), ("4242", "followup")])
-        .await;
+    world.finished(&["code", "code", "followup"]).await;
+    let told: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(told, 0, "a finish leaves the user nothing to do");
     world.close(server).await;
 }
 
@@ -1836,5 +1854,186 @@ async fn a_split_file_must_be_in_main_or_made_by_an_earlier_item_pg() {
     let after = |by: &mut Value| by[1]["input"]["target_files"] = json!(["src/b.rs"]);
     let taken = site.offer(listed(&after)).await;
     assert!(taken.status.is_success(), "{}", taken.json());
+    site.close().await;
+}
+
+fn shared_check(project: &str, revision: i64) -> Value {
+    json!({"use": {"project": project, "revision": revision, "name": "검사 묶음",
+        "stages": ["check"], "bind": {"make": "write"}}})
+}
+
+fn with_shared(entry: Value) -> Value {
+    json!({"pipeline": "doc", "stages": [
+        {"id": "write", "name": "쓰기", "run": {"tool": "write"}, "outputs": {"doc": "data"}},
+        entry]})
+}
+
+impl Site {
+    async fn shared_projects(&self) {
+        self.project("base", "checked").await;
+        let project =
+            json!({"id": "doc", "workspace_id": "lab", "name": "문서", "status": "active"});
+        let body = json!({"project": project, "pipeline": with_shared(shared_check("base", 1))});
+        self.done("POST", "/projects", body).await;
+    }
+
+    async fn save_pipeline(&self, id: &str, revision: i64, definition: &Value) {
+        let save =
+            json!({"definition": definition, "expected_revision": revision, "reason": "고침"});
+        let path = format!("/projects/{id}/pipeline");
+        self.done("PUT", &path, save).await;
+    }
+
+    async fn hide_base(&self) {
+        self.sql("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#123456', 'member', '82')")
+            .await;
+        self.sql("UPDATE projects SET private = true, owner_user_id = 'u_other' WHERE id = 'base'")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn private_origin_is_indistinguishable_from_missing_project_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    site.hide_base().await;
+    site.sql("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'doc'")
+        .await;
+    site.project("own", "checked").await;
+    let ask = async |entry: Value, reason: &str| {
+        let save = json!({"definition": with_shared(entry), "expected_revision": 1,
+            "reason": "확인", "dry_run": true});
+        let refused = site.send("PUT", "/projects/own/pipeline", save).await;
+        refused.refused(422, reason).to_string()
+    };
+    let missing = ask(shared_check("nobody", 1), "shared_stage_missing").await;
+    let private = ask(shared_check("base", 1), "shared_stage_missing").await;
+    assert_eq!(private.replace("base", "nobody"), missing);
+    let mut nested = shared_check("doc", 1);
+    nested["use"]["bind"] = json!({"write": "write"});
+    let nested = ask(nested, "shared_stage_nested").await;
+    assert!(!nested.contains("base"), "{nested}");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn use_and_detach_save_replies_include_expanded_definition_and_uses_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let mut base = pipeline("checked");
+    base["stages"][1]["pass"][0]["value"] = json!(8);
+    site.save_pipeline("base", 1, &base).await;
+    let plain = site.get(path).await["pipeline"]["definition"].take();
+    let mut save = json!({"definition": with_shared(shared_check("base", 2)),
+        "expected_revision": 1, "reason": "올리기", "dry_run": true});
+    let raised = site.done("PUT", path, save.clone()).await;
+    let gate = &raised["definition"]["stages"][1]["pass"][0];
+    assert_eq!(
+        (&gate["value"], &raised["uses"][0]["revision"]),
+        (&json!(8), &json!(2))
+    );
+    save["definition"] = plain.clone();
+    let kept = site.done("PUT", path, save.clone()).await;
+    assert!(kept.get("definition").is_none() && kept.get("uses").is_none());
+    save["detach"] = json!(["검사 묶음"]);
+    let detached = site.done("PUT", path, save).await;
+    assert_eq!(
+        (&detached["definition"], &detached["uses"]),
+        (&plain, &json!([]))
+    );
+    site.close().await;
+}
+
+#[tokio::test]
+async fn shared_stages_are_stored_plain_with_their_origin_and_refused_alike_in_a_preview_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let shown = site.get(path).await;
+    let mut check = pipeline("checked")["stages"][1].take();
+    check["judges"] = json!("write");
+    assert_eq!(shown["pipeline"]["definition"], with_shared(check));
+    let uses = json!([shared_check("base", 1)["use"]]);
+    assert_eq!(shown["pipeline"]["uses"], uses);
+    assert!(shown.get("updates").is_none());
+
+    let project = json!({"id": "secret", "workspace_id": "lab", "name": "비공개", "private": true});
+    let body = json!({"project": project, "pipeline": pipeline("checked")});
+    site.done("POST", "/projects", body).await;
+    sqlx::query("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#123456', 'member', '82')")
+        .execute(&site.pool).await.unwrap();
+    sqlx::query("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'secret'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let mut nested = shared_check("doc", 1);
+    nested["use"]["bind"] = json!({});
+    let mut unknown = shared_check("base", 1);
+    unknown["use"]["stages"] = json!(["nothing"]);
+    let refusals = [
+        ("doc", shared_check("base", 9), "shared_stage_missing"),
+        ("doc", shared_check("nobody", 1), "shared_stage_missing"),
+        ("doc", unknown, "shared_stage_missing"),
+        ("doc", shared_check("doc", 1), "shared_stage_self"),
+        ("base", nested, "shared_stage_nested"),
+        ("doc", shared_check("secret", 1), "shared_stage_missing"),
+    ];
+    for (id, entry, reason) in refusals {
+        for dry_run in [true, false] {
+            let save = json!({"definition": with_shared(entry.clone()), "expected_revision": 1,
+                "reason": "교체", "dry_run": dry_run});
+            let path = format!("/projects/{id}/pipeline");
+            let refused = site.send("PUT", &path, save).await.refused(422, reason);
+            if reason == "shared_stage_nested" {
+                assert_eq!(refused["context"]["origin"], uses[0]);
+            }
+        }
+    }
+    sqlx::query("UPDATE projects SET owner_user_id = 'u_owner' WHERE id = 'secret'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let save = json!({"definition": with_shared(shared_check("secret", 1)),
+        "expected_revision": 1, "reason": "교체", "dry_run": true});
+    assert_eq!(site.done("PUT", path, save).await["dry_run"], true);
+
+    let copy = json!({"id": "copy", "workspace_id": "lab", "name": "복사"});
+    let copy = json!({"project": copy, "pipeline_from": "doc"});
+    site.done("POST", "/projects", copy).await;
+    let copied = site.get("/projects/copy/pipeline").await;
+    assert_eq!(copied["pipeline"]["uses"], uses);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_shared_stage_is_edited_only_after_its_group_is_detached_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let mut definition = site.get(path).await["pipeline"]["definition"].take();
+    definition["stages"][0]["name"] = json!("새로 쓰기");
+    site.save_pipeline("doc", 1, &definition).await;
+    let kept = site.get(path).await["pipeline"]["uses"].take();
+    assert_eq!(kept, json!([shared_check("base", 1)["use"]]));
+    definition["stages"][1]["pass"][0]["value"] = json!(1);
+    let mut save = json!({"definition": definition, "expected_revision": 2, "reason": "합격선", "dry_run": true});
+    for dry_run in [true, false] {
+        save["dry_run"] = json!(dry_run);
+        let refused = site.send("PUT", path, save.clone()).await;
+        let refused = refused.refused(422, "shared_stage_changed");
+        let context = &refused["context"];
+        let told = ["stage", "project", "name"].map(|key| &context[key]);
+        assert_eq!(told, ["check", "base", "검사 묶음"]);
+    }
+    save["detach"] = json!(["검사 묶음"]);
+    assert_eq!(site.done("PUT", path, save.clone()).await["revision"], 3);
+    let shown = site.get(path).await["pipeline"].take();
+    assert!(shown.get("uses").is_none());
+    assert_eq!(shown["definition"], definition);
+    save["expected_revision"] = json!(3);
+    site.send("PUT", path, save)
+        .await
+        .refused(422, "shared_stage_unknown");
     site.close().await;
 }

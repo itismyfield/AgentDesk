@@ -8201,7 +8201,7 @@
   },
   {
     "category": "queue",
-    "description": "Read the current pipeline definition and its revision.",
+    "description": "Read the current pipeline definition and its revision. pipeline.uses lists stage groups copied from other projects; updates lists the groups whose stages differ in a newer source revision.",
     "method": "GET",
     "params": {
       "id": {
@@ -8220,10 +8220,16 @@
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
+        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question. One entry of stages may instead be {\"use\": {project, revision, name, stages, bind}}: the server copies those stages from that saved revision of another project, renames stage ids in id, needs, judges, on_fail and each by bind, and stores plain stages. A later save that leaves the copied stages unchanged keeps their origin; changing one is refused with shared_stage_changed. To move to a newer revision, replace the copied stages with a new use entry. The reply to a save with use or detach also carries the expanded definition and uses. Other refusals: shared_stage_self, shared_stage_missing, shared_stage_nested, shared_stage_name_repeated.",
         "location": "body",
         "required": true,
         "type": "object"
+      },
+      "detach": {
+        "description": "Names of shared stage groups to turn into ordinary stages that can be edited here.",
+        "location": "body",
+        "required": false,
+        "type": "array"
       },
       "dry_run": {
         "description": "Check only.",
@@ -8330,11 +8336,11 @@
   },
   {
     "category": "queue",
-    "description": "The project id belongs in the URL. The JSON body must contain a separate id for the new item, for example {\"id\":\"review\",\"title\":\"Review changes\"}. Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "The project id belongs in the URL. The JSON body must contain a separate id for the new item, for example {\"id\":\"review\",\"title\":\"Review changes\"}. Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`, except agents (`X-Agent-Id`) must send non-empty `acceptance` or get 422 `acceptance_required`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
-        "description": "`{id, text}` completion criteria.",
+        "description": "`{id, text}` completion criteria. Required (non-empty) when called with `X-Agent-Id` (422 `acceptance_required`).",
         "location": "body",
         "required": false,
         "type": "array"
@@ -8665,7 +8671,7 @@
         "type": "integer"
       },
       "stage": {
-        "description": "Stage to redo.",
+        "description": "Stage to redo. A failed tool stage runs again alone.",
         "location": "body",
         "required": false,
         "type": "string"

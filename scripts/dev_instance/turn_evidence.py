@@ -3,7 +3,11 @@ from pathlib import Path
 import re
 
 from .config import provider_home
-from .files import InstanceError, read_regular_text, safe_absolute
+from .files import InstanceError, claude_home, read_regular_text, safe_absolute
+
+
+def _transcript_home(root, provider):
+    return claude_home(root) if provider == 'claude' else provider_home(root, provider)
 
 
 def transcript_request(path, provider, marker):
@@ -40,7 +44,7 @@ def transcript_request(path, provider, marker):
 
 
 def _matching_sessions(root, provider, marker):
-    home = safe_absolute(provider_home(root, provider))
+    home = safe_absolute(_transcript_home(root, provider))
     pattern = {'claude': 'projects/*/*.jsonl', 'codex': 'sessions/**/rollout-*.jsonl'}[provider]
     for path in home.glob(pattern):
         session, _ = transcript_request(path, provider, marker)
@@ -53,7 +57,7 @@ def provider_input(root, provider, marker):
         root = Path(root)
         (path, session), = _matching_sessions(root, provider, marker)
         pattern = f'projects/*/{session}.jsonl' if provider == 'claude' else f'sessions/**/rollout-*-{session}.jsonl'
-        unique, = provider_home(root, provider).glob(pattern)
+        unique, = _transcript_home(root, provider).glob(pattern)
         if unique != path:
             return None
         return path, session

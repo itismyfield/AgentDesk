@@ -52,6 +52,7 @@ struct Watch {
 
 pub(crate) fn signal_screen(channel: u64, keep: bool) {
     if let Some((_, tx)) = watches()
+        .active
         .get(&(channel, "antigravity".into()))
         .and_then(|w| w.typed.as_ref())
     {
@@ -59,7 +60,12 @@ pub(crate) fn signal_screen(channel: u64, keep: bool) {
     }
 }
 
-type Watches = HashMap<(u64, String), Watch>;
+#[derive(Default)]
+struct Watches {
+    active: HashMap<(u64, String), Watch>,
+    missing_screen_dirs: HashSet<PathBuf>,
+}
+
 static WATCHES: LazyLock<Mutex<Watches>> = LazyLock::new(Default::default);
 
 fn watches() -> MutexGuard<'static, Watches> {
@@ -67,7 +73,7 @@ fn watches() -> MutexGuard<'static, Watches> {
 }
 
 pub fn has_running(channel: u64, p: &str) -> bool {
-    watches().get(&(channel, p.into())).is_some_and(|w| {
+    watches().active.get(&(channel, p.into())).is_some_and(|w| {
         let state = w.activity.borrow();
         state.running || state.posting
     })
@@ -77,6 +83,7 @@ pub fn holds_background(channel: u64, p: &str) -> bool {
     has_running(channel, p)
         || recorded_state_for(channel, p).is_some_and(|turn| turn.background_since().is_some())
         || watches()
+            .active
             .get(&(channel, p.into()))
             .is_some_and(|watch| watch.activity.borrow().background)
 }
@@ -90,6 +97,7 @@ pub(crate) fn progressing(channel: u64, provider: &str) -> bool {
         return true;
     }
     let observed = watches()
+        .active
         .get(&(channel, provider.into()))
         .map(|watch| (watch.activity.borrow().progress, watch.dir.clone()));
     observed.is_some_and(|(progress, dir)| progress.recent(dir.as_deref()))
@@ -97,6 +105,7 @@ pub(crate) fn progressing(channel: u64, provider: &str) -> bool {
 
 pub fn relay_logs(provider: &str) -> BTreeSet<(u64, PathBuf)> {
     let watched: Vec<_> = watches()
+        .active
         .iter()
         .filter(|((_, watched), _)| watched == provider)
         .filter_map(|((channel, _), watch)| Some((*channel, watch.dir.as_ref()?.join(LOG))))
@@ -106,24 +115,28 @@ pub fn relay_logs(provider: &str) -> BTreeSet<(u64, PathBuf)> {
 
 pub(crate) fn watching_screen(channel: u64) -> bool {
     watches()
+        .active
         .get(&(channel, "antigravity".into()))
         .is_some_and(|w| w.typed.is_some())
 }
 
 pub fn watched(channel: u64, execution: Uuid) -> bool {
     watches()
+        .active
         .iter()
         .any(|((ch, _), w)| *ch == channel && w.execution == execution)
 }
 
 pub(super) fn owns(key: TurnKey) -> bool {
     watches()
+        .active
         .iter()
         .any(|((ch, _), w)| *ch == key.destination.get() && key.is_autonomous(w.execution))
 }
 
 pub async fn flush(channel: u64, limit: Duration) {
     let active: Vec<_> = watches()
+        .active
         .iter()
         .filter(|((ch, _), _)| *ch == channel)
         .map(|(_, w)| w.activity.clone())
@@ -140,6 +153,7 @@ pub async fn stop(channel: u64) -> Option<bool> {
 pub async fn stop_for(channel: u64, p: &str) -> Option<bool> {
     let (reply, stopped) = oneshot::channel();
     watches()
+        .active
         .get(&(channel, p.into()))
         .filter(|watch| watch.activity.borrow().running)?
         .stops
@@ -216,7 +230,7 @@ fn seat(
     });
     let mut watches = watches();
     let key = (channel, p.to_owned());
-    if watches.get(&key).is_some_and(|watch| {
+    if watches.active.get(&key).is_some_and(|watch| {
         watch.execution == execution
             && watch.typed.as_ref().map(|t| t.0) == typed.as_ref().map(|t| t.0)
     }) {
@@ -229,7 +243,11 @@ fn seat(
         activity: progress,
         dir,
     };
-    if let Some((_, tx)) = watches.insert(key.clone(), watch).and_then(|old| old.typed) {
+    if let Some((_, tx)) = watches
+        .active
+        .insert(key.clone(), watch)
+        .and_then(|old| old.typed)
+    {
         tx.send_replace(false);
     }
     Some((
@@ -251,9 +269,9 @@ struct Seat {
 
 impl Seat {
     fn release(&self, watches: &mut Watches) {
-        let current = watches.get(&self.key);
+        let current = watches.active.get(&self.key);
         if current.is_some_and(|watch| watch.stops.same_channel(&self.stops)) {
-            watches.remove(&self.key);
+            watches.active.remove(&self.key);
         }
     }
 }

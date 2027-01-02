@@ -163,7 +163,7 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     };
     let raw = serde_json::to_vec(&body).ok()?;
     let headers = HeaderMap::new();
-    let reply = deliver(caller, state, &agent, headers, &raw, Some(approval)).await;
+    let reply = deliver(caller.into(), state, &agent, headers, &raw, Some(approval)).await;
     if handoff {
         let result = resume_status(reply, &body["channel_id"]).0;
         setting.exchange(pool, "unconfirmed", result).await.ok()?;

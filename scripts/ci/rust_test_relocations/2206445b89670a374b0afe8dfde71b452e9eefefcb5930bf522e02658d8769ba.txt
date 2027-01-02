@@ -1,1 +1,1 @@
-adk-discord src/services/discord/a2ui/tests.rs services::discord::a2ui::tests::modal_select_rejects_invalid_forms adk-chat src/services/discord/a2ui/tests.rs services::chat::a2ui::tests::modal_select_rejects_invalid_forms
+adk-discord src/services/discord/a2ui/tests.rs services::discord::a2ui::tests::modal_select_rejects_invalid_forms adk-chat src/services/chat/a2ui/tests.rs services::chat::a2ui::tests::modal_select_rejects_invalid_forms

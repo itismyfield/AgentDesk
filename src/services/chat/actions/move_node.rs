@@ -1,7 +1,6 @@
 use super::node_choice::{NodePickerPending, STREAM_REQUIRED, UNCLEAR, default_home};
 use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
-use crate::domain::provider::ProviderKind;
 use crate::services::chat::actions::channel_control::{self, ChannelClearBody};
 use crate::services::chat::actions::control::{IdleClear, check_idle as mailbox_idle, clear_idle};
 use crate::services::cluster::intake_router_hook::owner_record::*;
@@ -760,7 +759,7 @@ pub async fn apply(
     let provider = &pick.provider;
     ensure!(provider == shared.provider.as_str());
     let blocked = |why| IdleBlock::new(parent, why);
-    if shared.provider == ProviderKind::Antigravity {
+    if shared.provider.stream_only() {
         ensure!(
             cutover::with_boot_channels(
                 |boot| boot.is_some_and(|b| b.relay_target(parent).is_some())
@@ -791,7 +790,7 @@ pub async fn apply(
     let old = old.as_str();
     let local = old == channel_control::local_node();
     idle_targets(&mut targets, &mut tx, runtime, &channels, old, local).await?;
-    if direct && shared.provider != ProviderKind::Antigravity {
+    if direct && !shared.provider.stream_only() {
         use crate::services::chat::runtime_store::channel_prefs::{surfaces, terminal_moves};
         use crate::services::session_host::terminal_choice::Mode;
         cutover::intake_route::configured_home(provider, parent).ok_or_else(|| blocked("home"))?;

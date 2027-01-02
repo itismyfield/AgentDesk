@@ -56,13 +56,6 @@ async fn forwarded(f: &Fixture, ctx: &IntakeRouterContext<'_>) -> i64 {
         other => panic!("{other:?}"),
     }
 }
-async fn notices(f: &Fixture) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE source='routing_transition'")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
-}
-
 async fn row(f: &Fixture, id: i64) -> (String, String, Option<i64>) {
     sqlx::query_as(
         "SELECT routing_state,target_instance_id,owner_generation FROM intake_outbox WHERE id=$1",
@@ -139,7 +132,6 @@ async fn input_fallback_queued_followers_resume_in_order_without_new_input_pg() 
     assert_eq!(follower.2.as_deref(), Some("follower reply"));
     assert_eq!(follower.3, Some(sources.clone()));
     assert_eq!(follower.4, serde_json::json!([bundle]));
-    assert_eq!(notices(&f).await, 1);
     f.finish().await;
 }
 
@@ -235,7 +227,7 @@ async fn acquire(f: &Fixture, id: &OwnerIdentity, instance: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn input_fallback_switch_resumes_retired_pending_and_announces_once_pg() {
+async fn input_fallback_switch_resumes_retired_pending_once_pg() {
     for (channel, placed) in [("73369412", true), ("73369413", false)] {
         let _config = install(active(channel));
         let f = Fixture::new(channel).await;
@@ -262,7 +254,6 @@ async fn input_fallback_switch_resumes_retired_pending_and_announces_once_pg() {
         .fetch_one(&f.pool)
         .await
         .unwrap();
-        let base = notices(&f).await;
         offline(&f, "mac-a").await;
         ctx.leader_instance_id = "mac-b";
         ctx.user_msg_id = "10001";
@@ -292,11 +283,6 @@ async fn input_fallback_switch_resumes_retired_pending_and_announces_once_pg() {
         assert_eq!(
             row(&f, r1).await,
             ("admitted".into(), "mac-b".into(), Some(1))
-        );
-        assert_eq!(
-            notices(&f).await - base,
-            1,
-            "{channel}: the move to mac-b is announced exactly once"
         );
         f.finish().await;
     }
@@ -545,6 +531,34 @@ async fn screen_first_input_and_routine_follow_agent_default_pg() {
         row(&f, next).await,
         ("admitted".into(), "mac-b".into(), Some(0))
     );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn person_message_follows_the_computer_that_took_the_routine_pg() {
+    use crate::services::tui_o::{cutover, ownership::execution};
+    let _config = install(|_| {});
+    let f = Fixture::new("8486047").await;
+    let _boot = home_boot(&f.channel, None);
+    let _core = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486047, "mac-a")]);
+    let _mode = ParentMode::set(8486047, Mode::Tui);
+    let mut tx = f.pool.begin().await.unwrap();
+    let id = OwnerIdentity::new("claude", &f.channel);
+    owner_record::acquire_owner_in_tx(&mut tx, &id, "mac-b")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let home = cutover::intake_route::site_executor("claude", 8486047);
+    let seen =
+        execution::read_observation_at(&f.pool, "claude", 8486047, "mac-a", home.as_deref()).await;
+    assert!(seen.is_err());
+    cutover::boot_snapshot()
+        .unwrap()
+        .observe_for("claude", 8486047, seen);
+    let mut ctx = home_input(&f.channel);
+    ctx.mode = IntakeRoutingMode::Enforce;
+    let pending = forwarded(&f, &ctx).await;
+    assert_eq!(row(&f, pending).await.1, "mac-b");
     f.finish().await;
 }
 

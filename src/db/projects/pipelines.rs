@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -7,7 +9,8 @@ use uuid::Uuid;
 
 use super::error::Result;
 use super::events::{pending_rules, record};
-use super::{Project, conflict, lock, missing, revise, write};
+use super::{Project, conflict, invalid, lock, missing, revise, write};
+use crate::domain::pipeline::{Use, stage_of};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -22,9 +25,224 @@ pub struct Revision {
     pub actor: String,
     pub reason: String,
     pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    pub uses: Option<Vec<Use>>,
 }
 
-pub use super::{parse_definition as parse, refused};
+impl Revision {
+    pub fn uses(&self) -> &[Use] {
+        self.uses.as_deref().unwrap_or_default()
+    }
+
+    pub fn altered<'a>(&'a self, by: &'a Use, next: &Value) -> Option<&'a str> {
+        by.ids()
+            .find(|id| stage_of(&self.definition, id) != stage_of(next, id))
+    }
+
+    fn carry(&self, draft: &Draft) -> Result<Vec<Use>> {
+        let named = |name: &String| self.uses().iter().any(|by| by.name == *name);
+        if let Some(name) = draft.detach.iter().find(|name| !named(name)) {
+            let rule = format!("떼어 낼 묶음({name})이 지금 정의에 없어요.");
+            return Err(invalid("shared_stage_unknown", rule).with_context("name", name));
+        }
+        let fresh: BTreeSet<&str> = draft.uses.iter().flat_map(Use::ids).collect();
+        let mut uses = draft.uses.clone();
+        for by in self.uses() {
+            let plain = |id: &str| !fresh.contains(id) && stage_of(&draft.definition, id).is_some();
+            if draft.detach.contains(&by.name) || !by.ids().any(plain) {
+                continue;
+            }
+            let replaced = by.ids().find(|id| !plain(id));
+            if let Some(stage) = replaced.or_else(|| self.altered(by, &draft.definition)) {
+                let (from, n) = (&by.project, by.revision);
+                let from = if from.is_empty() { "원본" } else { from };
+                let rule = format!(
+                    "{stage} 단계는 {from} 프로젝트의 {n}번째 정의에서 가져왔어요. \
+                    원본에서 고치거나 묶음({})을 떼어 낸 뒤 고쳐 주세요.",
+                    by.name
+                );
+                return Err(
+                    refused_use("shared_stage_changed", by, rule).with_context("stage", stage)
+                );
+            }
+            uses.push(by.clone());
+        }
+        distinct(&uses)?;
+        Ok(uses)
+    }
+}
+
+impl From<Revision> for Draft {
+    fn from(copied: Revision) -> Self {
+        Self {
+            definition: copied.definition,
+            uses: copied.uses.unwrap_or_default(),
+            detach: Vec::new(),
+        }
+    }
+}
+
+fn refused_use(reason: &str, by: &Use, rule: String) -> ProjectError {
+    let refused = invalid(reason, rule)
+        .with_context("name", &by.name)
+        .with_context("revision", by.revision);
+    match &*by.project {
+        "" => refused,
+        project => refused.with_context("project", project),
+    }
+}
+
+fn distinct(uses: &[Use]) -> Result<()> {
+    let mut names = BTreeSet::new();
+    let Some(by) = uses.iter().find(|by| !names.insert(&by.name)) else {
+        return Ok(());
+    };
+    let rule = format!("묶음 이름({})이 겹치니 다르게 적어 주세요.", by.name);
+    Err(refused_use("shared_stage_name_repeated", by, rule))
+}
+
+async fn origin(
+    conn: &mut PgConnection,
+    project: &str,
+    revision: Option<i64>,
+    owner: &str,
+) -> Result<Option<Option<Revision>>> {
+    let row: Option<Option<Json<Revision>>> = sqlx::query_scalar(
+        "SELECT to_jsonb(r) FROM projects p
+         LEFT JOIN project_pipeline_revisions r
+             ON r.project_id = p.id AND r.revision = COALESCE($2, p.pipeline_revision)
+         WHERE p.id = $1 AND (NOT p.private OR p.owner_user_id = $3)",
+    )
+    .bind(project)
+    .bind(revision)
+    .bind(owner)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.map(|revision| revision.map(|row| row.0)))
+}
+
+pub async fn veil(conn: &mut PgConnection, revisions: &mut [Revision]) -> Result<()> {
+    let listed = revisions.iter().flat_map(Revision::uses);
+    let listed: Vec<&str> = listed.map(|by| &*by.project).collect();
+    let visible: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT o.id FROM projects o JOIN projects p ON p.id = $2
+         WHERE o.id = ANY($1) AND (NOT o.private OR o.owner_user_id = p.owner_user_id)",
+    )
+    .bind(&listed)
+    .bind(revisions.first().map(|by| &*by.project_id))
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect();
+    let uses = revisions.iter_mut().flat_map(|by| by.uses.iter_mut());
+    for by in uses.flatten().filter(|by| !visible.contains(&by.project)) {
+        by.project.clear();
+    }
+    Ok(())
+}
+
+async fn fetch(conn: &mut PgConnection, (id, owner): (&str, &str), by: &Use) -> Result<Vec<Value>> {
+    let (from, n) = (&by.project, by.revision);
+    if from == id {
+        let rule = "자기 프로젝트의 단계는 묶음으로 가져올 수 없어요.";
+        return Err(refused_use("shared_stage_self", by, rule.to_owned()));
+    }
+    let gone = |what: String| refused_use("shared_stage_missing", by, what);
+    let found = origin(conn, from, Some(n), owner).await?;
+    let source = found.ok_or_else(|| gone(format!("원본 프로젝트({from})를 찾지 못했어요.")))?;
+    let source = source.ok_or_else(|| gone(format!("{from} 프로젝트에 {n}번째 정의가 없어요.")))?;
+    let first = source.uses().iter().find_map(|first| {
+        let stage = first.ids().find(|id| by.stages.iter().any(|s| s == id))?;
+        Some((first.clone(), stage))
+    });
+    if let Some((mut first, stage)) = first {
+        let mut rule = format!("{from}의 {stage} 단계도 가져온 단계예요.");
+        if origin(conn, &first.project, None, owner).await?.is_some() {
+            rule += &format!(
+                " 첫 원본인 {} 프로젝트의 {}번째 정의에서 바로 가져와 주세요.",
+                first.project, first.revision
+            );
+        } else {
+            first.project.clear();
+        }
+        return Err(refused_use("shared_stage_nested", by, rule)
+            .with_context("stage", stage)
+            .with_context("origin", first));
+    }
+    let lost = |id: &&String| stage_of(&source.definition, id).is_none();
+    if let Some(stage) = by.stages.iter().find(lost) {
+        let rule = format!("{from}의 {n}번째 정의에 {stage} 단계가 없어요.");
+        return Err(gone(rule).with_context("stage", stage));
+    }
+    let stages = by.expand(&source.definition);
+    stages.map_err(|problem| refused(vec![problem]))
+}
+
+pub async fn expand(
+    conn: &mut PgConnection,
+    consumer: (&str, &str),
+    source: &Value,
+    detach: Vec<String>,
+) -> Result<Draft> {
+    let mut draft = Draft {
+        detach,
+        ..Draft::from(source)
+    };
+    let Some(written) = source["stages"].as_array() else {
+        return Ok(draft);
+    };
+    let mut stages = Vec::new();
+    for (index, stage) in written.iter().enumerate() {
+        let shared = Use::read(&format!("stages[{index}]"), stage);
+        match shared.map_err(|problem| refused(vec![problem]))? {
+            None => stages.push(stage.clone()),
+            Some(by) => {
+                stages.extend(fetch(conn, consumer, &by).await?);
+                draft.uses.push(by);
+            }
+        }
+    }
+    distinct(&draft.uses)?;
+    draft.definition["stages"] = Value::Array(stages);
+    Ok(draft)
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineUseUpdate"))]
+pub struct UseUpdate {
+    name: String,
+    revision: i64,
+}
+
+pub async fn updates(
+    conn: &mut PgConnection,
+    current: &Revision,
+    owner: &str,
+) -> Result<Vec<UseUpdate>> {
+    let mut updates = Vec::new();
+    for by in current.uses() {
+        let found = origin(conn, &by.project, None, owner).await?;
+        let newer = |latest: &Revision| latest.revision > by.revision;
+        let Some(latest) = found.flatten().filter(newer) else {
+            continue;
+        };
+        let own: Option<Vec<_>> = by
+            .ids()
+            .map(|id| stage_of(&current.definition, id).cloned())
+            .collect();
+        if by.expand(&latest.definition).ok() != own {
+            updates.push(UseUpdate {
+                name: by.name.clone(),
+                revision: latest.revision,
+            });
+        }
+    }
+    Ok(updates)
+}
+
+pub use super::{Draft, ProjectError, parse_definition as parse, refused};
 
 pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> Result<Revision> {
     let row: Option<Json<Revision>> = sqlx::query_scalar(
@@ -59,7 +277,9 @@ pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
             .reason
             .insert_str(0, &format!("구현 설명 시험 중 {done}/{TRIAL_ITEMS} · "));
     }
-    Ok(rows.into_iter().map(|row| row.0).collect())
+    let mut rows: Vec<Revision> = rows.into_iter().map(|row| row.0).collect();
+    veil(&mut *pool.acquire().await?, &mut rows).await?;
+    Ok(rows)
 }
 
 pub async fn candidates(pool: &PgPool, project: &str) -> Result<Vec<Value>> {
@@ -81,24 +301,31 @@ pub struct Saved {
     revision: i64,
     new_definition_items: i64,
     old_definition_items: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    definition: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    uses: Option<Vec<Use>>,
 }
 
 pub async fn save(
     pool: &PgPool,
     project: &str,
     wanted: (i64, bool),
-    source: &Value,
+    source: impl Into<Draft>,
     actor: &str,
     why: &str,
     workspaces: &super::Workspaces,
 ) -> Result<Saved> {
+    let draft = source.into();
     let mut tx = pool.begin().await?;
     let mut p = lock(&mut tx, project).await?;
     let saved = save_locked(
         &mut tx,
         &mut p,
         wanted,
-        source,
+        &draft,
         Change::Manual(actor),
         why,
         workspaces,
@@ -118,14 +345,14 @@ pub async fn save_locked(
     tx: &mut PgConnection,
     project: &mut Project,
     (expected, dry_run): (i64, bool),
-    definition: &Value,
+    draft: &Draft,
     change: Change<'_>,
     reason: &str,
     workspaces: &super::Workspaces,
 ) -> Result<Saved> {
     project.edit_at(tx, false).await?;
+    let current = get(tx, &project.id, project.pipeline_revision).await?;
     if expected != project.pipeline_revision {
-        let current = get(tx, &project.id, project.pipeline_revision).await?;
         let changed = conflict(
             "pipeline_revision_conflict",
             "정의가 그사이 바뀌었습니다. 다시 읽고 고치세요.",
@@ -135,8 +362,12 @@ pub async fn save_locked(
             .with_context("current_revision", current.revision)
             .with_context("current_actor", current.actor));
     }
+    let mut shown = current.clone();
+    veil(tx, std::slice::from_mut(&mut shown)).await?;
+    let told = shown.carry(draft)?;
+    let uses = current.carry(draft)?;
     if !project.goals.is_empty() {
-        project.check_goals(workspaces, &parse(definition)?)?;
+        project.check_goals(workspaces, &parse(&draft.definition)?)?;
     }
     let (new_definition_items, old_definition_items): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE pipeline_revision_id IS NULL AND status NOT IN ('done','cancelled')),
@@ -164,16 +395,19 @@ pub async fn save_locked(
             record(tx, project.at(), "rule_declined", actor, note).await?;
         }
         project.pipeline_revision += 1;
-        revise(tx, project, definition, actor, reason).await?;
+        revise(tx, project, (&draft.definition, &uses), actor, reason).await?;
         write(tx, project).await?;
         let saved = json!({"revision": project.pipeline_revision, "reason": reason});
         record(tx, project.at(), "pipeline_saved", actor, saved).await?;
     }
+    let shared = !draft.uses.is_empty() || !draft.detach.is_empty();
     Ok(Saved {
         dry_run,
         revision: project.pipeline_revision,
         new_definition_items,
         old_definition_items,
+        definition: shared.then(|| draft.definition.clone()),
+        uses: shared.then_some(told),
     })
 }
 

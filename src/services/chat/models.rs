@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::domain::provider::{ProviderKind, provider_catalog};
+use crate::domain::provider::{ProviderKind, SettingMethod};
 use crate::services::agy_acp::relay::launch::last_model_options;
 
 pub mod auto;
@@ -186,10 +186,27 @@ pub fn selectable_models(provider: &ProviderKind) -> impl Iterator<Item = ModelC
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum AutoTier {
     Middle,
     Highest,
+}
+
+impl AutoTier {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "middle" => Some(Self::Middle),
+            "highest" => Some(Self::Highest),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedDifficulty {
+    tier: AutoTier,
+    effort: Option<&'static str>,
+    first_company: Option<&'static str>,
 }
 
 type AutoDifficulty = (
@@ -232,38 +249,138 @@ const AUTO_DIFFICULTIES: [AutoDifficulty; 4] = [
 ];
 const AUTO_USUAL_DIFFICULTY: &str = AUTO_DIFFICULTIES[1].0;
 
-pub fn auto_first_companies() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
-    AUTO_DIFFICULTIES
-        .iter()
-        .map(|(difficulty, .., first)| (*difficulty, *first))
+fn live_auto_models_config() -> crate::config::AutoModelsConfig {
+    crate::config_live_reload::current()
+        .map(|config| config.discord.auto_models.clone())
+        .unwrap_or_default()
 }
 
-fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
+fn canonical_effort(raw: &str) -> Option<&'static str> {
+    effort::LEVELS.iter().copied().find(|known| *known == raw)
+}
+
+fn canonical_provider_id(raw: &str) -> Option<&'static str> {
+    ProviderKind::from_str(raw)?
+        .descriptor()
+        .ok()
+        .map(|entry| entry.id)
+}
+
+fn auto_difficulty(
+    settings: &crate::config::AutoModelsConfig,
+    difficulty: &str,
+) -> Option<ResolvedDifficulty> {
+    let (_, _, default_tier, default_effort, default_first) = AUTO_DIFFICULTIES
+        .iter()
+        .find(|(name, ..)| *name == difficulty)?;
+    let rule = settings.difficulties.get(difficulty);
+    let tier = rule
+        .and_then(|rule| rule.tier.as_deref())
+        .and_then(AutoTier::parse)
+        .unwrap_or(*default_tier);
+    let effort = match rule.and_then(|rule| rule.effort.as_ref()) {
+        Some(Some(level)) => canonical_effort(level),
+        Some(None) => None,
+        None => *default_effort,
+    };
+    let first_company = match rule.and_then(|rule| rule.first_company.as_ref()) {
+        Some(Some(company)) => canonical_provider_id(company),
+        Some(None) => None,
+        None => *default_first,
+    };
+    Some(ResolvedDifficulty {
+        tier,
+        effort,
+        first_company,
+    })
+}
+
+pub fn auto_first_companies() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    let settings = live_auto_models_config();
+    AUTO_DIFFICULTIES
+        .map(|(difficulty, ..)| {
+            let first = auto_difficulty(&settings, difficulty).and_then(|rule| rule.first_company);
+            (difficulty, first)
+        })
+        .into_iter()
+}
+
+fn named_effort<'a>(provider: &ProviderKind, model: &'a str) -> Option<&'a str> {
+    let named = provider.session_feature(|f| f.effort) == Ok(SettingMethod::AcpOption);
+    named
+        .then(|| crate::services::agy_acp::effort_suffix(model))
+        .flatten()
+}
+
+fn model_without_effort<'a>(provider: &ProviderKind, model: &'a str) -> &'a str {
+    named_effort(provider, model)
+        .and_then(|level| model.strip_suffix(level)?.strip_suffix('-'))
+        .unwrap_or(model)
+}
+
+fn highest_requires_work(
+    settings: &crate::config::AutoModelsConfig,
+    provider: &ProviderKind,
+) -> Option<bool> {
+    let entry = provider.descriptor().ok()?;
+    Some(
+        settings
+            .provider_override(provider)
+            .and_then(|tiers| tiers.highest_requires_work)
+            .unwrap_or(entry.model_tiers.highest_requires_work),
+    )
+}
+
+fn in_auto_tier(
+    settings: &crate::config::AutoModelsConfig,
+    provider: &ProviderKind,
+    tier: AutoTier,
+    model: &str,
+) -> bool {
     let Ok(entry) = provider.descriptor() else {
         return false;
     };
-    let families = match tier {
+    let override_tiers = settings.provider_override(provider);
+    let id_prefix = override_tiers
+        .and_then(|tiers| tiers.id_prefix.as_deref())
+        .unwrap_or(entry.model_tiers.id_prefix);
+    let custom = override_tiers.and_then(|tiers| match tier {
+        AutoTier::Middle => tiers.middle.as_deref(),
+        AutoTier::Highest => tiers.highest.as_deref(),
+    });
+    let defaults = match tier {
         AutoTier::Middle => entry.model_tiers.middle,
         AutoTier::Highest => entry.model_tiers.highest,
     };
-    model
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|part| families.iter().any(|name| part.eq_ignore_ascii_case(name)))
+    let listed = |part: &str| match custom {
+        Some(families) => families.iter().any(|name| part.eq_ignore_ascii_case(name)),
+        None => defaults.iter().any(|name| part.eq_ignore_ascii_case(name)),
+    };
+    let base = model_without_effort(provider, model);
+    let base = base.strip_suffix("[1m]").unwrap_or(base);
+    if listed(base) {
+        return true;
+    }
+    let mut parts = base.split(['-', '.', '_']);
+    if !parts
+        .next()
+        .is_some_and(|part| part.eq_ignore_ascii_case(id_prefix))
+    {
+        return false;
+    }
+    let mut names =
+        parts.filter(|part| part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()));
+    names.next().is_some_and(listed) && names.next().is_none()
 }
 
-fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
-    known_models(provider).into_iter().filter(|entry| {
-        is_valid_discord_select_option_value(&entry.value)
-            && !is_auto_picker_value(&entry.value)
-            && !entry.value.trim().is_empty()
-            && !entry.value.contains(char::is_control)
-            && ![&entry.value, &entry.label].iter().any(|name| {
-                let name = name.to_ascii_lowercase();
-                provider_catalog()
-                    .iter()
-                    .flat_map(|entry| entry.model_tiers.lowest)
-                    .any(|family| name.contains(family))
-            })
+fn auto_models<'a>(
+    settings: &'a crate::config::AutoModelsConfig,
+    provider: &'a ProviderKind,
+) -> impl Iterator<Item = ModelCatalogEntry> + 'a {
+    selectable_models(provider).filter(move |entry| {
+        [AutoTier::Middle, AutoTier::Highest]
+            .into_iter()
+            .any(|tier| in_auto_tier(settings, provider, tier, &entry.value))
     })
 }
 
@@ -412,7 +529,7 @@ pub mod settings {
         })
     }
 
-    pub(in crate::services::chat) async fn save_auto_model_mode(
+    pub async fn save_auto_model_mode(
         data: &crate::services::chat::Data,
         channel: ChannelId,
         user: UserId,

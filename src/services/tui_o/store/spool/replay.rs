@@ -1,4 +1,4 @@
-use crate::services::tui_o::shadow::capture::stat;
+use crate::services::tui_o::shadow::{UnitKey, capture::stat};
 use std::io::{Seek, SeekFrom};
 use std::ops::Range;
 
@@ -53,6 +53,8 @@ pub(super) struct StoredCursor {
     #[serde(default)]
     pub(super) settled_replay: Option<SettledReplayProof>,
     #[serde(default)]
+    pub(super) replay_ends: Vec<String>,
+    #[serde(default)]
     pub(super) spool_tip: Option<SpoolTip>,
 }
 
@@ -62,8 +64,29 @@ pub(in crate::services::tui_o::store) struct CursorDocument<'a> {
     pub(super) cursor: &'a Cursor,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) settled_replay: Option<&'a SettledReplayProof>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    pub(super) replay_ends: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) spool_tip: Option<&'a SpoolTip>,
+}
+
+pub(super) fn write_cursor(
+    dir: &Path,
+    key: &str,
+    cursor: &Cursor,
+    replay: Option<(&SettledReplayProof, &[String])>,
+    spool_tip: Option<&SpoolTip>,
+) -> Result<(), StoreError> {
+    let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
+    durable::replace_json(
+        &path,
+        &CursorDocument {
+            cursor,
+            settled_replay: replay.map(|(proof, _)| proof),
+            replay_ends: replay.map_or(&[], |(_, ends)| ends),
+            spool_tip,
+        },
+    )
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -84,44 +107,100 @@ impl SpoolTip {
     }
 }
 
+pub(super) fn eligible(cursor: &Cursor, proof: &SettledReplayProof) -> bool {
+    proof.identity_version == IDENTITY_VERSION
+        && proof.captured_through <= cursor.captured_through
+        && (proof.captured_through != cursor.captured_through
+            || proof.prefix_hash == cursor.prefix_hash)
+        && proof.previous_through.is_none()
+        && proof.open_holes.len() <= MAX_HOLES
+        && proof.segment_manifests.last().map(|seg| seg.end) == Some(proof.captured_through)
+        && proof
+            .segment_manifests
+            .iter()
+            .all(|seg| seg.start <= seg.end)
+        && proof
+            .segment_manifests
+            .windows(2)
+            .all(|pair| pair[0].start < pair[1].start && pair[0].end == pair[1].start)
+        && proof.open_holes.iter().all(|hole| {
+            hole.source_range.start < hole.source_range.end
+                && hole.source_range.end <= proof.captured_through
+        })
+        && proof
+            .open_holes
+            .windows(2)
+            .all(|pair| pair[0].source_range.end <= pair[1].source_range.start)
+}
+
 pub(super) fn selected<'a>(
     cursor: &Cursor,
     saved: Option<&'a SettledReplayProof>,
     logged: Option<&'a SettledReplayProof>,
 ) -> Option<&'a SettledReplayProof> {
-    let eligible = |proof: &&SettledReplayProof| {
-        proof.identity_version == IDENTITY_VERSION
-            && proof.captured_through <= cursor.captured_through
-            && (proof.captured_through != cursor.captured_through
-                || proof.prefix_hash == cursor.prefix_hash)
-            && proof.previous_through.is_none()
-            && proof.open_holes.len() <= MAX_HOLES
-            && proof.segment_manifests.last().map(|seg| seg.end) == Some(proof.captured_through)
-            && proof
-                .segment_manifests
-                .iter()
-                .all(|seg| seg.start <= seg.end)
-            && proof
-                .segment_manifests
-                .windows(2)
-                .all(|pair| pair[0].start < pair[1].start && pair[0].end == pair[1].start)
-            && proof.open_holes.iter().all(|hole| {
-                hole.source_range.start < hole.source_range.end
-                    && hole.source_range.end <= proof.captured_through
-            })
-            && proof
-                .open_holes
-                .windows(2)
-                .all(|pair| pair[0].source_range.end <= pair[1].source_range.start)
-    };
     saved
         .into_iter()
         .chain(logged)
-        .filter(eligible)
+        .filter(|proof| eligible(cursor, proof))
         .max_by_key(|p| (p.captured_through, std::cmp::Reverse(p.open_holes.len())))
 }
 
+pub(super) fn governing_proofs<'a>(
+    cursor: &Cursor,
+    saved: Option<&'a SettledReplayProof>,
+    logged: Option<&'a SettledReplayProof>,
+) -> impl Iterator<Item = &'a SettledReplayProof> + use<'a> {
+    let primary = selected(cursor, saved, logged);
+    let competing = saved.into_iter().chain(logged).find(|other| {
+        eligible(cursor, other) && primary.is_some_and(|proof| proof.conflicts_with(other))
+    });
+    primary.into_iter().chain(competing)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::services::tui_o) struct ReplayContext<'a> {
+    pub scope: ReplayScope,
+    pub ends: &'a [String],
+}
+
+impl From<ReplayScope> for ReplayContext<'_> {
+    fn from(scope: ReplayScope) -> Self {
+        Self { scope, ends: &[] }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::services::tui_o) enum ReplayPass {
+    Full,
+    Proof { skipped_suffix: bool },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::services::tui_o) enum ReplayDecision {
+    Proof,
+    MissingProof,
+    LedgerBlocked,
+    IncompatibleProof,
+    DependentTail,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::services::tui_o) enum BackfillDecision {
+    Saved,
+    LedgerBlocked,
+    MissingSource,
+    CurrentProof,
+    NotCertifiable,
+}
+
 impl SettledReplayProof {
+    pub(super) fn conflicts_with(&self, other: &Self) -> bool {
+        self.scope() != other.scope()
+            || (self.captured_through == other.captured_through
+                && (self.segment_manifests != other.segment_manifests
+                    || self.prefix_hash != other.prefix_hash))
+    }
+
     pub(super) fn manifest(&self, start: u64) -> Option<&SegmentManifest> {
         let at = self
             .segment_manifests
@@ -326,6 +405,44 @@ impl SourceSpool {
         )
     }
 
+    pub(super) fn replay_proof_for_scope<'a>(
+        &'a self,
+        ledger: &'a LedgerState,
+        scope: ReplayScope,
+    ) -> Result<Option<&'a SettledReplayProof>, StoreError> {
+        self.proof_for_scope(ledger.settled_replay(&self.cursor.source), scope.into())
+    }
+
+    fn proof_for_scope<'a>(
+        &'a self,
+        logged: Option<&'a SettledReplayProof>,
+        context: ReplayContext<'_>,
+    ) -> Result<Option<&'a SettledReplayProof>, StoreError> {
+        let scope = context.scope;
+        let scoped = |p: &&SettledReplayProof| p.scope() == scope;
+        let saved = self
+            .settled_replay
+            .as_ref()
+            .filter(scoped)
+            .filter(|_| self.replay_ends == context.ends);
+        let logged = logged.filter(scoped).filter(|_| context.ends.is_empty());
+        let first = selected(&self.cursor, saved, logged);
+        if let Some(proof) = first
+            && self.usable(proof, scope)?
+        {
+            return Ok(Some(proof));
+        }
+        let second = selected(
+            &self.cursor,
+            saved.filter(|p| !first.is_some_and(|f| std::ptr::eq(*p, f))),
+            logged.filter(|p| !first.is_some_and(|f| std::ptr::eq(*p, f))),
+        );
+        match second {
+            Some(proof) if self.usable(proof, scope)? => Ok(Some(proof)),
+            _ => Ok(None),
+        }
+    }
+
     fn segment_for(&self, range: &Range<u64>) -> Option<&Segment> {
         let at = self
             .segments
@@ -341,20 +458,31 @@ impl SourceSpool {
         key: &str,
         proof: SettledReplayProof,
     ) -> Result<(), StoreError> {
+        self.save_replay_with_ends(dir, key, proof, &[])
+    }
+
+    fn save_replay_with_ends(
+        &mut self,
+        dir: &Path,
+        key: &str,
+        proof: SettledReplayProof,
+        ends: &[String],
+    ) -> Result<(), StoreError> {
         write_cursor(
             dir,
             key,
             &self.cursor,
-            Some(&proof),
+            Some((&proof, ends)),
             self.spool_tip.as_ref(),
         )?;
         self.settled_replay = Some(proof);
+        self.replay_ends = ends.to_vec();
         Ok(())
     }
 
-    pub(super) fn certify(
+    pub(super) fn certify<'a>(
         &self,
-        (bind_seq, owed_from, projection): ReplayScope,
+        context: impl Into<ReplayContext<'a>>,
         holes: &[Range<u64>],
         previous: Option<&SettledReplayProof>,
     ) -> Result<Option<SettledReplayProof>, StoreError> {
@@ -367,8 +495,21 @@ impl SourceSpool {
         if holes.len() > MAX_HOLES || holes.windows(2).any(|pair| pair[0].end > pair[1].start) {
             return Ok(None);
         }
-        if let Some(proof) = selected(&self.cursor, self.settled_replay.as_ref(), previous)
-            && proof.scope() == (bind_seq, owed_from, projection)
+        let context = context.into();
+        let scope = context.scope;
+        let (bind_seq, owed_from, projection) = scope;
+        let candidate = if previous.is_none() {
+            self.proof_for_scope(None, context)?
+        } else {
+            selected(
+                &self.cursor,
+                self.settled_replay
+                    .as_ref()
+                    .filter(|p| p.scope() == scope && self.replay_ends == context.ends),
+                previous.filter(|p| p.scope() == scope),
+            )
+        };
+        if let Some(proof) = candidate
             && proof.captured_through == self.cursor.captured_through
             && proof.open_holes.iter().map(|h| &h.source_range).eq(&holes)
             && self
@@ -483,40 +624,52 @@ impl ChannelStore {
         {
             return None;
         }
-        let proof = spool.replay_proof(&self.ledger)?;
-        (proof.captured_through == spool.cursor.captured_through
-            && proof.open_holes.is_empty()
-            && spool.usable(proof, scope).ok()?)
-        .then_some(proof.captured_any)
+        let proof = spool.replay_proof_for_scope(&self.ledger, scope).ok()??;
+        (proof.captured_through == spool.cursor.captured_through && proof.open_holes.is_empty())
+            .then_some(proof.captured_any)
     }
 
-    pub(in crate::services::tui_o) fn backfill_replay(
+    pub(in crate::services::tui_o) fn backfill_replay<'a>(
         &mut self,
         source: &SourceId,
-        scope: ReplayScope,
+        context: impl Into<ReplayContext<'a>>,
         holes: &[Range<u64>],
-    ) -> Result<(), StoreError> {
+        full_replay: bool,
+    ) -> Result<BackfillDecision, StoreError> {
         self.mutate(|store| {
             if store.ledger.violation().is_some() || store.ledger.unresolved().is_some() {
-                return Ok(());
+                return Ok(BackfillDecision::LedgerBlocked);
             }
             let key = source_key(source);
             let Some(spool) = store.sources.get_mut(&key) else {
-                return Ok(());
+                return Ok(BackfillDecision::MissingSource);
             };
-            let extend = spool.cursor.retired
-                && holes.is_empty()
-                && spool
-                    .replay_proof(&store.ledger)
-                    .is_some_and(|proof| proof.scope() == scope);
-            if (extend
-                || (spool.settled_replay.is_none()
-                    && store.ledger.settled_replay(source).is_none()))
-                && let Some(proof) = spool.certify(scope, holes, None)?
-            {
-                spool.save_replay(&store.dir, &key, proof)?;
+            let context = context.into();
+            let current = spool.proof_for_scope(store.ledger.settled_replay(source), context)?;
+            let can_advance = full_replay || !context.ends.is_empty();
+            if current.is_some_and(|proof| {
+                !(spool.cursor.retired && holes.is_empty())
+                    && !(can_advance && proof.captured_through < spool.cursor.captured_through)
+            }) {
+                return Ok(BackfillDecision::CurrentProof);
             }
-            Ok(())
+            let current = current.is_some_and(|proof| {
+                proof.captured_through == spool.cursor.captured_through
+                    && proof
+                        .open_holes
+                        .iter()
+                        .map(|hole| &hole.source_range)
+                        .eq(holes)
+            });
+            if let Some(proof) = spool.certify(context, holes, None)? {
+                spool.save_replay_with_ends(&store.dir, &key, proof, context.ends)?;
+                return Ok(BackfillDecision::Saved);
+            }
+            Ok(if current {
+                BackfillDecision::CurrentProof
+            } else {
+                BackfillDecision::NotCertifiable
+            })
         })
     }
 
@@ -540,27 +693,37 @@ impl ChannelStore {
         })
     }
 
-    pub(in crate::services::tui_o) fn for_each_replay_frame(
+    pub(in crate::services::tui_o) fn for_each_replay_frame<'a>(
         &mut self,
         source: &SourceId,
-        scope: ReplayScope,
-        mut allow_tail: impl FnMut(&SpoolFrame, u32, &LedgerState) -> bool,
-        mut visit: impl FnMut(SpoolFrame, u32, &LedgerState, bool),
-    ) -> Result<bool, StoreError> {
-        let replay = self.mutate(|store| {
+        context: impl Into<ReplayContext<'a>>,
+        mut allow_tail: impl FnMut(&SpoolFrame, u32, &dyn Fn(&UnitKey) -> bool) -> bool,
+        mut visit: impl FnMut(SpoolFrame, u32, &LedgerState, ReplayPass),
+    ) -> Result<(bool, ReplayDecision), StoreError> {
+        let (replay, decision) = self.mutate(|store| {
             let spool = store
                 .sources
                 .get(&source_key(source))
                 .ok_or_else(|| rejected("source not attached"))?;
-            let Some(proof) = spool.replay_proof(&store.ledger) else {
-                return Ok(None);
-            };
-            if store.ledger.violation().is_some()
-                || store.ledger.unresolved().is_some()
-                || !spool.usable(proof, scope)?
-            {
-                return Ok(None);
+            if store.ledger.violation().is_some() || store.ledger.unresolved().is_some() {
+                return Ok((None, ReplayDecision::LedgerBlocked));
             }
+            let context = context.into();
+            let Some(proof) =
+                spool.proof_for_scope(store.ledger.settled_replay(source), context)?
+            else {
+                return Ok((
+                    None,
+                    if spool.settled_replay.is_some()
+                        || store.ledger.settled_replay(source).is_some()
+                    {
+                        ReplayDecision::IncompatibleProof
+                    } else {
+                        ReplayDecision::MissingProof
+                    },
+                ));
+            };
+            let in_prefix = |key: &_| store.ledger.in_replay_prefix(source, proof, key);
             for segment in spool
                 .segments
                 .iter()
@@ -569,11 +732,11 @@ impl ChannelStore {
                 let mut independent = true;
                 segment.replay_tail(proof, |frame| {
                     if independent && frame.end() <= spool.cursor.captured_through {
-                        independent = allow_tail(&frame, segment.identity_version, &store.ledger);
+                        independent = allow_tail(&frame, segment.identity_version, &in_prefix);
                     }
                 })?;
                 if !independent {
-                    return Ok(None);
+                    return Ok((None, ReplayDecision::DependentTail));
                 }
             }
             let mut holes = proof.open_holes.iter().peekable();
@@ -588,31 +751,39 @@ impl ChannelStore {
                         {
                             let frame = segment.replay_hole(&mut reader, hole)?;
                             let skipped_suffix = holes.peek().is_none()
-                                && hole.source_range.end < proof.captured_through;
+                                && (hole.source_range.end < proof.captured_through
+                                    || !context.ends.is_empty());
                             visit(
                                 frame,
                                 segment.identity_version,
                                 &store.ledger,
-                                skipped_suffix,
+                                ReplayPass::Proof { skipped_suffix },
                             );
                         }
                     }
                 }
                 segment.replay_tail(proof, |frame| {
                     if frame.end() <= spool.cursor.captured_through {
-                        visit(frame, segment.identity_version, &store.ledger, false);
+                        visit(
+                            frame,
+                            segment.identity_version,
+                            &store.ledger,
+                            ReplayPass::Proof {
+                                skipped_suffix: false,
+                            },
+                        );
                     }
                 })?;
             }
-            Ok(Some(proof.captured_any))
+            Ok((Some(proof.captured_any), ReplayDecision::Proof))
         })?;
         match replay {
-            Some(captured_any) => Ok(captured_any),
+            Some(captured_any) => Ok((captured_any, decision)),
             None => self
                 .for_each_frame_with_ledger(source, |frame, version, ledger| {
-                    visit(frame, version, ledger, false)
+                    visit(frame, version, ledger, ReplayPass::Full)
                 })
-                .map(|()| false),
+                .map(|()| (false, decision)),
         }
     }
 }

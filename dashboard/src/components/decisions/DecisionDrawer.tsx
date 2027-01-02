@@ -14,6 +14,8 @@ import AgentPersona from "../AgentPersona";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 import { SESSION_KEY, useDeviceSession } from "../common/personalData";
 import { DiscordText } from "../common/DiscordText";
+import { useChildDraftGuard, useReportDraft } from "../../lib/useDraftLeaveGuard";
+import { DiscardEditsDialog } from "../common/DiscardEditsDialog";
 import { Drawer } from "../common/overlay/Drawer";
 import { agentName } from "../home/homeModel";
 import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
@@ -126,13 +128,14 @@ function Opinions({ decision, tr, isKo }: { decision: Decision; tr: Tr; isKo: bo
   );
 }
 
-function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent?: Agent; isKo: boolean; tr: Tr }) {
+function DecisionBody({ decision, agent, isKo, tr, report }: { decision: Decision; agent?: Agent; isKo: boolean; tr: Tr; report: (dirty: boolean) => void }) {
   const client = useQueryClient();
   const session = useDeviceSession();
   const [picked, setPicked] = useState<number[]>([]);
   const [opinion, setOpinion] = useState("");
   const [connecting, setConnecting] = useState<Answer | null>(null);
   const opinionKey = useRef({ text: "", key: "" });
+  useReportDraft(decision.selectable && opinion.trim() !== "", report);
 
   const settle = (answered: Answered) => client.setQueryData<Decision>(decisionKey(decision.request_id, session.data?.user?.id ?? null), { ...decision, ...answered, selectable: false });
   const mutationKey = ["decision-answer", decision.request_id];
@@ -233,6 +236,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
             hint={tr("의견을 보내도 결정은 열려 있어요.", "The decision stays open after an opinion.")}
             value={opinion}
             maxLength={OPINION_LIMIT}
+            counter
             minRows={2}
             disabled={busy}
             onChange={(event) => setOpinion(event.target.value)}
@@ -284,12 +288,13 @@ export function DecisionDrawer({ id, listed, agents, isKo, tr, onClose }: {
   tr: Tr;
   onClose: () => void;
 }) {
+  const guard = useChildDraftGuard();
   const query = useDecision(id, listed);
   const missing = refusalReason(query.error) === "decision_not_found";
   const decision = missing ? undefined : query.data ?? listed;
   const title = decision ? plainLine(decision.title) : tr("결정", "Decision");
   return (
-    <Drawer open={Boolean(id)} onClose={onClose} title={title} ariaLabel={title} width="min(560px, 100vw)">
+    <Drawer open={Boolean(id)} onClose={() => guard.confirmLeave(onClose)} title={title} ariaLabel={title} width="min(560px, 100vw)">
       {query.isError ? (
         <div className={cn(decision && "mb-4")}>
           <SectionErrorRetry
@@ -299,8 +304,9 @@ export function DecisionDrawer({ id, listed, agents, isKo, tr, onClose }: {
           />
         </div>
       ) : null}
-      {decision ? <DecisionBody key={decision.request_id} decision={decision} agent={agents.get(decision.agent_id)} isKo={isKo} tr={tr} />
+      {decision ? <DecisionBody key={decision.request_id} decision={decision} agent={agents.get(decision.agent_id)} isKo={isKo} tr={tr} report={guard.report} />
         : query.isError ? null : <SectionLoading label={tr("결정을 불러오는 중", "Loading the decision")} />}
+      <DiscardEditsDialog guard={guard} tr={tr} title={tr("보내지 않은 의견이 있어요.", "Discard your unsent opinion?")} />
     </Drawer>
   );
 }

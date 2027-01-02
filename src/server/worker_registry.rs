@@ -744,9 +744,16 @@ mod leader_takeover_tests {
         let stage = serde_json::json!({
             "id": "land", "name": "착지", "run": {"tool": "land"}, "outputs": {"main": "data"}});
         let pipeline = serde_json::json!({"pipeline": "code", "stages": [stage]});
-        create(&pool, &project, &pipeline, "tester", &Default::default())
-            .await
-            .unwrap();
+        create(
+            &pool,
+            &project,
+            None,
+            &pipeline,
+            "tester",
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         let item = serde_json::json!({
             "id": "fix", "title": "고침", "priority": "1",
             "acceptance": [{"id": "done", "text": "된다"}]});

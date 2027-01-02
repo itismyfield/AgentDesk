@@ -209,7 +209,7 @@ impl Scope {
         &self,
         id: &str,
         wanted: (i64, bool),
-        source: &Value,
+        source: impl Into<pipelines::Draft>,
         actor: &str,
         why: &str,
     ) -> AppResult<pipelines::Saved> {
@@ -226,9 +226,61 @@ impl Scope {
         .map_err(error)
     }
 
-    async fn asks(&self, workspace: &str, agent: Option<&str>) -> AppResult<()> {
+    async fn asks(
+        &self,
+        workspace: &str,
+        agent: Option<&str>,
+        selected: Option<&str>,
+    ) -> AppResult<Option<String>> {
         let agent = agent.unwrap_or(&self.workspace(workspace)?.decision_agent);
         let channels = self.channels(agent).await?;
+        if let Some(id) = selected {
+            let refused = || {
+                AppError::new(
+                    StatusCode::BAD_REQUEST,
+                    ErrorCode::Validation,
+                    "담당 에이전트의 채널 또는 그 아래에 있는 스레드 ID를 적으세요.",
+                )
+                .with_context("reason", "owner_channel_invalid")
+            };
+            let id = id
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(refused)?;
+            let channels = channels.ok_or_else(refused)?;
+            if let Some((provider, _)) = channels.registered_parent(id, None) {
+                if let Some(bots) = &self.bots {
+                    let target = bots
+                        .input_target(provider.as_str(), id, false)
+                        .await
+                        .map_err(|_| refused())?;
+                    if !target.has_category(id).await.map_err(|_| refused())? {
+                        return Err(refused());
+                    }
+                }
+                return Ok(None);
+            }
+            let bots = self.bots.as_ref().ok_or_else(refused)?;
+            for provider in channels.owner_providers() {
+                let Ok((name, parent)) =
+                    registered_parent(&channels, agent, Some(provider.as_str()))
+                else {
+                    continue;
+                };
+                let Ok(target) = bots.input_target(&name, parent, true).await else {
+                    continue;
+                };
+                if let Ok(Some(found)) = target.read_parent(id).await
+                    && found == parent
+                    && channels.registered_parent(parent, None).is_some()
+                    && target.has_category(parent).await.map_err(|_| refused())?
+                {
+                    return Ok(Some(parent.to_string()));
+                }
+            }
+            return Err(refused());
+        }
         let route = channels.map(|by| by.route(agent, &ProviderChoice::default()));
         let route = route.and_then(Result::ok);
         let route = route.and_then(|by| Some((by.provider, channel_snowflake(&by.channel)?)));
@@ -245,7 +297,7 @@ impl Scope {
             (route, _) => route.is_some(),
         };
         if found {
-            return Ok(());
+            return Ok(None);
         }
         let refused = invalid(
             "decision_target_missing",
@@ -480,9 +532,14 @@ pub async fn create(
     body: Body<Create>,
 ) -> AppResult<(StatusCode, Json<ProjectResponse>)> {
     let body = strict_body(body)?;
-    let definition = match (body.pipeline, body.pipeline_from) {
-        (Some(definition), None) => definition,
-        (None, Some(from)) => current(&scope, &from).await?.0.definition,
+    let draft = match (body.pipeline, body.pipeline_from) {
+        (Some(source), None) => {
+            let consumer = (&*body.project.id, &*body.project.owner_user_id);
+            pipelines::expand(&mut *scope.conn().await?, consumer, &source, Vec::new())
+                .await
+                .map_err(error)?
+        }
+        (None, Some(from)) => current(&scope, &from).await?.0.into(),
         _ => {
             let rule = "pipeline과 pipeline_from 가운데 하나만 적으세요.";
             return Err(error(invalid("pipeline_missing", rule)));
@@ -493,13 +550,16 @@ pub async fn create(
         let refused = invalid("workspace_not_found", "등록한 워크스페이스가 아닙니다.");
         return Err(error(refused.with_context("workspace_id", workspace)));
     }
-    scope.check(workspace, &definition).await?;
+    scope.check(workspace, &draft.definition).await?;
     let agent = body.project.decision_agent.as_deref();
-    scope.asks(workspace, agent).await?;
+    let parent = scope
+        .asks(workspace, agent, body.project.owner_channel_id.as_deref())
+        .await?;
     let project = projects::create(
         &scope.pool,
         &body.project,
-        &definition,
+        parent,
+        draft,
         &actor,
         &scope.config.workspaces,
     )
@@ -530,16 +590,31 @@ pub async fn patch(
     let body = strict_body(body)?;
     let starting = body.fields.get("status") == Some(&json!("active"));
     let moved = ["repo", "umbrella_issue"].map(|field| body.fields.contains_key(field));
-    if let Some(agent) = body.fields.get("decision_agent") {
+    let parent = if body.fields.contains_key("decision_agent")
+        || body.fields.contains_key("owner_channel_id")
+    {
         let project = scope.project(&id).await?;
-        scope.asks(&project.workspace_id, agent.as_str()).await?;
-    }
+        let agent = body
+            .fields
+            .get("decision_agent")
+            .map(Value::as_str)
+            .unwrap_or(project.decision_agent.as_deref());
+        let selected = body
+            .fields
+            .get("owner_channel_id")
+            .map(Value::as_str)
+            .unwrap_or(project.owner_channel_id.as_deref());
+        scope.asks(&project.workspace_id, agent, selected).await?
+    } else {
+        None
+    };
     let expected = body.expected_revision;
     let project = projects::patch(
         &scope.pool,
         &id,
         expected,
         body.fields,
+        parent,
         (&actor, agent),
         &scope.config.workspaces,
     )
@@ -552,10 +627,10 @@ pub async fn patch(
     Ok(Json(scope.response(&id, repo).await?))
 }
 
-async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, String)> {
+async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, Project)> {
     let project = scope.project(id).await?;
     let current = pipelines::get(&mut *scope.conn().await?, id, project.pipeline_revision).await;
-    Ok((current.map_err(error)?, project.workspace_id))
+    Ok((current.map_err(error)?, project))
 }
 
 #[derive(Serialize)]
@@ -565,6 +640,9 @@ pub struct PipelineResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     options: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    updates: Option<Vec<pipelines::UseUpdate>>,
 }
 
 #[derive(Serialize)]
@@ -574,12 +652,22 @@ pub struct PipelineRevisionsResponse {
 }
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
-    let (pipeline, workspace) = current(&scope, &id).await?;
+    let (mut pipeline, project) = current(&scope, &id).await?;
+    let owner = &project.owner_user_id;
+    let mut conn = scope.conn().await?;
+    let updates = pipelines::updates(&mut conn, &pipeline, owner).await;
+    let updates = Some(updates.map_err(error)?).filter(|updates| !updates.is_empty());
+    let veiled = pipelines::veil(&mut conn, std::slice::from_mut(&mut pipeline)).await;
+    veiled.map_err(error)?;
+    drop(conn);
     let saved = pipelines::candidates(&scope.pool, &id).await;
     let saved = saved.map_err(error)?;
-    let Some(ws) = scope.config.workspaces.get(&workspace) else {
-        let options = None;
-        return Ok(Json(PipelineResponse { pipeline, options }));
+    let Some(ws) = scope.config.workspaces.get(&project.workspace_id) else {
+        return Ok(Json(PipelineResponse {
+            pipeline,
+            options: None,
+            updates,
+        }));
     };
     let threads = agent_threads(&scope, &saved).await?;
     let options = Some(pipeline_options::list(
@@ -588,7 +676,11 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
         &threads,
         false,
     ));
-    Ok(Json(PipelineResponse { pipeline, options }))
+    Ok(Json(PipelineResponse {
+        pipeline,
+        options,
+        updates,
+    }))
 }
 
 async fn agent_threads(scope: &Scope, saved: &[Value]) -> AppResult<Vec<Value>> {
@@ -766,10 +858,13 @@ pub async fn revision(
     scope: Scope,
     Path((id, n)): Path<(String, i64)>,
 ) -> AppResult<Json<PipelineResponse>> {
-    let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
-    json_result(found.map(|pipeline| PipelineResponse {
+    let mut conn = scope.conn().await?;
+    let mut pipeline = pipelines::get(&mut conn, &id, n).await.map_err(error)?;
+    let veiled = pipelines::veil(&mut conn, std::slice::from_mut(&mut pipeline)).await;
+    json_result(veiled.map(|()| PipelineResponse {
         pipeline,
         options: None,
+        updates: None,
     }))
 }
 
@@ -781,6 +876,8 @@ pub struct Save {
     reason: String,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    detach: Vec<String>,
 }
 
 pub async fn save(
@@ -791,11 +888,18 @@ pub async fn save(
 ) -> AppResult<Json<pipelines::Saved>> {
     let body = strict_body(body)?;
     let project = scope.project(&id).await?;
-    scope.check(&project.workspace_id, &body.definition).await?;
-    let reason = explained(&body.reason)?;
-    let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
+    let consumer = (&*project.id, &*project.owner_user_id);
+    let mut conn = scope.conn().await?;
+    let draft = pipelines::expand(&mut conn, consumer, &body.definition, body.detach).await;
+    drop(conn);
+    let draft = draft.map_err(error)?;
     scope
-        .save_definition(&id, wanted, definition, &actor, reason)
+        .check(&project.workspace_id, &draft.definition)
+        .await?;
+    let reason = explained(&body.reason)?;
+    let wanted = (body.expected_revision, body.dry_run);
+    scope
+        .save_definition(&id, wanted, draft, &actor, reason)
         .await
         .map(Json)
 }

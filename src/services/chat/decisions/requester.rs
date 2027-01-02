@@ -53,24 +53,27 @@ pub async fn route(pool: &PgPool, request: &RequestRow) -> Result<Route, Error> 
         });
     }
     let config = crate::config::snapshot().ok_or("decision configuration unavailable")?;
-    let agent = if let Some(id) = caller.project {
+    let (agent, project) = if let Some(id) = caller.project {
         let project = crate::db::projects::find(&mut *pool.acquire().await?, &id).await?;
-        crate::services::project_engine::decision::asker(&config, &project).to_owned()
+        (
+            crate::services::project_engine::decision::asker(&config, &project).to_owned(),
+            Some(project),
+        )
     } else {
         let mut agents = config.workspaces.values().map(|w| &w.decision_agent);
         let first = agents.next().ok_or("decision agent unavailable")?;
         if agents.any(|other| other != first) {
             return Err("ambiguous decision agent".into());
         }
-        first.clone()
+        (first.clone(), None)
     };
-    let (provider, channel) =
-        crate::services::project_engine::agent::parent_of(pool, &agent, None).await?;
-    let provider =
-        ProviderKind::from_str(&provider).ok_or("decision agent provider unavailable")?;
+    let route =
+        crate::services::project_engine::agent::owner_route(pool, &agent, project.as_ref(), None)
+            .await?;
+    let provider = ProviderKind::from_str(&route.0).ok_or("decision agent provider unavailable")?;
     Ok(Route {
-        parent: ChannelId::new(channel),
+        parent: ChannelId::new(route.1),
         provider,
-        channel: None,
+        channel: route.2.map(ChannelId::new),
     })
 }

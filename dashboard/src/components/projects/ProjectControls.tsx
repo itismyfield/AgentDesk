@@ -1,94 +1,33 @@
-import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { refusalReason } from "../../api/decisions";
-import { ApiRequestError } from "../../api/httpClient";
-import { changeProject, type Project, type ProjectChange } from "../../api/projects";
+import type { Project } from "../../api/projects";
 import { Button } from "../../kit/free/button-clean";
 import { plainLine } from "../../lib/plainLine";
 import { seoulTime } from "../../lib/seoulTime";
 import { AgentDetailSection } from "../agent-manager/AgentInfoCardSections";
-import { ConnectDeviceDialog } from "../decisions/ConnectDeviceDialog";
 import { ExistingItem, inputClass, ProjectItemForm } from "./ProjectItemForm";
-import { boardKey, itemKey, itemOptions, olderProject, projectKey, refreshProject } from "./projectQueries";
 import { itemState, projectPath, projectState, type Tr } from "./projectView";
+import { useProjectChange } from "./useProjectChange";
 
-type Attempt = { before: Project; change: ProjectChange };
-const stopping = ({ kind }: ProjectChange) => kind === "immediate" || kind === "finish";
-
-function sameDefinition(p: Project, before: Project) {
-  return p.id === before.id && p.pipeline_revision === before.pipeline_revision && p.revision === before.revision;
-}
-
-async function reflected(client: QueryClient, { before, change }: Attempt, p: Project) {
-  if (p.id !== before.id || !p.controls || p.pipeline_revision !== before.pipeline_revision) return false;
-  const epoch = p.control_epoch - before.control_epoch;
-  if (change.kind === "start") return !epoch && p.status === "active" && p.revision === before.revision + 1;
-  if (!sameDefinition(p, before)) return false;
-  if (stopping(change)) return epoch === 1 && p.stop_mode === change.kind && p.control !== "running";
-  if (change.kind === "resume") return epoch === 1 && p.control === "running";
-  if (epoch) return false;
-  if ("task" in change) {
-    const task = p.controls.tasks.find((t) => t.id === change.task.id);
-    return change.kind === "cancel" ? task?.status === "cancelled" : task?.status === "running" && !task.run_state && !task.retryable && p.control === "stopped" && p.controls.can_resume;
-  }
-  if (!("fields" in change) || !p.controls.tasks.some((t) => t.id === change.id)) return false;
-  const item = await client.fetchQuery({ ...itemOptions(p.id, change.id), staleTime: 0 });
-  return item.revision > (change.revision ?? 0) &&
-    Object.entries(change.fields).every(([key, value]) => JSON.stringify(item[key as keyof typeof item]) === JSON.stringify(value));
-}
-
-function refusal(error: ApiRequestError) {
-  const ctx = (error.body as { context?: { path?: string[]; dependency?: string | { item_id: string } } })?.context;
-  return [error.message, ctx?.path?.join(" → "), typeof ctx?.dependency === "string" ? ctx.dependency : ctx?.dependency?.item_id].filter(Boolean).join(" · ");
-}
+const BESIDE_TITLE_ON_PHONE = "max-[899px]:contents max-[899px]:[&>h3]:col-start-2 max-[899px]:[&>h3]:row-start-1 max-[899px]:[&>div]:col-span-full max-[899px]:[&>div]:row-start-2";
 
 export default function ProjectControls({ project, tr, connected, online, locked, observed }: {
   project: Project; tr: Tr; connected: boolean; online: boolean; locked: boolean; observed: number;
 }) {
-  const client = useQueryClient();
   const [selection, select] = useState("");
-  const [message, show] = useState("");
-  const [connecting, connect] = useState<Attempt>();
   const facts = project.controls!;
   const [open, setOpen] = useState(project.status !== "active" || project.control !== "running" || facts.unknown > 0);
   const { id } = project;
   const task = facts.tasks.find((t) => t.id === selection);
-  const refresh = async (saved?: Project) => {
-    await client.cancelQueries({ queryKey: projectKey(id) });
-    if (saved?.id === id) {
-      client.setQueryData<Project>(projectKey(id), (known) => known && olderProject(saved, known) ? known : saved);
-    }
-    await Promise.all([
-      refreshProject(client, id), client.invalidateQueries({ queryKey: boardKey(id) }),
-      client.invalidateQueries({ queryKey: itemKey(id, selection) }),
-    ]);
-    const read = client.getQueryState<Project>(projectKey(id));
-    return read?.status === "success" ? read.data : undefined;
-  };
-  const write = useMutation({
-    retry: false, networkMode: "always",
-    mutationFn: async ({ before, change }: Attempt) => {
-      const result = await changeProject(before, change);
-      return "project" in result ? result.project : undefined;
-    },
-    onSettled: async (saved, error, attempt) => {
-      const why = refusalReason(error);
-      if (why === "user_session_required" || why === "actor_required") return connect(attempt);
-      const current = await refresh(saved);
-      if (error instanceof ApiRequestError && error.status < 500 && error.status !== 408) return show(refusal(error));
-      if (error && (!current || !await reflected(client, attempt, current).catch(() => false))) {
-        return show(tr("응답을 받지 못해 적용 여부를 확인할 수 없어요. 최신 상태를 확인하세요.", "Response lost. Check the latest state before acting again."));
-      }
-      if ("fields" in attempt.change) select("");
-      show(error ? tr("서버 응답은 놓쳤지만 변경은 적용됐어요.", "The response was lost, but the change was applied.") : tr("요청을 반영했어요.", "Request accepted."));
+  const { run, busy, message, show, refresh, dialog } = useProjectChange({
+    project,
+    itemId: selection && selection !== "+" ? selection : undefined,
+    online,
+    locked,
+    tr,
+    onAccepted: (change) => {
+      if ("fields" in change) select("");
     },
   });
-  const busy = write.isPending || !!connecting;
-  const run = (change: ProjectChange) => {
-    if (busy || !online || (locked && !stopping(change))) return;
-    show("");
-    write.mutate({ before: project, change });
-  };
   const props = { project, tr, locked, busy, run };
   const copy = async () => {
     const link = new URL(projectPath(id, task?.id), location.origin);
@@ -99,7 +38,7 @@ export default function ProjectControls({ project, tr, connected, online, locked
     } catch { show(tr("복사할 수 없어요.", "Could not copy.")); }
   };
   return <>
-    <AgentDetailSection title={tr("프로젝트 제어", "Project controls")} fold={{ foldable: true, open, keepMounted: true, onToggle: () => setOpen(!open) }}>
+    <AgentDetailSection title={tr("프로젝트 제어", "Project controls")} className={BESIDE_TITLE_ON_PHONE} fold={{ foldable: true, open, keepMounted: true, onToggle: () => setOpen(!open) }}>
       <div className="grid min-w-0 grid-cols-1 gap-2 text-[13px] [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
           <select className={inputClass + " w-full sm:w-72"} aria-label={tr("일감 편집", "Edit item")} name="task" value={selection} disabled={busy} onChange={(e) => { select(e.target.value); show(""); }}>
@@ -124,14 +63,9 @@ export default function ProjectControls({ project, tr, connected, online, locked
         {connected && online && locked && <span>{tr("최신 상태를 확인하기 전까지 변경을 잠갔어요.", "Changes are locked until the latest state is confirmed.")}</span>}
         {facts.edit_denied && <span>{tr("세션과 실행이 모두 끝난 뒤 편집하고 재개할 수 있어요.", "Editing and resuming require all sessions and runs to settle.")}</span>}
         {selection === "+" ? <ProjectItemForm {...props} /> : task && <ExistingItem key={task.id} {...props} task={task} />}
-        {connecting && <ConnectDeviceDialog tr={tr} followUp={tr("변경 전 상태를 다시 확인해요.", "The project will be checked again.")} onClose={() => connect(undefined)} onConnected={async () => {
-          const latest = await refresh();
-          connect(undefined);
-          if (latest && !locked && sameDefinition(latest, connecting.before) && latest.control_epoch === connecting.before.control_epoch) write.mutate(connecting);
-          else show(tr("상태가 바뀌어 다시 보내지 않았어요.", "State changed. Request was not repeated."));
-        }} />}
+        {dialog}
       </div>
     </AgentDetailSection>
-    {message && <span role="status" className="text-[13px] [overflow-wrap:anywhere]">{message}</span>}
+    {message && <span role="status" className="col-span-full text-[13px] [overflow-wrap:anywhere]">{message}</span>}
   </>;
 }

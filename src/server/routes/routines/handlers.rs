@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use super::helpers::{
     check_here, ensure_routine_runtime_runnable, log_run, normalize_routine_run_limit,
-    request_error, routine_bot_http, routine_discord_logger, routine_pool, routines, run_target,
+    request_error, routine_bot_http, routine_pool, routines, run_target,
 };
 use super::{ListRoutinesQuery, ListRunsQuery, RoutineRunArchiveQuery};
 use crate::error::{AppError, AppResult};
@@ -19,8 +19,8 @@ use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::run_diagnostics::RunEntryPath;
 use crate::services::routines::store::{RoutineRequester, RoutineRunRecord, RunPlacement};
 use crate::services::routines::{
-    AttachRequestError, AttachRoutineBody, PatchRoutineBody, ResumeRoutineBody,
-    RoutineLifecycleEvent as LifecycleEvent, RoutineListItem, RoutineRunArchive, Routines,
+    AttachRequestError, AttachRoutineBody, PatchRoutineBody, ResumeRoutineBody, RoutineListItem,
+    RoutineRunArchive, Routines,
 };
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -183,12 +183,10 @@ pub async fn attach_routine(
             AttachRequestError::Definition(error) => request_error(error),
             AttachRequestError::Requester(error) => error,
         })?;
-    let id = routine.id.clone();
-    let Json(logged) = logged(&state, &routines, id, LifecycleEvent::Attached).await?;
     let routine = routines.view(routine).await.map_err(request_error)?;
     let mut body = json!({
         "routine": routine,
-        "discord_log": logged.discord_log,
+        "discord_log": RoutineDiscordLogStatus::from(Ok(false)),
         "first_check": first_check,
     });
     let mut headers = HeaderMap::new();
@@ -226,7 +224,7 @@ pub async fn pause_routine(
         .pause(&routine_id, query.caller(&state, false).await?)
         .await
         .map_err(request_error)?;
-    logged(&state, &routines, routine_id, LifecycleEvent::Paused).await
+    Ok(changed(routine_id))
 }
 
 pub async fn resume_routine(
@@ -240,7 +238,7 @@ pub async fn resume_routine(
         .resume(&routine_id, body, query.caller(&state, false).await?)
         .await
         .map_err(request_error)?;
-    logged(&state, &routines, routine_id, LifecycleEvent::Resumed).await
+    Ok(changed(routine_id))
 }
 
 pub async fn detach_routine(
@@ -260,23 +258,15 @@ pub async fn detach_routine(
         .detach(&routine_id, caller)
         .await
         .map_err(request_error)?;
-    logged(&state, &routines, routine_id, LifecycleEvent::Detached).await
+    Ok(changed(routine_id))
 }
 
-async fn logged(
-    state: &AppState,
-    routines: &Routines<'_>,
-    routine_id: String,
-    event: LifecycleEvent,
-) -> AppResult<Json<RoutineLifecycleResult>> {
-    let discord_log = routine_discord_logger(state)?
-        .log_routine_event_by_id(routines.store(), &routine_id, event)
-        .await;
-    Ok(Json(RoutineLifecycleResult {
+fn changed(routine_id: String) -> Json<RoutineLifecycleResult> {
+    Json(RoutineLifecycleResult {
         ok: true,
         routine_id,
-        discord_log,
-    }))
+        discord_log: RoutineDiscordLogStatus::from(Ok(false)),
+    })
 }
 
 pub(super) enum ForwardRun<'a> {

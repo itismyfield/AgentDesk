@@ -8,6 +8,8 @@ import { TextArea } from "../../kit/free/text-area-clean";
 import { TextField } from "../../kit/free/text-field-clean";
 import { addDays, dayLabel, momentLabel, seoulDate, seoulInstant, seoulTime } from "../../lib/seoulTime";
 import { Cap } from "../common/KitPrimitives";
+import { useChildDraftGuard, useReportDraft } from "../../lib/useDraftLeaveGuard";
+import { DiscardEditsDialog } from "../common/DiscardEditsDialog";
 import { Drawer } from "../common/overlay/Drawer";
 import { CALENDAR_KEY, usePersonalWrite, useRequestKey, type Tr } from "../common/personalData";
 import { entryDays } from "./calendarModel";
@@ -38,6 +40,7 @@ function initialForm(entry: CalendarEntry | undefined, day: string) {
 }
 
 type Form = ReturnType<typeof initialForm>;
+type Guard = ReturnType<typeof useChildDraftGuard>;
 
 function timesOf(form: Form): CalendarEntryChange | null {
   if (!form.startDate || !form.endDate) return null;
@@ -50,13 +53,14 @@ function timesOf(form: Form): CalendarEntryChange | null {
   return starts_at < ends_at ? { all_day: false, starts_at, ends_at } : null;
 }
 
-function EntryForm({ entry, day, tr, onDone, onCancel }: { entry?: CalendarEntry; day: string; tr: Tr; onDone: () => void; onCancel: () => void }) {
+function EntryForm({ entry, day, tr, guard, onDone, onCancel }: { entry?: CalendarEntry; day: string; tr: Tr; guard: Guard; onDone: () => void; onCancel: () => void }) {
   const [initial] = useState(() => initialForm(entry, day));
   const [form, setForm] = useState(initial);
   const [revision, setRevision] = useState(entry?.revision ?? null);
   const keyFor = useRequestKey();
   const { send, busy, refused, dialog } = usePersonalWrite({ queryKey: CALENDAR_KEY, tr, onDone });
   const set = (change: Partial<Form>) => setForm((current) => ({ ...current, ...change }));
+  useReportDraft(JSON.stringify(form) !== JSON.stringify(initial), guard.report);
   const title = form.title.trim();
   const times = timesOf(form);
 
@@ -96,7 +100,7 @@ function EntryForm({ entry, day, tr, onDone, onCancel }: { entry?: CalendarEntry
       {refused ? <p role="alert" className={ERROR}>{refusalText(refused.reason, tr)}</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="lg" loading={busy} disabled={!title || !times}>{tr("저장", "Save")}</Button>
-        <Button variant="ghost" size="lg" disabled={busy} onClick={onCancel}>{tr("취소", "Cancel")}</Button>
+        <Button variant="ghost" size="lg" disabled={busy} onClick={() => guard.confirmLeave(onCancel)}>{tr("취소", "Cancel")}</Button>
       </div>
       {dialog}
     </form>
@@ -116,11 +120,11 @@ function whenLabel(entry: CalendarEntry, isKo: boolean): string {
   return span.first === span.last ? dayLabel(span.first, isKo) : `${dayLabel(span.first, isKo)} – ${dayLabel(span.last, isKo)}`;
 }
 
-function EntryDetail({ entry, isKo, tr, onDone }: { entry: CalendarEntry; isKo: boolean; tr: Tr; onDone: () => void }) {
+function EntryDetail({ entry, isKo, tr, guard, onDone }: { entry: CalendarEntry; isKo: boolean; tr: Tr; guard: Guard; onDone: () => void }) {
   const [editing, setEditing] = useState(false);
   const [asking, setAsking] = useState(false);
   const { send, busy, refused, dialog } = usePersonalWrite({ queryKey: CALENDAR_KEY, tr, onDone });
-  if (editing) return <EntryForm entry={entry} day="" tr={tr} onDone={() => setEditing(false)} onCancel={() => setEditing(false)} />;
+  if (editing) return <EntryForm entry={entry} day="" tr={tr} guard={guard} onDone={() => setEditing(false)} onCancel={() => setEditing(false)} />;
   const text = readableText(entry);
   const { revision } = entry;
   return (
@@ -159,11 +163,13 @@ function EntryDetail({ entry, isKo, tr, onDone }: { entry: CalendarEntry; isKo: 
 }
 
 export function EntryDrawer({ entry, newDay, isKo, tr, onClose }: { entry?: CalendarEntry; newDay: string | null; isKo: boolean; tr: Tr; onClose: () => void }) {
+  const guard = useChildDraftGuard();
   const title = entry?.title ?? tr("기록 추가", "Add a record");
   return (
-    <Drawer open={Boolean(entry || newDay)} onClose={onClose} title={title} ariaLabel={title} width="min(480px, 100vw)">
-      {entry ? <EntryDetail key={entry.id} entry={entry} isKo={isKo} tr={tr} onDone={onClose} />
-        : newDay ? <EntryForm day={newDay} tr={tr} onDone={onClose} onCancel={onClose} /> : null}
+    <Drawer open={Boolean(entry || newDay)} onClose={() => guard.confirmLeave(onClose)} title={title} ariaLabel={title} width="min(480px, 100vw)">
+      {entry ? <EntryDetail key={entry.id} entry={entry} isKo={isKo} tr={tr} guard={guard} onDone={onClose} />
+        : newDay ? <EntryForm day={newDay} tr={tr} guard={guard} onDone={onClose} onCancel={onClose} /> : null}
+      <DiscardEditsDialog guard={guard} tr={tr} />
     </Drawer>
   );
 }

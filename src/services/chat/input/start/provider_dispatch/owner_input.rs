@@ -340,22 +340,41 @@ pub fn owner_drive(
                         let running = if let Some(token) = snapshot.cancel_token {
                             Some(
                                 busy_target(
-                                    shared,
-                                    &mailbox,
-                                    &provider,
-                                    channel,
-                                    &front,
-                                    kept.as_ref(),
-                                    token,
+                                    shared, &mailbox, &provider, channel, &front, origin, token,
                                 )
                                 .await,
                             )
-                        } else if synthetic {
+                        } else if origin.requires_restart_boundary() {
                             None
                         } else {
-                            busy_source::survived_restart(shared, &provider, channel, &mut active)
-                                .await
-                                .map(Ok)
+                            match busy_source::survived_restart(
+                                shared,
+                                &provider,
+                                channel,
+                                &mut active,
+                            )
+                            .await
+                            {
+                                Some(target) => {
+                                    let checked = async {
+                                        check_decision_frame(origin, &front)?;
+                                        if let Some(shared) = shared {
+                                            check_busy_routine(
+                                                shared,
+                                                &mailbox,
+                                                ChannelId::new(channel),
+                                                &front,
+                                                origin,
+                                            )
+                                            .await?;
+                                        }
+                                        Ok(target)
+                                    }
+                                    .await;
+                                    Some(checked)
+                                }
+                                None => None,
+                            }
                         };
                         let exclusive =
                             target::exclusive(pool.as_ref(), channel, active, kept.as_ref());
@@ -464,17 +483,8 @@ pub fn owner_drive(
 }
 
 #[cfg(unix)]
-async fn busy_target(
-    shared: Option<&Shared>,
-    mailbox: &ChannelMailboxHandle,
-    provider: &ProviderKind,
-    channel: u64,
-    front: &Front,
-    kept: Option<&Value>,
-    token: Arc<CancelToken>,
-) -> Result<RunningTarget, Failure> {
-    let id = ChannelId::new(channel);
-    if InputOrigin::from_context(kept) == InputOrigin::Decision
+fn check_decision_frame(origin: InputOrigin, front: &Front) -> Attempt {
+    if origin == InputOrigin::Decision
         && crate::utils::format::normalize_line_separators(&front.1.text) != front.1.text
     {
         return Err(Failure::veto(NoKey::new(
@@ -482,6 +492,36 @@ async fn busy_target(
             "frame_mismatch",
         )));
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn check_busy_routine(
+    shared: &Shared,
+    mailbox: &ChannelMailboxHandle,
+    channel: ChannelId,
+    front: &Front,
+    origin: InputOrigin,
+) -> Attempt {
+    if origin == InputOrigin::Routine {
+        let http = shared.turn_io(channel).ok_or_else(discord_unavailable)?;
+        start_wait::checked_context(shared, (channel, &http), mailbox, front).await?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn busy_target(
+    shared: Option<&Shared>,
+    mailbox: &ChannelMailboxHandle,
+    provider: &ProviderKind,
+    channel: u64,
+    front: &Front,
+    origin: InputOrigin,
+    token: Arc<CancelToken>,
+) -> Result<RunningTarget, Failure> {
+    let id = ChannelId::new(channel);
+    check_decision_frame(origin, front)?;
     if !crate::services::tui_o::cutover::owns_output(channel) {
         return Err(unobserved());
     }
@@ -494,10 +534,7 @@ async fn busy_target(
                 .and_then(crate::services::chat::session_identity::tmux_name_from_session_key)
         })
         .ok_or_else(unobserved)?;
-    if InputOrigin::from_context(kept) == InputOrigin::Routine {
-        let http = shared.turn_io(id).ok_or_else(discord_unavailable)?;
-        start_wait::checked_context(shared, (id, &http), mailbox, front).await?;
-    }
+    check_busy_routine(shared, mailbox, id, front, origin).await?;
     Ok(RunningTarget {
         channel,
         session,
@@ -573,7 +610,7 @@ async fn hand_running(
             Arc::ptr_eq(token, expected)
                 && token.tmux_session_name().is_none_or(|name| name == session)
         }),
-        None => channel_owned,
+        None => active.is_none() && !origin.requires_restart_boundary(),
     };
     if !current {
         return Err(unobserved());
@@ -862,6 +899,10 @@ impl OwnerTurn {
     }
 
     pub async fn hold_before_submit(self, reason: &str) {
+        self.hold_before_submit_refusal(NoKey::from(reason)).await;
+    }
+
+    pub async fn hold_before_submit_refusal(self, reason: NoKey) {
         let (front, number) = (self.claim.front().clone(), self.claim.number());
         let hold = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -874,7 +915,7 @@ impl OwnerTurn {
         if let Err(error) = hold.await {
             tracing::warn!(message_id = self.claim.front().1.message_id, %error, "intake claim hold failed");
         }
-        self.defer_before_submit(reason);
+        self.defer(Failure::before_key(reason));
     }
 
     fn defer(self, refusal: Failure) {
@@ -883,6 +924,10 @@ impl OwnerTurn {
 
     pub(in crate::services::chat) async fn fail_locally(self) {
         self.finish_claim(QueueOwner::fail_claimed_locally).await;
+    }
+
+    pub(in crate::services::chat) async fn release_to_peer(self) {
+        self.finish_claim(QueueOwner::transfer_claimed_inputs).await;
     }
 
     pub async fn complete_locally(self) {

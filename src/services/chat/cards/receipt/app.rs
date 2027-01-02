@@ -87,8 +87,8 @@ async fn settled(pool: &PgPool, press: (&str, &str), won: bool) -> Result<AppCar
 
 pub async fn chart(pool: &PgPool, token: &str, index: usize) -> Result<Vec<u8>, Refused> {
     let card = read(pool, token).await?;
-    let surface = Surface::publication(&card.snapshot)?.unbounded(token, card.revision)?;
-    let chart = surface.charts.get(index).ok_or(Refused::Unknown)?;
+    let charts = Surface::publication(&card.snapshot)?.charts()?;
+    let chart = charts.get(index).ok_or(Refused::Unknown)?;
     chart
         .png()
         .map_err(|error| Refused::Unavailable(error.into()))
@@ -126,6 +126,9 @@ pub async fn press(
     }
     let surface = Surface::publication(&row.snapshot)?;
     let index = surface.index_of(press.component).ok_or(Refused::Invalid)?;
+    if matches!(surface.controls()?.get(index), Some(Control::Copy { .. })) {
+        return Err(Refused::Invalid);
+    }
     let size = match &press.input {
         Input::Button => Ok(0),
         Input::Choice { values } => serde_json::to_vec(values).map(|bytes| bytes.len()),

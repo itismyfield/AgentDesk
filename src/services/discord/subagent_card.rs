@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::channel_roles::config_projection::remember_thread_parent;
-use crate::services::chat::a2ui::DiscordMessage;
+use crate::services::chat::discord_a2ui::DiscordMessage;
 use crate::services::chat::outbound::channel::timed_channel_read;
 use crate::services::chat::subagent_events::{
     Batch, Event, Runs, read_events, relay_dir, terminal_status,
@@ -260,11 +260,11 @@ pub(super) mod fixtures {
     }
 }
 
-pub(super) fn is_output_thread(channel: ChannelId) -> bool {
+pub fn is_output_thread(channel: ChannelId) -> bool {
     CARDS.contains_key(&MessageId::new(channel.get()))
 }
 
-pub(super) async fn has_output_starter(
+pub async fn has_output_starter(
     http: &Arc<serenity::Http>,
     pool: Option<&sqlx::PgPool>,
     bot: serenity::UserId,

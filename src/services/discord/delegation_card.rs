@@ -11,9 +11,15 @@ use super::{
     http,
     outbound::{manual_delivery::folded_item, send_gate},
 };
+use crate::db::message_outbox::{patch_card, routine_incident::Lease};
+use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::message_split::{
     byte_index_at_discord_message_units as unit_end, discord_message_units as units,
+};
+use crate::domain::outbound::{
+    alert_origin::mailbox_content,
+    outbox::{AWAY, CardItem, CardNotice},
 };
 use crate::services::agents::delegation::{
     Actor, CARD_TEXT_LIMIT, Click, Delegation, DelegationControl, DelegationOrigin, RequestStage,
@@ -23,6 +29,7 @@ use serde_json::json;
 
 const BODY_UNITS: usize = CARD_TEXT_LIMIT - 24;
 const FOLD_RESERVE: usize = 256;
+const ROUTINE_HEADER_UNITS: usize = 1100;
 
 fn fit(text: &str, limit: usize, url: &str) -> String {
     if units(text) <= limit {
@@ -31,6 +38,16 @@ fn fit(text: &str, limit: usize, url: &str) -> String {
     let link = format!("…\n[작업 보기]({url})");
     let end = unit_end(text, limit.saturating_sub(units(&link)));
     format!("{}{link}", &text[..end])
+}
+
+fn clip_units(text: &str, limit: usize) -> String {
+    if units(text) <= limit {
+        text.to_owned()
+    } else if limit == 0 {
+        String::new()
+    } else {
+        format!("{}…", &text[..unit_end(text, limit - 1)])
+    }
 }
 
 fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value {
@@ -64,23 +81,41 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
         if let Some(reason) = state["failure_reason"].as_str() {
             text.push_str(&format!("\n{reason}"));
         }
-        let mut parts = Vec::new();
-        if let Some(detection) = state["detection"].as_str().filter(|s| !s.is_empty()) {
-            if units(detection) <= 160 && !detection.contains('\n') {
-                text.push_str(&format!("\n감지 내용: {detection}"));
-            } else {
-                let body = if units(detection) > 2400 {
-                    format!("{}…", &detection[..unit_end(detection, 2399)])
-                } else {
-                    detection.to_owned()
-                };
-                parts.push(json!({"type":24,"items":[folded_item("감지 내용", json!({"type":10,"content":body}))]}));
-            }
+        let task = state["task_detail"].as_str().unwrap_or_default().trim();
+        let mut detection = state["detection"].as_str().unwrap_or_default();
+        if !detection.is_empty() && units(detection) <= 160 && !detection.contains('\n') {
+            text.push_str(&format!("\n감지 내용: {detection}"));
+            detection = "";
         }
-        let text = crate::domain::outbound::alert_origin::mailbox_content(
-            &text,
-            state["nonce"].as_str().unwrap_or_default(),
-        );
+        let nonce = state["nonce"].as_str().unwrap_or_default();
+        let reserve = units(task).min(FOLD_RESERVE) + units(detection).min(FOLD_RESERVE);
+        let marker_units = units(&mailbox_content("", nonce));
+        let header_room = BODY_UNITS.saturating_sub(marker_units + reserve);
+        let header_room = if task.is_empty() {
+            header_room
+        } else {
+            header_room.min(ROUTINE_HEADER_UNITS)
+        };
+        let text = mailbox_content(&clip_units(&text, header_room), nonce);
+        let used_header = if task.is_empty() {
+            units(&text)
+        } else {
+            marker_units + header_room
+        };
+        let room = BODY_UNITS.saturating_sub(used_header);
+        let detection_share = units(detection).min(room / 2).min(2400);
+        let task = clip_units(task, room.saturating_sub(detection_share).min(2400));
+        let detection = clip_units(detection, room.saturating_sub(units(&task)).min(2400));
+        let items: Vec<_> = [("무엇을 하기로 했나요", task), ("감지 내용", detection)]
+            .into_iter()
+            .filter(|(_, body)| !body.is_empty())
+            .map(|(label, body)| folded_item(label, json!({"type":10,"content":body})))
+            .collect();
+        let parts = if items.is_empty() {
+            Vec::new()
+        } else {
+            vec![json!({"type":24,"items":items})]
+        };
         return json!(super::status_panel_orphan_store::subagent_message(
             &text, color, parts
         ));
@@ -192,6 +227,296 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     json!(super::status_panel_orphan_store::subagent_message(
         &text, color, parts
     ))
+}
+
+const NOTICE_UNITS: usize = 200;
+const ITEM_UNITS: usize = 100;
+pub const UNCONFIRMED: &str = "202 Accepted";
+const LATER: &str = "503 Service Unavailable";
+
+fn notice_text(text: &str, limit: usize) -> String {
+    let text = crate::utils::redact::redact_known_secrets(text);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = unit_end(&text, limit);
+    let mut shown = String::new();
+    for c in text[..end].chars() {
+        if matches!(
+            c,
+            '\\' | '*' | '_' | '~' | '`' | '|' | '[' | ']' | '<' | '>' | '#'
+        ) {
+            shown.push('\\');
+        }
+        shown.push(c);
+    }
+    if end < text.len() {
+        shown.push('…');
+    }
+    shown
+}
+
+fn notice_payload(notice: &CardNotice, guild: &str, key: &str, plain: bool) -> Value {
+    use sha2::{Digest, Sha256};
+    let nonce = hex::encode(Sha256::digest(format!("notice-card:{key}:{plain}")));
+    let (tone, status) = notice.headline();
+    let status = crate::utils::redact::redact_known_secrets(&status).replace('`', "'");
+    let mut head = format!("`{status}`");
+    if !notice.title.is_empty() {
+        head.push_str(&format!(
+            "\n**{}**",
+            notice_text(&notice.title, NOTICE_UNITS)
+        ));
+    }
+    if let Some(body) = &notice.body {
+        head.push_str(&format!(
+            "\n{}",
+            crate::utils::redact::redact_known_secrets(body)
+        ));
+    }
+    if let Some(reason) = &notice.reason {
+        head.push_str(&format!("\n{}", notice_text(reason, NOTICE_UNITS)));
+    }
+    if let Some(project) = &notice.project {
+        head.push_str(&format!("\n-# {}", notice_text(project, NOTICE_UNITS)));
+    }
+    let links = notice.links.iter().map(|(label, place)| {
+        let thread = place.strip_prefix("<#").and_then(|id| id.strip_suffix('>'));
+        let url = thread.map_or_else(
+            || place.clone(),
+            |id| format!("https://discord.com/channels/{guild}/{id}"),
+        );
+        (label, url)
+    });
+    let linked_item = |item: &CardItem, limit| {
+        let title = notice_text(&item.title, limit);
+        format!("{title} [PR 보기](<{}>)", item.url)
+    };
+    let mut payload = if plain {
+        let links: String = links
+            .map(|(label, url)| format!("\n[{label}](<{url}>)"))
+            .collect();
+        let written = |limit| {
+            let items = notice
+                .items
+                .iter()
+                .map(|item| format!("\n{}", linked_item(item, limit)));
+            mailbox_content(
+                &format!("{head}{}{links}", items.collect::<String>()),
+                &nonce[..24],
+            )
+        };
+        let text = [ITEM_UNITS, 30].map(written);
+        let [long, short] = text;
+        let text = if units(&long) > 2000 { short } else { long };
+        json!({"content":text,"allowed_mentions":{"parse":[]}})
+    } else {
+        let button = |label: &str, url: &str| json!({"type":2,"style":5,"label":label,"url":url});
+        let items = notice.items.iter().enumerate().map(|(index, item)| {
+            if index > 0 {
+                return json!({"type":10,"content":linked_item(item, ITEM_UNITS)});
+            }
+            let title = json!({"type":10,"content":notice_text(&item.title, ITEM_UNITS)});
+            json!({"type":9,"components":[title],"accessory":button("PR 보기", &item.url)})
+        });
+        let links: Vec<_> = links.map(|(label, url)| button(label, &url)).collect();
+        let row = (!links.is_empty()).then(|| json!({"type":1,"components":links}));
+        let head = mailbox_content(&head, &nonce[..24]);
+        let parts = items.chain(row);
+        json!(super::status_panel_orphan_store::subagent_message(
+            &head, tone, parts
+        ))
+    };
+    payload["nonce"] = json!(&nonce[..24]);
+    payload["enforce_nonce"] = json!(true);
+    payload
+}
+
+fn card_refused(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(error) if error.status_code()
+        .is_some_and(|status| matches!(status.as_u16(), 400 | 403 | 405 | 413 | 422)))
+}
+
+pub async fn send_notice(
+    http: &serenity::Http,
+    channel: ChannelId,
+    notice: &CardNotice,
+    guild: u64,
+    key: &str,
+) -> serenity::Result<serenity::Message> {
+    let guild = &guild.to_string();
+    let payload = notice_payload(notice, guild, key, false);
+    match http::dispatch_channel_card(http, channel, &payload).await {
+        Err(error) if card_refused(&error) => {
+            let payload = notice_payload(notice, guild, key, true);
+            http::dispatch_channel_card(http, channel, &payload).await
+        }
+        sent => sent,
+    }
+}
+
+pub async fn deliver_notice(
+    registry: &HealthRegistry,
+    pool: &sqlx::PgPool,
+    lease: Lease<'_>,
+    (channel, bot, (first_try, last_try)): (ChannelId, &str, (bool, bool)),
+    mut saved: Value,
+) -> Result<u64, (&'static str, String)> {
+    let notify = UtilityBotRole::Notify.alias();
+    loop {
+        let by = saved["by"].as_str().unwrap_or(bot).to_owned();
+        let posted = post_saved_notice(registry, pool, lease, (channel, &by), &mut saved).await;
+        let Err((status, error)) = posted else {
+            return posted;
+        };
+        let sure = saved["started"].is_null();
+        let away = status == AWAY && !first_try || ["401", "403", "404"].contains(&&status[..3]);
+        if by == notify || !sure || !away {
+            let status = if last_try && !sure {
+                UNCONFIRMED
+            } else {
+                status
+            };
+            return Err((status, error));
+        }
+        tracing::warn!(outbox_id = lease.id, bot = by, %error, "notice card moves to the notify bot");
+        keep(pool, lease, &mut saved, json!({"by":notify,"plain":false})).await?;
+    }
+}
+
+async fn keep(
+    pool: &sqlx::PgPool,
+    lease: Lease<'_>,
+    saved: &mut Value,
+    patch: Value,
+) -> Result<(), (&'static str, String)> {
+    let kept = patch_card(pool, lease, patch).await;
+    let kept = kept.map_err(|error| (LATER, error.to_string()))?;
+    *saved = kept.ok_or_else(|| (LATER, "notice card lease changed".to_owned()))?;
+    Ok(())
+}
+
+async fn notice_http(
+    registry: &HealthRegistry,
+    bot: &str,
+    channel: ChannelId,
+) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
+    let Some(provider) = crate::domain::provider::ProviderKind::from_str(bot) else {
+        let clients = super::outbound::bot_http::clients(registry);
+        let away = |(status, error)| match bot == UtilityBotRole::Notify.alias() {
+            true => (status, error),
+            false => (AWAY, error),
+        };
+        return clients.resolve_bot_http(bot).await.map_err(away);
+    };
+    let http = send_gate::provider_http(registry, &provider, channel).await;
+    http.map_err(|error| (AWAY, error))
+}
+
+async fn post_saved_notice(
+    registry: &HealthRegistry,
+    pool: &sqlx::PgPool,
+    lease: Lease<'_>,
+    (channel, bot): (ChannelId, &str),
+    saved: &mut Value,
+) -> Result<u64, (&'static str, String)> {
+    use super::outbound::{bot_http, channel::timed_channel_read, manual_delivery::post_status};
+    use crate::services::chat::cards::{CardPostReconcile, content_hash, gateway::reconcile_post};
+    let refused = |error: serenity::Error| {
+        let error = http::classify_discord_post_error(error);
+        let status = match error.http_status().map(|status| status.as_u16()) {
+            Some(401) => "401 Unauthorized",
+            _ => post_status(&error, LATER),
+        };
+        (status, error.to_string())
+    };
+    let invalid = |error: serde_json::Error| (UNCONFIRMED, error.to_string());
+    let http = notice_http(registry, bot, channel).await?;
+    let found = timed_channel_read(&http, channel, "notice_card").await;
+    let found = found.map_err(refused)?.guild();
+    let guild = &found.map_or_else(|| "@me".into(), |found| found.guild_id.to_string());
+    let clients = bot_http::clients(registry);
+    loop {
+        let mut notice: CardNotice = serde_json::from_value(saved.clone()).map_err(invalid)?;
+        let all = notice.items.len();
+        let count = |field: &str| saved[field].as_u64();
+        let (plain, again) = (saved["plain"] == true, count("again").unwrap_or_default());
+        let key = match again {
+            0 => lease.id.to_string(),
+            again => format!("{}:{again}", lease.id),
+        };
+        if let Some(id) = count("message_id") {
+            if count("shown") >= Some(all as u64) {
+                return Ok(id);
+            }
+            let mut payload = notice_payload(&notice, guild, &key, plain);
+            for field in ["nonce", "enforce_nonce"] {
+                payload.as_object_mut().map(|fields| fields.remove(field));
+            }
+            super::discord_io::rate_limit_wait(&clients.api_timestamps, channel).await;
+            let edited = http::dispatch_channel_edit(&http, channel, MessageId::new(id), &payload);
+            let patch = match edited.await {
+                Ok(_) => json!({"shown":all}),
+                Err(error) => {
+                    let (status, error) = refused(error);
+                    if !["401", "403", "404"].contains(&&status[..3]) {
+                        return Err((status, error));
+                    }
+                    json!({"message_id":null,"shown":0,"plain":false,"again":again + 1})
+                }
+            };
+            keep(pool, lease, saved, patch).await?;
+            continue;
+        }
+        let posting = count("posting").map_or(all, |count| count as usize);
+        notice.items.truncate(posting);
+        let payload = notice_payload(&notice, guild, &key, plain);
+        let started: Option<chrono::DateTime<chrono::Utc>> =
+            serde_json::from_value(saved["started"].clone()).map_err(invalid)?;
+        let mut posted = None;
+        if let Some(started) = started {
+            let me = adk_runtime::services::discord_http::admitted(http.get_current_user()).await;
+            let me = Some(me.map_err(refused)?.id.get());
+            let card = &payload["components"][0]["components"][0]["content"];
+            let text = payload["content"].as_str().or(card.as_str());
+            let hash = content_hash(text.unwrap_or_default());
+            let since = started - chrono::Duration::minutes(1);
+            let nonce = payload["nonce"].as_str().unwrap_or_default();
+            match reconcile_post(&http, channel.get(), nonce, me, &[&hash], since).await {
+                CardPostReconcile::Found(id) => posted = Some(id),
+                CardPostReconcile::Missing(_) => {}
+                CardPostReconcile::Transient(error) => return Err((LATER, error)),
+                CardPostReconcile::Ambiguous(error) | CardPostReconcile::Permanent(error) => {
+                    return Err((UNCONFIRMED, error));
+                }
+            }
+        }
+        if posted.is_none() {
+            super::discord_io::rate_limit_wait(&clients.api_timestamps, channel).await;
+            let patch = json!({"started":chrono::Utc::now(),"posting":posting});
+            keep(pool, lease, saved, patch).await?;
+            match http::dispatch_channel_card(&http, channel, &payload).await {
+                Ok(message) => posted = Some(message.id.get()),
+                Err(error) => {
+                    if super::outbound::raw_output::certainly_unsent(&error) {
+                        let notify = bot == UtilityBotRole::Notify.alias();
+                        let barred = matches!(&error, serenity::Error::Http(error)
+                            if error.status_code().is_some_and(|status| status.as_u16() == 403));
+                        let text = !plain && card_refused(&error) && (notify || !barred);
+                        let patch = json!({"started":null,"posting":null,"plain":plain || text});
+                        keep(pool, lease, saved, patch).await?;
+                        if text {
+                            continue;
+                        }
+                    }
+                    return Err(refused(error));
+                }
+            }
+        }
+        let Some(id) = posted.filter(|_| all > 0) else {
+            return posted.ok_or_else(|| (LATER, "notice card not posted".into()));
+        };
+        let patch = json!({"started":null,"posting":null,"message_id":id,"shown":posting});
+        keep(pool, lease, saved, patch).await?;
+    }
 }
 
 pub async fn accept_card(
@@ -363,7 +688,8 @@ pub async fn post_routine_card(
     let mut state = json!({
         "run_id":notice.run_id,"origin_id":notice.origin_id,"agent_id":notice.agent_id,
         "provider":notice.provider,"channel":channel,"parent":parent,"guild":verified.guild_id.get(),"bot":bot,
-        "title":notice.name,"description":notice.description,"detection":notice.detection,"start":notice.started,
+        "title":notice.name,"description":notice.description,"task_detail":notice.task_detail,
+        "detection":notice.detection,"start":notice.started,
         "nonce":&nonce[..24],"post":"prepared"
     });
     if let Some(due) = notice.scheduled_for {
@@ -386,6 +712,9 @@ pub async fn post_routine_card(
                 && saved["phase"] != "success"
             {
                 let mut updated = state.clone();
+                if let Some(task) = saved.get("task_detail") {
+                    updated["task_detail"] = task.clone();
+                }
                 updated["post"] = json!("posted");
                 updated["message_id"] = saved["message_id"].clone();
                 updated["start"] = saved["start"].clone();
@@ -494,7 +823,9 @@ async fn routine_card_post(
                 CardPostReconcile::Transient(_) => {
                     return Err(anyhow::anyhow!("routine card reconciliation deferred"));
                 }
-                CardPostReconcile::Ambiguous(_) | CardPostReconcile::Permanent(_) => {
+                CardPostReconcile::Missing(_)
+                | CardPostReconcile::Ambiguous(_)
+                | CardPostReconcile::Permanent(_) => {
                     save_routine_card(pool, id, json!({"post":"unknown"})).await?;
                     return Ok(None);
                 }
@@ -549,7 +880,7 @@ async fn routine_card_terminal(
             THEN 'cancelled' ELSE rr.status END, CASE WHEN rr.status='interrupted' THEN
             (COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false) OR (rr.run_spec ? 'watch_checkpoint' AND NOT rr.run_spec ? 'input_absent'))
             AND r.status='enabled' AND r.next_due_at IS NOT NULL
-          ELSE rr.next_retry_at IS NOT NULL END,
+          ELSE r.status='enabled' AND rr.next_retry_at IS NOT DISTINCT FROM r.next_due_at AND rr.next_retry_at IS NOT NULL END,
           CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,
           FLOOR(EXTRACT(EPOCH FROM COALESCE(rr.finished_at, rr.updated_at)))::bigint, rr.error,
           r.schedule IS NOT NULL, COALESCE(r.requester_channel_id=$3 AND r.requester_agent_id=r.agent_id
@@ -677,7 +1008,7 @@ pub async fn refresh_routine_cards(
     Ok(pending)
 }
 
-pub(super) async fn component(
+pub async fn component(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,

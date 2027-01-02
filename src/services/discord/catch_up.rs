@@ -36,6 +36,7 @@ mod classification;
 mod clock;
 #[path = "catch_up/consumed_commands.rs"]
 pub(in crate::services::chat) mod consumed_commands;
+pub use consumed_commands::record as record_consumed_command;
 #[path = "catch_up/deps.rs"]
 mod deps;
 #[path = "catch_up/frontier_evidence.rs"]
@@ -72,6 +73,7 @@ pub(in crate::services::chat) mod tenure_gate;
 #[path = "catch_up/classification_order_tests.rs"]
 pub mod classification_order_tests;
 
+pub use api::MessageReader;
 use api::{CatchUpDiscordApi, CatchUpFetchRequest, SerenityCatchUpDiscordApi};
 use classification::{
     CatchUpClassification, CatchUpClassificationDecision, CatchUpMessageView, CatchUpScanStats,
@@ -311,10 +313,11 @@ fn catch_up_intervention_created_at(
 
 pub async fn catch_up_missed_messages(
     http: &Arc<serenity::Http>,
+    reader: MessageReader,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    let api = SerenityCatchUpDiscordApi { http };
+    let api = SerenityCatchUpDiscordApi { http, reader };
     catch_up_missed_messages_with_api(&api, shared, provider).await;
 }
 
@@ -366,13 +369,14 @@ async fn register_boot_catch_up_candidates(
 
 pub async fn boot_catch_up<R: Future>(
     http: &Arc<serenity::Http>,
+    reader: MessageReader,
     gateway: &serenity::Cache,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     register_candidates: RegisterCandidates,
     restore: R,
 ) -> R::Output {
-    let api = SerenityCatchUpDiscordApi { http };
+    let api = SerenityCatchUpDiscordApi { http, reader };
     boot_catch_up_with_api(
         http,
         gateway,
@@ -412,6 +416,7 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
         Err(Some(wait)) => {
             if let Some(seq) = tenure_sequence(shared) {
                 let (http, shared, provider) = (http.clone(), shared.clone(), provider.clone());
+                let reader = api.reader();
                 crate::services::chat::task_supervisor::spawn_observed(
                     "catch_up_after_provisional_tenure",
                     async move {
@@ -422,7 +427,10 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
                             .shutting_down
                             .load(std::sync::atomic::Ordering::Acquire);
                         if current == Some(seq) && !stopping {
-                            let api = SerenityCatchUpDiscordApi { http: &http };
+                            let api = SerenityCatchUpDiscordApi {
+                                http: &http,
+                                reader,
+                            };
                             let pending = collect_catch_up_retry_pending_channels(&shared);
                             let mut deps = CatchUpDeps::new(&api, &shared, &provider)
                                 .with_pending_retry_channels(&pending);
@@ -568,10 +576,12 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
         return (0, candidates.into_values().collect());
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+    let waiting =
+        &crate::services::turn_orchestrator::v2_channels(deps.provider, &deps.shared.token_hash);
     let mut ranked =
         futures::future::join_all(candidates.into_values().map(|candidate| async move {
             let channel = candidate.channel_id;
-            let busy = if active.contains(&channel) {
+            let busy = if active.contains(&channel) || waiting.contains(&channel) {
                 true
             } else if let Some(mailbox) = deps.shared.mailbox_peek(channel) {
                 tokio::time::timeout_at(deadline, mailbox.try_snapshot())
@@ -708,160 +718,197 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         )
         .await;
     }
-    let restored = restore.await;
-    let boot_allowed = async || {
-        boot_tenure == super::gateway_tenure::tenure_sequence(shared)
-            && tenure_gate::sweep_allowed_at(shared, provider, clock.sample()).await
-    };
-    if boot.is_some() && !boot_allowed().await || candidates.is_empty() {
-        return restored;
-    }
-    let current_bot_user_id = match deps.gateway.filter(|cache| cache.current_user().bot) {
-        Some(cache) => Some(cache.current_user().id.get()),
-        _ => match api.current_user_id().await {
-            Ok(user_id) => user_id,
-            Err(err) => {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!("  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}");
-                None
-            }
-        },
-    };
+    let (progress, mut restored) = tokio::sync::watch::channel(false);
+    let mut restore = Box::pin(restore);
+    let restore = std::future::poll_fn(|cx| {
+        let polled = restore.as_mut().poll(cx);
+        progress.send_replace(polled.is_ready());
+        polled
+    });
+    let scan = async {
+        let boot_allowed = async || {
+            boot_tenure == super::gateway_tenure::tenure_sequence(shared)
+                && tenure_gate::sweep_allowed_at(shared, provider, clock.sample()).await
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let current_bot_user_id = match deps.gateway.filter(|cache| cache.current_user().bot) {
+            Some(cache) => Some(cache.current_user().id.get()),
+            _ => match api.current_user_id().await {
+                Ok(user_id) => user_id,
+                Err(err) => {
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::warn!(
+                        "  [{ts}] ⚠ catch-up: failed to resolve current bot user id: {err}"
+                    );
+                    None
+                }
+            },
+        };
 
-    let context = &SweepContext {
-        deps,
-        scan_wall_time,
-        scan_instant,
-        max_age,
-        current_bot_user_id,
-        foreign_channels,
-    };
-    let bots = &SweepBotIds::resolve(context).await;
-    let mut total_recovered = 0usize;
-    let mut phase2_recovered = 0usize;
-    let mut scanned = false;
-    let sweep_started = Instant::now();
-    let (mut dirty, mut pending) = prioritize_candidates(&context.deps, candidates, &active).await;
-    let mut scans = FuturesUnordered::new();
-    let mut limit = 1;
-    'sweep: loop {
-        let paced = boot.is_some() && should_pace_before_scan(scanned);
-        let gap = async {
-            if paced {
+        let context = &SweepContext {
+            deps,
+            scan_wall_time,
+            scan_instant,
+            max_age,
+            current_bot_user_id,
+            foreign_channels,
+        };
+        let bots = &SweepBotIds::resolve(context).await;
+        let mut total_recovered = 0usize;
+        let mut phase2_recovered = 0usize;
+        let mut scanned = false;
+        let sweep_started = Instant::now();
+        let (mut dirty, mut pending) =
+            prioritize_candidates(&context.deps, candidates, &active).await;
+        let mut scans = FuturesUnordered::new();
+        let mut limit = 1;
+        let ready = |done: bool, candidate: &CatchUpChannelCandidate| {
+            done || boot.is_none()
+                || !shared.restart_work_in_scope(candidate.channel_id, RestartWork::Owner)
+        };
+        'sweep: loop {
+            let paced = boot.is_some() && should_pace_before_scan(scanned);
+            let gap = async {
+                if paced {
+                    clock.scan_gap(catch_up_scan_pace()).await;
+                }
+            };
+            tokio::pin!(gap);
+            loop {
+                let done = *restored.borrow_and_update();
+                let more = pending.iter().any(|c| ready(done, c));
+                tokio::select! {
+                    biased;
+                    Some((first, second, requests)) = scans.next() => {
+                        total_recovered += first;
+                        phase2_recovered += second;
+                        counts.read_requests += requests;
+                    }
+                    _ = &mut gap, if more && scans.len() < limit => break,
+                    Ok(()) = restored.changed(), if !more && !pending.is_empty() => {}
+                    else => break 'sweep,
+                }
+            }
+            if boot.is_some() && !boot_allowed().await {
+                pending.clear();
+                continue;
+            }
+            let done = *restored.borrow();
+            limit = if boot.is_some() && !pending.iter().take(dirty).any(|c| ready(done, c)) {
+                BOOT_SCAN_CONCURRENCY
+            } else {
+                1
+            };
+            let find = |hint: Option<ChannelId>| {
+                let hinted = |c: &CatchUpChannelCandidate| hint.is_none_or(|id| c.channel_id == id);
+                pending.iter().position(|c| hinted(c) && ready(done, c))
+            };
+            let hints = paced.then(|| shared.restart.live_history_waiters().clone());
+            scanned &= !paced;
+            let next = (hints.into_iter().flatten()).find_map(|id| find(Some(id)));
+            let Some(next) = next.or_else(|| find(None)) else {
+                continue;
+            };
+            let candidate = pending.remove(next).unwrap();
+            dirty -= usize::from(next < dirty);
+            let channel = candidate.channel_id;
+            let finished = boot.map(|_| shared.finishing_restart(channel, RestartWork::History));
+            if boot.is_none()
+                && shared.restart.channel_recovery.get().is_some()
+                && shared.restart_work_in_scope(channel, RestartWork::History)
+            {
+                continue;
+            }
+            if !o_threads::candidate_allowed(
+                &*shared.settings.read().await,
+                provider,
+                &candidate,
+                &context.foreign_channels,
+            ) {
+                if boot.is_some() {
+                    shared.trace_restart_stage(
+                        channel,
+                        RestartWork::History,
+                        "skip",
+                        "not_allowed",
+                    );
+                }
+                continue;
+            }
+            let announced = context.deps.announced(channel);
+            if counts.skips(
+                announced,
+                scan_progress::read(channel),
+                context.deps.retry_owed(channel),
+            ) {
+                if boot.is_some() {
+                    shared.trace_restart_stage(channel, RestartWork::History, "skip", "skipped");
+                }
+                continue;
+            }
+            if boot.is_none() && should_pace_before_scan(scanned) {
                 clock.scan_gap(catch_up_scan_pace()).await;
             }
-        };
-        tokio::pin!(gap);
-        loop {
-            let more = !pending.is_empty();
-            tokio::select! {
-                biased;
-                Some((first, second, requests)) = scans.next() => {
-                    total_recovered += first;
-                    phase2_recovered += second;
-                    counts.read_requests += requests;
+            scanned = true;
+            scans.push(async move {
+                let _finished = finished;
+                if boot.is_some() {
+                    shared.trace_restart_stage(channel, RestartWork::History, "start", "");
                 }
-                _ = &mut gap, if more && scans.len() < limit => break,
-                else => break 'sweep,
-            }
+                let mut requests = 0;
+                let mut first =
+                    phase1_sweep::scan_channel(context, &candidate, bots, &mut requests).await;
+                let second = if let Some(recent) = first.recent.take() {
+                    phase2_sweep::scan_channel(context, channel, &mut first.retained, bots, recent)
+                        .await
+                } else {
+                    0
+                };
+                if let Some(announced) = announced
+                    && first.fully_read
+                    && scan_wall_time.signed_duration_since(MessageId::new(announced).created_at())
+                        >= chrono::Duration::minutes(1)
+                {
+                    scan_progress::advance(
+                        provider,
+                        channel,
+                        announced,
+                        scan_progress::Origin::ObservedFrontier,
+                    );
+                }
+                if let Some(retained) = first.retained
+                    && !retained.exhausted
+                {
+                    arm_catch_up_retry_preserving_prior(
+                        shared,
+                        channel,
+                        retained.retry_after,
+                        first.consumed_retry,
+                        clock,
+                    );
+                }
+                (first.recovered, second, requests)
+            });
         }
-        limit = if boot.is_some() && dirty == 0 {
-            BOOT_SCAN_CONCURRENCY
-        } else {
-            1
-        };
-        let next = if paced {
-            scanned = false;
-            let mut hints = shared.restart.live_history_waiters();
-            std::iter::from_fn(|| hints.pop_front())
-                .find_map(|id| pending.iter().position(|c| c.channel_id == id))
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        let candidate = pending.remove(next).unwrap();
-        dirty -= usize::from(next < dirty);
-        let channel = candidate.channel_id;
-        let finished = boot.map(|_| shared.finishing_restart(channel, RestartWork::History));
-        if boot.is_none()
-            && shared.restart.channel_recovery.get().is_some()
-            && shared.restart_work_in_scope(channel, RestartWork::History)
-        {
-            continue;
+        if boot.is_some() {
+            counts.log(provider.as_str(), sweep_started.elapsed());
         }
-        if !o_threads::candidate_allowed(
-            &*shared.settings.read().await,
-            provider,
-            &candidate,
-            &context.foreign_channels,
-        ) {
-            continue;
+        if total_recovered > 0 {
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::info!(target: "agentdesk::services::discord::catch_up",
+                "  [{ts}] 🔍 CATCH-UP: total {total_recovered} message(s) recovered across channels"
+            );
         }
-        let announced = context.deps.announced(channel);
-        if counts.skips(
-            announced,
-            scan_progress::read(channel),
-            context.deps.retry_owed(channel),
-        ) {
-            continue;
+        if phase2_recovered > 0 {
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::info!(target: "agentdesk::services::discord::catch_up",
+                "  [{ts}] 🔍 CATCH-UP phase2: total {phase2_recovered} unanswered message(s) recovered"
+            );
         }
-        if boot.is_none() && should_pace_before_scan(scanned) {
-            clock.scan_gap(catch_up_scan_pace()).await;
-        }
-        scanned = true;
-        scans.push(async move {
-            let _finished = finished;
-            let mut requests = 0;
-            let mut first =
-                phase1_sweep::scan_channel(context, &candidate, bots, &mut requests).await;
-            let second = if let Some(recent) = first.recent.take() {
-                phase2_sweep::scan_channel(context, channel, &mut first.retained, bots, recent)
-                    .await
-            } else {
-                0
-            };
-            if let Some(announced) = announced
-                && first.fully_read
-                && scan_wall_time.signed_duration_since(MessageId::new(announced).created_at())
-                    >= chrono::Duration::minutes(1)
-            {
-                scan_progress::advance(
-                    provider,
-                    channel,
-                    announced,
-                    scan_progress::Origin::ObservedFrontier,
-                );
-            }
-            if let Some(retained) = first.retained
-                && !retained.exhausted
-            {
-                arm_catch_up_retry_preserving_prior(
-                    shared,
-                    channel,
-                    retained.retry_after,
-                    first.consumed_retry,
-                    clock,
-                );
-            }
-            (first.recovered, second, requests)
-        });
-    }
-    if boot.is_some() {
-        counts.log(provider.as_str(), sweep_started.elapsed());
-    }
-    if total_recovered > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(target: "agentdesk::services::discord::catch_up",
-            "  [{ts}] 🔍 CATCH-UP: total {total_recovered} message(s) recovered across channels"
-        );
-    }
-    if phase2_recovered > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(target: "agentdesk::services::discord::catch_up",
-            "  [{ts}] 🔍 CATCH-UP phase2: total {phase2_recovered} unanswered message(s) recovered"
-        );
-    }
-    restored
+    };
+    tokio::join!(restore, scan).0
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -898,7 +945,7 @@ pub(super) async fn queued_items_for_tests(
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 #[path = "catch_up/fixtures"]
 pub(in crate::services::chat) mod fixtures {
     use super::*;

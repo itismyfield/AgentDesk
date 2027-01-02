@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::chat::shared_state::ReceivedMessage;
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
-use poise::serenity_prelude::Message;
 
 use super::super::queue_dispatch::MailboxEnqueueOutcome;
 use super::restart_notice::is_restart_gap_notice;
@@ -18,18 +18,18 @@ pub(super) enum Phase2PreGate {
 }
 
 pub(super) fn phase2_pre_gate(
-    message: &Message,
+    message: &ReceivedMessage<'_>,
     existing_ids: &HashSet<u64>,
     checkpoint: Option<u64>,
     age_reference: chrono::DateTime<chrono::Utc>,
 ) -> Phase2PreGate {
-    let text = message.content.trim();
+    let text = message.text.trim();
     if (text.is_empty() && !super::o_threads::has_attachments(message))
-        || (message.author.bot && is_restart_gap_notice(text))
+        || (message.turn.author_is_bot && is_restart_gap_notice(text))
     {
         return Phase2PreGate::Skip;
     }
-    let message_id = message.id.get();
+    let message_id = message.turn.message.get();
     if existing_ids.contains(&message_id) {
         return Phase2PreGate::Duplicate;
     }
@@ -37,7 +37,7 @@ pub(super) fn phase2_pre_gate(
         return Phase2PreGate::Skip;
     }
     let age_secs = age_reference
-        .signed_duration_since(*message.id.created_at())
+        .signed_duration_since(message.turn.message.created_at())
         .num_seconds();
     if age_secs > MAX_AGE_SECS {
         Phase2PreGate::TooOld { age_secs }

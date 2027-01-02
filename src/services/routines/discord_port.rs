@@ -13,7 +13,7 @@ use crate::services::agy_acp::recorded_steering::{Active, SteeringOffer};
 
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
 pub type OpenThread =
-    dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
+    dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64, (u16, String)>> + Send + Sync;
 type ReadParent =
     dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (u16, String)>> + Send + Sync;
 type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync;
@@ -34,7 +34,7 @@ pub struct RoutineInputTarget {
 impl RoutineInputTarget {
     pub fn new(
         owner: Arc<dyn Send + Sync>,
-        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>>
+        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64, (u16, String)>>
         + Send
         + Sync
         + 'static,
@@ -74,39 +74,69 @@ impl RoutineInputTarget {
     }
 
     pub async fn open_scoped_thread(&self, parent: u64, name: &str, private: bool) -> Result<u64> {
-        (self.open)(parent, name.to_owned(), private, true).await
+        (self.open)(parent, name.to_owned(), private, true)
+            .await
+            .map_err(|(_, error)| anyhow!(error))
     }
 
     pub(super) async fn open_log_thread(&self, parent: u64, name: &str) -> Result<u64> {
-        (self.open)(parent, name.to_owned(), false, false).await
+        (self.open)(parent, name.to_owned(), false, false)
+            .await
+            .map_err(|(_, error)| anyhow!(error))
     }
 
-    pub(crate) async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (u16, String)> {
+    pub(super) async fn open_input_thread(
+        &self,
+        parent: u64,
+        name: &str,
+    ) -> Result<u64, (u16, String)> {
+        (self.open)(parent, name.to_owned(), false, true).await
+    }
+
+    pub async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (u16, String)> {
         (self.parent)(thread).await
     }
 }
 
 type InputLive = dyn Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync;
 
-pub struct RoutineInputClaim(Box<InputLive>);
+enum InputClaim {
+    Routine { store: RoutineStore, run_id: String },
+    Custom(Box<InputLive>),
+}
+
+pub struct RoutineInputClaim(InputClaim);
 
 impl RoutineInputClaim {
     pub fn new(
         live: impl Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
     ) -> Self {
-        Self(Box::new(live))
+        Self(InputClaim::Custom(Box::new(live)))
     }
 
     pub fn routine(store: RoutineStore, run_id: String) -> Self {
-        Self::new(move || {
-            let (store, run_id) = (store.clone(), run_id.clone());
-            Box::pin(async move { store.input_admission_live(&run_id).await })
-        })
+        Self(InputClaim::Routine { store, run_id })
+    }
+
+    pub fn is_routine(&self) -> bool {
+        matches!(self.0, InputClaim::Routine { .. })
     }
 
     pub async fn check(&self) -> Result<()> {
-        if !(self.0)().await? {
-            anyhow::bail!("input claim is no longer live");
+        let live = match &self.0 {
+            InputClaim::Routine { store, run_id } => store.input_admission_live(run_id).await?,
+            InputClaim::Custom(live) => live().await?,
+        };
+        anyhow::ensure!(live, "input claim is no longer live");
+        Ok(())
+    }
+
+    pub async fn check_in_tx(&self, conn: &mut sqlx::PgConnection) -> Result<()> {
+        if let InputClaim::Routine { run_id, .. } = &self.0 {
+            anyhow::ensure!(
+                RoutineStore::input_admission_live_on(conn, run_id).await?,
+                "input claim is no longer live"
+            );
         }
         Ok(())
     }
@@ -167,6 +197,7 @@ pub struct RoutineCardNotice {
     pub parent: u64,
     pub name: String,
     pub description: Option<String>,
+    pub task_detail: Option<String>,
     pub detection: Option<String>,
     pub started: i64,
     pub scheduled_for: Option<i64>,
@@ -232,6 +263,10 @@ pub trait RoutineBotHttpPort: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    fn withdraw_input(&self, _thread: u64, _origin: String) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn previous_input<'a>(
         &'a self,
         pool: &'a sqlx::PgPool,
@@ -254,6 +289,10 @@ pub trait RoutineBotHttpPort: Send + Sync {
                 .map_err(anyhow::Error::msg)?
                 .is_some())
         })
+    }
+
+    fn drop_ended_runs<'a>(&'a self, _pool: &'a sqlx::PgPool) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 
     fn input_target<'a>(

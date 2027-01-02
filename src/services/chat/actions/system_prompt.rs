@@ -1,5 +1,7 @@
 use crate::domain::ids::{ChannelId, UserId};
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{
+    ProviderKind, SharedKnowledgePlacement, compose_developer_instructions,
+};
 use crate::services::chat::Data;
 use crate::services::chat::Error;
 use crate::services::chat::prompt::PromptProfiles;
@@ -58,12 +60,14 @@ pub async fn build(
         .or(workspace)
         .ok_or("현재 세션의 작업 폴더가 없어요.")?;
     let memory = settings::memory_settings_for_binding(role.as_ref());
-    let shared_knowledge =
-        if profile == DispatchProfile::Full && matches!(provider, ProviderKind::Claude) {
-            crate::services::chat::shared_memory::load_shared_knowledge()
-        } else {
-            None
-        };
+    let shared_knowledge = if profile == DispatchProfile::Full
+        && provider.descriptor().is_ok_and(|entry| {
+            entry.shared_knowledge_placement == SharedKnowledgePlacement::SystemPrompt
+        }) {
+        crate::services::chat::shared_memory::load_shared_knowledge()
+    } else {
+        None
+    };
     let context = ChannelContext::new(name.as_deref(), category.as_deref(), provider, is_dm);
     let built = build_system_prompt_with_manifest(
         context,
@@ -80,7 +84,9 @@ pub async fn build(
         None,
         Some(&memory),
         crate::services::mcp_config::provider_has_memento_mcp(provider),
-        matches!(provider, ProviderKind::Claude),
+        provider
+            .descriptor()
+            .is_ok_and(|entry| entry.supports_deferred_tool_search),
         None,
         None,
     )
@@ -95,12 +101,12 @@ pub async fn build(
         fresh: false,
     })
     .await;
-    let prompt = if matches!(provider, ProviderKind::Codex) {
-        crate::services::codex::compose_codex_developer_instructions(
-            Some(&built.system_prompt),
-            None,
-        )
-        .unwrap_or_default()
+    let prompt = if let Some(suffix) = provider
+        .descriptor()
+        .ok()
+        .and_then(|entry| entry.developer_instructions_suffix)
+    {
+        compose_developer_instructions(Some(&built.system_prompt), suffix).unwrap_or_default()
     } else {
         built.system_prompt
     };

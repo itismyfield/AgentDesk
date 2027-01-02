@@ -89,7 +89,7 @@ fn o_owns_seeded(
     let owned = peek_o_owns_tui_output_for_channel(channel, Some(kind));
     let seeded = |root| {
         OStore::existing(root)
-            .is_some_and(|store| matches!(store.peek_binding_checkpoint(channel), Ok(Some(_))))
+            .is_some_and(|store| matches!(store.wait_binding_checkpoint(channel), Ok(Some(_))))
     };
     owned == Ok(true) && accepts() && runtime_root.is_some_and(seeded)
 }

@@ -39,11 +39,11 @@ pub async fn consumes(
             || !binding.admits_writer(author, settings.owner_user_id)))
         || bot_ids.notify == Some(author)
         || (!known && (message.author.bot || !settings.allows_human_input(author)))
-        || (known && !should_admit_turn_message(bot_ids, message))
+        || (known && !should_admit_turn_message(bot_ids, &turn_message(message)))
         || !settings::bot_settings_allow_channel(&settings, channel)
         || should_skip_for_missing_required_mention(&settings, channel, text, bot)
         || turn_message_rejection(
-            message,
+            &turn_message(message),
             Some(bot.get()),
             data.shared.known_slash_commands.get(),
             bot_ids,
@@ -104,7 +104,10 @@ pub async fn consumes(
                 grok_agent: binding.grok_agent.as_deref(),
                 mailbox: remote_agents::mailbox().ok_or("remote mailbox unavailable")?,
                 text: &message.content,
-                timeout_secs: if binding.personal() { 2400 } else { 600 },
+                timeout_secs: remote_agents::request_timeout_secs(
+                    &binding.service,
+                    binding.personal(),
+                ),
             },
         )
         .await;

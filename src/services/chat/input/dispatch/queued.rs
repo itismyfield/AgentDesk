@@ -164,6 +164,10 @@ pub async fn start_owner_front(
             super::boot_custody::watch_transient(deps, &submission, reason);
             return Err(held(Cause::CustodyRetry, "intake_transient_held"));
         }
+        IntakeAdmission::HeldOnPeer => {
+            owner.release_to_peer().await;
+            return Ok(super::super::IntakeExecution::Executed);
+        }
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate
         | IntakeAdmission::ConsumedToHold => {}
@@ -186,6 +190,12 @@ pub async fn start_owner_front(
             }
             owner.hold_before_submit("refusal_not_posted").await;
             return Err(held(Cause::FrontChanged, "refusal_not_posted"));
+        }
+        IntakeAdmission::ReplayDeferred(_) => {
+            let reason = NoKey::new(Cause::CustodyRetry, "owner_front_not_admitted");
+            owner.hold_before_submit_refusal(reason.clone()).await;
+            release.arm("queued_route_released");
+            return Err(Failure::veto(reason));
         }
         _ => {
             owner.hold_before_submit("owner_front_not_admitted").await;

@@ -1,10 +1,11 @@
-use super::DiscordMessage;
 use crate::domain::message_split::byte_index_at_discord_message_units;
+use crate::services::chat::discord_a2ui::DiscordMessage;
 use crate::services::chat::{
-    Data, Error, check_auth,
+    Data, Error,
     formatting::{Context, text_reply},
     ids,
     picker_components::ephemeral_reply,
+    settings::check_auth,
 };
 use poise::serenity_prelude as discord;
 use serde_json::json;
@@ -18,7 +19,7 @@ pub fn route(id: &str) -> Option<&str> {
     }
 }
 
-pub(crate) async fn reply(
+pub async fn reply(
     ctx: Context<'_>,
     text: &str,
     details: Option<String>,
@@ -27,7 +28,7 @@ pub(crate) async fn reply(
     report(ctx, text, None, details, rows).await
 }
 
-pub(crate) async fn report(
+pub async fn report(
     ctx: Context<'_>,
     text: &str,
     environment: Option<&str>,
@@ -85,7 +86,7 @@ pub(crate) async fn report(
     Ok(id)
 }
 
-pub(crate) async fn open(
+pub async fn open(
     ctx: &discord::Context,
     event: &discord::ComponentInteraction,
     data: &Data,

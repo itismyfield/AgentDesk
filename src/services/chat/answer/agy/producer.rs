@@ -613,6 +613,8 @@ pub async fn recorded_resume_selector(
     choice.ok()?.selector
 }
 
+pub const REPLACE_REQUIRED_WAIT: &str = "activity_not_quiet:replace_required";
+
 pub async fn replace_quiet(
     pool: &PgPool,
     current: &HostedObservation,
@@ -831,13 +833,16 @@ pub async fn prepare_recorded(
         let (launch, changed) =
             RelayLaunch::resident(&root, place.clone(), &source, &provider_launch)
                 .map_err(problem)?;
+        let lane_changed = dialect.streams() && launch.header().lane_review != lane;
         #[cfg(unix)]
-        if changed
+        let replacement_core = if (changed || lane_changed)
             && resident.is_some()
             && let RecordedSeat::Core(target) = &seat
         {
-            place.core = Some(relay_core(target.clone()).await.map_err(|_| reconnect())?);
-        }
+            Some(relay_core(target.clone()).await.map_err(|_| reconnect())?)
+        } else {
+            None
+        };
         let ended = if resident.is_some() {
             launch
                 .inspect_resident_setup(selector.as_deref())
@@ -848,13 +853,32 @@ pub async fn prepare_recorded(
             inspect_bound(pool, &current, &launch, selector.as_deref()).await?
         };
         let retired = match ended {
-            None if changed && dialect.streams() => Some(replace_quiet(pool, &current).await?),
+            None if (changed || lane_changed) && dialect.streams() => {
+                match replace_quiet(pool, &current).await {
+                    Ok(retired) => Some(retired),
+                    Err(ProduceFailure::Unsent(reason))
+                        if reason == "activity_not_quiet"
+                            && launch.can_defer_replacement()
+                            && !lane_changed =>
+                    {
+                        None
+                    }
+                    Err(ProduceFailure::Unsent(reason)) if reason == "activity_not_quiet" => {
+                        return Err(REPLACE_REQUIRED_WAIT.into());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             None if changed => return Err("relay source differs from the launch".into()),
             retired => retired,
         };
         if let Some(retired) = retired {
             current = retired;
             place.execution_nonce = Uuid::new_v4();
+            #[cfg(unix)]
+            if let Some(core) = replacement_core {
+                place.core = Some(core);
+            }
         } else {
             resident_launch = Some(launch);
         }
@@ -1072,8 +1096,9 @@ pub(super) async fn failed_recorded<'a>(
     let login =
         matches!(&failure, ProduceFailure::Unsent(reason) if agy_acp::login_required(reason));
     let setting = matches!(failure, ProduceFailure::SettingRefused(_));
-    let waiting = if (login || setting) && !project {
-        projection.wait_for_login(live.lease).await?
+    let waiting = if setting || login && !project {
+        let until = u64::from(setting) * u64::MAX;
+        projection.wait_for_login(live.lease, until).await?
     } else {
         None
     };
@@ -1093,6 +1118,7 @@ pub(super) async fn failed_recorded<'a>(
     let channel = live.lease.key.destination.get();
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
     let plan = match &failure {
+        ProduceFailure::SettingRefused(_) if waiting == Some(true) => live.seal_recovered(true),
         ProduceFailure::Refused(notice) | ProduceFailure::SettingRefused(notice) => live.seal_refused(notice),
         _ if login && waiting.is_none() => live.seal_unsent(FailureCause::Authentication),
         _ if login => live.seal_refused("계정 인증에 실패했어요. 계정에 다시 로그인한 뒤 새 글을 쓰거나 /node로 컴퓨터를 바꾸면 대기 중인 글부터 보내요."),
@@ -1372,6 +1398,7 @@ pub async fn open_recorded(
     let screen = screen_of(placement, &record, gate)?;
     let mut selected = Selected {
         folder: placement.folder,
+        cwd: placement.launch.cwd().to_owned(),
         projection,
         pool,
         request,
@@ -1431,6 +1458,7 @@ async fn launch_and_prompt(
     let screen = screen_of(&turn.placement, &record, turn.gate)?;
     let selected = Selected {
         folder: turn.placement.folder,
+        cwd: turn.placement.launch.cwd().to_owned(),
         projection,
         pool: turn.pool,
         request: turn.request,
@@ -1484,6 +1512,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 
 struct Selected<'a, J> {
     folder: Option<Folder>,
+    cwd: PathBuf,
     projection: &'a J,
     pool: &'a PgPool,
     request: &'a ProviderTurnRequest,
@@ -1495,7 +1524,7 @@ struct Selected<'a, J> {
 impl<J: Projection + Sync> Selected<'_, J> {
     fn place(&self) -> EntryPlace<'_> {
         let home = self.request.auth_overlay.home.as_deref();
-        (self.request.working_directory.as_path(), home)
+        (self.cwd.as_path(), home)
     }
 
     async fn enter(&self, conversation: &str, entry: Entry) -> Result<(), String> {
@@ -1685,11 +1714,6 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
         self.typing_bot
     }
 
-    fn waits_for_commands(&self) -> bool {
-        crate::services::agents::delegation::delegations_of(self.inputs)
-            .next()
-            .is_some()
-    }
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         super::live::delegation_progress(self.selected.pool, self.inputs, prompt).await;
         self.tool.announce(self.selected.pool, prompt).await;
