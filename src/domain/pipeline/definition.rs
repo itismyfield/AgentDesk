@@ -350,6 +350,119 @@ pub struct Problem {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineUse"))]
+pub struct Use {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<String>", optional))]
+    pub project: String,
+    pub revision: i64,
+    pub name: String,
+    pub stages: Vec<String>,
+    #[serde(default)]
+    pub bind: BTreeMap<String, String>,
+}
+
+pub fn stage_of<'a>(definition: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut stages = definition["stages"].as_array()?.iter();
+    stages.find(|stage| stage["id"] == id)
+}
+
+impl Use {
+    pub fn read(at: &str, stage: &Value) -> Result<Option<Self>, Problem> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Entry {
+            #[serde(rename = "use")]
+            shared: Use,
+        }
+        if stage.get("use").is_none() {
+            return Ok(None);
+        }
+        let shared = Entry::deserialize(stage).map(|entry| entry.shared);
+        let shared = shared.map_err(|error| malformed(at.to_owned(), error))?;
+        let distinct: BTreeSet<_> = shared.stages.iter().collect();
+        if shared.name.trim().is_empty()
+            || shared.stages.is_empty()
+            || distinct.len() < shared.stages.len()
+        {
+            let rule = "묶음에는 이름(name)과 가져올 단계(stages)를 겹치지 않게 적어 주세요.";
+            return Err(malformed(at.to_owned(), Error::custom(rule)));
+        }
+        Ok(Some(shared))
+    }
+
+    fn bound<'a>(&'a self, id: &'a str) -> &'a str {
+        self.bind.get(id).map_or(id, String::as_str)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.stages.iter().map(|id| self.bound(id))
+    }
+
+    pub fn expand(&self, source: &Value) -> Result<Vec<Value>, Problem> {
+        let mut unused: BTreeSet<&str> = self.bind.keys().map(String::as_str).collect();
+        let mut stages = Vec::new();
+        for id in &self.stages {
+            let mut stage = stage_of(source, id).cloned().ok_or_else(|| {
+                let detail = format!("원본에 {id} 단계가 없으니 있는 단계로 바꿔 주세요.");
+                unknown(format!("stages.{id}"), detail)
+            })?;
+            self.rename(id, &mut stage, &mut unused)?;
+            stages.push(stage);
+        }
+        if let Some(id) = unused.first() {
+            let detail = format!("묶음에서 쓰지 않는 {id} 이름이 bind에 있으니 빼 주세요.");
+            return Err(unknown(format!("bind.{id}"), detail));
+        }
+        Ok(stages)
+    }
+
+    fn rename(
+        &self,
+        stage_id: &str,
+        stage: &mut Value,
+        unused: &mut BTreeSet<&str>,
+    ) -> Result<(), Problem> {
+        let mut rename = |field: &str, id: &str| {
+            unused.remove(id);
+            if self.bind.contains_key(id) || self.stages.iter().any(|own| own == id) {
+                return Ok(self.bound(id).to_owned());
+            }
+            let detail = format!(
+                "가져오지 않는 {id} 단계를 가리키니 bind에 이 프로젝트의 단계를 적어 주세요."
+            );
+            Err(unknown(format!("stages.{stage_id}.{field}"), detail))
+        };
+        for field in ["id", "judges", "needs", "on_fail"] {
+            let places: Vec<&mut Value> = match stage.get_mut(field) {
+                Some(Value::Array(ids)) => ids.iter_mut().collect(),
+                Some(Value::Object(targets)) => targets.values_mut().collect(),
+                Some(id) => vec![id],
+                None => Vec::new(),
+            };
+            for place in places {
+                if let Value::String(id) = place {
+                    *id = rename(field, id)?;
+                }
+            }
+        }
+        if let Some(Value::String(each)) = stage.get_mut("each")
+            && let Some((from, output)) = each.split_once('.')
+        {
+            *each = format!("{}.{output}", rename("each", from)?);
+        }
+        Ok(())
+    }
+}
+
+fn unknown(at: String, detail: String) -> Problem {
+    let code = UNKNOWN;
+    Problem { at, code, detail }
+}
+
 pub fn digest(value: &impl Serialize) -> String {
     hex::encode(Sha256::digest(json!(value).to_string()))
 }
