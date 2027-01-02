@@ -168,20 +168,39 @@ pub async fn patch_card(
     kept.map(|row| row.try_get(0)).transpose()
 }
 
+#[derive(serde::Serialize)]
+pub struct LoginRecovery<'a> {
+    pub key: String,
+    pub project: &'a str,
+    pub provider: &'a str,
+    pub verified: bool,
+    pub hosts: Vec<&'a str>,
+}
+
 pub async fn release_dedupe_keys(
     pool: &PgPool,
-    recovered: Vec<(String, Option<chrono::DateTime<chrono::Utc>>)>,
+    recovered: Vec<LoginRecovery<'_>>,
 ) -> sqlx::Result<()> {
     if !recovered.is_empty() {
-        let (keys, cutoffs): (Vec<_>, Vec<_>) = recovered.into_iter().unzip();
         sqlx::query(
             "UPDATE message_outbox m SET dedupe_key = NULL
-             FROM unnest($1::text[], $2::timestamptz[]) AS recovery(key, cutoff)
-             WHERE m.dedupe_key = recovery.key AND m.status NOT IN ('failed', 'cancelled')
-               AND (recovery.cutoff IS NULL OR m.created_at < recovery.cutoff)",
+             FROM jsonb_to_recordset($1::jsonb) AS c(
+                 key text, project text, provider text, verified boolean, hosts text[])
+             WHERE m.dedupe_key = c.key AND m.status NOT IN ('failed', 'cancelled')
+               AND (c.verified OR (
+                   SELECT greatest(
+                       max(r.started_at) FILTER (WHERE r.outcome IN ('passed', 'rejected')),
+                       (SELECT max(t.finished_at) FROM sessions s JOIN turns t USING (session_key)
+                        WHERE s.instance_id = ANY(c.hosts) AND t.provider = c.provider
+                          AND t.terminal_outcome = 'completed')
+                   ) > greatest(m.created_at, max(r.settled_at) FILTER (
+                       WHERE r.outcome = 'not_started'
+                         AND r.verdict->'report'->>'provider_wait' = 'provider_login'))
+                   FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+                   WHERE i.project_id = c.project AND r.executor->>'provider' = c.provider
+               ))",
         )
-        .bind(keys)
-        .bind(cutoffs)
+        .bind(Json(recovered))
         .execute(pool)
         .await?;
     }

@@ -14,7 +14,7 @@ use super::triage::Held;
 use super::{ACTOR, Engine, agent, cancel, decision, end, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::dispatched_sessions::hosted_execution::thread_unoccupied;
-use crate::db::message_outbox::send_once;
+use crate::db::message_outbox::{LoginRecovery, send_once};
 use crate::db::projects::events::record;
 use crate::db::projects::runs::{self, Open, Seat};
 use crate::db::projects::{self, Control, Project, evals};
@@ -202,8 +202,6 @@ type LoginSubject<'a> = (&'a Candidate, &'a str);
 struct LoginHistory<'a> {
     missing: Option<LoginSubject<'a>>,
     latest: Option<(DateTime<Utc>, Option<LoginSubject<'a>>)>,
-    failed_at: Option<DateTime<Utc>>,
-    succeeded_at: Option<DateTime<Utc>>,
     verified: bool,
 }
 
@@ -1087,7 +1085,7 @@ impl Engine {
             .iter()
             .filter(|o| o.project.live() || o.item.eval.is_some())
         {
-            let initial = || (&open.project, LoginHistory::default());
+            let initial = || (open, LoginHistory::default());
             let title = open.item.title.as_str();
             for run in &open.case.runs {
                 let Some(by) = run.agent() else { continue };
@@ -1105,11 +1103,6 @@ impl Engine {
                     .map(|(_, evidence)| evidence)
                     .unwrap_or_default();
                 history.verified |= evidence == LoginEvidence::Verified;
-                if failed {
-                    history.failed_at = history.failed_at.max(Some(at));
-                } else if run.ended(Outcome::Passed) || run.ended(Outcome::Rejected) {
-                    history.succeeded_at = history.succeeded_at.max(Some(at));
-                }
                 if history.latest.is_none_or(|(seen, _)| at > seen) {
                     let notify = failed && evidence == LoginEvidence::Retry;
                     history.latest = Some((at, notify.then_some((by, title))));
@@ -1131,34 +1124,41 @@ impl Engine {
             for (makes, candidates) in shared.chain(own) {
                 for by in candidates {
                     let key = (&open.project.id, &by.provider);
-                    let missing = match room.login(open, by, makes, None, None) {
-                        Err(W::ProviderLogin) => Some((by, title)),
-                        Ok((_, LoginEvidence::Verified)) | Err(W::ProviderLimited) => None,
+                    let (missing, verified) = match room.login(open, by, makes, None, None) {
+                        Err(W::ProviderLogin) => (Some((by, title)), false),
+                        Ok((_, LoginEvidence::Unrefused)) => (None, false),
+                        Ok((_, LoginEvidence::Verified)) | Err(W::ProviderLimited) => (None, true),
                         _ => continue,
                     };
                     let (_, history) = logins.entry(key).or_insert_with(initial);
-                    history.verified |= missing.is_none();
+                    history.verified |= verified;
                     history.missing = history.missing.or(missing);
                 }
             }
         }
         let mut recovered = Vec::new();
-        for ((id, provider), (project, history)) in logins {
+        for ((id, provider), (open, history)) in logins {
             let key = format!("project:{id}:login:{provider}");
             if let Some(subject) = history
                 .missing
                 .or(history.latest.and_then(|(_, failed)| failed))
             {
-                if let Err(error) = self.tell_login(config, project, subject, &key).await {
+                if let Err(error) = self.tell_login(config, &open.project, subject, &key).await {
                     tracing::warn!(%error, "project login notice failed");
                 }
-            } else if history.verified {
-                recovered.push((key, None));
-            } else if let (Some(failed), Some(succeeded)) =
-                (history.failed_at, history.succeeded_at)
-                && succeeded > failed
-            {
-                recovered.push((key, Some(succeeded)));
+            } else {
+                recovered.push(LoginRecovery {
+                    key,
+                    project: id,
+                    provider,
+                    verified: history.verified,
+                    hosts: open
+                        .workspace()
+                        .into_iter()
+                        .flat_map(|w| room.eligible(w))
+                        .map(String::as_str)
+                        .collect(),
+                });
             }
         }
         crate::db::message_outbox::release_dedupe_keys(&self.pool, recovered).await
