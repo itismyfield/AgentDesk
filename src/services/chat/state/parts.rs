@@ -46,7 +46,7 @@ pub enum ManualSend {
     BeforePost(&'static str, String),
     BotUnavailable(&'static str, String),
     Answered(&'static str, String),
-    DiscordFailed(&'static str, String),
+    SendFailed(&'static str, String),
 }
 
 impl ManualSend {
@@ -56,7 +56,7 @@ impl ManualSend {
                 Err((status, body))
             }
             Self::Answered(status, body) => Ok((status, body)),
-            Self::DiscordFailed(status, detail) => {
+            Self::SendFailed(status, detail) => {
                 let error = format!("Discord send failed: {detail}");
                 let body = serde_json::json!({"ok": false, "error": error});
                 Ok((status, body.to_string()))
@@ -261,8 +261,11 @@ pub enum ThreadOpen {
     Routine { private: bool, strict: bool },
 }
 
+pub type PostUrl = fn(Option<u64>, ChannelId, Option<MessageId>) -> String;
+
 #[derive(Clone, Copy)]
 pub struct Messenger {
+    pub post_url: PostUrl,
     pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
     pub deliver_card: DeliverCardPort,
     pub draw_card: DrawCardPort,
