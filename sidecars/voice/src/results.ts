@@ -21,7 +21,7 @@ export interface Job extends Input, Outcome {
   message?: string; decision?: (action?: 'close') => Promise<Decision | null>; deferred?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Pick<Job, 'state' | 'name' | 'result' | 'terminal' | 'retained'> & { to?: string; heard?: boolean; unconfirmed?: boolean }
-export interface Answering { asked: string[]; uncertain?: string; play?: { signal: AbortSignal; cut(): void } }
+export interface Answering { asked: string[]; uncertain?: string; recalling?: boolean; play?: { signal: AbortSignal; cut(): void } }
 type Watcher = { mailbox_active_user_msg_id?: string; relay_health?: { channel_id: string; active_turn: string } }
 type Transcript = { turn_id: string; channel_id: string; dispatch_id?: string; parent_turn_id?: string }
 type Result = {
@@ -61,8 +61,9 @@ const verbs: Record<string, Verb> = { 검색: { ask: '찾아봐', did: '찾아�
 export const ownWork = new RegExp(`[을를]내가(?:${Object.values(verbs).map(({ will }) => will).join('|')})`)
 const look: Verb = { ask: '봐', did: '봤', doing: '보는', not: '보지', will: '볼게' }
 const who = (to: string) => to === self ? '내가' : to + (batchim(to) ? '이' : '가')
+const baseName = (name = '') => name.replace(/ ?\d+번$/, '')
 function deed(name = '') {
-  const plain = name.replace(/ ?\d+번$/, ''), at = plain.lastIndexOf(' '), verb = verbs[plain.slice(at + 1)]
+  const plain = baseName(name), at = plain.lastIndexOf(' '), verb = verbs[plain.slice(at + 1)]
   const thing = (verb ? plain.slice(0, Math.max(at, 0)) : plain) || '그 일'
   return { thing: thing + (batchim(thing) ? '을' : '를'), ...verb ?? (plain ? look : verbs.작업) }
 }
@@ -316,7 +317,7 @@ export function namedRequest(text: string, agents: Agent[], action: boolean) {
 }
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
-  say: (text: string, kind: Speech, refs?: string[], title?: string, answerRefs?: string[], missed?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void, received: (job: Job) => void, missed: (refs: string[], cause: string) => void) {
+  say: (text: string, kind: Speech, refs?: string[], title?: string, answerRefs?: string[], missed?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void, received: (job: Job) => void, missed: (refs: string[], cause: string) => void, recipients: (text: string) => Agent[]) {
   const prefix = 'discord:' + channelId + ':'
   const start = BigInt(Date.now() - 1420070400000) << 22n
   const mark = db.prepare('UPDATE voice_requests SET state=?,agent=? WHERE ref=?')
@@ -384,6 +385,23 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const byAgent = candidates.filter(job => job.to && job.to !== self && query.includes(letters(job.to)) && !within(letters(job.to), span))
     return byAgent.length ? byAgent : undefined
   }
+  function singleSubject(matches: Job[], query: string, text: string) {
+    if (!matches.length || /\d+번|첫째|첫번/.test(query)) return matches
+    const name = baseName(matches[0].name)
+    if (!name || !matches.every(job => baseName(job.name) === name)) return matches
+    const attempts = query.includes(letters(name)) ? named().filter(job => baseName(job.name) === name) : matches
+    if (attempts.length < 2) return attempts
+    const agents = recipients(text)
+    const addressed = attempts.filter(job => agents.some(agent => agent.id === job.agent ||
+      job.agent === 'auto' && recipients(job.request!).some(other => other.id === agent.id)))
+    const candidates = addressed.length ? addressed : attempts
+    if (/거절|실패|못했|못한|못해|안됐|취소/.test(query)) {
+      const failures = candidates.filter(job => job.state === 'failed')
+      if (failures.length) return failures
+    }
+    const lastSuccess = candidates.findLastIndex(job => job.state !== 'failed')
+    return candidates.filter((job, index) => job.state !== 'failed' || index > lastSuccess)
+  }
   function selection(text: string) {
     const query = letters(text)
     const both = /둘다|두(?:일|작업|조사|가지|개)(?:다|모두)/.test(query)
@@ -400,8 +418,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const unknown = group && rest.map(part => part.replace(/[^\p{L}\p{N}]+/gu, ' ').trim())
       .some((part, index) => !everything.test(part) && (index === rest.length - 1 || !everything.test(part + ' 일')))
     const multiple = collective || /다른일|몇개|어떤일들/.test(query)
-    const results = !multiple && query.includes('결과') ? matches?.filter(job => job.state !== 'failed') : undefined
-    const selected = results?.length ? results : matches ?? named()
+    const selected = matches && !multiple ? singleSubject(matches, query, text) : matches ?? named()
     const ambiguous = unknown || (both ? selected.length !== 2 : !multiple && selected.length > 1)
     return { selected, matches, current, group, ambiguous }
   }
@@ -600,7 +617,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const open = busy() ? answering : undefined
     answering = undefined
     open?.play?.cut()
-    return open
+    return open?.recalling ? undefined : open
   }
   function sounded(kind: string, refs: string[]) {
     if (answering?.asked === refs) answering = undefined

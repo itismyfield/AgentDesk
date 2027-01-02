@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Project, ProjectItemDetail, TaskState } from "../../api/projects";
 import { ProjectItemPanel } from "./ProjectItemPanel";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
 
@@ -30,11 +31,12 @@ let client: QueryClient;
 let calls: string[];
 let respond: (id: string) => unknown;
 let round: number;
+let links: Partial<ProjectItemDetail>;
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(10); });
-async function show(id: string) {
+async function show(id: string, project: Project = projectFixture()) {
   await act(async () => root.render(
     <QueryClientProvider client={client}><MemoryRouter>
-      <ProjectItemPanel id={id} project={projectFixture()} today="2026-12-20" language="ko" tr={(ko) => ko} />
+      <ProjectItemPanel id={id} project={project} today="2026-12-20" language="ko" tr={(ko) => ko} />
     </MemoryRouter></QueryClientProvider>,
   ));
   await settle();
@@ -54,6 +56,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   calls = [];
   round = 2;
+  links = { depends_on: [], children: [] };
   client = new QueryClient();
   container = document.createElement("div");
   root = createRoot(container);
@@ -65,7 +68,7 @@ beforeEach(() => {
       { ...stage, id: "make", state: "passed", attempt: 1, run_id: null, retry_reasons: [] },
       { ...stage, state: "passed", attempt: 3, duration_ms: 122000, retry_reasons: ["대기 시간 초기화", "main과 충돌"] },
     ] : [stage];
-    const item = { ...projectItemFixture({ id }), uid: `uid-${id}`, pinned_pipeline_revision: 1, body: "", acceptance: [], stages, depends_on: [] };
+    const item = { ...projectItemFixture({ id }), uid: `uid-${id}`, pinned_pipeline_revision: 1, body: "", acceptance: [], stages, ...links };
     const work = { stage: { round }, inputs: { deploy: { rollout } }, submit: id === "make" || id === "archive" ? { outputs: { commit: "commit" } } : "private-form", previous: { handle: "private-log" } };
     if (path.includes("/items/")) return Response.json({ item });
     if (path.includes("/project-runs/")) return Response.json({ run: await respond(id), work });
@@ -298,4 +301,36 @@ it("shows cloud location, failure and only an HTTPS session link for a cloud run
     expect(container.textContent?.includes("클라우드 · lab-a")).toBe(id !== "local");
   }
   expect(calls.filter((call) => !call.startsWith("GET "))).toEqual([]);
+});
+
+it("follows the split children of an open parent through the project state", async () => {
+  const child = (id: string, title: string, status: TaskState["status"]) => ({ id, title, status, board_stage: "implement", depends_on: [] });
+  const children = [child("first", "저장 칸 추가", "running"), child("second", "화면 연결", "running"), child("third", "옛 화면 정리", "running")];
+  links = { depends_on: ["first", "outside", "second", "third"], children };
+  const task = (id: string, title: string, status: TaskState["status"], kind: string = status): TaskState => ({
+    id, title, status, number: id === "outside" ? 12 : 7, revision: 1, phases: [{ stage: null, kind, round: 1 }], waiting: null, pending: null,
+    run_state: null, retryable: false, depends_on: [], ready_after: null,
+  });
+  const project = (second: TaskState) => projectFixture({
+    controls: {
+      event_seq: 1, sessions: 0, unsettled: 0, unknown: 0, external: 0, graph_denied: null, edit_denied: null, can_start: false, can_resume: false, stop_modes: [],
+      tasks: [task("first", "저장 칸 추가", "done"), task("outside", "먼저 할 일", "running", "making"), second, task("third", "옛 화면 정리", "cancelled")],
+    },
+  });
+  const fact = (label: string) => Array.from(container.querySelectorAll("dt")).find((term) => term.textContent === label)?.nextElementSibling;
+  const rows = (label: string) => Array.from(fact(label)?.querySelectorAll("a") ?? [], (link) => [link.textContent, link.getAttribute("href")]);
+
+  await show("parent", project(task("second", "화면 연결", "running", "making")));
+  expect(fact("나눈 일감")?.textContent).toContain("2개 중 1개 끝남");
+  expect(rows("나눈 일감")).toEqual([
+    ["저장 칸 추가 · 끝남", "/projects?id=p1&item=first"],
+    ["화면 연결 · 만드는 중", "/projects?id=p1&item=second"],
+    ["옛 화면 정리 · 취소됨", "/projects?id=p1&item=third"],
+  ]);
+  expect(rows("앞선 일감")).toEqual([["#12 먼저 할 일 · 만드는 중", "/projects?id=p1&item=outside"]]);
+
+  await show("parent", project(task("second", "화면 연결", "done")));
+  expect(fact("나눈 일감")?.textContent).toContain("2개 중 2개 끝남");
+  expect(rows("나눈 일감")[1][0]).toBe("화면 연결 · 끝남");
+  expect(calls).toEqual(["GET /api/projects/p1/items/parent"]);
 });

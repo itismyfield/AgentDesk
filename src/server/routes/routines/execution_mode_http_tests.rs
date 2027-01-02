@@ -842,6 +842,15 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
             one_shot_id = Some(id.to_owned());
         }
     }
+    let mut keyed = json!({"agent_id":"prompt-agent","prompt":prompt,"one_shot":true,
+        "next_due_at":due + Duration::days(1),"origin_id":"menu-1"});
+    let (status, first) = prompt_request(&app, &keyed).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (_, again) = prompt_request(&app, &keyed).await;
+    assert_eq!(again["routine"]["id"], first["routine"]["id"], "{again}");
+    keyed["prompt"] = json!("Review other notes");
+    let (status, refused) = prompt_request(&app, &keyed).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     let id = one_shot_id.unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let mock = MockDiscord::start().await;

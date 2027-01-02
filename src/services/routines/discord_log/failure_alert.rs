@@ -36,10 +36,11 @@ pub(super) async fn failure_streak(
     .await
 }
 
-pub fn failure_reason(error: Option<&str>, unknown: &'static str) -> &'static str {
-    use super::super::builtin_check::{WEB_OPEN_ERROR, WEB_PRIVATE, WEB_TIMEOUT};
+pub fn failure_reason<'a>(error: Option<&'a str>, unknown: &'static str) -> &'a str {
+    use super::super::builtin_check::{WEB_HTTPS, WEB_OPEN_ERROR, WEB_PRIVATE, WEB_TIMEOUT};
     match error {
-        Some(error) if error.starts_with(WEB_OPEN_ERROR) => WEB_OPEN_ERROR,
+        Some(error) if error.starts_with(WEB_OPEN_ERROR) => error,
+        Some(WEB_HTTPS) => WEB_HTTPS,
         Some(WEB_PRIVATE) => WEB_PRIVATE,
         Some(WEB_TIMEOUT) => WEB_TIMEOUT,
         Some(super::super::loader::ROUTINE_TICK_ERROR_PUBLIC_REASON) => {

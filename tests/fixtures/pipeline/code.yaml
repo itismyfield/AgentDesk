@@ -28,7 +28,7 @@ stages:
     name: 설계
     optional: true
     run: {agent: designer, brief: "일감과 현재 main을 읽고 깨진 불변식, 고칠 자리, 지울 코드, 시험 계획을 적은 설계서를 낸다."}
-    outputs: {doc: file}
+    outputs: {doc: file, items: data}
     timeout_min: 120
   - id: design_review
     name: 설계 리뷰
@@ -42,6 +42,7 @@ stages:
     timeout_min: 60
   - id: implement
     name: 구현·수리
+    optional: true
     needs: [design]
     run: {agent: implementer, brief: "완료 기준을 만족하는 변경을 만들고 가지에 올린 뒤 커밋을 낸다. 떨어진 이유는 모두 고치고, 사실이 아닌 지적에는 시험이나 로그로 반증을 남긴다."}
     outputs: {commit: commit}
@@ -80,6 +81,7 @@ stages:
     timeout_min: 90
   - id: land
     name: 착지 PR
+    optional: true
     needs: [pre_devverify]
     run: {tool: land_pr}
     outputs: {pr: data}
@@ -110,6 +112,7 @@ stages:
     timeout_min: 180
   - id: merge
     name: 머지
+    optional: true
     needs: [implement, land]
     run: {tool: merge_pr}
     outputs: {main_commit: commit}
@@ -117,6 +120,7 @@ stages:
     timeout_min: 120
   - id: deploy
     name: 배포
+    optional: true
     needs: [merge]
     run: {tool: deploy_release}
     outputs: {rollout: data}

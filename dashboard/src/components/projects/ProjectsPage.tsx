@@ -24,6 +24,7 @@ import { ProjectTimeline, TimelinePath } from "./ProjectTimeline";
 import ProjectTaskList from "./ProjectTaskList";
 import { boardOptions, readMoreFinished, useProject, useProjects, useWorkspaces, type Board } from "./projectQueries";
 import { PROJECTS_PATH, countsLine, progressOf, projectState, timelineSearch, type ProjectView, type Tr } from "./projectView";
+import { WorkspaceFolders } from "./WorkspaceFolders";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useProjectScope } from "./workspaces";
 
@@ -37,7 +38,9 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
   const workspaces = useWorkspaces();
   const [params, setParams] = useSearchParams();
   const timeline = params.get("view") === "timeline";
+  const folders = params.get("view") === "folders";
   const ws = params.get("ws") || scope?.workspace.id || "agentdesk";
+  const space = workspaces.data?.find((entry) => entry.id === ws);
   useEffect(() => {
     if (!timeline) return;
     if (!params.get("ws")) setParams(timelineSearch(params, { ws }), { replace: true });
@@ -49,21 +52,24 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
         <div className="w-full border-b border-[var(--line-soft)]">
           <div className="w-full sm:w-[360px]">
             <SegmentedControl kind="tabs" variant="underline" fullWidth size="sm" aria-label={tr("프로젝트 보기", "Project view")}
-              value={timeline ? "timeline" : "list"}
-              onChange={(next) => setParams(next === "timeline" ? timelineSearch(params, { ws }) : {}, { replace: true })}
-              options={[{ value: "list", label: tr("목록", "List") }, { value: "timeline", label: tr("타임라인", "Timeline") }]} />
+              value={timeline ? "timeline" : folders ? "folders" : "list"}
+              onChange={(next) => setParams(next === "timeline" ? timelineSearch(params, { ws }) : next === "folders" ? { view: next } : {}, { replace: true })}
+              options={[{ value: "list", label: tr("목록", "List") }, { value: "timeline", label: tr("타임라인", "Timeline") }, { value: "folders", label: tr("작업 폴더", "Work folders") }]} />
           </div>
         </div>
         {workspaces.isError ? <p role="alert">{tr("등록된 작업공간을 확인할 수 없어요. 연결 또는 권한을 확인해 주세요.", "Could not check registered workspaces. Check connectivity or access.")}</p>
           : workspaces.data && !workspaces.data.some((space) => space.decision_agent) ? <p role="status">{tr("프로젝트를 만들려면 결정 에이전트가 있는 작업공간을 먼저 등록해 주세요.", "Register a workspace with a decision agent before creating a project.")}</p> : null}
-        {query.isError ? (
+        {query.isError && !folders ? (
           <SectionErrorRetry
             message={query.data ? tr("최신 상태를 읽지 못했어요. 마지막으로 읽은 내용을 보여 드려요.", "Could not refresh. Showing what was last read.") : tr("프로젝트를 불러오지 못했어요.", "Could not load projects.")}
             retryLabel={tr("다시 시도", "Retry")}
             onRetry={() => void query.refetch()}
           />
         ) : null}
-        {query.data && timeline ? <ProjectTimeline ws={ws} projects={query.data.filter((p) => p.workspace_id === ws)} tr={tr} />
+        {folders ? space?.decision_agent ? <WorkspaceFolders key={space.id} workspace={space} tr={tr} />
+          : space ? <p role="status">{tr("설정에 등록된 작업공간만 작업 폴더를 바꿀 수 있어요.", "Only a workspace registered in the settings can change its work folders.")}</p>
+          : workspaces.isPending ? <KitCard><CardSkeleton label={tr("작업공간을 불러오는 중", "Loading the workspace")} /></KitCard> : null
+          : query.data && timeline ? <ProjectTimeline ws={ws} projects={query.data.filter((p) => p.workspace_id === ws)} tr={tr} />
           : query.data ? <ProjectList projects={scope ? scope.projects : query.data} workspaceName={scope?.workspace.name ?? "AgentDesk"} isKo={isKo} tr={tr} />
           : query.isError ? null : <KitCard><CardSkeleton label={tr("프로젝트를 불러오는 중", "Loading projects")} /></KitCard>}
       </div>

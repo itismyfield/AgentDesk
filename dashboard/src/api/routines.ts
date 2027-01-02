@@ -76,11 +76,16 @@ const displayResponse = z.object({
 export type RoutineDisplayRecord = z.infer<typeof displayResponse>["routine"];
 export type RoutineDisplayFields = Pick<RoutineRecord, "name" | "description" | "is_test">;
 export type RoutineAiFields = { provider: string | null; model: string | null };
-export type RoutineEditFields = RoutineDisplayFields & RoutineAiFields & { execution_mode: string };
+export type RoutineEditFields = RoutineDisplayFields & RoutineAiFields & {
+  execution_mode: string; agent_id: string; schedule: string | null;
+};
+export type RoutineCreateFields = Partial<RoutineDisplayFields & RoutineAiFields> & {
+  is_test: boolean; agent_id: string | null; execution_mode: string; schedule?: string | null;
+  script_ref?: string; prompt?: string; next_due_at?: string;
+  check_input?: Record<string, unknown>; wake_on_check?: boolean; one_shot?: boolean;
+};
 
-export async function createRoutine(fields: RoutineDisplayFields & Partial<RoutineAiFields> & {
-  script_ref: string; agent_id: string | null; execution_mode: string; schedule: string | null;
-}) {
+export async function createRoutine(fields: RoutineCreateFields) {
   const response = await request("/api/routines", { ...ROUTINE_DEFINITION, body: JSON.stringify(fields) }, displayResponse);
   return response.routine;
 }

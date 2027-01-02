@@ -530,29 +530,99 @@ fn unstarted() -> Value {
 
 #[test]
 fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
-    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
-    assert_eq!(implementer(&flow), "claude");
-    withdraw(&mut flow, "implement");
-    flow.plan();
-    assert_eq!(implementer(&flow), "codex");
-    flow.load = |stage, _, by| match (&*stage.id, &*by.provider) {
-        ("review", "antigravity") => Err(WaitReason::ProviderPaused),
-        _ => Ok(0),
+    let commit = json!({"name": "a", "preview": null, "outputs": {
+        "commit": {"kind": "commit", "hash": "b".repeat(40), "value": null}}});
+    let cases = [
+        (json!({"cwd": "/tree"}), json!([commit]), true),
+        (
+            json!({"cwd": "/tree", "merge_conflict": "a.rs"}),
+            Value::Null,
+            true,
+        ),
+        (
+            json!({"cwd": "/tree", "turn_id": "turn"}),
+            Value::Null,
+            true,
+        ),
+        (json!({}), Value::Null, true),
+        (json!({"cwd": 1, "turn_id": []}), Value::Null, true),
+        (json!({}), Value::Null, false),
+    ];
+    for (evidence, outputs, began) in cases {
+        let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
+        assert_eq!(implementer(&flow), "claude");
+        let run = flow.case.runs.last_mut().unwrap();
+        run.evidence = evidence.clone();
+        run.outputs = serde_json::from_value(outputs).unwrap();
+        run.started_at = began.then_some(run.reserved_at);
+        withdraw(&mut flow, "implement");
+        flow.plan();
+        assert_eq!(implementer(&flow), "codex");
+        flow.load = |stage, _, by| match (&*stage.id, &*by.provider) {
+            ("review", "antigravity") => Err(WaitReason::ProviderPaused),
+            _ => Ok(0),
+        };
+        for place in ["implement", "precheck", "pre_devverify"] {
+            flow.pass(place);
+        }
+        flow.pass("review");
+        if !began {
+            let judge = flow.run(flow.only("review")).agent().unwrap();
+            assert_eq!(judge.provider, "claude");
+            continue;
+        }
+        let waits = |flow: &mut Flow| {
+            let waiting = flow.plan().waiting.into_iter();
+            let mut waiting = waiting.filter(|by| by.stage == "review");
+            waiting.next().map(|by| by.reason)
+        };
+        assert_eq!(
+            waits(&mut flow),
+            Some(WaitReason::ProviderPaused),
+            "{evidence}"
+        );
+        assert_eq!(flow.works("review"), 0);
+        let reviewers = flow.case.definition.roles.get_mut("reviewer").unwrap();
+        reviewers.retain(|by| by.provider != "antigravity");
+        assert_eq!(waits(&mut flow), Some(WaitReason::OnlyMakersLeft));
+    }
+}
+
+#[test]
+fn only_returns_count_toward_the_third_implementation() {
+    let (_, workspace, text) = FLOWS[0];
+    let mut source = yaml(text);
+    let mut stages = source["stages"].as_array_mut().unwrap().iter_mut();
+    let review = stages.find(|stage| stage["id"] == "review").unwrap();
+    review["on_fail"] = json!({"default": "implement", "design": "design"});
+    let mut flow = Flow::of(source, workspace, 0);
+    flow.case.level = Some("high".into());
+    let mut flow = until(flow, "implement");
+    let returned = |flow: &Flow| flow.run(flow.only("implement")).evidence["returned"].clone();
+    let again = |flow: &mut Flow| {
+        withdraw(flow, "implement");
+        flow.case.now += Duration::minutes(10);
+        flow.plan();
+        returned(flow)
     };
-    for place in ["implement", "precheck", "pre_devverify"] {
+    assert!(again(&mut flow).is_null());
+    flow.pass("implement");
+    flow.miss("precheck", "default", &[]);
+    assert!(returned(&flow).is_null() && again(&mut flow).is_null());
+    for place in ["implement", "precheck", "pre_devverify", "review"] {
         flow.pass(place);
     }
-    flow.pass("review");
-    let waits = |flow: &mut Flow| {
-        let waiting = flow.plan().waiting.into_iter();
-        let mut waiting = waiting.filter(|by| by.stage == "review");
-        waiting.next().map(|by| by.reason)
-    };
-    assert_eq!(waits(&mut flow), Some(WaitReason::ProviderPaused));
-    assert_eq!(flow.works("review"), 0);
-    let reviewers = flow.case.definition.roles.get_mut("reviewer").unwrap();
-    reviewers.retain(|by| by.provider != "antigravity");
-    assert_eq!(waits(&mut flow), Some(WaitReason::OnlyMakersLeft));
+    flow.miss("review", "design", &[]);
+    let mut flow = until(flow, "implement");
+    let third = returned(&flow);
+    assert_eq!(
+        (&third["round"], &third["reason"]),
+        (&json!(3), &json!("틀렸다"))
+    );
+    assert_eq!(again(&mut flow), third);
+    flow.pass("implement");
+    flow.miss("precheck", "default", &[]);
+    assert!(returned(&flow).is_null());
 }
 
 #[test]
