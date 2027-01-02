@@ -1,5 +1,5 @@
 import { ChevronRight } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Project, ProjectItem } from "../../api/projects";
 import { formatDurationSeconds } from "../../lib/formatDuration";
 import { plainLine } from "../../lib/plainLine";
@@ -15,7 +15,8 @@ type Shared = { items: ProjectItem[]; selectedId: string | null; onOpen: (id: st
 export default function ProjectOrder({ project, ...shared }: Shared & { project: Project }) {
   const { tr } = shared;
   const [open, setOpen] = useState(false);
-  const order = taskOrder(project.controls?.tasks ?? []);
+  const tasks = project.controls?.tasks;
+  const order = useMemo(() => taskOrder(tasks ?? []), [tasks]);
   const first = order.columns[0]?.[0];
   if (!first) return null;
   const { task, behind } = first;

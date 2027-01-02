@@ -212,3 +212,26 @@ it("asks before dropping a record being written, and closes an untouched one at 
   await until(() => expect(document.querySelector("textarea")).toBeNull());
   expect(writes).toEqual([]);
 });
+
+it("returns keyboard focus to the manual record's Edit button after cancel or save", async () => {
+  await render("/calendar?day=2026-12-23&entry=manual:1", calendar);
+  const edit = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="calendar-entry-detail"] button')].find((button) => button.textContent === "수정");
+  await until(() => expect(edit()).toBeTruthy());
+  await press("수정");
+  await press("취소");
+  await until(() => expect(document.activeElement).toBe(edit()));
+  await press("수정");
+  const title = document.querySelector<HTMLInputElement>('[data-testid="calendar-entry-form"] input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "임시 변경");
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press("취소");
+  await press("버리고 나가기");
+  await until(() => expect(document.activeElement).toBe(edit()));
+  expect(writes).toEqual([]);
+  await press("수정");
+  await press("저장");
+  await until(() => expect(document.activeElement).toBe(edit()));
+  expect(writes).toHaveLength(1);
+});

@@ -115,7 +115,7 @@ await task.finish({ keep: [] });
 EOF
 ```
 
-- **볼 것**: `/projects` 목록에 프로젝트 카드(`화면 확인 샘플`, `1개 중 0개 끝남`)가 보이고, `/projects?id=screen-check-demo`에서 제어 막대(`일감 추가`, `프로젝트 시작`), 보기 탭(`보드`, `목록`, `타임라인`, `파이프라인`), `시작 전 1` 열의 일감 카드가 가로 넘침 없이 보이는지 확인한다.
+- **볼 것**: `/projects` 목록에 프로젝트 카드(`화면 확인 샘플`, `1개 중 0개 끝남`)가 보이고, `/projects?id=screen-check-demo`에서 제어 막대(`일감 추가`, `프로젝트 시작`), 보기 탭(`보드`, `목록`, `타임라인`, `파이프라인`), `시작 전 1` 열의 일감 카드가 가로 넘침 없이 보이는지 확인한다. 타임라인에서 밝은/어두운 테마의 막대 글자 대비·실패/지연 무늬와 범례, 키보드 초점·단계별 시간 읽기·현재 위치 목록을 데스크톱과 390px 폭에서 확인한다.
 - **자주 틀리는 점**: 상세 주소는 `/projects/<id>`가 아니라 `/projects?id=<id>`다. `/projects/<id>`로 들어가면 없는 경로로 판정되어 `/home`으로 돌아간다. `POST /api/projects`는 `X-Agent-Id` 헤더가 없으면 `403 actor_required`가 나고, `pipeline` 정의의 `outputs` 값은 `commit`·`file`·`data`만 허용한다.
 
 ### 4. `agents-console` — 에이전트 목록·대화·스킬 (`/agents`)
@@ -139,7 +139,7 @@ await task.finish({ keep: [] });
 EOF
 ```
 
-- **볼 것**: `에이전트 · AgentDesk` 제목, `에이전트 / 스킬 / 프롬프트·앵커` 탭, 상태 요약(`전체 2`, `작업 중`, `기다림`, `쉬는 중`, `세션 없음`)과 `Test Claude`·`Test Codex` 카드가 표시되는지 본다.
+- **볼 것**: `에이전트 · AgentDesk` 제목, `에이전트 / 스킬 / 프롬프트·앵커` 탭, 상태 요약(`전체 2`, `작업 중`, `기다림`, `쉬는 중`, `세션 없음`)과 `Test Claude`·`Test Codex` 카드가 표시되는지 본다. 대화 날짜 구분에 읽을 이름이 있으며 검색 결과와 최신으로 이동할 때 해당 대화로 키보드 초점도 이동하는지 확인한다.
 - **자주 틀리는 점**: 시험 인스턴스의 에이전트 ID는 운영 이름(`project-agentdesk`)이 아니라 프로필이 만든 `claude`·`codex`다. `dashboard/dist`를 복사하지 않은 시험 서버에서는 `/api/agents`는 200인데 `/agents` 화면은 빈 응답이 나온다.
 
 ### 5. `discord-cards` — Discord 답 아래 버튼·카드·세션 선택
@@ -232,7 +232,7 @@ await task.finish({ keep: [] });
 EOF
 ```
 
-- **볼 것**: `POST /api/decisions`가 `201`과 `forum_thread_id`·`forum_message_id`를 돌려주고, `/decisions`의 `기다리는 결정` 목록에 `시험 화면 결정 카드 · Test Claude · 답을 기다리고 있어요`가 뜨는지 본다.
+- **볼 것**: `POST /api/decisions`가 `201`과 `forum_thread_id`·`forum_message_id`를 돌려주고, `/decisions`의 `기다리는 결정` 목록에 `시험 화면 결정 카드 · Test Claude · 답을 기다리고 있어요`가 뜨는지 본다. 긴 한글 및 끊기지 않는 제목의 그림 확대 화면을 390px 폭으로 열어 제목 줄바꿈·세로 스크롤·닫기 버튼을 확인한다. 선택지에 링크가 있을 때 링크를 열어도 고른 답이 바뀌지 않는지, 제목과 입력을 눌러서는 선택되는지 확인한다.
 - **자주 틀리는 점**: 목록 API는 `GET /api/decisions`(405)가 아니라 `GET /api/decision-inbox?status=all`이다. `POST /api/decisions`에 `X-AgentDesk-Decision-Owner`(64자리 16진수) 헤더가 빠지면 `400 decision_owner_required`, `ref`가 빠지면 `422`가 난다. 시험 때 세션을 깨우지 않으려면 `record_only: true`를 넣는다.
 
 ### 8. `home-mobile-shell` — 홈·내 작업·모바일 셸 (`/home`·`/my-tasks`)
@@ -266,7 +266,7 @@ await task.finish({ keep: [] });
 EOF
 ```
 
-- **볼 것**: `/home`에 `실시간 연결` 배지·시작 카드(`루틴 만들기`, `컴퓨터 연결`, `대화 진단`)·`할 일`이 보이고, 미연결 브라우저의 `/my-tasks`에 `이 기기를 먼저 연결해 주세요` 안내와 `이 기기 연결` 버튼이 뜨는지, 390×844 모바일 폭에서 가로 넘침(`overflowX: false`)과 하단 탭바(`홈·결정·프로젝트·에이전트·더 보기`)가 깨지지 않는지 확인한다.
+- **볼 것**: `/home`에 `실시간 연결` 배지·시작 카드(`루틴 만들기`, `컴퓨터 연결`, `대화 진단`)·`할 일`이 보이고, 미연결 브라우저의 `/my-tasks`에 `이 기기를 먼저 연결해 주세요` 안내와 `이 기기 연결` 버튼이 뜨는지, 390×844 모바일 폭에서 가로 넘침(`overflowX: false`)과 하단 탭바(`홈·결정·프로젝트·에이전트·더 보기`)가 깨지지 않는지 확인한다. 사이드바 프로젝트 상태가 색 없이도 읽히는지, 달력 직접 쓴 기록의 수정 취소·저장 후 수정 버튼으로 초점이 돌아오는지 확인한다.
 - **자주 틀리는 점**: `ego-browser`에는 Playwright의 `page.setViewportSize`가 없으므로 모바일 폭은 `page.cdp("Emulation.setDeviceMetricsOverride", ...)`로 바꾼다. `/api/my-tasks`를 인증 없이 `curl`로 직접 부르면 `403 owner_required`가 정상 동작이다.
 
 ### 9. `settings-connections` — 설정·기기 연결·온보딩 (`/settings`)
@@ -292,7 +292,7 @@ await task.finish({ keep: [] });
 EOF
 ```
 
-- **볼 것**: `/settings`의 분류(`전체`, `시스템`, `사용량`, `맥락`, `연결`)와 기본값/재시작 필요 개수, `/settings?category=connections`의 `서버 상태 정상`, `Discord 봇 연결됨`, `Discord 서버 연결됨 · 봇 2개 가동` 표시를 본다.
+- **볼 것**: `/settings`의 분류(`전체`, `시스템`, `사용량`, `맥락`, `연결`)와 기본값/재시작 필요 개수, `/settings?category=connections`의 `서버 상태 정상`, `Discord 봇 연결됨`, `Discord 서버 연결됨 · 봇 2개 가동` 표시를 본다. AI 계정 상태 및 한도 막대의 경고·위험을 문자와 읽기 가능한 수치로 확인한다. 사용량 미확인은 0%로 읽히지 않아야 하며 갱신 상태도 색 외에 문자로 구분한다.
 - **자주 틀리는 점**: 시험 인스턴스 기동 직후 복구(`reconcile_in_progress`) 중에는 `/api/health`가 `degraded`를 반환한다. `Reconcile complete — intake open` 뒤에 확인해야 정상 연결 상태가 나온다.
 
 ### 10. `desktop-handoff` — 화면 넘겨받기·원격 조작 (`/handoff`·`/api/handoffs`)
