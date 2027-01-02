@@ -17,6 +17,7 @@ pub struct Notice {
     pub wait_reason: Option<Json<WaitReason>>,
     pub removed: Option<Json<Vec<(String, String)>>>,
     pub returned: Option<Json<Returned>>,
+    pub failure_reason: Option<String>,
     pub post: bool,
     pub wake: bool,
 }
@@ -41,6 +42,21 @@ pub async fn pending(
              SELECT * FROM listed WHERE project_id = $1 AND eval IS NULL
                AND (status IN ('ready', 'waiting', 'running', 'needs_decision', 'failed')
                     OR uid IN (SELECT item_uid FROM fresh))),
+         tool_limits AS (
+             SELECT n.item_uid FROM mine i JOIN stage_runs n ON n.item_uid = i.uid
+             JOIN project_pipeline_revisions v ON v.id = n.pipeline_revision_id
+             CROSS JOIN LATERAL jsonb_array_elements(v.definition->'stages') s
+             WHERE n.kind = 'limit' AND n.state <> 'settled' AND n.revoked_at IS NULL
+               AND n.executor->>'type' = 'decision' AND jsonb_typeof(n.input->'ask') = 'object'
+               AND n.input->'ask'->>'targets' IS NULL
+               AND COALESCE(n.input->'ask'->'caps', '{}'::jsonb) = '{}'::jsonb
+               AND s->>'id' = n.stage_id AND s->'run' ? 'tool'),
+         tool_errors AS (
+             SELECT r.id AS run FROM mine i JOIN stage_runs n ON n.item_uid = i.uid
+             JOIN stage_runs r ON r.id = n.target_run_id
+             WHERE n.kind = 'triage' AND n.state <> 'settled' AND n.revoked_at IS NULL
+               AND n.executor->>'type' = 'decision' AND jsonb_typeof(n.input->'ask') = 'object'
+               AND r.executor->>'type' = 'tool' AND r.outcome = 'errored'),
          run_facts AS (
              SELECT 'merged' AS what, 'merged:' || (e.payload->>'url') AS key, i.title,
                  NULL::uuid AS run, NULL AS stage_id, e.payload->>'url' AS place, NULL::timestamptz AS since
@@ -50,7 +66,8 @@ pub async fn pending(
              FROM fresh e JOIN stage_runs r ON r.id = e.run_id JOIN mine i ON i.uid = e.item_uid
              CROSS JOIN LATERAL (SELECT
                  i.status = 'failed' OR EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid
-                     AND n.kind = 'limit' AND n.state <> 'settled') AS ended,
+                     AND n.kind = 'limit' AND n.state <> 'settled')
+                     OR EXISTS (SELECT FROM tool_errors t WHERE t.run = r.id) AS ended,
                  EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid AND n.kind = 'work'
                      AND (n.outcome IN ('failed', 'errored') OR n.outcome = 'stopped' AND n.verdict->>'choice' IS NULL)
                      AND n.settled_at > r.settled_at) AS later,
@@ -159,6 +176,14 @@ pub async fn pending(
                       THEN r.evidence->'hold_review'->'needs' END) n
                   LEFT JOIN project_items d ON d.project_id = p.id AND d.id = n.key) AS removed,
                  CASE WHEN f.what = 'returned' THEN r.evidence->'returned' END AS returned,
+                 CASE WHEN f.what = 'gave_up' AND (EXISTS (SELECT FROM tool_limits t WHERE t.item_uid = r.item_uid)
+                     OR EXISTS (SELECT FROM tool_errors t WHERE t.run = r.id)) THEN COALESCE((
+                     SELECT string_agg(NULLIF(btrim(why.reason), ''), '; ' ORDER BY fail.ord, why.ord)
+                     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.failures) = 'array'
+                         THEN r.failures ELSE '[]'::jsonb END) WITH ORDINALITY fail(value, ord)
+                     CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(fail.value->'reasons') = 'array'
+                         THEN fail.value->'reasons' ELSE '[]'::jsonb END) WITH ORDINALITY why(reason, ord)),
+                     NULLIF(btrim(r.evidence->>'error'), ''), '실패 이유가 기록되지 않았어요') END AS failure_reason,
                  f.what <> 'stuck' AND NOT EXISTS (SELECT FROM message_outbox o
                      WHERE o.status NOT IN ('failed', 'cancelled')
                        AND (o.dedupe_key = k.key OR o.reason_code = 'project_item'

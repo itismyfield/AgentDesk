@@ -25,9 +25,6 @@ except ImportError:
 MAX_RESPONSE = 1024 * 1024
 MAX_ANCHORS = 64 * 1024
 ANCHOR_HEADER = "[ANCHOR MEMORY]\n"
-# Same line grammar as memento_anchor.rs: optional principal label and annotation suffix.
-ANCHOR_PRINCIPAL = re.compile(r"\[[a-z0-9:]+\] ")
-ANCHOR_SUFFIX = re.compile(r" \((?:[0-9]{4}-[0-9]{2}-[0-9]{2}(?:, [a-z_]+){0,2}|[a-z_]+(?:, [a-z_]+)?)\)")
 NOTICE = (
     "Memento에서 세션 시작 시 조회한 과거 기억입니다. 출처는 Memento anchor이며 "
     "현재 작업의 참고 자료로 사용하세요. 최신 사용자 지시와 현재 확인한 사실을 우선하고, "
@@ -222,46 +219,22 @@ def extract_anchors(payload):
     if payload.get("success") is False or anchors_partial(payload):
         raise ValueError("context error")
     count = payload.get("anchorCount")
-    if count == 0:
-        return ""
-    if type(count) is not int or count < 1:
+    if type(count) is not int or count < 0:
         raise ValueError("anchor count absent")
-    injection = payload.get("injectionText", "")
-    records = payload.get("anchors", {}).get("permanent", [])
-    if len(records) != count or any(not isinstance(item.get("content"), str) or not item["content"].strip()
-                                     for item in records):
+    anchors = payload.get("anchors")
+    records = anchors.get("permanent") if isinstance(anchors, dict) else None
+    if count == 0:
+        if isinstance(records, list) and records:
+            raise ValueError("anchor count mismatch")
+        return ""
+    if (not isinstance(records, list) or len(records) != count or
+            any(not isinstance(item, dict) or not isinstance(item.get("content"), str) or not item["content"].strip()
+                for item in records)):
         raise ValueError("anchor records absent or incomplete")
-    anchor = injection[:anchor_injection_end(injection, [item["content"] for item in records])]
+    anchor = ANCHOR_HEADER + "\n".join("- " + item["content"] for item in records)
     if len(anchor.encode()) > MAX_ANCHORS:
         raise ValueError("invalid anchor section")
     return anchor
-
-
-def anchor_injection_end(injection, contents):
-    if not injection.startswith(ANCHOR_HEADER):
-        raise ValueError("anchor injection mismatch")
-    cursor = len(ANCHOR_HEADER)
-    for index, content in enumerate(contents):
-        if not injection.startswith("- ", cursor):
-            raise ValueError("anchor injection mismatch")
-        cursor += 2
-        # Prefer literal content so records that start with a label-like prefix still match.
-        label = None if injection.startswith(content, cursor) else ANCHOR_PRINCIPAL.match(injection, cursor)
-        if label:
-            cursor = label.end()
-        if not injection.startswith(content, cursor):
-            raise ValueError("anchor injection mismatch")
-        cursor += len(content)
-        if injection.startswith(" (", cursor):
-            suffix = ANCHOR_SUFFIX.match(injection, cursor)
-            if not suffix:
-                raise ValueError("anchor injection mismatch")
-            cursor = suffix.end()
-        if index + 1 < len(contents):
-            if not injection.startswith("\n", cursor):
-                raise ValueError("anchor injection mismatch")
-            cursor += 1
-    return cursor
 
 
 def merge_claude(args, anchor):

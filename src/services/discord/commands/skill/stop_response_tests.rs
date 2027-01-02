@@ -1,9 +1,7 @@
 use super::*;
+use crate::commands::cancel_backstop_tests::{ActionTransport, invoke_real_stop_action};
 use crate::domain::ids::{ChannelId, UserId};
 use crate::services::chat::Data;
-use crate::services::chat::actions::cancel_backstop_tests::{
-    ActionTransport, invoke_real_stop_action,
-};
 use crate::services::chat::terminal::relay_e2e::discord_mock;
 
 #[tokio::test]
@@ -52,7 +50,7 @@ fn discovered_agy_skill_remains_an_ordinary_slash_input() {
 
 #[tokio::test]
 async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() {
-    use crate::services::chat::actions::slash_skill_for_test;
+    use crate::commands::cancel_backstop_tests::slash_skill_for_test;
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
@@ -102,7 +100,7 @@ async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() 
 
 #[tokio::test]
 async fn listed_and_unlisted_skills_both_queue_while_a_turn_runs() {
-    use crate::services::chat::actions::slash_skill_for_test;
+    use crate::commands::cancel_backstop_tests::slash_skill_for_test;
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);

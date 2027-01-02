@@ -5,8 +5,6 @@ use crate::services::chat::ids;
 #[cfg(test)]
 #[path = "cancel_backstop_tests/slash_clear.rs"]
 mod slash_clear;
-#[cfg(test)]
-pub(in crate::services::chat) use slash_clear::slash_clear_for_test;
 
 #[cfg(test)]
 use crate::services::chat::status::test_support::queued_for_process;
@@ -178,39 +176,6 @@ impl ActionTransport {
             .filter_map(|reply| reply["data"]["content"].as_str().map(str::to_string))
             .collect()
     }
-}
-
-pub async fn while_switching(
-    shared: &Arc<crate::services::chat::SharedData>,
-    channel: ChannelId,
-    during: impl Future<Output = ()>,
-) {
-    let author = UserId::new(7);
-    let previous = shared
-        .settings
-        .write()
-        .await
-        .owner_user_id
-        .replace(author.get());
-    let data = Data {
-        provider: shared.provider.clone(),
-        shared: shared.clone(),
-        token: String::new(),
-    };
-    let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
-    let switch = invoke_real_slash_action_with_options(
-        &transport.ctx,
-        &data,
-        channel,
-        author,
-        super::tuimode::cmd_tuimode(),
-        "tuimode",
-        json!([{"name":"mode","type":4,"value":0}]),
-    );
-    tokio::pin!(switch);
-    assert!(futures::poll!(&mut switch).is_pending());
-    during.await;
-    shared.settings.write().await.owner_user_id = previous;
 }
 
 pub async fn slash_skill_for_test(
@@ -664,7 +629,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
             &mailbox,
             channel,
             pending(author, queued_id),
-            &chat::queue_persistence_context(&shared, &provider, channel),
+            &chat::queue_dispatch::persistence_context(&shared, &provider, channel),
         )
         .await
         .unwrap();
@@ -718,7 +683,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
             assert_eq!(replies[1]["type"], "followup");
             assert_eq!(
                 replies[1]["data"]["content"],
-                super::stop::STOPPING_RESPONSE
+                crate::services::chat::stop::STOPPING_RESPONSE
             );
         }
         assert!(token.cancelled.load(Ordering::SeqCst));
@@ -763,8 +728,8 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
 #[path = "cancel_backstop_tests/tool_call_tests"]
 mod tool_call_tests {
     use super::*;
+    use crate::commands::tool_call::{cmd_thinking, cmd_tool_call};
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    use crate::services::chat::actions::tool_call::{cmd_thinking, cmd_tool_call};
     use crate::services::tui_o::cutover::{record_thread_child, test_override};
     use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch as Display};
 
@@ -833,7 +798,7 @@ mod tool_call_tests {
         ] {
             let _boot = match kind {
                 Some(kind) => test_override::force_channels(&[(parent, kind)]).with_screen(),
-                None => crate::services::chat::catch_up::classification_order_tests::agy_boot(
+                None => crate::services::chat::test_fixtures::classification_order_tests::agy_boot(
                     parent, "book",
                 ),
             };

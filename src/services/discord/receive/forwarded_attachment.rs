@@ -1,5 +1,4 @@
-use crate::domain::ids::ChannelId;
-use poise::serenity_prelude as serenity;
+use crate::domain::ids::{ChannelId, MessageId};
 
 use super::{IntakeAdmission, LocalAdmissionPermit};
 use crate::services::chat::session_runtime::{auto_restore_session, bootstrap_thread_session};
@@ -17,9 +16,10 @@ pub fn resolve_attachment_admission(admission: IntakeAdmission) -> AttachmentAdm
 pub async fn prepare_catch_up_uploads(
     shared: &crate::services::chat::SharedData,
     provider: &crate::domain::provider::ProviderKind,
-    message: &serenity::Message,
+    (channel, message): (ChannelId, MessageId),
+    attachments: &[super::super::start::attachments::AttachmentDescriptor],
 ) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
-    use super::super::start::attachments::{describe_attachments, prepare_portable_attachments};
+    use super::super::start::attachments::prepare_portable_attachments;
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
 
     shared.require_input(provider, crate::domain::provider::ProviderInput::Attachment)?;
@@ -29,10 +29,10 @@ pub async fn prepare_catch_up_uploads(
         .ok_or("no Postgres for recovered O attachments")?;
     let identity = AttachmentMessageIdentity {
         provider: provider.as_str().to_string(),
-        channel_id: message.channel_id.to_string(),
-        user_msg_id: message.id.to_string(),
+        channel_id: channel.to_string(),
+        user_msg_id: message.to_string(),
     };
-    prepare_portable_attachments(Some(pool), identity, &describe_attachments(message))
+    prepare_portable_attachments(Some(pool), identity, attachments)
         .await
         .map_err(|error| error.to_string())
 }
