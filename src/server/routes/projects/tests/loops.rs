@@ -354,24 +354,20 @@ else:
         )
     }
     fn fallback(id: &str, run: &Value) -> &'static str {
+        let (c, g) = (format!("claude-{id}"), format!("gemini-{id}"));
         match exec(run) {
-            (Some("claude"), Some(m), None) if m == format!("claude-{id}").as_str() => "Claude",
-            (Some("antigravity"), Some(m), Some("high"))
-                if m == format!("gemini-{id}").as_str() =>
-            {
-                "Antigravity"
-            }
+            (Some("claude"), Some(m), None) if m == c.as_str() => "Claude",
+            (Some("antigravity"), Some(m), Some("high")) if m == g.as_str() => "Antigravity",
             other => panic!("unexpected fallback executor for {id}: {other:?}"),
         }
     }
-    let mut providers = (0usize, 0usize);
+    let mut agy = 0usize;
     for id in ids {
         let item = world.site.get(&format!("/projects/{id}/items/{id}")).await["item"].take();
         let runs = world.runs(&item).await;
         assert_eq!(runs.len(), 1, "{id}");
         let run = &runs[0];
-        providers.0 += usize::from(run["executor"]["provider"] == "claude");
-        providers.1 += usize::from(run["executor"]["provider"] == "antigravity");
+        agy += usize::from(run["executor"]["provider"] == "antigravity");
         if id == "chosen" {
             assert_eq!(
                 exec(run),
@@ -430,10 +426,7 @@ else:
             assert!(run["evidence"]["pick_reason"].is_null());
         }
     }
-    assert!(
-        providers.0 > 1 && providers.1 > 3 && providers.0 + providers.1 == ids.len(),
-        "{providers:?}"
-    );
+    assert!(agy > 3 && agy < ids.len() - 1, "{agy}");
     tick_engine(&world, Some(world.bots()))
         .tick(&config)
         .await
