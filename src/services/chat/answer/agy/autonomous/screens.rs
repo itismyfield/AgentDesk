@@ -2,16 +2,14 @@ use super::super::{boot_recovery::*, producer, projection::AgyProjection, recove
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
 use crate::services::{
-    agy_acp::relay::launch::Screen,
+    agy_acp::relay::launch::{Screen, ScreenWindow},
     chat::{
         external_sessions::binding::{Change, Window, screen_window, settle_ended},
         queue_dispatch::canary_workspace::watch_directory,
         watch::{activity::choice_window, supervisor::TICK},
     },
     session_host::{
-        hosted::external_probe,
-        model::{HostError, HostStatusObservation::*, Osc7501State},
-        registry::CoreExecution,
+        hosted::external_probe, model::HostError, registry::CoreExecution,
         terminal_choice::registration,
     },
     tui_o::{cutover, store::agy_delivery::Terminal},
@@ -154,26 +152,24 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 if !pending && active.await.unwrap_or(true) {
                     continue;
                 }
-                let (rest, gone, working) = if let Some((host, _)) = &host {
-                    match host.status().await {
-                        Ok(Exited) if directory.1 != parent => return None,
-                        Ok(Exited) => (true, true, false),
-                        _ if tick => continue,
-                        Ok(Reported(status)) => {
-                            let blocked = status.state == Osc7501State::Blocked;
-                            warned &= blocked;
-                            if pending && blocked && !warned {
-                                let why = "작업 창에서 권한을 확인하거나 질문에 답해 주세요.";
-                                let notice = shared.say_notice(dest.into(), why, true, "답변 대기");
-                                warned = notice.await.is_ok();
-                            }
-                            (status.rests(), false, status.state == Osc7501State::Working)
+                let mut view = if let Some((host, _)) = &host {
+                    let view = host.window().await;
+                    if view.close_watch() {
+                        if directory.1 != parent {
+                            return None;
                         }
-                        _ => (false, false, false),
+                    } else if tick {
+                        continue;
                     }
+                    warned &= view.needs_attention();
+                    if pending && view.needs_attention() && !warned {
+                        let why = "작업 창에서 권한을 확인하거나 질문에 답해 주세요.";
+                        let notice = shared.say_notice(dest.into(), why, true, "답변 대기");
+                        warned = notice.await.is_ok();
+                    }
+                    view
                 } else {
-                    let ended = external_probe::available(channel, "antigravity").await;
-                    (true, ended, !ended)
+                    ScreenWindow::external(external_probe::available(channel, "antigravity").await)
                 };
                 let timeout = expired
                     && (host.is_some() || external::detached(&pool, &id).await.unwrap_or(false));
@@ -183,7 +179,15 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let mut blocked = false;
                 for state in states {
                     match (state.is_terminal(), state.autonomous(), state.sealed()) {
-                        (false, true, _) => continue,
+                        (false, true, _) => {
+                            if let Some(live) = &state.live
+                                && live.execution_nonce == execution
+                                && let Some(saved) = &live.screen_decision
+                            {
+                                view.restore(state.lease().key, saved.clone());
+                            }
+                            continue;
+                        }
                         (false, _, false) => {
                             blocked = true;
                             continue;
@@ -209,20 +213,22 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                     window = same.ok_or("agy window changed")?;
                     Ok(window.limit())
                 };
-                let read = Screen::typed(at, source, &sent, (rest, timeout, gone), limit);
+                let read = Screen::read_window(at, source, &sent, (&view, timeout), limit);
                 let (end, prompts) = read.await.ok()?;
                 pending = prompts.last().is_some_and(|p| p.terminal.is_none());
                 activity.send_modify(|state| {
                     state
                         .progress
-                        .observe(prompts.last().filter(|_| working && !gone), Some(end))
+                        .observe(prompts.last().filter(|_| view.track_progress()), Some(end))
                 });
                 for prompt in &prompts {
                     if !watcher.post(prompt, &mut shown).await.ok()? && prompt.terminal.is_some() {
                         return None;
                     }
                 }
-                if !pending && (end >= window.limit() || gone && window.limit() == u64::MAX) {
+                if !pending
+                    && (end >= window.limit() || view.close_watch() && window.limit() == u64::MAX)
+                {
                     let close = Window::update(&pool, channel, Change::Close(&window, end));
                     if close.await.ok()?.is_none() {
                         changed.mark_changed();

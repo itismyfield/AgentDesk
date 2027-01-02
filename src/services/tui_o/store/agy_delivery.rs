@@ -31,7 +31,7 @@ pub fn hash(text: &str) -> Hash {
 }
 
 pub(super) const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+pub const READABLE_VERSIONS: [u32; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 pub const SPEECH_PIECE: usize = 1 << 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -195,6 +195,8 @@ pub struct TranscriptSource {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Live {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_decision: Option<crate::services::agy_acp::relay::launch::ScreenDecision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub screen_inputs: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -316,7 +318,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=12) && self.receipts.is_empty()
+                matches!(self.version, 2..=13) && self.receipts.is_empty()
             }
             Some(Attempt::Omitted(_)) => false,
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
@@ -342,9 +344,12 @@ impl State {
     }
 
     pub fn empty_reservation(&self) -> Option<&Live> {
-        self.live
-            .as_ref()
-            .filter(|live| !self.sealed() && self.last_seq == 0 && live.cards.is_empty())
+        self.live.as_ref().filter(|live| {
+            !self.sealed()
+                && self.last_seq == 0
+                && live.cards.is_empty()
+                && live.screen_decision.is_none()
+        })
     }
 
     pub fn unsent_failure(&self) -> bool {
@@ -371,7 +376,7 @@ impl State {
             | (7, 7, Some(source))
             | (8, 8, Some(source))
             | (9, 9, Some(source))
-            | (10..=12, 5..=9, Some(source))
+            | (10..=13, 5..=9, Some(source))
                 if source == plan.recorded =>
             {
                 plan.fingerprint
@@ -597,6 +602,7 @@ impl<'a> Journal<'a> {
             reposted: Vec::new(),
             ended: None,
             live: Some(Live {
+                screen_decision: None,
                 screen_inputs: Vec::new(),
                 execution_nonce,
                 origin: origin.cloned(),
@@ -661,7 +667,7 @@ impl<'a> Journal<'a> {
         {
             return Ok(false);
         }
-        if !matches!(state.version, 5..=12) || !state.valid_live() {
+        if !matches!(state.version, 5..=13) || !state.valid_live() {
             return Err(damage("invalid recorded journal for clear"));
         }
         if state.is_terminal() || (only_unsealed && state.sealed()) {
@@ -827,7 +833,18 @@ impl<'a> Journal<'a> {
         let mut next = self.state.clone();
         f(&mut next);
         if let Some(live) = &next.live {
-            if self.state.version == 12 || live.cards.iter().any(Card::omitted) {
+            if let Some(saved) = self
+                .state
+                .live
+                .as_ref()
+                .and_then(|live| live.screen_decision.as_ref())
+                && live.screen_decision.as_ref() != Some(saved)
+            {
+                return Err(damage("agy screen decision changed"));
+            }
+            if live.screen_decision.is_some() {
+                next.version = 13;
+            } else if self.state.version == 12 || live.cards.iter().any(Card::omitted) {
                 next.version = 12;
             } else if !live.screen_inputs.is_empty() {
                 next.version = 11;

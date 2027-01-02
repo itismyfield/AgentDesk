@@ -271,13 +271,12 @@ async fn chosen(
     })
 }
 
-pub(super) async fn screen_at_rest(record: &HostedExecution) -> bool {
+pub(super) async fn orphaned_screen(record: &HostedExecution) -> bool {
     let expected = record.clone();
     let rests = move || {
         let core = registry::CoreExecution::of(&expected)?;
         let seen = core.host().observe_status(core.session());
-        let quiet = matches!(seen, HostStatusObservation::Reported(now) if now.rests());
-        Some(quiet || core.gone())
+        Some(Screen::orphaned_host(seen, core.gone()))
     };
     record.state == HostedState::Retired
         || matches!(tokio::task::spawn_blocking(rests).await, Ok(Some(true)))
@@ -1301,7 +1300,7 @@ pub(super) fn hosted_screen(
         #[cfg(unix)]
         _watch,
     );
-    Some(Screen(Arc::new(host)))
+    Some(Screen::new(Arc::new(host)))
 }
 
 struct Hosted(
@@ -1718,6 +1717,11 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        if let Some(decision) = &prompt.screen_decision {
+            self.live
+                .record_screen_decision(decision)
+                .map_err(problem)?;
+        }
         super::live::delegation_progress(self.selected.pool, self.inputs, prompt).await;
         self.tool.announce(self.selected.pool, prompt).await;
         if prompt.terminal.is_none() {

@@ -1201,7 +1201,7 @@ mod screen_turns {
             (0, "USER_INPUT", "original", 0),
             (1, "PLANNER_RESPONSE", "old answer", 0),
         ]);
-        let screen = Screen(std::sync::Arc::new(terminal.clone()));
+        let screen = Screen::new(std::sync::Arc::new(terminal.clone()));
         (launch, screen, terminal)
     }
 
@@ -1302,7 +1302,10 @@ mod screen_turns {
             if prompt.terminal.is_some() {
                 replies.push((
                     prompt.output.body.clone(),
-                    prompt.screen_pending.clone(),
+                    prompt
+                        .screen_decision
+                        .as_ref()
+                        .map(|end| end.pending().to_vec()),
                     prompt.completed(),
                 ));
             }

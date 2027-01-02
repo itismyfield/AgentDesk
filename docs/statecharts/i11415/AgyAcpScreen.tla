@@ -106,6 +106,8 @@ NoNewInput == [][(releasing /\ phase \in {"idle","settled"}) => phase' \in {"idl
 Unbind == /\ phase \in {"idle","settled"} /\ boundary = "fixed" /\ phase' = "detached"
           /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Released == releasing ~> (phase = "detached")
+DirectRestartParity == (phase = "awaiting" /\ recovered) =>
+                          (ENABLED FinishTyped <=> (quiet \/ exited \/ ack \in {"interrupted","failure"}))
 TaskDoesNotBlock == (phase = "awaiting" /\ "job/1" \in tool /\ ~exited)
                      => IF TypedProof THEN ENABLED FinishTyped ELSE ENABLED TypedReady
 LateReply == /\ phase = "settled" /\ ~exited /\ ~releasing /\ "job/1" \in tool

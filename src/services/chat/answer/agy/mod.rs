@@ -27,7 +27,7 @@ pub async fn observe_screen_for_tests(
     let gate = std::sync::Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
     gate.acquired();
     let screen = producer::hosted_screen(record, &gate, None).unwrap();
-    screen.status().await.unwrap();
+    screen.refresh_host_observation_for_tests().await;
 }
 
 mod recovery;
