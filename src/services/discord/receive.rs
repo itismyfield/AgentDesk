@@ -1,14 +1,15 @@
-use super::super::queue_reactions;
-use super::super::*;
-use super::busy_send;
-use super::queue_commit::{
-    IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest,
-    commit_soft_intervention_transaction,
-};
+use crate::ChannelId;
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
 use crate::services::chat::outbound::channel::turn_io;
+use crate::services::chat::{
+    self, Data, DiscordBotSettings, Error, SharedData, actions, http, ids, input, pg_wakeup,
+    session_runtime, settings,
+};
 use crate::services::turn_summary_line::UNCONFIRMED_TITLE;
+use chat::input::busy_send;
+use chat::input::queue_effects;
+use chat::session_runtime::scope_intake_reads;
 use poise::serenity_prelude as serenity;
 
 #[path = "receive/component_events.rs"]
@@ -18,36 +19,17 @@ mod gate;
 #[cfg(all(test, unix))]
 #[path = "receive/live_entry_tests.rs"]
 mod live_entry_tests;
-#[path = "receive/queue_effects.rs"]
-mod queue_effects;
 #[path = "receive/remote_agent.rs"]
 pub mod remote_agent;
-#[path = "receive/reply_context.rs"]
-mod reply_context;
 
-pub(in crate::services::chat) use gate::{
-    TurnBotIds, TurnMessageRejection, forwarded_message, is_forwarded,
-    should_skip_for_missing_required_mention, turn_message_rejection,
+use crate::inbound::{build_reply_context, receive, turn_message};
+use crate::services::chat::turn_admission::{
+    TurnMessage, should_admit_turn_message, turn_message_rejection,
 };
-
-use super::super::session_runtime::scope_intake_reads;
 use gate::{
-    should_admit_turn_message, should_start_attachment_only_turn, strip_leading_bot_mention,
+    should_skip_for_missing_required_mention, should_start_attachment_only_turn,
+    strip_leading_bot_mention,
 };
-use queue_effects::IntakeGateQueueEffects;
-pub(in crate::services::chat) use reply_context::build_reply_context;
-pub use reply_context::thread_starter;
-
-impl Data {
-    pub(super) fn checkpoint(&self, channel: ChannelId, message: MessageId) -> u64 {
-        super::super::advance_last_message_checkpoint(
-            &self.shared,
-            &self.provider,
-            channel,
-            message,
-        )
-    }
-}
 
 async fn append_pending_uploads(
     shared: &std::sync::Arc<SharedData>,
@@ -68,41 +50,6 @@ async fn append_pending_uploads(
     }
 }
 
-fn session_has_usable_path(session: Option<&DiscordSession>) -> bool {
-    session
-        .and_then(|session| session.current_path.as_deref())
-        .is_some_and(|path| !path.trim().is_empty())
-}
-
-async fn has_direct_runtime_session(
-    data: &Data,
-    channel_id: ChannelId,
-    effective_channel_id: ChannelId,
-) -> bool {
-    let core = data.shared.core.lock().await;
-    session_has_usable_path(core.sessions.get(&channel_id))
-        || (effective_channel_id != channel_id
-            && session_has_usable_path(core.sessions.get(&effective_channel_id)))
-}
-
-async fn can_route_unbound_direct_session(
-    data: &Data,
-    ctx: &serenity::Context,
-    channel_id: ChannelId,
-    effective_channel_id: ChannelId,
-) -> bool {
-    if has_direct_runtime_session(data, channel_id, effective_channel_id).await {
-        return true;
-    }
-
-    auto_restore_session_force(&data.shared, channel_id, &turn_io(&ctx.http)).await;
-    if effective_channel_id != channel_id {
-        auto_restore_session_force(&data.shared, effective_channel_id, &turn_io(&ctx.http)).await;
-    }
-
-    has_direct_runtime_session(data, channel_id, effective_channel_id).await
-}
-
 pub async fn handle_command_panel(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
@@ -110,11 +57,13 @@ pub async fn handle_command_panel(
     name: &str,
 ) -> Result<(), Error> {
     match name {
-        _ if a2ui::command::route(&component.data.custom_id).is_some() => {
-            a2ui::command::open(ctx, component, data).await
+        _ if crate::a2ui::command::route(&component.data.custom_id).is_some() => {
+            crate::a2ui::command::open(ctx, component, data).await
         }
-        "node" => actions::node::handle_node_picker_interaction(ctx, component, data).await,
-        "sidecar" => sidecar_interaction::handle_sidecar_interaction(ctx, component, data).await,
+        "node" => crate::commands::node::handle_node_picker_interaction(ctx, component, data).await,
+        "sidecar" => {
+            chat::sidecar_interaction::handle_sidecar_interaction(ctx, component, data).await
+        }
         "model" => component_events::apply_model_picker(ctx, component, data).await,
         _ => Ok(()),
     }
@@ -126,7 +75,7 @@ pub async fn handle_event(
     data: &Data,
 ) -> Result<(), Error> {
     let event_started = std::time::Instant::now();
-    let mut position = gate::IntakePosition::enter(data, event);
+    let mut position = gate::enter(data, event);
     match event {
         serenity::FullEvent::ThreadUpdate { new: thread, .. }
         | serenity::FullEvent::ThreadCreate { thread } => {
@@ -155,20 +104,20 @@ pub async fn handle_event(
                     return Ok(());
                 }
                 #[cfg(unix)]
-                if super::super::session_choice::modal_submit(ctx, modal, data).await? {
+                if chat::session_choice::modal_submit(ctx, modal, data).await? {
                     return Ok(());
                 }
-                return super::super::button_cards::modal_submit(ctx,modal,data).await;
+                return chat::button_cards::modal_submit(ctx,modal,data).await;
             }
             if let Some(component) = interaction.as_message_component()
-                && super::super::user_pairing::component(ctx, component, data).await?
+                && chat::user_pairing::component(ctx, component, data).await?
             {
                 return Ok(());
             }
             if let Some(component) = interaction.as_message_component().filter(|c|c.guild_id.is_none())
-                && super::super::decisions::discussion::owned(component,&data.shared).await
+                && chat::decisions::discussion::owned(component,&data.shared).await
             {
-                super::super::decisions::discussion::component(ctx,component,data).await?;
+                chat::decisions::discussion::component(ctx,component,data).await?;
                 return Ok(());
             }
             if let Some(component) = interaction
@@ -176,24 +125,24 @@ pub async fn handle_event(
                 .filter(|component| component.guild_id.is_some())
             {
                 if !component_events::interaction_allowed(ctx, data, ids::channel_id(component.channel_id), component.channel.as_ref()).await
-                    && !super::super::decisions::discussion::owned(component, &data.shared).await
+                    && !chat::decisions::discussion::owned(component, &data.shared).await
                 {
                     return Ok(());
                 }
-                let refused = super::super::safety_refusal::component(ctx, component, data, async || {
-                    actions::text_commands::clear_from_component(ctx, component, data).await
+                let refused = chat::safety_refusal::component(ctx, component, data, async || {
+                    crate::commands::text_commands::clear_from_component(ctx, component, data).await
                 });
                 if refused.await?
                     || component_events::handle_component_if_applicable(ctx, component, data).await?
                 {
                     return Ok(());
                 }
-                if a2ui::command::route(&component.data.custom_id).is_some() {
-                    return a2ui::command::open(ctx, component, data).await;
+                if crate::a2ui::command::route(&component.data.custom_id).is_some() {
+                    return crate::a2ui::command::open(ctx, component, data).await;
                 }
-                if super::super::actions::node::is_node_picker_custom_id(&component.data.custom_id) {
+                if crate::commands::node::is_node_picker_custom_id(&component.data.custom_id) {
                     let settings_snapshot = { data.shared.settings.read().await.clone() };
-                    if !super::super::provider_handles_channel(
+                    if !session_runtime::provider_handles_channel(
                         &turn_io(&ctx.http),
                         &data.provider,
                         &settings_snapshot,
@@ -211,7 +160,7 @@ pub async fn handle_event(
                     }
                     return handle_command_panel(ctx, component, data, "node").await;
                 }
-                if super::super::sidecar_interaction::is_sidecar_custom_id(
+                if chat::sidecar_interaction::is_sidecar_custom_id(
                     &component.data.custom_id,
                 ) {
                     return handle_command_panel(ctx, component, data, "sidecar").await;
@@ -228,7 +177,7 @@ pub async fn handle_event(
             }
             let channel_id = ids::channel_id(new_message.channel_id);
             #[cfg(unix)]
-            if super::super::subagent_card::is_output_thread(channel_id) {
+            if chat::subagent_card::is_output_thread(channel_id) {
                 return Ok(());
             }
             let message = new_message.id.get();
@@ -253,12 +202,12 @@ pub async fn handle_event(
                 tokio::select! {
                     _ = changes.changed() => {}
                     next = async {
-                        tokio::time::sleep(super::dispatch::boot_custody::RECHECK).await;
+                        tokio::time::sleep(input::dispatch::boot_custody::RECHECK).await;
                         session_runtime::restart_intake_reads();
                         session_runtime::observe_intake_channel(&turn_io(&ctx.http), channel_id).await
                     } => observation = next
                 }
-                position = gate::IntakePosition::enter(data, event);
+                position = gate::enter(data, event);
             }
             let effective = observation.effective_channel_id();
             let name = crate::services::channel_roles::config_projection::channel_name(effective.get());
@@ -276,7 +225,7 @@ pub async fn handle_event(
             let bot = ctx.cache.current_user().id;
             #[cfg(unix)]
             if let Some(parent) = forum
-                && super::super::subagent_card::has_output_starter(
+                && chat::subagent_card::has_output_starter(
                     &ctx.http,
                     data.shared.pg_pool.as_ref(),
                     bot,
@@ -287,7 +236,7 @@ pub async fn handle_event(
                 return Ok(());
             }
             let decision = Span::start(message, "decision_forum");
-            let consumed = super::super::decisions::ingress::consumes(
+            let consumed = chat::decisions::ingress::consumes(
                 ctx,
                 data.shared.pg_pool.as_ref(),
                 new_message,
@@ -297,7 +246,7 @@ pub async fn handle_event(
             decision.finish(if consumed { "consumed" } else { "ordinary" });
             if consumed {
                 dedup.finish("decision_forum");
-                super::super::decisions::discussion::reply(new_message, data).await?;
+                chat::decisions::discussion::reply(new_message, data).await?;
                 return Ok(());
             }
             let ids = Span::start(message, "sender_identity");
@@ -345,76 +294,40 @@ pub async fn handle_event(
                     (&dispatch_ctx,id)
                 }
             }else{(ctx,ctx.cache.current_user().id)};
-            let now = std::time::Instant::now();
-            let entries = &data.shared.dispatch.intake_dedup;
-            gate::sweep_message_ids(entries, now);
-            let original = ids::message_id(new_message.id);
-            let arrival = gate::admit_message_id(
-                entries,
-                &data.provider,
+            let received = receive(new_message);
+            let turn_message = received.turn;
+            let original = turn_message.message;
+            if !queue_effects::try_begin_arrival(
+                data,
+                turn_message.channel,
                 original,
                 forum,
-                now,
-                gate::parent_owns_message(&data.shared, forum, original),
+                dedup,
             )
-            .await;
-            use gate::Arrival;
-            dedup.finish(match arrival {
-                Arrival::First => "first",
-                Arrival::Promoted => "promoted",
-                Arrival::ParentOwns => "parent_owned",
-                Arrival::Duplicate => "duplicate",
-                Arrival::Changed => "stamp_changed",
-            });
-            if !matches!(arrival, Arrival::First | Arrival::Promoted) {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ⏭ MSG-DEDUP: skipping message {} in channel {} ({arrival:?})",
-                    original,
-                    new_message.channel_id
-                );
+            .await
+            {
                 return Ok(());
             }
-
-            let policy = Span::start(message, "message_policy");
-            let settings_snapshot = {
-                intake_stage::lock_wait("gate_settings_lock", data.shared.settings.read())
-                    .await
-                    .clone()
+            let Some((settings_snapshot, is_allowed_bot_sender)) = queue_effects::permits_sender(
+                data,
+                message,
+                &turn_message,
+                current_bot_id.get(),
+                &roles,
+            )
+            .await else {
+                return Ok(());
             };
+            let user_id = turn_message.author;
             let bot_ids = roles.with_allowed(&settings_snapshot.allowed_bot_ids);
-            let user_id = ids::user_id(new_message.author.id);
-            let is_allowed_bot_sender = bot_ids.is_known_sender(user_id.get());
-            if let Some(reason) = turn_message_rejection(
-                new_message,
-                Some(current_bot_id.get()),
-                data.shared.known_slash_commands.get().filter(|_| {
-                    !super::super::actions::is_text_command(&new_message.content)
-                }),
-                bot_ids,
-            ) {
-                policy.finish("rejected");
-                tracing::info!(
-                    ?reason,
-                    message_id = new_message.id.get(),
-                    channel_id = new_message.channel_id.get(),
-                    "skipping Discord message before turn intake"
-                );
-                return Ok(());
-            }
-            policy.finish("accepted");
-            intake_stage::mark(message, "intake", None);
-
-            if !is_allowed_bot_sender && (new_message.author.bot || bot_ids.notify == Some(user_id.get())) {
-                return Ok(());
-            }
 
             let user_name = &new_message.author.name;
             let policy = Span::start(message, "policy_http");
             let effective_channel_id = observation.effective_channel_id();
-            let allowed = observation
-                .validate(&data.provider, &settings_snapshot, Some(false))
-                .is_ok();
+            let allowed = selected.is_some()
+                || observation
+                    .validate(&data.provider, &settings_snapshot, Some(false))
+                    .is_ok();
             policy.finish(if allowed { "accepted" } else { "rejected" });
             if !allowed {
                 return Ok(());
@@ -434,75 +347,13 @@ pub async fn handle_event(
                 );
                 return Ok(());
             }
-            let parent = (effective_channel_id != channel_id).then_some(effective_channel_id);
-            let source = Span::start(message, "source_proof");
-            let taken =
-                busy_send::already_taken(&data.provider, channel_id, parent, original);
-            source.finish(if taken { "already_taken" } else { "available" });
-            if taken || match &data.shared.pg_pool {
-                Some(pool) if !stop => crate::db::turns::discord_input_recorded(pool, channel_id.get(), original.get()).await?,
-                _ => false,
-            } {
-                return Ok(());
-            }
-            let forwarded = forwarded_message(new_message);
-            let new_message = forwarded.as_deref().unwrap_or(new_message);
-            let mut deferred_attachment_unbound_check = false;
-            let binding = Span::start(message, "policy_binding");
-            let status = session_runtime::resolve_intake_channel_binding_status(
-                &turn_io(&ctx.http),
-                receiver,
-                &observation,
-            )
-            .await;
-            binding.finish(match status {
-                RuntimeChannelBindingStatus::Owned => "owned",
-                RuntimeChannelBindingStatus::Unowned => "unowned",
-                RuntimeChannelBindingStatus::Unknown => "unknown",
-            });
-            match status {
-                RuntimeChannelBindingStatus::Owned => {}
-                RuntimeChannelBindingStatus::Unowned => {
-                    if !new_message.attachments.is_empty() {
-                        deferred_attachment_unbound_check = true;
-                    } else if can_route_unbound_direct_session(
-                        data,
-                        ctx,
-                        channel_id,
-                        effective_channel_id,
-                    )
-                    .await
-                    {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] ↪ BINDING-GUARD: allowing unbound channel {} (effective {}) because a direct session exists",
-                            channel_id,
-                            effective_channel_id
-                        );
-                    } else {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
-                            original,
-                            channel_id,
-                            effective_channel_id
-                        );
-                        return Ok(());
-                    }
-                }
-                RuntimeChannelBindingStatus::Unknown => {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::warn!(
-                        "  [{ts}] ⏭ BINDING-GUARD: skipping message {} because channel binding lookup failed for {} (effective {})",
-                        original,
-                        channel_id,
-                        effective_channel_id
-                    );
-                    return Ok(());
-                }
-            }
+            if !queue_effects::available_source(data, channel_id, effective_channel_id, original, message, stop).await? {return Ok(());}
+            let attachments = received.attachments;
+            let Some(deferred_attachment_unbound_check) = queue_effects::requires_attachment_binding_check(
+                data, &turn_io(&ctx.http), receiver, &observation, channel_id, original, !attachments.is_empty(),
+            ).await else { return Ok(()); };
 
-            let raw_text = new_message.content.trim();
+            let raw_text = received.text.trim();
             let (without_operational_alert_origin, _has_operational_alert_origin) =
                 crate::domain::outbound::alert_origin::strip_operational_alert_origin(raw_text);
             let (sanitized_text, has_monitor_auto_turn_origin) =
@@ -510,11 +361,13 @@ pub async fn handle_event(
                     without_operational_alert_origin.as_ref(),
                 );
             let text = sanitized_text.trim();
-            if super::super::actions::is_text_command(text) {
+            if actions::text_command_match::is_text_command(text) {
                 drop(position.take());
             }
 
-            if is_allowed_bot_sender && !should_admit_turn_message(bot_ids, new_message) {
+            if is_allowed_bot_sender && !should_admit_turn_message(
+                bot_ids, &TurnMessage { content: &received.text, ..turn_message },
+            ) {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ⏭ BOT-INTAKE: skipping non-turn bot message {} in channel {}",
@@ -524,23 +377,7 @@ pub async fn handle_event(
                 return Ok(());
             }
 
-            let is_allowed_bot = is_allowed_bot_sender;
-            let auth = Span::start(message, "auth");
-            let authorized =
-                is_allowed_bot || check_auth(user_id, user_name, &data.shared, &data.token).await;
-            auth.finish(if is_allowed_bot {
-                "allowed_automation"
-            } else if authorized {
-                "authorized"
-            } else {
-                "rejected"
-            });
-            if !authorized {
-                return Ok(());
-            }
-            if !is_allowed_bot {
-                crate::services::chat::input::dispatch::local_turn::received(data.shared.pg_pool.as_ref(), channel_id, original).await;
-            }
+            if !queue_effects::authorize_live(data, channel_id, original, message, user_id, user_name, is_allowed_bot_sender).await {return Ok(());}
             use crate::services::cluster::intake_turn::IntakePromptOrigin;
             let prompt_origin = if is_allowed_bot_sender {
                 IntakePromptOrigin::Unknown
@@ -558,7 +395,7 @@ pub async fn handle_event(
                 shared: &data.shared,
                 token: &data.token,
             };
-            let attachments = super::start::attachments::describe_attachments(new_message);
+            let attachment_count = attachments.len();
             let has_reply_boundary = new_message.message_reference.is_some();
             let merge_consecutive = false;
             let new_submission = |origin, text: &str, reply_context, attachments, preloaded_uploads| {
@@ -602,8 +439,8 @@ pub async fn handle_event(
                     Vec::new(),
                 );
                 let attachments = Span::start(message, "attachments_route");
-                let admission = super::dispatch::admit_text_intake(&deps, &submission).await;
-                let placement = super::dispatch::attachment::resolve_attachment_admission(admission);
+                let admission = input::dispatch::admit_text_intake(&deps, &submission).await;
+                let placement = input::dispatch::attachment::resolve_attachment_admission(admission);
                 attachments.finish(if placement.is_ok() {
                     "local"
                 } else {
@@ -621,9 +458,9 @@ pub async fn handle_event(
                 }
 
                 if deferred_attachment_unbound_check
-                    && !can_route_unbound_direct_session(
+                    && !queue_effects::can_route_unbound_direct_session(
                         data,
-                        ctx,
+                        &turn_io(&ctx.http),
                         channel_id,
                         effective_channel_id,
                     )
@@ -644,11 +481,11 @@ pub async fn handle_event(
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ◀ [{user_name}] Upload: {} file(s)",
-                    new_message.attachments.len()
+                    attachment_count
                 );
                 crate::logging::intake_stage::mark(new_message.id.get(), "recv", None);
                 let attachments = Span::start(message, "attachments");
-                let prepared = super::dispatch::attachment::prepare_admitted_live_attachments(
+                let prepared = input::dispatch::attachment::prepare_admitted_live_attachments(
                     &deps,
                     permit,
                     channel_id,
@@ -688,8 +525,8 @@ pub async fn handle_event(
             }
 
             let cmd_text = strip_leading_bot_mention(text);
-            if super::super::actions::is_text_command(&cmd_text) {
-                super::super::catch_up::consumed_commands::record(
+            if actions::text_command_match::is_text_command(&cmd_text) {
+                chat::record_consumed_command(
                     receiver,
                     channel_id,
                     original,
@@ -697,7 +534,7 @@ pub async fn handle_event(
                 .await;
                 upload_records_appended_to_session =
                     append_pending_uploads(&data.shared, channel_id, &upload_records).await;
-                let command = actions::text_commands::handle_text_command(
+                let command = crate::commands::text_commands::handle_text_command(
                     ctx, new_message, data, channel_id, &cmd_text,
                 );
                 let handled = scope_intake_reads(false, command).await?;
@@ -708,7 +545,7 @@ pub async fn handle_event(
             }
 
             let restore = Span::start(message, "restore");
-            super::dispatch::attachment::restore_thread_session(&deps, &turn_io(&ctx.http), channel_id, effective_channel_id).await;
+            input::dispatch::attachment::restore_thread_session(&deps, &turn_io(&ctx.http), channel_id, effective_channel_id).await;
 
             restore.finish("checked");
 
@@ -728,7 +565,7 @@ pub async fn handle_event(
                     author.global_name.as_deref(),
                     &author.name,
                 ),
-                attachments: new_message.attachments.len(),
+                attachments: attachment_count,
                 verified_human_origin: prompt_origin.verified_human(),
                 text,
                 reply_context: reply_context.as_deref(),
@@ -736,127 +573,20 @@ pub async fn handle_event(
                 uploads: &upload_records,
                 merge_consecutive,
             };
-            let actor = Span::start(message, "owner_actor");
-            let adoption =
-                queue::input_owner::ingress::adopt(&data.shared, &data.provider, channel_id)
-                    .await;
-            actor.finish(match adoption {
-                Ok(true) => "owned",
-                Ok(false) => "not_owned",
-                Err(_) => "unreadable",
-            });
-            if busy_send::offered((receiver_data, data), &live).await {
-                return Ok(());
-            }
-
-            let direct = adoption == Ok(true)
-                && crate::services::tui_o::cutover::owns_output(channel_id.get());
-            if data.shared.channel_restart_recovery_pending(channel_id) || !data.shared.ready_for_input(channel_id, false).await {
-                let mut queue_effects = IntakeGateQueueEffects { receiver: receiver_data, data };
-                let commit = commit_soft_intervention_transaction(
-                    &mut queue_effects,
-                    SoftInterventionCommitRequest {
-                        source: IntakeQueueCommitSource::ReconcileGate,
-                        intervention: super::busy_queue::spec(&live),
-                        pending_reaction: IntakeQueuePendingReactionPolicy::Static(
-                            queue_reactions::QUEUE_RECONCILE_PENDING_REACTION,
-                        ),
-                    },
-                )
-                .await;
-                crate::services::chat::input::lost_notice::notify_if_lost(
-                    &data.shared,
-                    (channel_id, original),
-                    &commit.mailbox_outcome,
-                    "reconcile_gate",
-                )
-                .await;
-                return Ok(());
-            }
-
-            if data
-                .shared
-                .restart
-                .restart_pending
-                .load(std::sync::atomic::Ordering::Relaxed)
-                || (!direct && data.shared.restart.input_grants.stopped())
-            {
-                let is_shutting_down = data
-                    .shared
-                    .restart
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::Relaxed);
-
-                let mut queue_effects = IntakeGateQueueEffects { receiver: receiver_data, data };
-                let commit = commit_soft_intervention_transaction(
-                    &mut queue_effects,
-                    SoftInterventionCommitRequest {
-                        source: IntakeQueueCommitSource::DrainMode,
-                        intervention: super::busy_queue::spec(&live),
-                        pending_reaction: IntakeQueuePendingReactionPolicy::QueueState,
-                    },
-                )
-                .await;
-
-                if !commit.accepted() {
-                    crate::services::chat::input::lost_notice::notify_if_lost(
-                        &data.shared,
-                        (channel_id, original),
-                        &commit.mailbox_outcome,
-                        "drain_mode",
-                    )
-                    .await;
-                    return Ok(());
-                }
-                tracing::info!(
-                    channel_id = channel_id.get(),
-                    message_id = new_message.id.get(),
-                    shutting_down = is_shutting_down,
-                    global_stop = data.shared.restart.input_grants.stopped(),
-                    "restart drain retained queued input"
-                );
-
-                if is_shutting_down && commit.checkpoint_advanced() {
-                    bot_runtime::persist_last_message_checkpoints(&receiver_data.shared, receiver);
-                }
-                return Ok(());
-            }
-
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            let preview = truncate_str(text, 60);
-            tracing::info!("  [{ts}] ◀ [{user_name}] {preview}");
-            if attachment_local_permit.is_none() {
-                crate::logging::intake_stage::mark(new_message.id.get(), "recv", None);
-            }
-            let trace = crate::logging::intake_timing::begin(new_message.id.get(), event_started);
-
-            let checkpoint = move || {
-                receiver_data.checkpoint(channel_id, original);
-            };
-            let preloaded_uploads = if upload_records_appended_to_session {
-                Vec::new()
-            } else {
-                upload_records.clone()
-            };
-            let submission = new_submission(
-                crate::services::chat::input::IntakeOrigin::LiveMessage,
-                text,
-                reply_context,
-                Vec::new(),
-                preloaded_uploads,
-            );
-            use tracing::Instrument as _;
-            if let Some(permit) = attachment_local_permit {
-                super::dispatch::finish_admitted_local(&deps, permit, submission)
-                    .instrument(trace)
-                    .await?;
-                checkpoint();
-            } else {
-                crate::services::chat::input::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
-                    .instrument(trace)
-                    .await?;
-            }
-            Ok::<_, Error>(())
+            input::queue_effects::finish_live_message(input::queue_effects::LiveDelivery {
+                deps: &deps,
+                receiver: receiver_data,
+                data,
+                live: &live,
+                attachment_local_permit,
+                event_started,
+                event_message: message,
+                user_name,
+                submission: Box::new(|| {
+                    let uploads = if upload_records_appended_to_session { Vec::new() } else { upload_records.clone() };
+                    new_submission(input::IntakeOrigin::LiveMessage, text, reply_context.clone(), Vec::new(), uploads)
+                }),
+            }).await
             };
             let result = Box::pin(route).await;
             if position.as_mut().is_some_and(gate::IntakePosition::release_route) {

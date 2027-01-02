@@ -319,7 +319,8 @@ fn a_failed_frame_cannot_authorize_paid_video_even_at_its_retry_limit() {
 }
 
 fn redo(flow: &mut Flow) {
-    let made = flow.case.runs.iter().filter(|run| run.outputs.is_some());
+    let sent = |run: &&Run| run.outputs.is_some() || run.ended(Outcome::Failed);
+    let made = flow.case.runs.iter().filter(sent);
     let made = made.map(|run| (run.stage_id.clone(), run.instance_key.clone()));
     let made: Vec<_> = made.collect();
     let index = flow.rng.gen_range(0..made.len().max(1));
@@ -401,9 +402,11 @@ fn trouble(flow: &mut Flow, id: Uuid, left: &mut usize) -> Option<Value> {
         }
         _ if run.kind == Kind::Triage => Some(action(flow, &run)),
         _ if run.kind == Kind::Skip => None,
-        66..70 => Some(
-            json!({"status": "needs_decision", "question": "어떻게 할까요?", "options": options}),
-        ),
+        66..70 => Some(json!({
+            "status": "needs_decision",
+            "question": format!("어떻게 할까요? ({})", *left),
+            "options": options,
+        })),
         70..74 => Some(json!({"status": "exception", "reason": "모르겠다"})),
         74..78 => Some(json!({"status": "pending", "check_after_s": 60, "started": roll % 2 == 0})),
         _ => Some(failure(flow, &run, 1 + roll % 2)),

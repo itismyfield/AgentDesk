@@ -2632,7 +2632,7 @@ mod fake_discord {
                         true,
                         DecisionFixture::Answer,
                         Some("selected:중:only"),
-                        "gpt-6.2-sol",
+                        "gpt-6.3-astra",
                         "high",
                     ),
                     (
@@ -2640,7 +2640,7 @@ mod fake_discord {
                         true,
                         DecisionFixture::Error,
                         Some("selected:중:only"),
-                        "gpt-6.2-sol",
+                        "gpt-6.3-astra",
                         "high",
                     ),
                     (
@@ -2648,7 +2648,7 @@ mod fake_discord {
                         true,
                         DecisionFixture::Timeout,
                         Some("selected:중:only"),
-                        "gpt-6.2-sol",
+                        "gpt-6.3-astra",
                         "high",
                     ),
                 ] {
@@ -2856,6 +2856,173 @@ mod fake_discord {
                 assert_eq!(test.mock.decision_calls.load(Ordering::SeqCst), 0);
                 assert_eq!(test.mock.ready.load(Ordering::SeqCst), 0);
                 assert!(test.receipts("starts").is_empty());
+                test.assert_handled();
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_auto_gate_withholds_private_non_owner_and_secret_first_text_pg() {
+        use crate::discord_mock::{CHANNEL_ID, NON_OWNER_USER_ID};
+
+        await_within(
+            async {
+                let allowed_owner_ch = CHANNEL_ID;
+                let blocked_ch = CHANNEL_ID + 10;
+                let allowed_other_ch = CHANNEL_ID + 11;
+                let allowed_secret_ch = CHANNEL_ID + 12;
+
+                let control_text = "오늘 일정 정리해 줘";
+                let blocked_text = "가족 모임 사진 정리해 줘";
+                let non_owner_text = "생활 가계부 정리해 줘";
+                let secret_text = "서버 비번은 synthetic9876 야";
+
+                let steps = json!({
+                    (control_text): {"answer": "control-ok"},
+                    (blocked_text): {"answer": "blocked-ok"},
+                    (non_owner_text): {"answer": "non-owner-ok"},
+                    (secret_text): {"answer": "secret-ok"},
+                });
+                let mut test = Scenario::auto_gate_fixture_with(
+                    "auto-privacy-c8",
+                    true,
+                    steps,
+                    |config| {
+                        let template = config["agents"][0].clone();
+                        let make_agent = |id: &str, name: &str, channel: u64| {
+                            let mut agent = template.clone();
+                            agent["id"] = json!(id);
+                            agent["name"] = json!(name);
+                            agent["channels"]["codex"]["id"] = json!(channel.to_string());
+                            agent["channels"]["codex"]["name"] = json!(id);
+                            agent
+                        };
+                        config["agents"] = json!([
+                            make_agent(
+                                "family-allowed-owner",
+                                "Family Allowed Owner",
+                                allowed_owner_ch
+                            ),
+                            make_agent("family-blocked", "Family Blocked", blocked_ch),
+                            make_agent(
+                                "life-allowed-other",
+                                "Life Allowed Other",
+                                allowed_other_ch
+                            ),
+                            make_agent(
+                                "family-allowed-secret",
+                                "Family Allowed Secret",
+                                allowed_secret_ch
+                            ),
+                        ]);
+                        config["discord"]["auto_reads_owner_text"] = json!([
+                            "family-allowed-owner",
+                            "life-allowed-other",
+                            "family-allowed-secret",
+                        ]);
+                        config["discord"]["bots"]["provider_2"]["auth"] = json!({
+                            "allowed_user_ids": [NON_OWNER_USER_ID],
+                        });
+                    },
+                    |mock| {
+                        mock.allow_guild_channel(allowed_owner_ch, "family-allowed-owner");
+                        mock.allow_guild_channel(blocked_ch, "family-blocked");
+                        mock.allow_guild_channel(allowed_other_ch, "life-allowed-other");
+                        mock.allow_guild_channel(allowed_secret_ch, "family-allowed-secret");
+                        mock.allow_user(NON_OWNER_USER_ID);
+                    },
+                )
+                .await;
+
+                test.restart().await;
+                test.auto_gate_capacity().await;
+                for ch in [blocked_ch, allowed_other_ch, allowed_secret_ch] {
+                    test.wait_channel_ready(ch).await;
+                }
+                for ch in [
+                    allowed_owner_ch,
+                    blocked_ch,
+                    allowed_other_ch,
+                    allowed_secret_ch,
+                ] {
+                    test.send_to(ch, "/model auto");
+                    test.visible_in(ch, "오토를 저장했어요").await;
+                }
+
+                let control_event = test.send_to(allowed_owner_ch, control_text);
+                test.visible_in(allowed_owner_ch, "control-ok").await;
+                test.upgrade_completed(&control_event).await;
+                assert_eq!(test.mock.decision_calls.load(Ordering::SeqCst), 1);
+                assert_eq!(
+                    test.mock.decision_first_text_calls.load(Ordering::SeqCst),
+                    1
+                );
+
+                let blocked_event = test.send_to(blocked_ch, blocked_text);
+                test.visible_in(blocked_ch, "blocked-ok").await;
+                test.upgrade_completed(&blocked_event).await;
+                assert_eq!(test.mock.decision_calls.load(Ordering::SeqCst), 2);
+                assert_eq!(
+                    test.mock.decision_first_text_calls.load(Ordering::SeqCst),
+                    1
+                );
+
+                let non_owner_event = test.send_to_as(
+                    allowed_other_ch,
+                    NON_OWNER_USER_ID,
+                    "other-user",
+                    non_owner_text,
+                );
+                test.visible_in(allowed_other_ch, "non-owner-ok").await;
+                test.upgrade_completed(&non_owner_event).await;
+                assert_eq!(test.mock.decision_calls.load(Ordering::SeqCst), 3);
+                assert_eq!(
+                    test.mock.decision_first_text_calls.load(Ordering::SeqCst),
+                    1
+                );
+
+                let secret_event = test.send_to(allowed_secret_ch, secret_text);
+                test.visible_in(allowed_secret_ch, "secret-ok").await;
+                test.upgrade_completed(&secret_event).await;
+                assert_eq!(test.mock.decision_calls.load(Ordering::SeqCst), 4);
+                assert_eq!(
+                    test.mock.decision_first_text_calls.load(Ordering::SeqCst),
+                    1
+                );
+
+                let inputs = test.mock.decision_inputs.lock().unwrap().clone();
+                assert_eq!(inputs.len(), 4);
+                let control_payload: Value = serde_json::from_str(&inputs[0]).unwrap();
+                assert_eq!(control_payload["채널"], "개인·생활");
+                assert_eq!(control_payload["첫 글"], control_text);
+                for (idx, withheld) in
+                    [(1, blocked_text), (2, non_owner_text), (3, "synthetic9876")]
+                {
+                    let payload: Value = serde_json::from_str(&inputs[idx]).unwrap();
+                    assert_eq!(payload["채널"], "개인·생활");
+                    assert!(payload.get("첫 글").is_none(), "{payload}");
+                    assert!(!inputs[idx].contains(withheld), "{}", inputs[idx]);
+                }
+
+                let events_log =
+                    std::fs::read_to_string(test.evidence.join("fake-discord-events.jsonl"))
+                        .unwrap();
+                let decision_events: Vec<Value> = events_log
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .filter_map(|row| row.get("event")?.get("decision_fixture").cloned())
+                    .collect();
+                assert_eq!(
+                    decision_events,
+                    vec![
+                        json!({"calls": 1, "with_first_text": 1, "has_first_text": true}),
+                        json!({"calls": 2, "with_first_text": 1, "has_first_text": false}),
+                        json!({"calls": 3, "with_first_text": 1, "has_first_text": false}),
+                        json!({"calls": 4, "with_first_text": 1, "has_first_text": false}),
+                    ]
+                );
                 test.assert_handled();
             },
             WAIT_CAP,

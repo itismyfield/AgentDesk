@@ -106,14 +106,17 @@ pub async fn submit(
         || report.get("rule_review").is_some()
         || report.get("decision").is_some()
         || report.get("hold_choice").is_some()
-        || report["choice"] == "retry"
+        || report.get("choice").is_some()
+        || report["forward"] == true
     {
         let saved = project::submit(pool, config, id, &actor, token, report, owner);
         return Ok(json_result(saved.await)?.into_response());
     }
-    use crate::services::git::worktree_resolver::clean_review;
+    use crate::services::git::worktree_resolver::{clean_review, missing_files};
+    let missing = |repo, paths| missing_files(config, repo, paths);
+    let checks = (clean_review, missing);
     let source = runs::Submission::Token(token);
-    let sent = runs::submit(pool, workspaces, id, source, report, &actor, clean_review).await;
+    let sent = runs::submit(pool, workspaces, id, source, report, &actor, checks).await;
     let (accepted, _) = sent.map_err(error)?;
     let run = runs::get(&scope.pool, id).await.map_err(error)?;
     Ok(Json(ProjectRunSubmitResponse { accepted, run }).into_response())

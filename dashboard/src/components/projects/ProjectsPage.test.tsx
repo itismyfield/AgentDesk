@@ -5,8 +5,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Project, ProjectItem, TaskState } from "../../api/projects";
+import type { Candidate, Project, ProjectItem, TaskState } from "../../api/projects";
+import type { PipelineUse, PipelineUseUpdate } from "../../api/generated/dashboardResponses";
 import { useOfflineRecheck } from "../../lib/liveChanges";
+import { changeAgent } from "./pipelineDefinition";
 import { ItemProgress } from "./ProjectBoard";
 import ProjectsPage from "./ProjectsPage";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
@@ -31,7 +33,7 @@ const roles = { writer: [
   { agent: "build", provider: "agy", model: "c", level: "small" },
 ] };
 const choice = (value: string, label: string) => ({ value, label, description: label + " 설명" });
-const models = [...roles.writer, { agent: "spare", provider: "codex", model: "d", effort: "low" }].map(({ agent, provider, model, effort }) => {
+const models = [...roles.writer, { agent: "build", provider: "codex", model: "e", effort: "low" }, { agent: "spare", provider: "codex", model: "d" }].map(({ agent, provider, model, effort }: Candidate) => {
   const name = { claude: "Claude", codex: "Codex" }[provider] ?? provider;
   return { ...choice([agent, provider, model, effort].join("/"), `${name} · ${model}`), provider: name, by: { agent, provider, model, effort } };
 });
@@ -42,14 +44,16 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, tasks: [] as TaskState[], items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
+const sourceUse = (revision = 12): PipelineUse => ({ name: "공통", project: "origin", revision, stages: ["implement", "review"], bind: {} });
+const pairing = () => ({ pairing_id: "pair-1", display_code: "42", state: "pending", dm_state: "sent" });
+const server = { pairing: pairing(), uses: [] as PipelineUse[], previousUses: [] as PipelineUse[], updates: [] as PipelineUseUpdate[], source: false, sourcePrivate: false, puts: [] as Reply[], stop: null as Project["control"] | null, stopReason: undefined as string | undefined, folders: {} as Record<string, string>, folderDenied: null as string | null, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, tasks: [] as TaskState[], items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
 
 function project(): Project {
   const count = (stage: string) => server.items.filter((item) => item.board_stage === stage).length;
-  const board = [{ id: "$todo", name: "시작 전", kind: "todo" }, ...server.stages.map(({ id, name }) => ({ id: String(id), name: String(name), kind: "active" })), { id: "$done", name: "끝남", kind: "done" }];
+  const board = [{ id: "$todo", name: "시작 전", kind: "todo" }, ...server.stages.map(({ id, name }) => ({ id: String(id), name: String(name), kind: "active", shared: server.uses.find(group => group.stages.some(stage => (group.bind[stage] ?? stage) === id))?.name })), { id: "$done", name: "끝남", kind: "done" }];
   return projectFixture({
     board, ...(server.stop && {control: server.stop}), pipeline_revision: server.revision, stage_counts: board.map(({ id }) => ({ board_stage: id, count: count(id) })),
     controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: server.editDenied, graph_denied: server.graphDenied, waiting_reason: server.stopReason,
@@ -59,6 +63,9 @@ function project(): Project {
 
 async function respond({ method, path, body }: Call): Promise<Reply> {
   const [url, query] = path.split("?");
+  if (url === "/api/user-session/pairings") return [201, { pairing: server.pairing }];
+  if (url.startsWith("/api/user-session/pairings/")) return [200, { pairing: server.pairing }];
+  if (url === "/api/user-session") return [200, { authenticated: true, user: null, expires_at: null }];
   if (server.fails && path.includes(server.fails)) return [400, { error: "bad" }];
   if (url === "/api/project-timeline") {
     const end = Date.parse("2026-12-25T18:00:00Z");
@@ -71,7 +78,26 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
       { ...item, id: "asked", title: "물어본 일감", first_at: at(170), last_at: at(50), runs: [{ ...run(1, 170, 50), decision: true }] },
       { ...item, id: "quiet", title: "시작 전 일감", first_at: null, last_at: null, runs: [] }] }];
   }
-  if (url === "/api/projects") return [200, { projects: [project()], next_cursor: null }];
+  if (url === "/api/workspaces") return [200, { workspaces: [{ id: "agentdesk", name: "AgentDesk", order: 0, project_count: 1, decision_agent: "build", nodes: ["studio", "laptop"], worktree_dirs: server.folders, tools: [] }] }];
+  if (url === "/api/workspaces/agentdesk") {
+    if (server.folderDenied) return [422, { error: server.folderDenied, context: { reason: "worktree_dir_unusable" } }];
+    for (const [node, dir] of Object.entries<string | null>(body.worktree_dirs)) {
+      const { [node]: _, ...rest } = server.folders;
+      server.folders = dir === null ? rest : { ...rest, [node]: dir };
+    }
+    return [200, { id: "agentdesk", worktree_dirs: server.folders }];
+  }
+  if (url === "/api/cluster/nodes") return [200, { cluster: { enabled: true, local_instance_id: "studio" }, nodes: [{ instance_id: "studio", hostname: "Studio Mac", capabilities: {} }], session_owner_error: null }];
+  const sourceProject = projectFixture({ id: "origin", name: "원본 프로젝트", pipeline_revision: 15, private: server.sourcePrivate,
+    ...(server.sourcePrivate ? { owner: { id: "other", name: "다른 사람", color: "#555" } } : {}) });
+  if (url === "/api/projects") return [200, { projects: [project(), ...(server.source ? [sourceProject] : [])], next_cursor: null }];
+  if (url === "/api/projects/origin") return [200, { project: sourceProject }];
+  if (url.startsWith("/api/projects/origin/")) {
+    const revision = url.endsWith("/12") ? 12 : 15;
+    const written = (n: number) => ({ id: `src${n}`, project_id: "origin", revision: n, actor: "owner", reason: "source", created_at: "2026-12-20T00:00:00Z" });
+    if (url.endsWith("/revisions")) return [200, { revisions: [written(15), written(12)] }];
+    return [200, { pipeline: { ...written(revision), definition: { stages: stages() } } }];
+  }
   if (url === "/api/projects/p1") return [200, { project: project() }];
   if (url === "/api/projects/p1/items") {
     const stage = new URLSearchParams(query).get("board_stage");
@@ -80,7 +106,7 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
   if (url.startsWith("/api/projects/p1/items/")) {
     await server.hold;
     const item = server.items.find((known) => url.endsWith(`/${known.id}`));
-    return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], ...server.detail } }] : [404, { error: "none" }];
+    return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], children: [], ...server.detail } }] : [404, { error: "none" }];
   }
   if (url === "/api/projects/pipeline/draft") {
     await server.aiHold;
@@ -94,16 +120,24 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
   }
   if (method === "PUT") {
     if (server.put) return server.put;
+    if (server.puts.length) {
+      const reply = server.puts.shift()!;
+      if (reply[0] === 200 && !body.dry_run) {
+        const result = reply[1] as { revision: number; definition: { stages: Array<Record<string, unknown>> }; uses: PipelineUse[] };
+        server.stages = result.definition.stages; server.revision = result.revision; server.uses = result.uses; server.updates = [];
+      }
+      return reply;
+    }
     if (body.dry_run) return [200, { dry_run: true, revision: server.revision }];
     server.stages = body.definition.stages;
     server.revision += 1;
     return [200, { dry_run: false, revision: server.revision, new_definition_items: 0, old_definition_items: 1 }];
   }
-  const written = (revision: number) => ({ id: `r${revision}`, project_id: "p1", revision, actor: "소유자", reason: `이유 ${revision}`, created_at: "2026-12-20T00:00:00Z" });
+  const written = (revision: number) => ({ id: `r${revision}`, project_id: "p1", revision, actor: "소유자", reason: `이유 ${revision}`, created_at: "2026-12-20T00:00:00Z", uses: revision === 2 ? server.previousUses : revision === server.revision ? server.uses : [] });
   if (url.endsWith("/revisions")) return [200, { revisions: [written(server.revision), written(2), written(1)] }];
   if (url.endsWith("/revisions/2")) return [200, { pipeline: { ...written(2), definition: { stages: server.previous } } }];
   if (url.endsWith("/revisions/1")) return [200, { pipeline: { ...written(1), definition: { stages: [{ id: "old", name: "옛 단계", run: { tool: "land_pr" } }] } } }];
-  return [200, { options: options(), pipeline: { ...written(server.revision), definition: { release_after: "implement", roles, stages: server.stages } } }];
+  return [200, { updates: server.updates, options: options(), pipeline: { ...written(server.revision), definition: { release_after: "implement", roles, stages: server.stages } } }];
 }
 
 const settle = (ms = 10) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -130,7 +164,7 @@ const show = (connected = true, entry = "/projects?id=p1", language: "ko" | "en"
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, tasks: [], items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
+  Object.assign(server, { pairing: pairing(), uses: [], previousUses: [], updates: [], source: false, sourcePrivate: false, puts: [], folders: { studio: "/Volumes/Work/trees" }, folderDenied: null, stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, tasks: [], items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -280,9 +314,11 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(combo("맡을 역할").textContent).toContain("제작");
   expect(combo("하는 일").textContent).toContain("에이전트에게 맡기기");
   expect([...container.querySelectorAll('[role="combobox"][aria-label^="모델"]')].map(el => [el.getAttribute("aria-label"), el.textContent]))
-    .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b"], ["모델 · small", "agy · c"]]);
-  expect(await pick("모델 · 기본", "Codex · d")).toEqual(models.map(({ label, description }) => label + description));
-  expect(combo("모델 · 기본").textContent).toBe("Codex · d");
+    .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b · high"], ["모델 · small", "agy · c"]]);
+  expect(combo("에이전트").textContent).toContain("build");
+  expect(await pick("모델 · 기본", "Codex · d")).toEqual(["Claude · abuild", "Codex · b · highbuild", "agy · cbuild", "Codex · e · lowbuild", "Codex · dspare"]);
+  expect(combo("모델 · 기본 · spare").textContent).toBe("Codex · d");
+  expect(combo("에이전트").textContent).toContain("여러 에이전트");
   expect(card("implement").textContent).toContain("buildspare");
   await fill("표시 이름", "만들기");
   await fill("지시문", "바꾸고 확인해요");
@@ -300,7 +336,7 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   const [make, check] = stages();
   const [top, , small] = roles.writer;
   expect(calls.find(c => c.method === "PUT")?.body.expected_revision).toBe(3);
-  expect(savedDefinition()).toEqual({ release_after: "implement", roles: { writer: [top, models[3].by, small] }, stages: [
+  expect(savedDefinition()).toEqual({ release_after: "implement", roles: { writer: [top, models.at(-1)!.by, small] }, stages: [
     { ...make, name: "만들기", resource: "tablet", run: { agent: "writer", brief: "바꾸고 확인해요" } },
     { ...check, pass: [{ measure: "errors", op: "<=", value: 2 }] },
   ] });
@@ -310,6 +346,90 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(Object.keys(columns())).toEqual(["만들기"]);
   await click(button("빈 단계 3개 보기"));
   expect(Object.keys(columns())).toEqual(["시작 전", "만들기", "리뷰", "끝남"]);
+});
+
+it("gives one stage its own agent without moving the others that share its role", async () => {
+  const [make, check] = stages();
+  server.stages = [make, { ...check, run: { agent: "writer", brief: "살펴봐요" }, pass: undefined }];
+  await openGraph();
+  await click(card("review"));
+  expect(container.textContent).toContain("에이전트를 바꾸면 이 단계만 바뀌어요. 모델을 바꾸면 그 에이전트까지 같은 역할의 다른 단계 1개에도 적용돼요.");
+  expect(await pick("에이전트", "spare")).toEqual(["build", "spare"]);
+  expect(card("review").textContent).toContain("spare");
+  expect(card("implement").textContent).not.toContain("spare");
+  expect(container.textContent).not.toContain("에이전트를 바꾸면");
+  expect(combo("맡을 역할").textContent).toContain("제작");
+  expect(combo("모델 · 기본").textContent).toBe("Codex · b · high");
+  await click(button("역할 기본값으로"));
+  expect(card("review").textContent).not.toContain("spare");
+  expect(button("저장").disabled).toBe(true);
+  await pick("에이전트", "spare");
+  expect((await pick("모델 · small", "b · high"))[0]).toBe("Codex · dspare");
+  await click(button("저장"));
+  await settle();
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  const high = { ...spare, model: "b", effort: "high" };
+  expect(savedDefinition()).toEqual({ release_after: "implement", roles, stages: [make, { ...check, pass: undefined,
+    run: { agent: "writer", brief: "살펴봐요", candidates: [{ ...spare, level: "top" }, high, { ...high, level: "small" }] } }] });
+});
+
+it("puts refused assignees on the stage that uses them and drops the list when going back to the role", async () => {
+  const [make, check] = stages();
+  const brief = "살펴봐요";
+  server.stages = [
+    { ...make, run: { agent: "writer", brief, candidates: [{ agent: "build", provider: "codex", model: "d", rework: false }, roles.writer[0]] } },
+    { ...check, run: { agent: "writer", brief }, pass: undefined },
+  ];
+  await openGraph();
+  await click(card("implement"));
+  await pick("에이전트", "spare");
+  server.put = [422, { error: "validation", context: { reason: "pipeline_invalid", problems: [
+    { at: "stages.implement.run.candidates[0]", code: "unknown_name", detail: "구현 단계의 담당을 바꿔 주세요." },
+    { at: "roles.writer[0]", code: "unknown_name", detail: "리뷰 단계의 담당을 바꿔 주세요." },
+  ] } }];
+  await click(button("저장"));
+  await settle();
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  expect(savedDefinition().stages[0].run.candidates).toEqual([{ ...spare, rework: false }, { ...spare, level: "top" }]);
+  expect(card("implement").querySelector('[role="alert"]')?.textContent).toBe("구현 단계의 담당을 바꿔 주세요.");
+  expect(card("review").querySelector('[role="alert"]')?.textContent).toBe("리뷰 단계의 담당을 바꿔 주세요.");
+  await click(button("역할 기본값으로"));
+  await click(button("저장"));
+  await settle();
+  expect(calls.filter(c => c.method === "PUT").at(-1)?.body.definition.stages[0].run).toStrictEqual({ agent: "writer", brief });
+});
+
+it("keeps the candidate that skips rework apart when two land on the same agent", () => {
+  const stage = { id: "make", name: "구현", run: { agent: "writer", candidates: [
+    { agent: "build", provider: "codex", model: "d", rework: false }, { agent: "build", provider: "claude" },
+  ] } };
+  const spare = { agent: "spare", provider: "codex", model: "d" };
+  const moved = changeAgent({ stages: [stage] }, stage, models, "spare");
+  expect(moved.stages[0].run.candidates).toEqual([{ ...spare, rework: false }, spare]);
+});
+
+it("asks before a tab or a link drops the pipeline draft", async () => {
+  await openGraph();
+  await tab("보드");
+  expect(container.querySelector('[data-testid="pipeline-editor"]')).toBeNull();
+  await tab("파이프라인");
+  await settle();
+  await click(card("implement"));
+  await fill("표시 이름", "만들기");
+  const link = document.body.appendChild(Object.assign(document.createElement("a"), { href: "/calendar" }));
+  const followed = vi.fn((event: Event) => event.preventDefault());
+  link.addEventListener("click", followed);
+  for (const leave of [() => tab("보드"), () => click(link)]) {
+    await leave();
+    expect(document.querySelector("dialog[open]")?.textContent).toContain("저장하지 않은 내용이 있어요.");
+    await click(button("계속 편집"));
+    expect(field("표시 이름").value).toBe("만들기");
+  }
+  expect(followed).not.toHaveBeenCalled();
+  await click(link);
+  await click(button("버리고 나가기"));
+  expect(followed).toHaveBeenCalledOnce();
+  link.remove();
 });
 
 it("closes the stage settings with Escape right after picking a stage", async () => {
@@ -886,4 +1006,336 @@ it("ignores an earlier response after explicit discard and a new request", async
   expect(card("new").textContent).toContain("새 단계");
   expect(container.textContent).not.toContain("늦은 응답");
   expect(calls.filter(c => c.method === "PUT")).toHaveLength(0);
+});
+
+const folder = (node: string) => container.querySelector<HTMLElement>(`[data-folder-node="${node}"]`)!;
+const write = (node: string, text: string) => act(async () => {
+  const input = folder(node).querySelector("input")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const press = async (node: string, name: string) => {
+  await act(async () => [...folder(node).querySelectorAll("button")].find((item) => item.textContent === name)!.click());
+  await settle();
+};
+const openFolders = async (language: "ko" | "en" = "ko") => {
+  await show(true, "/projects?view=folders", language);
+  await settle();
+};
+
+it("shows each computer's work folder and when a new one applies", async () => {
+  await show(true, "/projects");
+  await settle();
+  await tab("작업 폴더");
+  await settle();
+  expect(folder("studio").textContent).toContain("Studio Mac지금 위치 · /Volumes/Work/trees");
+  expect(folder("laptop").textContent).toContain("laptop지금 위치 · 기본 위치");
+  expect(folder("laptop").textContent).not.toContain("기본값으로 되돌리기");
+  expect(container.textContent).toContain("바꾼 위치는 새 일감부터 써요.");
+});
+
+it("changes one computer's work folder and returns it to the default", async () => {
+  await openFolders();
+  const sent = () => calls.filter(({ method }) => method === "PATCH").map(({ path, body }) => [path, body]);
+  await write("laptop", "/mnt/trees");
+  await press("laptop", "저장");
+  expect(sent()).toEqual([["/api/workspaces/agentdesk", { worktree_dirs: { laptop: "/mnt/trees" } }]]);
+  expect(folder("laptop").textContent).toContain("지금 위치 · /mnt/trees");
+  expect(folder("studio").textContent).toContain("/Volumes/Work/trees");
+  await press("laptop", "기본값으로 되돌리기");
+  expect(sent()[1]).toEqual(["/api/workspaces/agentdesk", { worktree_dirs: { laptop: null } }]);
+  expect(folder("laptop").textContent).toContain("지금 위치 · 기본 위치");
+  expect(folder("laptop").querySelector("input")!.value).toBe("");
+});
+
+it("keeps what was typed next to the server's reason when a work folder is refused", async () => {
+  await openFolders();
+  server.folderDenied = "studio: 폴더를 찾지 못했어요. 디스크 연결과 경로를 확인해 주세요";
+  await write("studio", "/Volumes/Gone/trees");
+  await press("studio", "저장");
+  const input = folder("studio").querySelector("input")!;
+  expect(input.value).toBe("/Volumes/Gone/trees");
+  expect(document.getElementById(input.getAttribute("aria-describedby")!)!.textContent).toBe(server.folderDenied);
+  expect(folder("studio").textContent).toContain("지금 위치 · /Volumes/Work/trees");
+  expect(folder("laptop").textContent).not.toContain("찾지 못했어요");
+});
+
+it("shows work folders in English", async () => {
+  await openFolders("en");
+  expect(folder("studio").textContent).toContain("Current location · /Volumes/Work/trees");
+  expect(folder("studio").textContent).toContain("SaveReset to default");
+  expect(folder("laptop").textContent).toContain("Current location · Default");
+  expect(container.textContent).toContain("A new location applies to new items.");
+  expect(container.querySelector(".grid")!.textContent).not.toMatch(/[가-힣]/);
+});
+
+it("shows the server's reason on an item that waits for its work folder", async () => {
+  const text = "외장 디스크를 기다려요";
+  server.items = [projectItemFixture({ id: "a", status: "ready", pending: { reason: "work_disk", stage: "implement", text } })];
+  client.clear();
+  await show(true, "/projects?id=p1&item=a");
+  await settle();
+  expect(container.querySelector('[data-board-card="a"]')!.textContent).toContain(text);
+  expect(document.querySelector('[data-testid="item-why"]')!.textContent).toContain(text);
+});
+
+it("collapses adjacent shared board columns without losing counts or card stage names", async () => {
+  server.uses = [{ project: "sample", name: "공통", revision: 15, stages: ["implement", "review"], bind: {} }];
+  server.items = [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b", revision: 2, board_stage: "review" })];
+  await act(async () => client.setQueryData(projectKey("p1"), project()));
+  await change("project_item", "b", 2, { board_stage: "review" });
+  await settle();
+  expect(columns()).toEqual({ 구현: ["a"], 리뷰: ["b"] });
+  await click(button("공통 접기"));
+  const grouped = container.querySelector('[data-board-column="$shared:implement"]')!;
+  expect(grouped.querySelector("h3")?.textContent).toBe("공통2");
+  expect(grouped.querySelector('[data-board-card="a"]')?.textContent).toContain("구현");
+  expect(grouped.querySelector('[data-board-card="b"]')?.textContent).toContain("리뷰");
+  await click(button("공통 펼치기"));
+  expect(columns()).toEqual({ 구현: ["a"], 리뷰: ["b"] });
+});
+
+it("does not join shared board columns across an intervening empty stage", async () => {
+  server.uses = [{ project: "sample", name: "공통", revision: 15, stages: ["implement", "review"], bind: {} }];
+  server.stages.splice(1, 0, { id: "gap", name: "중간 단계", run: { tool: "combine" } });
+  server.items = [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b", revision: 2, board_stage: "review" })];
+  await act(async () => client.setQueryData(projectKey("p1"), project()));
+  await change("project_item", "b", 2, { board_stage: "review" });
+  await settle();
+  expect(columns()).toEqual({ 구현: ["a"], 리뷰: ["b"] });
+  expect(button("공통 접기")).toBeUndefined();
+  expect([...container.querySelectorAll("[data-board-column]")].every(el => el.textContent?.includes("공통"))).toBe(true);
+});
+
+it("shows shared group revision upgrades in history alongside the previous stage comparison", async () => {
+  server.uses = [{ name: "공통", revision: 15, stages: ["implement"], bind: {} }];
+  server.previousUses = [{ name: "공통", revision: 12, stages: ["implement"], bind: {} }];
+  server.previous[0].name = "옛 이름";
+  await openGraph();
+  expect(container.querySelector('[data-revision="3"]')?.textContent).toContain("공통 12 → 15");
+  await click(button("3번째 정의"));
+  await settle();
+  const detail = document.querySelector('[data-testid="pipeline-revision"]')!;
+  expect(detail.textContent).toContain("공통 12 → 15");
+  expect(detail.querySelector('[aria-label="앞 판과 달라진 글"]')?.textContent).toContain("옛 이름");
+});
+
+const setSelect = async (label: string, value: string) => {
+  const el = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  await act(async () => { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); });
+  await settle();
+};
+const chooseSource = async (name: string) => {
+  await click(button("단계 묶음 가져오기"));
+  await settle();
+  await setSelect("원본 프로젝트", "origin");
+  await fill("묶음 이름", name);
+  const review = [...container.querySelectorAll<HTMLLabelElement>('label')].find(el => el.textContent?.includes("리뷰 · review"))!;
+  await click(review.querySelector("input")!);
+  await setSelect("bind implement", "implement");
+};
+const groupReply = (definition: unknown, uses: PipelineUse[], dry_run = true, revision = 3): Reply =>
+  [200, { revision, dry_run, definition, uses, old_definition_items: 1, new_definition_items: 1 }];
+
+it("previews a shared import against the selected source revision and saves only the confirmed use request", async () => {
+  server.source = true;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["projects", "list"] }); });
+  await openGraph();
+  await chooseSource("새 묶음");
+  await fill("bind review", "imported-review");
+  const group: PipelineUse = { project: "origin", revision: 15, name: "새 묶음", stages: ["review"], bind: { implement: "implement", review: "imported-review" } };
+  const expanded = { stages: [...stages(), { ...stages()[1], id: "imported-review" }], roles, release_after: "implement" };
+  server.puts = [groupReply(expanded, [group]), groupReply(expanded, [group], false, 4)];
+  calls = [];
+  await click(button("미리 보기")); await settle();
+  expect(calls.filter(c => c.method === "PUT").map(c => c.body)).toHaveLength(1);
+  const preview = calls.find(c => c.method === "PUT")!.body;
+  expect(preview).toMatchObject({ dry_run: true, expected_revision: 3 });
+  expect(preview.definition.stages).toEqual([...stages(), { use: group }]);
+  expect(container.querySelector('[aria-label="초안 변경 내용"]')?.textContent).toContain("단계 상태");
+  await click(button("저장")); await settle();
+  const final = calls.filter(c => c.method === "PUT")[1].body;
+  expect(final.definition).toEqual(preview.definition);
+  expect(final.dry_run).toBeUndefined();
+  expect(card("$shared:새 묶음")).not.toBeNull();
+});
+
+it("shows a source update without changing pinned stages and retains the full preview when saving is refused", async () => {
+  server.source = true;
+  server.uses = [{ ...sourceUse(), stages: ["review"] }];
+  server.updates = [{ name: "공통", revision: 15 }];
+  await openGraph();
+  expect(card("$shared:공통").textContent).toContain("12번째 정의");
+  expect(button("새 판으로 올리기 (15)")).toBeTruthy();
+  await click(card("$shared:공통"));
+  await click(card("review"));
+  expect((field("표시 이름").closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
+  await click(button("새 판으로 올리기 (15)")); await settle();
+  await setSelect("bind implement", "implement");
+  const group = { ...sourceUse(15), stages: ["review"], bind: { implement: "implement" } };
+  const updated = [stages()[0], { ...stages()[1], pass: [{ measure: "errors", op: "<=", value: 1 }], needs: ["implement"], on_fail: "review" }];
+  server.puts = [groupReply({ roles, stages: updated }, [group]), [422, { error: "묶음을 확인해 주세요.", context: { reason: "shared_stage_changed" } }]];
+  await click(button("미리 보기")); await settle();
+  const changes = () => document.querySelector('[aria-label="초안 변경 내용"]')?.textContent ?? "";
+  expect(changes()).toContain("합격 조건");
+  expect(changes()).toContain("실패 경로");
+  expect(changes()).toContain("앞 단계");
+  await click(button("저장")); await settle();
+  expect(changes()).toContain("합격 조건");
+  expect(container.textContent).toContain("묶음을 확인해 주세요.");
+  expect(server.revision).toBe(3);
+  server.puts = [groupReply({ roles, stages: updated }, [group], false, 4)];
+  await click(button("저장")); await settle();
+  expect(server.revision).toBe(4);
+  expect(container.textContent).toContain("공통 · origin · 15번째 정의");
+  expect(button("새 판으로 올리기")).toBeFalsy();
+});
+
+it("keeps private source hidden and detaches its ordinary stages with server preview", async () => {
+  server.uses = [{ name: "공통", revision: 12, stages: ["review"], bind: {} }];
+  await openGraph();
+  expect(card("$shared:공통").textContent).toContain("비공개 원본");
+  expect(button("새 판으로 올리기")).toBeFalsy();
+  expect(button("이을 단계 바꾸기")).toBeFalsy();
+  const definition = { stages: stages(), roles, release_after: "implement" };
+  server.puts = [groupReply(definition, []), groupReply(definition, [], false, 4)];
+  calls = [];
+  await click(button("떼어 내기")); await settle();
+  expect(calls.find(c => c.method === "PUT")?.body).toMatchObject({ detach: ["공통"], dry_run: true, definition });
+  expect(card("review")).not.toBeNull();
+  await click(button("저장")); await settle();
+  expect(calls.filter(c => c.method === "PUT")[1].body.detach).toEqual(["공통"]);
+  await click(card("review"));
+  expect((field("표시 이름").closest("fieldset") as HTMLFieldSetElement).disabled).toBe(false);
+  expect(calls.every(c => !c.path.includes("/undefined/"))).toBe(true);
+});
+
+it("keeps shared graph stages open when an outside stage lies between them", async () => {
+  server.stages.splice(1, 0, { id: "outside", name: "바깥 단계", run: { tool: "verify" }, needs: ["implement"] });
+  server.uses = [sourceUse()];
+  await openGraph();
+  expect(card("$shared:공통")).toBeNull();
+  expect(card("implement").textContent).toContain("공통");
+  expect(card("review").textContent).toContain("공통");
+  expect(card("outside").textContent).not.toContain("공통");
+});
+
+it("rereads only the consuming pipeline after a linked source change and keeps its pinned revision", async () => {
+  server.source = true;
+  server.uses = [{ ...sourceUse(), stages: ["review"] }];
+  await openGraph();
+  expect(button("새 판으로 올리기")).toBeFalsy();
+  server.updates = [{ name: "공통", revision: 15 }];
+  calls = [];
+  await change("project", "origin", 15);
+  await settle(3000);
+  expect(calls.some(c => c.path === "/api/projects/p1/pipeline")).toBe(true);
+  expect(calls.some(c => c.method !== "GET")).toBe(false);
+  expect(card("$shared:공통").textContent).toContain("12번째 정의");
+  expect(button("새 판으로 올리기 (15)")).toBeTruthy();
+});
+
+it("retains the chosen binding and the original revision when the preview is refused", async () => {
+  server.source = true;
+  server.uses = [{ ...sourceUse(), stages: ["review"] }];
+  await openGraph();
+  await click(button("이을 단계 바꾸기")); await settle();
+  await setSelect("bind implement", "implement");
+  server.put = [422, { error: "연결을 확인해 주세요.", context: { reason: "pipeline_invalid" } }];
+  await click(button("미리 보기")); await settle();
+  expect(container.textContent).toContain("연결을 확인해 주세요.");
+  expect((container.querySelector('select[aria-label="bind implement"]') as HTMLSelectElement).value).toBe("implement");
+  expect(calls.find(c => c.method === "PUT")?.body).toMatchObject({ expected_revision: 3, dry_run: true });
+  expect(server.revision).toBe(3);
+});
+
+it("keeps the phone's single-stage board controls and labels the shared stages without a group fold", async () => {
+  const media = vi.spyOn(window, "matchMedia").mockImplementation(query =>
+    Object.assign(new EventTarget(), { matches: query.includes("899px"), media: query }) as MediaQueryList);
+  try {
+    server.uses = [sourceUse()];
+    server.items = [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b", board_stage: "review" })];
+    await show(true, "/projects?id=p1&view=board"); await settle();
+    await act(async () => client.setQueryData(projectKey("p1"), project()));
+    await change("project_item", "b", 2, { board_stage: "review" }); await settle();
+    expect(Object.keys(columns())).toEqual(["구현", "리뷰"]);
+    expect(container.querySelector('[data-board-column="implement"]')?.textContent).toContain("공통");
+    expect(container.querySelector('[data-board-column="review"]')?.textContent).toContain("공통");
+    expect(button("공통 접기")).toBeFalsy();
+    expect(container.querySelector('[data-board-column^="$shared:"]')).toBeNull();
+  } finally {
+    media.mockRestore();
+  }
+});
+
+it("stops displaying a source's cached stages when the saved group's origin becomes private", async () => {
+  server.source = true;
+  server.uses = [{ ...sourceUse(), stages: ["review"] }];
+  await openGraph();
+  await click(button("이을 단계 바꾸기")); await settle();
+  expect(container.querySelector('[aria-label="단계 묶음 선택"]')?.textContent).toContain("리뷰 · review");
+  server.uses = [{ name: "공통", revision: 12, stages: ["review"], bind: {} }];
+  server.sourcePrivate = true;
+  await change("project", "origin", 16);
+  await settle(3000);
+  const form = container.querySelector('[aria-label="단계 묶음 선택"]')!;
+  expect(form.textContent).not.toContain("리뷰 · review");
+  expect([...form.querySelectorAll("select option")].map(el => (el as HTMLOptionElement).value)).not.toContain("origin");
+  expect(button("미리 보기").disabled).toBe(true);
+  expect(card("$shared:공통").textContent).toContain("비공개 원본");
+});
+
+it("hides newly imported preview content and refuses to save after the source becomes private", async () => {
+  server.source = true;
+  await act(async () => { await client.invalidateQueries({ queryKey: ["projects", "list"] }); });
+  await openGraph();
+  await chooseSource("새 묶음");
+  await fill("bind review", "imported");
+  const group: PipelineUse = { project: "origin", revision: 15, name: "새 묶음", stages: ["review"], bind: { implement: "implement", review: "imported" } };
+  const expanded = { stages: [...stages(), { ...stages()[1], id: "imported", name: "새 기록 내용" }], roles };
+  server.puts = [groupReply(expanded, [group])];
+  await click(button("미리 보기")); await settle();
+  expect(container.textContent).toContain("새 기록 내용");
+  expect(container.querySelector('[aria-label="단계 차례 변경"]')?.textContent).toContain("imported");
+  server.sourcePrivate = true;
+  await change("project", "origin", 16); await settle(3000);
+  expect(container.textContent).not.toContain("새 기록 내용");
+  expect(button("저장").disabled).toBe(true);
+  expect(calls.filter(c => c.method === "PUT")).toHaveLength(1);
+  expect(button("초안 버리기").disabled).toBe(false);
+});
+
+it("connects the device and retries a shared stage preview and save after a session refusal", async () => {
+  const definition = { stages: stages(), roles, release_after: "implement" };
+  server.uses = [{ ...sourceUse(), stages: ["review"] }];
+  server.puts = [
+    [403, { error: "a user session or a registered X-Agent-Id is required", context: { reason: "actor_required" } }],
+    groupReply(definition, []),
+    [403, { error: "a user session is required", context: { reason: "user_session_required" } }],
+    groupReply(definition, [], false, 4),
+  ];
+  await openGraph();
+  calls = [];
+  await click(button("떼어 내기"));
+  await settle();
+  expect(document.querySelector('[data-testid="connect-device"]')).not.toBeNull();
+  expect(document.querySelector('[data-testid="connect-code"]')?.textContent).toBe("42");
+  expect(container.textContent).not.toContain("a user session or a registered X-Agent-Id is required");
+  server.pairing = { ...server.pairing, state: "approved" };
+  await settle(2500);
+  expect(document.querySelector('[data-testid="connect-device"]')).toBeNull();
+  expect(card("review")).not.toBeNull();
+  expect(calls.filter(c => c.method === "PUT").map(c => [c.body.dry_run, c.body.detach])).toEqual([[true, ["공통"]], [true, ["공통"]]]);
+
+  server.pairing = { pairing_id: "pair-2", display_code: "57", state: "pending", dm_state: "sent" };
+  await click(button("저장"));
+  await settle();
+  expect(document.querySelector('[data-testid="connect-code"]')?.textContent).toBe("57");
+  server.pairing = { ...server.pairing, state: "approved" };
+  await settle(2500);
+  expect(document.querySelector('[data-testid="connect-device"]')).toBeNull();
+  expect(server.revision).toBe(4);
+  expect(calls.filter(c => c.method === "PUT").map(c => [c.body.dry_run, c.body.detach])).toEqual([
+    [true, ["공통"]], [true, ["공통"]], [undefined, ["공통"]], [undefined, ["공통"]],
+  ]);
 });

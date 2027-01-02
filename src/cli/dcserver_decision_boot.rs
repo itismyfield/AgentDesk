@@ -17,8 +17,173 @@ pub(crate) fn prepare_fake_fixture() -> Result<bool, &'static str> {
     }
 }
 
+#[cfg(any(test, all(feature = "fake-e2e", debug_assertions, target_os = "linux")))]
+mod fixture_declaration {
+    use serde_json::{Map, Value, json};
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::Path;
+
+    pub(super) const REJECTED: &str = "fake decision fixture isolation rejected";
+    const MAX_AGENTS: usize = 8;
+    const MAX_ALLOWED_USERS: usize = 8;
+
+    fn non_zero_id_str(value: &Value) -> Option<&str> {
+        value
+            .as_str()
+            .filter(|id| id.parse::<std::num::NonZeroU64>().is_ok())
+    }
+
+    fn non_zero_id_value(value: &Value) -> Option<u64> {
+        value.as_u64().filter(|id| *id > 0).or_else(|| {
+            value
+                .as_str()
+                .and_then(|id| id.parse::<std::num::NonZeroU64>().ok())
+                .map(std::num::NonZeroU64::get)
+        })
+    }
+
+    fn valid_agent_id(value: &Value) -> Option<&str> {
+        let id = value.as_str()?;
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
+        {
+            return None;
+        }
+        Some(id)
+    }
+
+    fn valid_label(value: &Value) -> Option<&str> {
+        let label = value.as_str()?;
+        if label.is_empty()
+            || label.len() > 64
+            || label.trim().is_empty()
+            || label.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(label)
+    }
+
+    pub(super) fn validate(root: &Path, path: &Path) -> Result<(), &'static str> {
+        let raw = fs::read(path).map_err(|_| REJECTED)?;
+        let actual: Value = serde_yaml::from_slice(&raw).map_err(|_| REJECTED)?;
+        let port = actual["server"]["port"]
+            .as_u64()
+            .filter(|port| *port > 0 && *port <= u64::from(u16::MAX))
+            .ok_or(REJECTED)?;
+        let guild = non_zero_id_str(&actual["discord"]["guild_id"]).ok_or(REJECTED)?;
+        let owner_raw = &actual["discord"]["owner_id"];
+        non_zero_id_value(owner_raw).ok_or(REJECTED)?;
+
+        let actual_agents = actual["agents"].as_array().ok_or(REJECTED)?;
+        if actual_agents.is_empty() || actual_agents.len() > MAX_AGENTS {
+            return Err(REJECTED);
+        }
+        let mut agent_ids = HashSet::new();
+        let mut channel_ids = HashSet::new();
+        let mut expected_agents = Vec::with_capacity(actual_agents.len());
+        for agent in actual_agents {
+            let agent_id = valid_agent_id(&agent["id"]).ok_or(REJECTED)?;
+            let agent_name = valid_label(&agent["name"]).ok_or(REJECTED)?;
+            let channel = non_zero_id_str(&agent["channels"]["codex"]["id"]).ok_or(REJECTED)?;
+            let channel_name = valid_label(&agent["channels"]["codex"]["name"]).ok_or(REJECTED)?;
+            if !agent_ids.insert(agent_id) || !channel_ids.insert(channel) {
+                return Err(REJECTED);
+            }
+            expected_agents.push(json!({
+                "id": agent_id,
+                "name": agent_name,
+                "provider": "codex",
+                "channels": {
+                    "codex": {
+                        "id": channel,
+                        "name": channel_name,
+                        "workspace": root.join("work"),
+                        "prompt_file": root.join("prompt.md"),
+                        "runtime": "tui",
+                        "model": "gpt-5-codex",
+                        "reasoning_effort": "medium"
+                    }
+                }
+            }));
+        }
+
+        let mut provider_2 = Map::from_iter([
+            ("provider".into(), json!("codex")),
+            ("token".into(), json!("fake-codex")),
+        ]);
+        if let Some(auth) = actual["discord"]["bots"]["provider_2"].get("auth") {
+            let allowed = auth["allowed_user_ids"].as_array().ok_or(REJECTED)?;
+            if allowed.is_empty() || allowed.len() > MAX_ALLOWED_USERS {
+                return Err(REJECTED);
+            }
+            let mut seen_users = HashSet::new();
+            for entry in allowed {
+                let uid = non_zero_id_value(entry).ok_or(REJECTED)?;
+                if !seen_users.insert(uid) {
+                    return Err(REJECTED);
+                }
+            }
+            provider_2.insert("auth".into(), json!({"allowed_user_ids": allowed}));
+        }
+
+        let mut discord = Map::from_iter([
+            ("guild_id".into(), json!(guild)),
+            ("owner_id".into(), owner_raw.clone()),
+            (
+                "bots".into(),
+                json!({
+                    "provider": {"provider": "claude", "token": "fake-claude"},
+                    "provider_2": Value::Object(provider_2),
+                    "command": {"token": "fake-announce"},
+                    "notify": {"token": "fake-notify"}
+                }),
+            ),
+        ]);
+        if let Some(auto_reads) = actual["discord"].get("auto_reads_owner_text") {
+            let entries = auto_reads.as_array().ok_or(REJECTED)?;
+            if entries.len() > MAX_AGENTS {
+                return Err(REJECTED);
+            }
+            let mut seen = HashSet::new();
+            for entry in entries {
+                let id = valid_agent_id(entry).ok_or(REJECTED)?;
+                if !agent_ids.contains(id) || !seen.insert(id) {
+                    return Err(REJECTED);
+                }
+            }
+            discord.insert("auto_reads_owner_text".into(), json!(entries));
+        }
+
+        let expected = json!({
+            "server": {"port": port, "host": "127.0.0.1"},
+            "cluster": {"instance_id": "single-node"},
+            "discord": Value::Object(discord),
+            "providers": {"codex": {"runtime": "tui"}},
+            "agents": expected_agents,
+            "session_hosts": {"herdr_core": {"default_endpoint": "local", "endpoints": {"local": {
+                "execution_node": "single-node",
+                "socket_path": root.join("run/hc.sock")
+            }}}},
+            "github": {"repos": [], "sync_interval_minutes": 0},
+            "data": {"dir": root.join("data")},
+            "database": {"enabled": true},
+            "config_hot_reload": false,
+        });
+        if actual != expected {
+            return Err(REJECTED);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(all(feature = "fake-e2e", debug_assertions, target_os = "linux"))]
 mod fake_fixture {
+    use super::fixture_declaration::{REJECTED, validate};
     use adk_runtime::services::discord_http;
     use serde_json::{Value, json};
     use std::ffi::OsStr;
@@ -27,7 +192,6 @@ mod fake_fixture {
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
 
-    const REJECTED: &str = "fake decision fixture isolation rejected";
     static MODE: OnceLock<bool> = OnceLock::new();
 
     fn fixture_path(root: &Path, relative: &str, variable: &str) -> Result<PathBuf, &'static str> {
@@ -38,49 +202,6 @@ mod fake_fixture {
             return Err(REJECTED);
         }
         Ok(expected)
-    }
-
-    fn declaration(root: &Path, path: &Path) -> Result<(), &'static str> {
-        let raw = fs::read(path).map_err(|_| REJECTED)?;
-        let actual: Value = serde_yaml::from_slice(&raw).map_err(|_| REJECTED)?;
-        let port = actual["server"]["port"]
-            .as_u64()
-            .filter(|port| *port > 0 && *port <= u64::from(u16::MAX))
-            .ok_or(REJECTED)?;
-        fn id(value: &Value) -> Option<&str> {
-            value
-                .as_str()
-                .filter(|id| id.parse::<std::num::NonZeroU64>().is_ok())
-        }
-        let guild = id(&actual["discord"]["guild_id"]).ok_or(REJECTED)?;
-        let channel = id(&actual["agents"][0]["channels"]["codex"]["id"]).ok_or(REJECTED)?;
-        let owner = actual["discord"]["owner_id"]
-            .as_u64()
-            .filter(|id| *id > 0)
-            .ok_or(REJECTED)?;
-        let expected = json!({
-            "server":{"port":port,"host":"127.0.0.1"},
-            "cluster":{"instance_id":"single-node"},
-            "discord":{"guild_id":guild,"owner_id":owner,"bots":{
-                "provider":{"provider":"claude","token":"fake-claude"},
-                "provider_2":{"provider":"codex","token":"fake-codex"},
-                "command":{"token":"fake-announce"},"notify":{"token":"fake-notify"}}},
-            "providers":{"codex":{"runtime":"tui"}},
-            "agents":[{"id":"scenario","name":"Scenario","provider":"codex","channels":{
-                "codex":{"id":channel,"name":"scenario","workspace":root.join("work"),
-                    "prompt_file":root.join("prompt.md"),"runtime":"tui",
-                    "model":"gpt-5-codex","reasoning_effort":"medium"}}}],
-            "session_hosts":{"herdr_core":{"default_endpoint":"local","endpoints":{"local":{
-                "execution_node":"single-node","socket_path":root.join("run/hc.sock")
-            }}}},
-            "github":{"repos":[],"sync_interval_minutes":0},
-            "data":{"dir":root.join("data")},"database":{"enabled":true},
-            "config_hot_reload":false,
-        });
-        if actual != expected {
-            return Err(REJECTED);
-        }
-        Ok(())
     }
 
     pub(super) fn prepare(mode: &OsStr) -> Result<(), &'static str> {
@@ -210,7 +331,7 @@ mod fake_fixture {
         {
             return Err(REJECTED);
         }
-        declaration(
+        validate(
             &root,
             &fixture_path(&root, "agentdesk.yaml", "AGENTDESK_CONFIG")?,
         )?;

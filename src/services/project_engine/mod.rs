@@ -4,7 +4,7 @@ pub mod decision;
 pub mod planner;
 pub mod retention;
 pub mod rules;
-mod tell;
+pub(crate) mod tell;
 pub mod tool;
 mod triage;
 pub mod work;
@@ -24,7 +24,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::utils::format::safe_prefix;
 
-const ACTOR: &str = "project-engine";
+pub(crate) const ACTOR: &str = "project-engine";
 const IDLE_MINUTES: i64 = 10;
 const WHY_LIMIT: usize = 1024;
 
@@ -122,9 +122,11 @@ async fn submit(
     report: &Value,
 ) -> Result<Option<String>> {
     let source = runs::Submission::Engine(run);
-    use crate::services::git::worktree_resolver::clean_review;
+    use crate::services::git::worktree_resolver::{clean_review, missing_files};
+    let missing = |repo, paths| missing_files(config, repo, paths);
+    let checks = (clean_review, missing);
     let ws = &config.workspaces;
-    match runs::submit(pool, ws, run.id, source, report, ACTOR, clean_review).await {
+    match runs::submit(pool, ws, run.id, source, report, ACTOR, checks).await {
         Ok(_) => Ok(None),
         Err(error) if error.cause == Cause::Database || error.context["reason"] == "lane_turn" => {
             Err(error.into())

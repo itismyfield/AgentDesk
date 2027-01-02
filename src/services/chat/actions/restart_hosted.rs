@@ -40,6 +40,31 @@ const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그
 
 pub type GuardedSwitch = (Switch, Result<Gate, String>);
 
+#[cfg(unix)]
+impl crate::services::chat::Data {
+    pub(super) async fn close_tui(&self, channel: ChannelId) -> Result<(), String> {
+        use session_termination::restart_recovery::expected_for_restart;
+        let _order = order(channel.get()).await;
+        let (shared, provider) = (&self.shared, &self.provider);
+        let epoch = clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get());
+        let target = match select(shared, provider, channel).await {
+            Selected::Target(target) if target.live() && !target.record.is_recorded() => target,
+            Selected::Target(_) | Selected::Vacant => return Ok(()),
+            Selected::External => return Err(EXTERNAL_OWNED_NOTICE.into()),
+            Selected::Refused(why) => return Err(why),
+            Selected::Unread => return Err(REFUSED.into()),
+        };
+        let expected = expected_for_restart(shared, &target.record, target.dispatch.clone())
+            .await
+            .map_err(failure)?;
+        match terminate_restart(shared, *target, expected, Arc::new(epoch), "restart").await {
+            Ok(Applied::Failed) => Err(Applied::Failed.response().into()),
+            Ok(_) => Ok(()),
+            Err(result) => Err(failure(result)),
+        }
+    }
+}
+
 pub async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
     provider: ProviderKind,
@@ -399,13 +424,13 @@ async fn resume_inner(
         return Err(HostedResumeError::TransitionBusy);
     }
     use SessionFile::*;
-    let agy = *provider == ProviderKind::Antigravity;
     let method = provider
         .session_feature(|f| f.resume)
         .map_err(|_| resume_refusal())?;
+    let stream_only = !provider.supports_tui_hosting();
     let target = match select(&shared, provider, channel).await {
         Selected::Target(target) => target,
-        Selected::Vacant if agy => return Err(HostedResumeError::NoPreviousSession),
+        Selected::Vacant if stream_only => return Err(HostedResumeError::NoPreviousSession),
         _ => return Err(resume_refusal()),
     };
     if target.dispatch.is_some() {
@@ -426,7 +451,7 @@ async fn resume_inner(
         Some((endpoint, node)) => {
             target.record.location.as_ref().is_some_and(|location| {
                 location.execution_node == *node && location.endpoint_config_key == *endpoint
-            }) || (agy || recorded) && !target.live()
+            }) || (stream_only || recorded) && !target.live()
         }
         None => recorded && target.record.direct,
     };
@@ -438,7 +463,7 @@ async fn resume_inner(
             HostedState::Bound | HostedState::Retired
         )
         || !placed
-        || (agy || recorded)
+        || (stream_only || recorded)
             && crate::services::turn_host::expected_owner(
                 provider,
                 channel.get(),
@@ -452,8 +477,8 @@ async fn resume_inner(
     session_termination::require_resume_idle(&shared, channel, &target.record.execution_nonce)
         .await
         .map_err(resume_close_error)?;
-    match (agy, method) {
-        (true, Conversations) | (false, Projects | Rollouts) if agy || recorded => {
+    match (stream_only, method) {
+        (true, Conversations) | (false, Projects | Rollouts) if stream_only || recorded => {
             return resume_recorded(&shared, &target, &request, &epoch, idle).await;
         }
         (false, Projects | Rollouts) => (),
@@ -1225,7 +1250,7 @@ fn subject(switch: &Option<Switch>) -> Option<&'static str> {
 
 async fn carried(target: &Target, operation: String) -> Result<Option<EffortResume>, String> {
     let record = target.record.clone();
-    if !record.is_recorded() && record.owner.provider != ProviderKind::Antigravity.as_str() {
+    if !record.is_recorded() && !ProviderKind::stream_only_canonical_id(&record.owner.provider) {
         return tokio::task::spawn_blocking(move || moved_conversation(&record, operation))
             .await
             .unwrap_or_else(|error| Err(error.to_string()));

@@ -33,7 +33,7 @@ use crate::services::chat::discord_fixture::make_shared_data_for_tests;
 use crate::services::chat::state::test_rest;
 #[cfg(unix)]
 use crate::services::{
-    chat::{admin_host_guard::tests::Recorder, host_defer_gate::tests::postgres},
+    chat::{host_defer_gate::tests::postgres, test_fixtures::recorder::Recorder},
     cluster::node_registry::register_boot_for_tests,
 };
 
@@ -130,7 +130,7 @@ async fn node<const N: usize>(
     register_boot_for_tests(pool, &config, config.cluster.role)
         .await
         .unwrap();
-    let state = crate::app_state::AppState::<()> {
+    let state = adk_engine::app_state::AppState::<()> {
         pg_pool: Some(pool.clone()),
         config: Arc::new(config.clone()),
         broadcast_tx: adk_runtime::eventbus::new_broadcast(),

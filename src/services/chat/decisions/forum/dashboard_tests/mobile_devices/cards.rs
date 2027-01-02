@@ -1,6 +1,8 @@
 use super::*;
 use crate::db::postgres::shared_config::insert_choice;
-use crate::services::chat::button_cards::fixtures::{choose, discord_press, permission_prompt};
+use crate::services::chat::button_cards::fixtures::{
+    choose, discord_press, permission_prompt, queued_after_refusal,
+};
 
 const CARDS: &str = "/api/mobile/v2/cards";
 const PERSON: &str = "9";
@@ -294,9 +296,13 @@ async fn mobile_card_answer_is_taken_once_and_only_while_cards_are_open_pg() {
     for card in [&text_card, &component_card, &six_fields()] {
         let parsed = crate::services::chat::a2ui::Surface::posted(card).unwrap();
         assert!(
-            parsed
-                .card("example", 0, crate::services::chat::a2ui::Phase::Live)
-                .is_err()
+            crate::services::chat::discord_a2ui::card(
+                &parsed,
+                "example",
+                0,
+                crate::services::chat::a2ui::Phase::Live
+            )
+            .is_err()
         );
     }
     let large = rig.card(3, Some("card"), None, text_card.clone()).await;
@@ -321,13 +327,25 @@ async fn mobile_card_answer_is_taken_once_and_only_while_cards_are_open_pg() {
     assert_eq!(unchanged["cards"], json!([]));
     assert_eq!(ids(&unchanged).len(), 3);
 
-    for (server, card, expected) in [
-        (&closed, &large, (503, "cards_not_open")),
-        (&open, &hidden, (404, "card_not_found")),
+    let expires_at = async || {
+        let read = sqlx::query_scalar("SELECT expires_at FROM mobile_devices");
+        let expires_at: chrono::DateTime<chrono::Utc> = read.fetch_one(&rig.pool).await.unwrap();
+        expires_at
+    };
+    rig.sql(
+        "UPDATE mobile_devices SET renewed_at = NOW() - INTERVAL '25 hours',
+             expires_at = NOW() + INTERVAL '10 days'",
+    )
+    .await;
+    let due = expires_at().await;
+    for (server, card, expected, renews) in [
+        (&closed, &large, (503, "cards_not_open"), false),
+        (&open, &hidden, (404, "card_not_found"), true),
     ] {
         let reply = phone.press(server, card, (0, "yes")).await;
         assert_eq!(refused(&reply), expected);
         assert_eq!(rig.pending(card).await, (0, "idle".into(), Value::Null));
+        assert_eq!(expires_at().await > due, renews, "{expected:?}");
     }
 
     let choice = json!({"channel_id": "42", "revision": 0, "component_id": "pick", "kind": "choice", "values": ["v29"]});
@@ -623,5 +641,15 @@ async fn mobile_answers_a_permission_request_once_and_never_a_folder_trust_pg() 
         (&taken["revision"], &taken["answered_by"], &taken["answer"]),
         (&json!(2), &json!(by), &json!(answer))
     );
+    let person = json!({"state": "closed", "ended": "answered", "answered_by": "app"});
+    let (person, _) = rig.stored(37, asks(person)).await;
+    for (provider, card, resumed) in [
+        (ProviderKind::Claude, &refused_late, 0),
+        (ProviderKind::Antigravity, &person, 0),
+        (ProviderKind::Antigravity, &refused_late, 1),
+    ] {
+        let queued = queued_after_refusal(&rig.pool, provider, card).await;
+        assert_eq!(queued.len(), resumed, "{queued:?}");
+    }
     rig.close().await;
 }

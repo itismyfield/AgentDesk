@@ -2088,7 +2088,7 @@ class _OutcomeFixture:
         output = io.StringIO()
         with patch.object(driver, "load_scenarios", return_value=list(scenarios)), contextlib.redirect_stdout(output):
             rc = driver.main()
-        report = json.loads((self.root / "run/report.antigravity-acp.json").read_text())
+        report = json.loads((self.root / f"run/report.{self.args.cell}.json").read_text())
         self.blocked.assert_not_called()
         return rc, report, output.getvalue()
 
@@ -2492,6 +2492,88 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         for status, payload, path in ((503, {"error": "offline"}, "/api/health"), (503, {"status": "healthy", "ok": True, "fully_recovered": True}, "/api/health/detail"), (502, idle, "/api/health/detail"), (503, idle, "/api/sessions")):
             with self.subTest(status=status, path=path), patch.object(driver.urllib.request, "urlopen", return_value=FakeResponse(status, payload)):
                 with self.assertRaises(driver.HarnessEvidenceError): self.real_api(self.args.base_url, path)
+
+    def test_read_health_detail_retries_transient_503_and_distinguishes_persistent_or_non_503(self):
+        degraded_503 = {
+            "status": "degraded",
+            "fully_recovered": True,
+            "db": False,
+            "degraded_reasons": ["db_slow"],
+            "global_active": 0,
+            "global_finalizing": 0,
+            "mailboxes": [_idle_mailbox("99", "claude")],
+            "tui_o_writer_readiness": [{
+                "provider": "claude",
+                "channel_id": "99",
+                "accepts": True,
+                "session_host": {"engine": "hc", "endpoint": "local", "node": "here", "local": True},
+            }],
+            "session_cores": {"hc/local": "reachable"},
+        }
+        healthy_200 = {**degraded_503, "status": "healthy", "db": True, "degraded_reasons": []}
+        with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({"/api/health/detail": [(503, degraded_503)]})):
+            code, payload = self.real_api(self.args.base_url, "/api/health/detail")
+        self.assertEqual(code, 503)
+        self.assertEqual(payload["degraded_reasons"], ["db_slow"])
+
+        with (
+            patch.object(driver, "_read_api_json", side_effect=self.real_api),
+            patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({"/api/health/detail": [(503, degraded_503), (200, healthy_200)]})),
+            patch.object(driver.time, "sleep") as sleep,
+        ):
+            detail = self.real_detail(self.args.base_url, ready_deadline_s=5.0, poll_interval_s=0.5)
+        self.assertEqual(detail["status"], "healthy")
+        sleep.assert_called_once()
+
+        ticks = iter([0.0, 0.5, 5.1])
+        persistent_calls = 0
+
+        def persistent_503(request, timeout=0):
+            nonlocal persistent_calls
+            persistent_calls += 1
+            return FakeResponse(503, degraded_503)
+
+        with (
+            patch.object(driver, "_read_api_json", side_effect=self.real_api),
+            patch.object(driver.urllib.request, "urlopen", side_effect=persistent_503),
+            patch.object(driver.time, "monotonic", side_effect=lambda: next(ticks)),
+            patch.object(driver.time, "sleep"),
+        ):
+            with self.assertRaises(driver.HarnessEvidenceError) as caught:
+                self.real_detail(self.args.base_url, ready_deadline_s=5.0, poll_interval_s=0.5)
+        self.assertEqual(persistent_calls, 1)
+        self.assertIn("503", str(caught.exception))
+        self.assertIn("db_slow", str(caught.exception))
+
+        calls = 0
+
+        def fail_500(request, timeout=0):
+            nonlocal calls
+            calls += 1
+            return FakeResponse(500, {"error": "internal"})
+
+        with (
+            patch.object(driver, "_read_api_json", side_effect=self.real_api),
+            patch.object(driver.urllib.request, "urlopen", side_effect=fail_500),
+            patch.object(driver.time, "sleep") as sleep,
+        ):
+            with self.assertRaises(driver.HarnessEvidenceError) as caught:
+                self.real_detail(self.args.base_url, ready_deadline_s=5.0, poll_interval_s=0.5)
+        self.assertEqual(calls, 1)
+        sleep.assert_not_called()
+        self.assertIn("500", str(caught.exception))
+
+        self.args.cell = "claude-hc"
+        self.args.channel_id = "99"
+        self.args.health_ready_deadline_s = 5.0
+        with (
+            patch.object(driver, "_read_health_detail", side_effect=self.real_detail),
+            patch.object(driver, "_read_api_json", side_effect=self.real_api),
+            patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({"/api/health/detail": [(503, degraded_503), (200, healthy_200)]})),
+            patch.object(driver.time, "sleep"),
+        ):
+            rc, report, _ = self.main_result(self.scenario("E-1"))
+        self.assertEqual((rc, report["scenarios"][0]["status"]), (0, "pass"))
 
     def test_terminal_observation_and_attempt_exhaustion_preserve_type(self):
         bad = driver.HarnessEvidenceError("last read failed")

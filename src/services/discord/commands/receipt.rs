@@ -1,5 +1,5 @@
-use super::super::a2ui::command::reply;
 use super::super::{Error, formatting::Context};
+use crate::a2ui::command::reply;
 use crate::receipt;
 use crate::services::chat::prompt::text_trim::command_reason;
 
@@ -14,7 +14,7 @@ enum UsagePeriod {
 
 #[doc = "토큰 사용량과 한도를 확인합니다"]
 #[poise::command(slash_command, rename = "usage")]
-pub(in crate::services::chat) async fn cmd_usage(
+pub(crate) async fn cmd_usage(
     ctx: Context<'_>,
     #[description = "집계 기간 · 한도 기간 또는 최근 30일"] period: Option<UsagePeriod>,
 ) -> Result<(), Error> {
@@ -142,11 +142,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn usage_period_choices_are_korean_and_answer_for_the_same_periods() {
-        use crate::domain::ids::{ChannelId, UserId};
-        use crate::services::chat::actions::cancel_backstop_tests::{
+        use crate::commands::cancel_backstop_tests::{
             ActionTransport, invoke_real_slash_action_with_options,
         };
-        use crate::services::chat::actions::registration::slash_commands;
+        use crate::commands::registration::slash_commands;
+        use crate::domain::ids::{ChannelId, UserId};
         use crate::services::chat::terminal::relay_e2e::discord_mock;
         use serde_json::json;
 

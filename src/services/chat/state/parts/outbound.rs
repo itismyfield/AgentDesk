@@ -5,7 +5,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::direct_intent;
 use crate::domain::outbound::key::{OutboundTargetKey, outbound_fingerprint};
 use crate::domain::outbound::result::delivery_message_id;
-use crate::domain::outbound::{DiscordOutboundPolicy, OutboundDelivery, OutboundIntent};
+use crate::domain::outbound::{NoticeCard, OutboundDelivery, OutboundIntent, OutboundPolicy};
 
 impl SharedData {
     pub fn outbound(&self, channel: ChannelId) -> Result<Arc<dyn OutboundDelivery>, String> {
@@ -55,7 +55,7 @@ impl SharedData {
             ]),
         };
         self.deliver(OutboundIntent {
-            embed: title.map(crate::domain::outbound::intent::notice_embed),
+            notice: title.map(NoticeCard::new),
             reference: reply_to.map(|message| (channel, message)),
             nonce: Some(nonce),
             ..OutboundIntent::new(
@@ -63,7 +63,7 @@ impl SharedData {
                 semantic_event_id,
                 content,
                 OutboundTargetKey::channel(channel.get()),
-                DiscordOutboundPolicy::preserve_inline_content(),
+                OutboundPolicy::preserve_inline_content(),
             )
         })
         .await

@@ -82,6 +82,7 @@ mod recorded_relay {
     use tokio::process::Command;
     use uuid::Uuid;
 
+    use super::super::journal::instance_socket_address;
     use super::WAIT_CAP;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedState, test_support,
@@ -91,6 +92,46 @@ mod recorded_relay {
     };
     use crate::services::tui_o::store::fault::{self, Keep, Step};
     use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, PreparedIncarnation};
+
+    #[test]
+    fn claude_slot_workspace_reaches_instance_relay() {
+        let dev = Path::new("/fixture/.adk/dev");
+        let id = Uuid::new_v4();
+        let root = dev.join(format!("instances/{id}"));
+        let slot = dev.join("claude-login/slot-2");
+        let relay = format!("ar/{}/relay", Uuid::new_v4().simple());
+        let dir = root.join(&relay);
+        let address =
+            instance_socket_address(&dir, &root, &slot.join("workspace"), Some(&slot)).unwrap();
+        assert_eq!(
+            address,
+            Path::new(&format!("../../../instances/{id}/{relay}/s"))
+        );
+        std::os::unix::net::SocketAddr::from_pathname(&address).unwrap();
+        assert_eq!(
+            instance_socket_address(&dir, &root, &root.join("work"), Some(&slot)).unwrap(),
+            Path::new("..").join(relay).join(SOCKET)
+        );
+    }
+
+    #[test]
+    fn relay_rejects_unapproved_working_directories() {
+        let root = Path::new("/dev/instances/test");
+        let dir = root.join(format!("ar/{}/relay", Uuid::new_v4().simple()));
+        let slot = Path::new("/dev/claude-login/slot-2");
+        for cwd in [
+            "/tmp/other",
+            "/dev/claude-login/slot-3/workspace",
+            "/dev/claude-login/slot-2/profile",
+        ] {
+            let error =
+                instance_socket_address(&dir, root, Path::new(cwd), Some(slot)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "relay test working directory is outside the instance"
+            );
+        }
+    }
 
     fn header() -> Header {
         Header::new(41, Uuid::new_v4(), "config-A".into())
@@ -1187,6 +1228,7 @@ mod screen_turns {
                 resume: Some(id),
                 cancel: None,
                 budget: WAIT_CAP,
+                project: false,
             };
             let mut seen = Observation::default();
             let sent = prompt_on((&launch, Some(&screen)), request, authority, &mut seen).await;
@@ -1247,6 +1289,7 @@ mod screen_turns {
             effort: None,
             cswap_account: None,
             fast: None,
+            project: false,
         };
         let first = tokio::sync::Notify::new();
         let later = tokio::sync::Notify::new();

@@ -86,7 +86,7 @@ impl EngineSession {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeInfo {
     pub original_path: String,
     pub worktree_path: String,

@@ -167,7 +167,7 @@ async fn place(
         let id = parent.id.get();
         snapshot.configured_id().is_none()
             || !snapshot.receives(id)
-            || (*provider == ProviderKind::Antigravity && !snapshot.agy_acp_enabled())
+            || (provider.stream_only() && !snapshot.agy_acp_enabled())
     }) {
         return Err(unserved(parent.id));
     }
@@ -183,7 +183,7 @@ async fn place(
         ThreadOpen::Session,
     )
     .await
-    .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
+    .map_err(|(_, error)| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {
         shared,
         io,

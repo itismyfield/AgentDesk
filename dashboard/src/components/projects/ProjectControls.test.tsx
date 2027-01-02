@@ -14,7 +14,7 @@ vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => []
 const base = "/api/projects/p1";
 const task = (id: string, depends_on: string[] = []) => ({
   number: null, ...projectItemFixture({ id, title: id, status: depends_on.length ? "waiting" : "ready", board_stage: "$todo", pinned_pipeline_revision: null }),
-  body: "", priority: "1", depends_on, acceptance: [{ id: "keep", text: "완료" }], issue_number: 1, repo: "o/r", pinned_spec: null, stages: [],
+  body: "", priority: "1", depends_on, children: [], acceptance: [{ id: "keep", text: "완료" }], issue_number: 1, repo: "o/r", pinned_spec: null, stages: [],
   retryable: false, run_state: null, ready_after: null,
 });
 const sample = () => ({
@@ -351,4 +351,89 @@ it("copies only the link, observation, revision, event and state, and never turn
       fresh.clear();
     }
   }
+});
+
+it("lets a user cancel or prepare retry for a failed item directly from the item detail panel", async () => {
+  project.status = "active";
+  project.control = "running";
+  project.board = [
+    { id: "$todo", name: "시작 전", kind: "todo" },
+    { id: "make", name: "작업", kind: "active" },
+    { id: "$done", name: "끝남", kind: "done" },
+  ];
+  project.stage_counts = [{ board_stage: "make", count: 1 }];
+  const failed: ReturnType<typeof task> = Object.assign(task("f1"), {
+    status: "failed",
+    board_stage: "make",
+    phases: [{ stage: "make", kind: "failed", round: 0 }],
+    waiting: { reason: "failed", text: "권한 요청에 답이 없어 멈췄습니다.", decision_request_id: null },
+    stages: [{ id: "make", key: "", state: "stopped", attempt: 1, started: true, run_id: "r1", thread: null, retry_reasons: [] }],
+  });
+  project.controls.tasks = [failed];
+  const actions: string[] = [];
+  write = (_, body) => {
+    actions.push(body.action);
+    if (body.action === "cancel") {
+      failed.status = "cancelled";
+      failed.board_stage = "$done";
+      failed.waiting = null;
+      failed.phases = [{ stage: "$done", kind: "cancelled", round: 0 }];
+      project.stage_counts = [{ board_stage: "$done", count: 1 }];
+    }
+    if (body.action === "reopen") {
+      failed.status = "running";
+      failed.retryable = false;
+      failed.waiting = null;
+      failed.phases = [{ stage: "make", kind: "stopped", round: 0 }];
+    }
+    failed.revision += 1;
+    project.controls.event_seq += 1;
+    return reply({ item: failed, cancel: [] });
+  };
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    if (init.body) return write(path, JSON.parse(String(init.body)));
+    if (path === base) return reply({ project });
+    if (path.startsWith(base + "/items/f1")) return reply({ item: failed });
+    if (path.includes("board_stage=make")) return reply({ items: failed.board_stage === "make" ? [failed] : [], next_cursor: null });
+    return reply({ items: failed.board_stage === "$done" ? [failed] : [], next_cursor: null });
+  });
+
+  await settle(() => root.render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/projects?id=p1&item=f1"]}>
+        <ProjectsPage language="ko" wsConnected />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  ));
+  const detail = () => document.querySelector('[data-testid="project-item"]')!;
+  const detailButton = (name: string) => [...detail().querySelectorAll("button")].find((b) => b.textContent === name)!;
+
+  expect(detail().querySelector('[data-testid="item-next"]')?.textContent).toBe("일감을 취소하거나 프로젝트를 멈춘 뒤 다시 시도할 수 있어요");
+  expect(detailButton("일감 취소").disabled).toBe(false);
+  expect(detailButton("재시도 준비").disabled).toBe(true);
+  expect(detail().querySelector('[data-testid="item-actions"]')?.textContent).toContain("프로젝트 제어에서 먼저 멈춘 뒤 재시도 준비를 누를 수 있어요.");
+
+  project.control = "stopped";
+  project.controls.can_resume = true;
+  failed.retryable = true;
+  project.controls.event_seq += 1;
+  await settle(() => { void client.invalidateQueries({ queryKey: projectKey("p1") }); });
+  expect(detailButton("재시도 준비").disabled).toBe(false);
+  await settle(() => detailButton("재시도 준비").click());
+  expect(actions).toEqual(["reopen"]);
+  expect(detail().textContent).toContain("재시도 준비를 마쳤어요");
+
+  failed.status = "failed";
+  failed.board_stage = "make";
+  failed.waiting = { reason: "failed", text: "다시 실패", decision_request_id: null };
+  failed.phases = [{ stage: "make", kind: "failed", round: 0 }];
+  failed.revision += 1;
+  project.control = "running";
+  project.controls.can_resume = false;
+  project.controls.event_seq += 1;
+  await settle(() => { void client.invalidateQueries(); });
+  await settle(() => detailButton("일감 취소").click());
+  expect(actions).toEqual(["reopen", "cancel"]);
+  expect(detail().querySelector('[data-testid="item-actions"]')).toBeNull();
+  expect(detail().textContent).toContain("일감을 취소했어요.");
 });

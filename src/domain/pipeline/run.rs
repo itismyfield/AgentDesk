@@ -149,6 +149,13 @@ pub enum Executor {
     Decision,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Returned {
+    pub round: usize,
+    pub after: i32,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -251,6 +258,11 @@ impl Executor {
 }
 
 impl Run {
+    pub fn failure_limit(&self) -> bool {
+        self.kind == Kind::Limit
+            && matches!(&self.input.ask, Some(ask) if ask.targets.is_none() && ask.caps.is_empty())
+    }
+
     pub fn at(&self, stage: &str, key: &str) -> bool {
         self.stage_id == stage && self.instance_key == key
     }

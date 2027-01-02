@@ -33,6 +33,12 @@
 
 작업을 접수할 때 회신 안내를 붙이기 전의 요청에서 민감한 값을 가리고 위임 기록에 제목과 함께 남긴다. 첫 카드와 이후 편집, 맡긴 세션을 깨우는 글은 같은 위임의 첫 기록을 쓴다. 깨우는 글에는 카드 길이 한도를 적용하지 않는다. 제목만 남은 이전 기록은 그 제목을 쓴다. 턴을 시작하지 않는 명령은 요청 카드에 발신·수신 에이전트를 표시하고 발신 채널을 확인했을 때만 채널을 덧붙인다.
 
+### 예약 카드에서 하기로 한 일
+
+1회·되풀이 예약은 실행 중과 끝남·실패·중단 카드 모두에서 처음에는 접힌 ‘무엇을 하기로 했나요’를 제공한다. builtin/prompt의 등록 지시문이 비어 있지 않으면 이를, 아니면 등록 설명을 쓴다. 둘 다 비어 있으면 이 칸을 만들지 않는다. AI에 전달하는 실행 글의 원문 링크, 지연 안내, 감지 내용이나 스크립트 실행 결과는 넣지 않는다. 등록한 내용에서 민감한 값을 가려 카드 기록에 남기며, 같은 카드의 재시도와 후속 편집에 그 내용을 쓴다. 위쪽 설명 미리보기는 그대로다.
+
+긴 감지 내용도 있는 경우 하나의 접기 목록에 하기로 한 일, 감지 내용 순서로 넣는다. 각 접힌 글은 UTF-16 2,400 단위 이하이고, 카드 전체 길이와 숨은 전달 표지를 함께 계산하고, 끝난 시각과 실패 안내를 넣을 위쪽 여유를 처음부터 확보해 두 글의 예산을 나눈다. 생략한 끝에는 ‘…’를 표시한다.
+
 ## 전이와 소유권
 
 |전이|근거와 효과|코드 좌표|
@@ -90,42 +96,46 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 
 ## 서버가 직접 올리는 글
 
-아래에서 G는 `S/discord`, W는 `S/tui_o/writer`, C는 `G/commands`, O는 `R/outbox_actionable_delivery/routing_notice.rs`다. 같은 안내가 여러 경로에서 나가면 문구를 정하는 곳과 공통 출구를 함께 적었다. 카드 행에서 글을 함께 보내는 경우 마지막 칸에 그 이유를 적었다.
+아래에서 G는 `S/discord`, W는 `S/tui_o/writer`, C는 `G/commands`, O는 `R/outbox_actionable_delivery/routing_notice.rs`다. 같은 안내가 여러 경로에서 나가면 문구를 정하는 곳과 공통 출구를 함께 적었다. 처리 칸은 모든 고정 알림에 대해 `카드`, `에이전트만`, `없앰`, `알림봇에 남김` 가운데 하나를 적고, 모양 칸에는 명령 응답·원문처럼 함께 남는 글도 표시한다. 알림봇에 남긴 안내도 같은 카드로 보낼 수 있다.
 
-|번호|안내|모양|구현|표시와 글을 남기는 이유|
-|---|---|---|---|---|
-|P01|위임 접수·진행·작업 대기|카드|G/delegation_card.rs:36,49,86,139|상태와 최근 두 줄을 펼쳐 둔다|
-|P02|완료·일부 완료·실패·중단·보관|카드|G/delegation_card.rs:39,68,182 · A:1447|같은 글에서 결과와 걸린 시간을 확인한다|
-|P03|이관 보류|카드|A:1452 · G/delegation_card.rs:46|중단 확인을 요청한다|
-|P04|기한 경과|카드|A:1460,1465|진행 중인 위임의 상태에 표시한다|
-|P05|서브에이전트 상태와 연결 복구|카드|G/subagent_card.rs:401,411,792 · G/status_panel_orphan_store.rs:287,549|작업 스레드로 연결한다|
-|P06|백그라운드 작업 완료|카드·글|D/cards/card_render.rs:18,49 · D/cards/inline_delivery.rs:8|모니터·건수·한 줄 요약은 대화 흐름을 유지하고 완료 본문을 반복하지 않는다|
-|N07|미처리 입력 만료|카드|G/catch_up/recovery.rs:164 · G/catch_up/api.rs:145 · G/catch_up/restart_notice.rs:18 · G/http.rs:232|원문에 답글로 붙인다|
-|N08|AI 답변 오류|카드·글|W/turn_summary.rs:448,461,603 · W/deliver.rs:627 · D/answer/agy/plan.rs:284 · G/answer_port/agy.rs:130 · G/http.rs:554|Codex가 오류를 먼저 알렸으면 뒤의 시간 한 줄은 오류 안내를 되풀이하지 않는다|
-|N09|Claude 모델 확인|카드|G/answer_port.rs:277,290 · G/button_cards.rs:537|이어서 하기를 유지한다|
-|N10|agy 화면 조작·권한·대기|카드|D/answer/agy/autonomous/screens.rs:114|필요한 조작을 안내한다|
-|N11|agy 대화 초기화와 자동 재실행 보류|카드|D/input/start/intake_turn/replay_start.rs:164,189 · G/answer_port/agy/recovery.rs:25|복구 후의 상태를 알린다|
-|N12|진행 정체·대기열 멈춤|카드|D/watch/supervisor.rs:975 · D/watch/unknown_notice.rs:17|미확인 상태를 알린다|
-|N13|agy 중단 미확인·창 종료·기록 중단|카드|S/agy_acp/relay/recorded_turn.rs:1261 · D/answer/agy/live.rs:714 · D/answer/agy/plan.rs:272|중단과 확인이 필요한 상황을 구분한다|
-|N14|세션 시작 거절·작업 폴더 없음|카드·글|D/input/start/intake_turn/host_refusal.rs:76 · D/session/runtime.rs:170,177|없는 폴더 경로와 담당 변경 명령을 복사할 수 있게 글로 둔다|
-|N15|첨부 저장 성공·실패|카드|G/receive/attachments.rs:68,88,95 · G/outbound/channel.rs:197|성공하면 크기와 저장 위치를 함께 표시한다|
-|N16|입력 저장·추가 전달·원격 접수 미확인|카드|G/receive.rs:52 · G/receive/remote_agent.rs:103|접수 여부를 알린다|
-|N17|입력 보류·첨부 거절·시작 실패·추가 지시 미확인|카드|D/input/dispatch/notice.rs:80,148,183 · D/input/dispatch/boot_custody.rs:41 · D/answer/agy/plan.rs:280|입력이 멈춘 이유를 남긴다|
-|N18|대기열 저장 실패·용량 초과·복구 실패|카드|G/receive.rs:52 · D/queue/overflow.rs:14,57 · O:15 · D/input/start/provider_dispatch/start_failure.rs:212|처리하지 못한 상황을 알린다|
-|N19|입력 보관·전달 지연·전달 완료|카드|D/queue/input_owner/ingress.rs:139,140 · D/queue/input_owner/delay_notice.rs:134,136|전달 상태를 알린다|
-|N20|입력 유지 사유·프로세스 종료·시작 미확인|카드|D/queue/retained_notice.rs:166,184,216 · O:16–18|보관 중인 이유를 설명한다|
-|N21|세션 이동·복구·전달 실패|카드|D/finish/active_supply.rs:251 · G/button_cards.rs:167 · G/outbound/serenity_reference/recovery_notice.rs:48 · S/message_outbox/forward_exhausted.rs:9 · O:23|미응답 글의 기존 다시 보내기를 유지한다|
-|N22|담당 결정 대기·해제|카드|S/cluster/intake_router_hook/owner_record/plan.rs:137,143,281 · O:19–21|처리를 맡을 컴퓨터를 알린다|
-|N23|외부 에이전트 회신·실패·만료|글·카드|S/remote_agent_mailbox/store.rs:239,270,275,280 · O:22,24,25|상대가 보낸 답은 원문을 보존한다. 실패와 만료는 카드로 보낸다|
-|N24|재개 실패 후 새 대화·보관한 인계|카드·글|S/claude/fresh_notice.rs:27 · O:26 · R/routes/agents_turn_target/rotation.rs:79|보관한 인계의 값을 복사할 수 있도록 글로 둔다|
-|N25|출력 실패·중단|카드·글|S/tui_o/alarm.rs:236,443 · O:27–34|운영자에게 보내는 사건 번호와 진단 기록은 검색·복사를 위해 글로 둔다|
-|N26|프로젝트 완료·마지막 항목|카드|S/project_engine/planner.rs:387 · O:35|진행 결과를 표시한다|
-|N27|프로젝트 문제·확인 요청|카드|S/project_engine/triage.rs:64–72 · S/project_engine/decision.rs:63,348 · D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|결정 포럼의 카드에 모으고 별도 공지를 반복하지 않는다|
-|N28|결정 미응답·의견·파일 제외·결과·장기 지연|글·카드|G/decisions/followup.rs:164,185,238,414,445|스레드의 호출과 응답 번호를 보존한다. 하루를 넘긴 지연은 카드로 알린다|
-|N29|루틴 변경·시작·재개·분리·멈춤·연속 실패|글·카드|S/routines/discord_log.rs:470,528 · S/routines/discord_log/presentation.rs:68 · S/routines/discord_log/failure_alert.rs:94 · O:36–39|변경 이력은 스레드에서 시간순으로 읽는다. 중단과 실패 경고는 카드로 구분한다|
-|N30|이슈 진행·완료|카드|S/issue_announcements.rs:353,370,434|같은 안내를 갱신한다|
-|N31|화면 보기·만료·종료|카드|R/routes/desktop_handoff/card.rs:78,94,106|사용 가능한 조작과 종료를 표시한다|
-|N32|대화 지우기·설정 적용 시점과 거절·작업 중단|글·카드|D/status/channel_clear.rs:194 · D/actions/control/provider_reset.rs:86,101 · D/actions/effort_restart/notice.rs:6 · O:40|명령에 짧게 답하고 거절 사유를 복사할 수 있게 한다. 작업 중단은 카드로 알린다|
+|번호|안내|처리|모양|구현|표시와 이유|
+|---|---|---|---|---|---|
+|P01|위임 접수·진행·작업 대기|카드|카드|G/delegation_card.rs:36,49,86,139|상태와 최근 두 줄을 펼쳐 둔다|
+|P02|완료·일부 완료·실패·중단·보관|카드|카드|G/delegation_card.rs:39,68,182 · A:1447|같은 글에서 결과와 걸린 시간을 확인한다|
+|P03|이관 보류|카드|카드|A:1452 · G/delegation_card.rs:46|중단 확인을 요청한다|
+|P04|기한 경과|카드|카드|A:1460,1465|진행 중인 위임의 상태에 표시한다|
+|P05|서브에이전트 상태와 연결 복구|카드|카드|G/subagent_card.rs:401,411,792 · G/status_panel_orphan_store.rs:287,549|작업 스레드로 연결한다|
+|P06|백그라운드 작업 완료|카드|카드·글|D/cards/card_render.rs:18,49 · D/cards/inline_delivery.rs:8|모니터·건수·한 줄 요약은 대화 흐름을 유지하고 완료 본문을 반복하지 않는다|
+|N07|미처리 입력 만료|카드|카드|G/catch_up/recovery.rs:157 · G/catch_up/api.rs:157 · G/catch_up/restart_notice.rs:18 · G/http.rs:254|원문에 답글로 붙이고 `relay_dead_letter` 기록으로 재시작 뒤 중복 발송을 막는다|
+|N08|AI 답변 오류|카드|카드·글|W/turn_summary.rs:448,461,603 · W/deliver.rs:627 · G/answer_port/agy.rs:130 · G/http.rs:554|Codex가 오류를 먼저 알렸으면 뒤의 시간 한 줄은 오류 안내를 되풀이하지 않는다|
+|N09|Claude 모델 확인|카드|카드|G/answer_port.rs:277,290 · G/button_cards.rs:537|이어서 하기를 유지한다|
+|N10|agy 화면 조작·권한·대기|카드|카드|D/answer/agy/autonomous/screens.rs:114|필요한 조작을 안내한다|
+|N11|agy 대화 초기화와 자동 재실행 보류|카드|카드|D/input/start/intake_turn/replay_start.rs:164,189 · G/answer_port/agy/recovery.rs:25|복구 후의 상태를 알린다|
+|N12|진행 정체·대기열 멈춤|카드|카드|D/watch/supervisor.rs:975 · D/watch/unknown_notice.rs:17|미확인 상태를 알린다|
+|N13|agy 중단 미확인·창 종료·기록 중단|카드|카드|S/agy_acp/relay/recorded_turn.rs:1261 · D/answer/agy/live.rs:714|중단과 확인이 필요한 상황을 구분한다|
+|N14|세션 시작 거절·작업 폴더 없음|카드|카드·글|D/input/start/intake_turn/host_refusal.rs:76 · D/session/runtime.rs:170,177|없는 폴더 경로와 담당 변경 명령을 복사할 수 있게 글로 둔다|
+|N15|첨부 저장 성공·실패|카드|카드|G/receive/attachments.rs:68,88,95 · G/outbound/channel.rs:197|성공하면 크기와 저장 위치를 함께 표시한다|
+|N16|입력 저장·추가 전달·원격 접수 미확인|카드|카드|G/receive.rs:52 · G/receive/remote_agent.rs:103|접수 여부를 알린다|
+|N17|입력 보류·첨부 거절·시작 실패·추가 지시 미확인|카드|카드|D/input/dispatch/notice.rs:80,148,183 · D/input/dispatch/boot_custody.rs:41|입력이 멈춘 이유를 남긴다|
+|N18|대기열 저장 실패·용량 초과·복구 실패|알림봇에 남김|카드|G/receive.rs:52 · D/queue/overflow.rs:16,56 · O:23,74 · D/input/start/provider_dispatch/start_failure.rs:212 · R/outbox_actionable_delivery/session_notice.rs:64–136|대기열이 가득 찬 안내는 담당 에이전트 봇이 멈췄을 때도 전달돼야 한다. 처리하지 못한 상황을 같은 카드로 알린다|
+|N19|입력 보관·전달 지연·전달 완료|카드|카드|D/queue/input_owner/ingress.rs:139,140 · D/queue/input_owner/delay_notice.rs:134,136|전달 상태를 알린다|
+|N20|입력 유지 사유·프로세스 종료·시작 미확인|알림봇에 남김|카드|D/queue/retained_notice.rs:175,242,254 · O:24–28,74–78 · R/outbox_actionable_delivery/session_notice.rs:64–136|글이 처리되지 못해 입력을 보관한 안내는 담당 에이전트 봇이 멈췄을 때도 전달돼야 한다. 보관 중인 이유를 같은 카드로 설명한다|
+|N21|세션 이동·복구·전달 실패|알림봇에 남김|카드|D/finish/active_supply.rs:251 · G/button_cards.rs:167 · G/outbound/serenity_reference/recovery_notice.rs:48 · S/message_outbox/forward_exhausted.rs:9 · O:24,80–86 · R/outbox_actionable_delivery/session_notice.rs:64–136|전달 실패·다시 보내기 안내는 대화하던 봇이 우선 보내되 꺼졌거나 권한이 없으면 알림봇이 같은 카드로 한 번 보낸다. 미응답 글의 기존 다시 보내기를 유지한다|
+|N22|담당 결정 대기·해제|알림봇에 남김|카드|S/cluster/intake_router_hook/owner_record/plan.rs:130,159,383 · O:29,30|담당 컴퓨터가 준비되지 않았거나 창 연결이 풀린 상태라 담당 봇에 기댈 수 없어 알림봇으로 처리를 맡을 컴퓨터를 알린다|
+|N23|외부 에이전트 회신·실패·만료|카드|글·카드|S/remote_agent_mailbox/store.rs:239,270,275,280 · O:31–33|상대가 보낸 답은 원문을 보존한다. 실패와 만료는 카드로 보낸다|
+|N24|재개 실패 후 새 대화·보관한 인계|알림봇에 남김|카드·글|S/claude/fresh_notice.rs:17,74 · O:34 · R/routes/agents_turn_target/rotation.rs:85,127|이전 대화를 잇지 못하거나 세션 전환이 밀린 상태라 담당 봇에 기댈 수 없어 알림봇으로 알린다. 보관한 인계의 값은 복사할 수 있도록 글로 둔다|
+|N25|출력 실패·중단|알림봇에 남김|카드·글|S/tui_o/alarm.rs:457 · O:35–41,74 · R/outbox_actionable_delivery/session_notice.rs:64–136|답이 올라가지 않거나 출력이 중단된 안내는 담당 에이전트 봇이 멈췄을 때도 전달돼야 한다. 운영자에게 보내는 사건 번호와 진단 기록은 검색·복사를 위해 글로 둔다|
+|N26|로그인 필요·사람의 답·담당이 풀지 못한 막힘|카드|카드|S/project_engine/planner.rs:1122 · S/project_engine/tell.rs:56,110 · G/delegation_card.rs:257,356|담당 에이전트 봇이 할 일, 일감 제목, 프로젝트 이름과 단추를 보낸다. 담당 봇이 꺼졌거나 권한이 없으면 알림봇이 한 번 보낸다. Discord가 카드를 거절한 때만 글로 한 번 보낸다|
+|N27|프로젝트 문제·확인 요청|카드|카드|S/project_engine/triage.rs:64–72 · S/project_engine/decision.rs:63,348 · D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|결정 포럼의 카드에 모으고 별도 공지를 반복하지 않는다|
+|N28|결정 미응답·의견·파일 제외·결과·장기 지연|카드|글·카드|G/decisions/followup.rs:164,185,238,414,447|스레드의 호출과 응답 번호를 보존한다. 하루를 넘긴 지연은 번호 없이 N26과 같은 카드로 알리고 ‘결정 보기’ 단추를 붙인다|
+|N29|루틴의 멈춤·실패·연속 실패|카드|카드|S/routines/discord_log.rs:94,109 · S/routines/discord_log/presentation.rs:68 · S/routines/discord_log/failure_alert.rs:39 · O:62–72|담당 에이전트 봇이 카드로 보낸다. 시작·재개·분리와 직접 누른 멈춤은 N36처럼 없애 명령 응답으로만 알린다|
+|N30|이슈 진행·완료|없앰|카드|S/issue_announcements.rs:61|담당 채널로 저절로 올리던 고정 공지는 없앴다. 이슈를 만들 때 알릴 채널을 직접 정한 요청만 알림봇 카드로 올리고 같은 글을 갱신한다|
+|N31|화면 보기·만료·종료|카드|카드|R/routes/desktop_handoff/card.rs:78,94,106|사용 가능한 조작과 종료를 표시한다|
+|N32|대화 지우기·설정 적용 시점과 거절|없앰|글|D/status/channel_clear.rs:194 · D/actions/control/provider_reset.rs:86,101|별도 고정 알림은 없앴다. 명령에 짧게 답하고 거절 사유를 복사할 수 있게 한다|
+|N33|일감의 머지|카드|카드|S/project_engine/tell.rs:162 · G/delegation_card.rs:257,356|프로젝트마다 한국 날짜로 하루 한 장을 고쳐 가며 일감 제목과 PR 단추를 잇는다. 12개가 차면 새 카드로 잇는다|
+|N34|일감의 실패·멈춤·시작 못 함·되돌아옴·앞 일감 빠짐|에이전트만|없음|S/project_engine/tell.rs:110–159,188–240|담당이 먼저 처리하도록 채널에 글을 올리지 않고 담당 에이전트만 깨운다. 담당이 해결하지 못한 막힘은 N26 카드로 알리고, 담당 깨우기가 꺼진 프로젝트만 바로 카드로 알린다|
+|N35|끝난 일감의 작업 폴더 남김|없앰|없음|S/maintenance/jobs/worktree_orphan_sweep/finished.rs:118–135|커밋하지 않은 변경 때문에 폴더를 남긴 사실은 프로젝트 이력(`worktree_kept`)에만 기록하므로 채널에 다시 알리지 않는다|
+|N36|저절로 다시 하는 중·프로젝트 완료·처리 컴퓨터 변경·설정 적용 중·루틴 시작/재개/분리/직접 멈춤|없앰|없음|S/project_engine/tell.rs:110 · S/project_engine/planner.rs:874|프로젝트 화면·이력·마지막 머지 카드·명령 응답으로 알 수 있어 별도 고정 알림을 없앴다|
 
 ## 글을 그대로 두는 이유
 
@@ -140,7 +150,6 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 |외부 메시지 입력 사본|글|R/routes/imessage_input_notice.rs:66|외부 원문을 그대로 보여 준다|
 |로컬·지원하지 않는 명령|글|D/input/start/pre_admission_control.rs:83,91|해당 명령에 바로 답한다|
 |접수 반응 실패 시 대체 안내·철회 확인|카드·글|G/outbound/reaction_control.rs:50,56 · D/finish/native_effects.rs:556|반응을 남길 수 없을 때 카드를 보낸다. 철회 확인은 요청에 짧게 답한다|
-|담당 컴퓨터 전환과 복귀|카드|S/cluster/intake_router_hook/owner_record/fallback/notice.rs:61,66 · O:21|변경과 복귀를 모두 알린다|
 |일반·프로젝트 결정 질문·선택·마감|카드·글|D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|조작은 카드에 두고 첨부와 토론 맥락은 원문으로 남긴다|
 |루틴 실행 입력과 감지 안내|글·카드|S/routines/channel_input.rs:174,231 · G/routine_delivery.rs:132,136|실행할 지시는 원문을 유지하고 감지 결과는 카드로 알린다|
 |질문·선택·차트·권한·안전 검토|카드|G/button_cards.rs:284 · G/session_choice.rs:1283,1295 · G/safety_refusal_card.rs:62|각 조작의 기존 단추를 유지한다|

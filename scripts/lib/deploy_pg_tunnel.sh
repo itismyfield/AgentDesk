@@ -196,15 +196,20 @@ _render_pg_tunnel_plist() {
     <string>-N</string>
     <string>-T</string>
     <string>-o</string><string>BatchMode=yes</string>
-    <string>-o</string><string>ConnectTimeout=10</string>
-    <string>-o</string><string>ServerAliveInterval=15</string>
-    <string>-o</string><string>ServerAliveCountMax=3</string>
+    <string>-o</string><string>ConnectTimeout=5</string>
+    <string>-o</string><string>ServerAliveInterval=4</string>
+    <string>-o</string><string>ServerAliveCountMax=2</string>
     <string>-o</string><string>ExitOnForwardFailure=yes</string>
     <string>-L</string><string>127.0.0.1:15432:/tmp/.s.PGSQL.5432</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ThrottleInterval</key><integer>2</integer>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>16384</integer>
+  </dict>
   <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>$root_x/logs/pg-tunnel.launchd.out.log</string>
   <key>StandardErrorPath</key><string>$root_x/logs/pg-tunnel.launchd.err.log</string>

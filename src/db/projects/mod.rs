@@ -4,14 +4,17 @@ pub mod control;
 mod error;
 pub mod evals;
 pub mod events;
+mod hold;
 pub mod items;
 pub mod moving;
 pub mod notices;
+mod opened;
 pub(crate) mod phases;
 pub mod pipelines;
 mod repeats;
 pub mod runs;
 pub mod session_seat;
+pub mod split;
 #[cfg(test)]
 mod tests;
 pub mod waiting;
@@ -25,7 +28,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::domain::pipeline::{Definition, Problem, WorkspaceConfig};
+use crate::domain::pipeline::{Definition, Problem, Use, WorkspaceConfig};
 use error::Result;
 pub use error::{Cause, ProjectError, conflict, invalid, missing};
 use events::{Place, record};
@@ -58,6 +61,8 @@ pub struct Project {
     pub control_epoch: i64,
     pub max_active_items: i32,
     pub decision_agent: Option<String>,
+    pub owner_channel_id: Option<String>,
+    pub owner_parent_id: Option<String>,
     pub wake_owner: bool,
     pub paid_cap_usd: Option<f64>,
     pub pipeline_revision: i64,
@@ -115,6 +120,22 @@ where
 pub fn refused(problems: Vec<Problem>) -> ProjectError {
     let refused = invalid("pipeline_invalid", "정의에 고칠 곳이 있습니다.");
     refused.with_context("problems", problems)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Draft {
+    pub definition: Value,
+    uses: Vec<Use>,
+    detach: Vec<String>,
+}
+
+impl From<&Value> for Draft {
+    fn from(definition: &Value) -> Self {
+        Self {
+            definition: definition.clone(),
+            ..Self::default()
+        }
+    }
 }
 
 pub fn parse_definition(source: &Value) -> Result<Definition> {
@@ -388,7 +409,7 @@ pub async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
 macro_rules! columns {
     () => {
         "id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
-         max_active_items, decision_agent, wake_owner, paid_cap_usd, pipeline_revision, revision,
+         max_active_items, decision_agent, owner_channel_id, owner_parent_id, wake_owner, paid_cap_usd, pipeline_revision, revision,
          description, private, owner_user_id, goals"
     };
 }
@@ -427,13 +448,13 @@ async fn write_transition(conn: &mut PgConnection, project: &Project) -> Result<
 async fn revise(
     conn: &mut PgConnection,
     project: &Project,
-    definition: &Value,
+    (definition, uses): (&Value, &[Use]),
     actor: &str,
     reason: &str,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO project_pipeline_revisions (id, project_id, revision, definition, actor, reason, uses)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(Uuid::new_v4())
     .bind(&project.id)
@@ -441,6 +462,7 @@ async fn revise(
     .bind(definition)
     .bind(actor)
     .bind(reason)
+    .bind((!uses.is_empty()).then_some(Json(uses)))
     .execute(conn)
     .await?;
     Ok(())
@@ -538,10 +560,12 @@ fn valid(input: &ProjectInput) -> Result<()> {
 pub async fn create(
     pool: &PgPool,
     input: &ProjectInput,
-    definition: &Value,
+    owner_parent_id: Option<String>,
+    source: impl Into<Draft>,
     actor: &str,
     workspaces: &Workspaces,
 ) -> Result<Project> {
+    let draft = source.into();
     valid(input)?;
     let project = Project {
         id: input.id.clone(),
@@ -555,6 +579,8 @@ pub async fn create(
         control_epoch: 1,
         max_active_items: input.max_active_items,
         decision_agent: input.decision_agent.clone(),
+        owner_channel_id: input.owner_channel_id.clone(),
+        owner_parent_id,
         wake_owner: input.wake_owner,
         paid_cap_usd: None,
         pipeline_revision: 1,
@@ -566,7 +592,7 @@ pub async fn create(
     };
     let mut tx = pool.begin().await?;
     if !project.goals.is_empty() {
-        project.check_goals(workspaces, &parse_definition(definition)?)?;
+        project.check_goals(workspaces, &parse_definition(&draft.definition)?)?;
     }
     admit(pool, &mut tx, &project, None).await?;
     sqlx::query(concat!(
@@ -579,7 +605,8 @@ pub async fn create(
     .bind(Json(&project))
     .execute(&mut *tx)
     .await?;
-    revise(&mut tx, &project, definition, actor, "create").await?;
+    let made = (&draft.definition, &*draft.uses);
+    revise(&mut tx, &project, made, actor, "create").await?;
     record(
         &mut tx,
         project.at(),
@@ -597,6 +624,7 @@ pub async fn patch(
     id: &str,
     expected: i64,
     mut patch: Map<String, Value>,
+    owner_parent_id: Option<String>,
     (actor, agent): (&str, bool),
     workspaces: &Workspaces,
 ) -> Result<Project> {
@@ -626,6 +654,9 @@ pub async fn patch(
     let changes = json!(patch);
     let (input, mut next): (ProjectInput, Project) = overlaid(&project, patch)?;
     valid(&input)?;
+    if changes.get("owner_channel_id").is_some() || changes.get("decision_agent").is_some() {
+        next.owner_parent_id = owner_parent_id;
+    }
     if next.goals != project.goals {
         if agent && project.goals.iter().any(|g| !next.goals.contains(g)) {
             return Err(conflict(

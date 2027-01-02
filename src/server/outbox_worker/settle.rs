@@ -33,6 +33,14 @@ const MESSAGE_OUTBOX_RETRY_BACKOFF_SECS: [i64; 4] = [60, 300, 900, 3600];
 pub(in crate::server) enum MessageOutboxFailureAction {
     Retry { retry_count: i64, backoff_secs: i64 },
     Fail { retry_count: i64 },
+    Hold,
+}
+
+pub(in crate::server) fn last_try(retry_count: i64) -> bool {
+    matches!(
+        message_outbox_failure_action(retry_count),
+        MessageOutboxFailureAction::Fail { .. }
+    )
 }
 
 pub(in crate::server) fn message_outbox_failure_action(
@@ -58,6 +66,9 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
 ) -> bool {
     let (status, error_text, retry_count, backoff_secs) = match failure {
         None => ("sent", None, 0, None),
+        Some((error, MessageOutboxFailureAction::Hold)) => {
+            ("held", Some(error), row.retry_count, None)
+        }
         Some((error, MessageOutboxFailureAction::Fail { retry_count })) => {
             ("failed", Some(error), retry_count, None)
         }

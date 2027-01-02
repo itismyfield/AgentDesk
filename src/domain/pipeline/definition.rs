@@ -12,6 +12,7 @@ use crate::utils::dag::{self, DagError};
 pub const BUDGET_STAGE: &str = "$budget";
 pub(super) const DEFAULT_CLASS: &str = "default";
 const MAX_ELEMENTS: usize = 100;
+pub const ITEMS: &str = "items";
 const UNKNOWN: &str = "unknown_name";
 const NOT_HERE: &str = "not_allowed_here";
 pub(super) static RETRY_OR_STOP: [LimitChoice; 2] = [LimitChoice::Retry, LimitChoice::Stop];
@@ -28,6 +29,8 @@ pub struct Definition {
     pub stages: Vec<Stage>,
     #[serde(skip)]
     pub(super) order: Vec<usize>,
+    #[serde(skip)]
+    pub(super) before_split: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -246,6 +249,8 @@ pub struct WorkspaceConfig {
     pub tools_dir: String,
     #[serde(default)]
     pub nodes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worktree_dirs: BTreeMap<String, String>,
     #[serde(default)]
     pub tools: BTreeMap<String, Tool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -343,6 +348,119 @@ pub struct Problem {
     pub at: String,
     pub code: &'static str,
     pub detail: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineUse"))]
+pub struct Use {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<String>", optional))]
+    pub project: String,
+    pub revision: i64,
+    pub name: String,
+    pub stages: Vec<String>,
+    #[serde(default)]
+    pub bind: BTreeMap<String, String>,
+}
+
+pub fn stage_of<'a>(definition: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut stages = definition["stages"].as_array()?.iter();
+    stages.find(|stage| stage["id"] == id)
+}
+
+impl Use {
+    pub fn read(at: &str, stage: &Value) -> Result<Option<Self>, Problem> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Entry {
+            #[serde(rename = "use")]
+            shared: Use,
+        }
+        if stage.get("use").is_none() {
+            return Ok(None);
+        }
+        let shared = Entry::deserialize(stage).map(|entry| entry.shared);
+        let shared = shared.map_err(|error| malformed(at.to_owned(), error))?;
+        let distinct: BTreeSet<_> = shared.stages.iter().collect();
+        if shared.name.trim().is_empty()
+            || shared.stages.is_empty()
+            || distinct.len() < shared.stages.len()
+        {
+            let rule = "묶음에는 이름(name)과 가져올 단계(stages)를 겹치지 않게 적어 주세요.";
+            return Err(malformed(at.to_owned(), Error::custom(rule)));
+        }
+        Ok(Some(shared))
+    }
+
+    fn bound<'a>(&'a self, id: &'a str) -> &'a str {
+        self.bind.get(id).map_or(id, String::as_str)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.stages.iter().map(|id| self.bound(id))
+    }
+
+    pub fn expand(&self, source: &Value) -> Result<Vec<Value>, Problem> {
+        let mut unused: BTreeSet<&str> = self.bind.keys().map(String::as_str).collect();
+        let mut stages = Vec::new();
+        for id in &self.stages {
+            let mut stage = stage_of(source, id).cloned().ok_or_else(|| {
+                let detail = format!("원본에 {id} 단계가 없으니 있는 단계로 바꿔 주세요.");
+                unknown(format!("stages.{id}"), detail)
+            })?;
+            self.rename(id, &mut stage, &mut unused)?;
+            stages.push(stage);
+        }
+        if let Some(id) = unused.first() {
+            let detail = format!("묶음에서 쓰지 않는 {id} 이름이 bind에 있으니 빼 주세요.");
+            return Err(unknown(format!("bind.{id}"), detail));
+        }
+        Ok(stages)
+    }
+
+    fn rename(
+        &self,
+        stage_id: &str,
+        stage: &mut Value,
+        unused: &mut BTreeSet<&str>,
+    ) -> Result<(), Problem> {
+        let mut rename = |field: &str, id: &str| {
+            unused.remove(id);
+            if self.bind.contains_key(id) || self.stages.iter().any(|own| own == id) {
+                return Ok(self.bound(id).to_owned());
+            }
+            let detail = format!(
+                "가져오지 않는 {id} 단계를 가리키니 bind에 이 프로젝트의 단계를 적어 주세요."
+            );
+            Err(unknown(format!("stages.{stage_id}.{field}"), detail))
+        };
+        for field in ["id", "judges", "needs", "on_fail"] {
+            let places: Vec<&mut Value> = match stage.get_mut(field) {
+                Some(Value::Array(ids)) => ids.iter_mut().collect(),
+                Some(Value::Object(targets)) => targets.values_mut().collect(),
+                Some(id) => vec![id],
+                None => Vec::new(),
+            };
+            for place in places {
+                if let Value::String(id) = place {
+                    *id = rename(field, id)?;
+                }
+            }
+        }
+        if let Some(Value::String(each)) = stage.get_mut("each")
+            && let Some((from, output)) = each.split_once('.')
+        {
+            *each = format!("{}.{output}", rename("each", from)?);
+        }
+        Ok(())
+    }
+}
+
+fn unknown(at: String, detail: String) -> Problem {
+    let code = UNKNOWN;
+    Problem { at, code, detail }
 }
 
 pub fn digest(value: &impl Serialize) -> String {
@@ -663,6 +781,15 @@ impl Stage {
         (self.drafts() == 1 && outputs.len() == 1 && *kind == OutputKind::Data).then_some(name)
     }
 
+    pub fn splits(&self) -> bool {
+        self.maker().is_some_and(|maker| {
+            maker.outputs.get(ITEMS) == Some(&OutputKind::Data)
+                && maker.optional
+                && maker.each.is_none()
+                && maker.candidates.is_none()
+        })
+    }
+
     pub fn commits(&self) -> bool {
         let mut kinds = self.maker().into_iter().flat_map(|by| by.outputs.values());
         kinds.any(|kind| *kind == OutputKind::Commit)
@@ -779,6 +906,10 @@ impl Definition {
         self.stages.iter().find(|stage| stage.id == id)
     }
 
+    pub fn splitter(&self) -> Option<&Stage> {
+        self.stages.iter().find(|stage| stage.splits())
+    }
+
     pub(super) fn made_by<'a>(&'a self, stage: &'a Stage) -> Option<&'a Stage> {
         stage.judges().map_or(Some(stage), |id| self.stage(id))
     }
@@ -790,7 +921,10 @@ impl Definition {
 
     pub fn takes_model(&self, role: &str) -> bool {
         let mut stages = self.stages.iter();
-        stages.any(|stage| stage.role() == Some(role) && self.code_stage(stage))
+        stages.any(|stage| {
+            stage.role() == Some(role)
+                && (self.code_stage(stage) || self.judges_commit(stage, role))
+        })
     }
 
     pub fn judges_commit(&self, stage: &Stage, role: &str) -> bool {
@@ -920,6 +1054,20 @@ impl Definition {
                 .filter(|(node, _)| later.contains(node.as_str()));
             stage.successors = next.map(|(_, id)| id.clone()).collect();
         }
+        let split = self
+            .splitter()
+            .map(|stage| (stage.id.clone(), stage.start()));
+        self.before_split = split.map_or_else(BTreeSet::new, |(id, start)| {
+            let needs = nodes
+                .iter()
+                .map(|(id, needs)| (&**id, needs.iter().map(|by| &**by)));
+            let needs = needs.map(|(id, needs)| (id, needs.collect())).collect();
+            let ahead = dag::reachable(&start, &needs);
+            let made = starts
+                .iter()
+                .filter(|(node, _)| ahead.contains(node.as_str()));
+            made.map(|(_, id)| id.clone()).chain([id]).collect()
+        });
         let mut order: Vec<&str> = Vec::new();
         loop {
             let listed = nodes.iter().map(|(id, needs)| (&**id, &**needs));
@@ -1447,6 +1595,7 @@ impl Check<'_> {
         for (id, needs) in &nodes {
             edges.insert(id, needs.iter().map(String::as_str).collect());
         }
+        self.split(&edges);
         for stage in &definition.stages {
             self.at = format!("stages.{}", stage.id);
             let start = stage.start();
@@ -1464,6 +1613,51 @@ impl Check<'_> {
                 );
             }
             self.subjects(stage);
+        }
+    }
+
+    fn split(&mut self, edges: &HashMap<&str, Vec<&str>>) {
+        let definition = self.definition;
+        let makers = || {
+            definition
+                .stages
+                .iter()
+                .filter(|stage| stage.maker().is_some())
+        };
+        let lists = |stage: &&Stage| {
+            let outputs = stage.maker().map(|maker| &maker.outputs);
+            outputs.is_some_and(|outputs| outputs.contains_key(ITEMS))
+        };
+        let listing: Vec<_> = makers().filter(lists).collect();
+        for stage in &listing {
+            self.at = format!("stages.{}", stage.id);
+            self.flag(
+                listing.len() > 1 || !stage.splits(),
+                ".outputs",
+                NOT_HERE,
+                "items는 일감을 나누는 단계 하나에서만 데이터로 내고, 그 단계에 optional을 켜 주세요.",
+            );
+        }
+        let Some(splitter) = definition.splitter().filter(|_| listing.len() == 1) else {
+            return;
+        };
+        let split = splitter.start();
+        let ahead = dag::reachable(&split, edges);
+        for stage in makers().filter(|stage| stage.id != splitter.id && !stage.optional()) {
+            let start = stage.start();
+            let followed = makers().any(|next| {
+                next.id != stage.id && dag::reachable(&next.start(), edges).contains(&*start)
+            });
+            self.at = format!("stages.{}", stage.id);
+            self.flag(
+                followed && !ahead.contains(&*start),
+                ".optional",
+                NOT_HERE,
+                format_args!(
+                    "나눈 일감은 {} 단계를 건너뛰어야 하니 optional을 켜 주세요.",
+                    stage.name
+                ),
+            );
         }
     }
 

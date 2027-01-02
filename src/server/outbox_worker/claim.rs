@@ -1,7 +1,8 @@
 use crate::db::message_outbox::{self, ORDERED};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::server::*;
-use crate::services::cluster::intake_router_hook::owner_record::event as routing;
+
+const MAILBOX_RECLAIM_SECONDS: i64 = 45;
 
 pub(super) async fn next_wakeup_delay(
     pool: &PgPool,
@@ -12,7 +13,7 @@ pub(super) async fn next_wakeup_delay(
     let (now, due): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
         sqlx::AssertSqlSafe(format!("SELECT NOW(), MIN(
              CASE WHEN status = 'pending' THEN COALESCE(next_attempt_at, NOW())
-                  ELSE COALESCE(claimed_at + ((CASE WHEN source = $2 OR starts_with(reason_code,'remote_agent.') THEN $3 ELSE $1 END)::bigint
+                  ELSE COALESCE(claimed_at + ((CASE WHEN starts_with(reason_code,'remote_agent.') THEN $2 ELSE $1 END)::bigint
                                             * INTERVAL '1 second'), NOW())
              END
          )
@@ -20,8 +21,7 @@ pub(super) async fn next_wakeup_delay(
          WHERE attachment_data IS NULL AND status IN ('pending', 'processing'){ORDERED}")),
     )
     .bind(MESSAGE_OUTBOX_CLAIM_STALE_SECS)
-    .bind(routing::SOURCE)
-    .bind(routing::RECLAIM_SECONDS)
+    .bind(MAILBOX_RECLAIM_SECONDS)
     .fetch_one(pool)
     .await?;
     Ok(due.map_or(fallback, |due| {
@@ -42,7 +42,7 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
         pool,
         claim_owner,
         MESSAGE_OUTBOX_CLAIM_STALE_SECS,
-        (routing::SOURCE, routing::RECLAIM_SECONDS),
+        MAILBOX_RECLAIM_SECONDS,
     )
     .await
     {

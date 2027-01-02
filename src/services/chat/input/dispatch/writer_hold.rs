@@ -48,8 +48,10 @@ pub async fn admit_text_intake(
             Vec::new(),
         ),
         Ok(false) => match intake_route::unread_writer(submission.provider.as_str(), channel) {
-            Some(remote) => leave_unread(remote),
-            None => super::admission::admit_after_remote_check(deps, submission).await,
+            Some(remote) if submission.owner.is_none() || deps.shared.pg_pool.is_none() => {
+                leave_unread(remote)
+            }
+            unread => super::admission::admit_after_remote_check(deps, submission, unread).await,
         },
     };
     if let IntakeAdmission::Local(permit) = &mut decision {
@@ -70,6 +72,7 @@ pub async fn admit_text_intake(
         ),
         IntakeAdmission::SkippedDuplicate => ("duplicate", None),
         IntakeAdmission::ConsumedToHold => ("existing_custody", None),
+        IntakeAdmission::HeldOnPeer => ("peer_custody", None),
         IntakeAdmission::DeferredOpenRoute {
             target_instance_id, ..
         } => (
@@ -112,7 +115,8 @@ pub(super) async fn admit(
         && let (Some(pool), Some(local)) = (&deps.shared.pg_pool, snapshot.configured_id())
     {
         let read_pool = snapshot.execution_read_pool(pool);
-        match execution::read_refresh(pool, &read_pool, provider, channel, local)
+        let home = intake_route::site_executor(provider, channel);
+        match execution::read_refresh(pool, &read_pool, provider, channel, local, home.as_deref())
             .await
             .0
         {
@@ -156,7 +160,7 @@ pub(super) async fn admit(
     }
 }
 
-fn leave_unread(remote: intake_route::RemoteWriter) -> IntakeAdmission {
+pub(super) fn leave_unread(remote: intake_route::RemoteWriter) -> IntakeAdmission {
     IntakeAdmission::WriterBlocked {
         cause: "remote_writer",
         reason: IntakeBlockedReason::RemoteOWriter {

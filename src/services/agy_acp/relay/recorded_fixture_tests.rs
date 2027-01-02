@@ -166,6 +166,7 @@ impl TestRelay {
                 cwd: root.to_owned(),
                 command: "fixture".into(),
                 profile: provider.data_folder(),
+                defer_replace: false,
                 screen: None,
             },
             running: tokio::spawn(async move {
@@ -193,6 +194,7 @@ impl TestRelay {
             resume: None,
             cancel,
             budget: WAIT_CAP,
+            project: false,
         }
     }
 

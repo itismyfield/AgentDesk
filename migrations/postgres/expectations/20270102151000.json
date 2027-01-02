@@ -1,0 +1,5 @@
+[
+  "column:projects.owner_channel_id",
+  "column:projects.owner_parent_id",
+  "validated_constraint:public.projects:project_owner_thread"
+]

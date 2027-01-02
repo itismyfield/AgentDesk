@@ -76,6 +76,7 @@ async fn exhaust_setup(handle: &ChannelMailboxHandle) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_setup_notice_is_owed_removal_once_its_input_starts_a_turn_pg() {
     use crate::db::message_outbox::{claim_pending, holds_lease, routine_incident::Lease, settle};
+    use crate::services::chat::agy_delivery::recovery_tests::agy_screen_asks_permission_first;
     use sqlx::Row;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -92,7 +93,7 @@ async fn a_setup_notice_is_owed_removal_once_its_input_starts_a_turn_pg() {
     admit(&handle, item(1, &[1], None), "held").await;
     exhaust_setup(&handle).await;
     assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
-    let claim = || claim_pending(&pool, "test-relay", 60, ("fixture", 60));
+    let claim = || claim_pending(&pool, "test-relay", 60, 60);
     let rows = claim().await.unwrap();
     assert_eq!(rows.len(), 1);
     let id: i64 = rows[0].get("id");
@@ -108,7 +109,7 @@ async fn a_setup_notice_is_owed_removal_once_its_input_starts_a_turn_pg() {
         .unwrap();
     assert!(claim().await.unwrap().is_empty());
 
-    handle
+    let (front, number) = handle
         .v2_request(|slot| {
             let owner = slot.as_mut().ok_or("no owner")?;
             assert!(owner.resume_setup_wait()?);
@@ -117,13 +118,36 @@ async fn a_setup_notice_is_owed_removal_once_its_input_starts_a_turn_pg() {
             owner
                 .claim_turn(front.1.message_id, &front)
                 .ok_or("not claimed")?;
-            let taken = owner.hand_off_claimed((&front, owner.claim_number()), 0);
-            assert!(taken.is_ok());
-            assert!(owner.front().is_none());
-            Ok(())
+            Ok((front, owner.claim_number()))
         })
         .await
         .unwrap();
+    let (settled, handed_off) = tokio::sync::oneshot::channel();
+    let mailbox = handle.clone();
+    agy_screen_asks_permission_first(
+        move || {
+            tokio::spawn(async move {
+                let taken = mailbox.v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("no owner")?;
+                    assert!(owner.hand_off_claimed((&front, number), 0).is_ok());
+                    assert!(owner.front().is_none());
+                    Ok(())
+                });
+                let _ = settled.send(taken.await);
+            });
+        },
+        async {
+            drain(&pool, &handle, "claude", CHANNEL, None)
+                .await
+                .unwrap();
+            assert!(
+                claim().await.unwrap().is_empty(),
+                "notice removed before permission was granted"
+            );
+        },
+    )
+    .await;
+    handed_off.await.unwrap().unwrap();
     drop((handle, registry));
     let registry = ChannelMailboxRegistry::default();
     let handle = registry.handle(ChannelId::new(CHANNEL));
@@ -164,7 +188,7 @@ async fn a_setup_notice_is_removed_once_only_after_its_input_was_delivered_pg() 
     admit(&handle, item(2, &[2], None), "held-newest").await;
     exhaust_setup(&handle).await;
     assert_eq!(drain(&pool, &handle, "claude", CHANNEL, None).await, Ok(1));
-    let claim = || claim_pending(&pool, "test-relay", 60, ("fixture", 60));
+    let claim = || claim_pending(&pool, "test-relay", 60, 60);
     let rows = claim().await.unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];

@@ -357,7 +357,11 @@ impl OutboundDelivery for SerenityOutboundClient {
                 crate::services::chat::queue::retained_notice::RESEND,
             ]
             .contains(&intent.idempotency.correlation_id.as_str()),
-            embed: intent.embed.take(),
+            embed: intent
+                .notice
+                .take()
+                .as_ref()
+                .map(crate::services::chat::http::notice_card_embed),
             task_status: self.task_status,
         };
         Box::pin(async move {
@@ -556,7 +560,11 @@ pub(super) fn engine_http_deliver(
             };
         }
         let mut client = HttpOutboundClient::new(conn.client, conn.token, conn.discord_api_base);
-        client.embed = intent.embed.take();
+        client.embed = intent
+            .notice
+            .take()
+            .as_ref()
+            .map(crate::services::chat::http::notice_card_embed);
         super::delivery::deliver_outbound(&client, super::shared_outbound_deduper(), intent.into())
             .await
     })

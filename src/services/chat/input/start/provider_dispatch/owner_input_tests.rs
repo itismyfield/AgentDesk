@@ -477,6 +477,403 @@ async fn retained_host_refusal_clears_only_its_queued_generation() {
     }
 }
 
+#[test]
+fn synthetic_inputs_see_a_turn_that_survived_restart_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedState, test_support as hosted_test_support,
+    };
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::chat::input::test_fixture::StoredRuntime;
+    use crate::services::chat::queue::input_owner::admission::{self, Admission};
+    use crate::services::chat::queue::input_owner::drive::grant_stalled_for_tests;
+    use crate::services::chat::queue::input_owner::routine::synthetic_original;
+    use crate::services::hosted_admission::{
+        Admission as HostedAdmission, force_for_test as force_hosted_admission,
+    };
+    use crate::services::session_host::{
+        HostKind, registry::session_core_rig_tests::FakeCore, session_temp_path,
+    };
+    use crate::services::tui_o::cutover::test_override;
+    use crate::services::tui_prompt_dedupe::{
+        self as dedupe, binding_context::PreparedIncarnation, binding_events,
+    };
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptId, Command, Frame, FrameHash, SettlementEvent, Ticket,
+    };
+    use crate::services::turn_orchestrator::restart_operation::Operation;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const CHANNEL: u64 = 100_000_012_551_346;
+    const NODE: &str = "mac-mini";
+    const SESSION_ID: &str = "01a11d6a-8e58-75f0-ba6b-1e25fbb4ff0d";
+
+    struct Cleanup(u64);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            binding_events::forget_channel_for_tests(self.0);
+            dedupe::reset_state_for_tests();
+        }
+    }
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let runtime_root = crate::config::runtime_root().unwrap();
+    let root = runtime_root.canonicalize().unwrap();
+    let _binding_root =
+        crate::services::chat::finish::native_prepare::BindingRoot::enter(Some(&root));
+    let _cleanup = Cleanup(CHANNEL);
+    dedupe::reset_state_for_tests();
+    assert_ne!(
+        crate::services::chat::runtime_store::allocate_process_generation(),
+        0
+    );
+
+    let channel = ChannelId::new(CHANNEL);
+    let channel_text = CHANNEL.to_string();
+    let channels = serde_json::to_string(&[(CHANNEL, RuntimeHandoffKind::CodexTui)]).unwrap();
+    let _selection = _root.set_value(test_override::CHANNELS_ENV, &channels);
+    let _writer = crate::services::tui_o::writer::host::process_readiness().claim_for_test(CHANNEL);
+    let _screen = crate::config::session_hosts::screen_test_support::Screen::both(CHANNEL);
+    let (o_store, o_era) =
+        crate::services::hosted_launch::o_store_for_test(&runtime_root, &[CHANNEL]);
+    o_store
+        .open_channel(&o_era, CHANNEL)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(0)
+        .unwrap();
+    let _writer_accepts = crate::services::hosted_launch::force_writer_accepts(Some(true));
+
+    let logical = format!("AgentDesk-codex-survived-restart-{CHANNEL}");
+    let launch =
+        PreparedIncarnation::prepare("codex", &logical, Some(CHANNEL), None, false).unwrap();
+    crate::services::tmux_common::spawn_markers::stamp_spawn_markers(&logical, Some(&launch))
+        .unwrap();
+
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let mut owner = hosted_test_support::owner(&channel_text);
+    owner.provider = "codex".into();
+    owner.owner_node = NODE.into();
+    owner.logical_key = logical.clone();
+    owner.runtime_root = runtime_root.display().to_string();
+    let mut record =
+        hosted_test_support::record(&owner, &launch.context.execution_nonce, HostedState::Bound);
+    record.source_ref.provider = "codex".into();
+    record.source_ref.channel = channel_text.clone();
+    record.source_ref.logical_key = logical.clone();
+    record.source_ref.runtime_root = owner.runtime_root.clone();
+    record.expected.as_mut().unwrap().binding_provider = "codex".into();
+    let _hosts = core.take_over(&mut record, &[]);
+    core.world().sessions[0].report("working");
+    fs::write(
+        session_temp_path(&logical, "host_kind"),
+        core.kind().as_str(),
+    )
+    .unwrap();
+
+    let fixture_path = Path::new(crate::runtime_layout::REPO_ROOT)
+        .join("tests/fixtures/codex_busy_inject/model_turn.jsonl");
+    let rollout = root.join("rollout.jsonl");
+    let records: String = fs::read_to_string(&fixture_path)
+        .unwrap()
+        .lines()
+        .take(11)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&rollout, records).unwrap();
+    dedupe::register_tmux_channel(&logical, CHANNEL);
+    crate::services::codex_tui::session::install_codex_tui_runtime_binding(
+        &logical,
+        Some(0),
+        dedupe::TuiRuntimeBinding::codex(&rollout, Some(SESSION_ID.into()), 0, (None, None)),
+    );
+    dedupe::admit_hosted_execution(&logical, &record.execution_nonce);
+
+    let install_hosts = core.thread_installer((NODE, &channel_text, &ProviderKind::Codex), &[]);
+    let stop_file = root.join("absent-admission-stop");
+    let thread_root = root.clone();
+    let _admission = force_hosted_admission(HostedAdmission::new(true, Some(stop_file.clone())));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .on_thread_start(move || {
+            install_hosts();
+            binding_events::set_test_root(Some(&thread_root));
+            std::mem::forget(crate::services::hosted_launch::force_writer_accepts(Some(
+                true,
+            )));
+            std::mem::forget(force_hosted_admission(HostedAdmission::new(
+                true,
+                Some(stop_file.clone()),
+            )));
+        })
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+        record.owner.discord_token_hash = shared.token_hash.clone();
+        let key = format!("codex/{}/{NODE}:{logical}", shared.token_hash);
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)",
+        )
+        .bind(&key)
+        .bind(&shared.token_hash)
+        .bind(&channel_text)
+        .bind(serde_json::to_value(&record).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&shared);
+        {
+            let owners = shared.restart.native_channel_owners.get().unwrap();
+            let native_owner = owners.channel(CHANNEL).await.unwrap();
+            let mut store = native_owner.lock().await;
+            let attempt = AttemptId {
+                namespace: format!("codex/{}", shared.token_hash),
+                key: "pre-restart".into(),
+            };
+            let attribution = serde_json::from_value(json!({
+                "key": {
+                    "identity": {
+                        "primary": 7,
+                        "queued_generation": 1,
+                        "sources": [{"message_id": 7, "queued_generation": 1}]
+                    },
+                    "attempt": {
+                        "nonce": "pre-restart",
+                        "provider": "codex",
+                        "source": {"kind": "pre_source"},
+                        "target": {
+                            "host": "herdr_core",
+                            "owner": record.owner.logical_key,
+                            "root": record.location.as_ref().unwrap().socket_addr,
+                            "execution_nonce": record.execution_nonce
+                        }
+                    }
+                },
+                "owning_episode": {
+                    "user_message_id": 7,
+                    "turn_nonce": "pre-restart",
+                    "generation": 1
+                }
+            }))
+            .unwrap();
+            for event in [
+                SettlementEvent::Plan {
+                    attempt: attempt.clone(),
+                    ticket: Ticket {
+                        input: 7,
+                        generation: 1,
+                    },
+                    frame: Frame {
+                        hash: FrameHash::Sha256([1; 32]),
+                        offset: 0,
+                    },
+                    attribution: Some(attribution),
+                },
+                SettlementEvent::Attempt {
+                    attempt,
+                    command: Command::MarkKeyed,
+                },
+            ] {
+                let epoch = store.settlement().epoch();
+                store.apply(epoch, event).unwrap();
+                store.wait_commit().unwrap();
+            }
+        }
+
+        let restarted = stored.restart(shared).await;
+        restarted
+            .http
+            .cached_bot_token
+            .set("survived-restart-test".into())
+            .unwrap();
+        let mailbox = restarted.mailbox(channel);
+        assert!(mailbox.cancel_token().await.unwrap().is_none());
+        let queue_path = crate::services::chat::runtime_store::discord_pending_queue_root()
+            .unwrap()
+            .join(format!("codex/survived-restart/{CHANNEL}.json"));
+        mailbox
+            .v2_adopt(queue_path, format!("codex/{}", restarted.token_hash))
+            .await
+            .unwrap();
+        assert!(!uses_relay(&ProviderKind::Codex, CHANNEL));
+        assert!(crate::services::tui_o::cutover::owns_output(CHANNEL));
+        assert!(crate::services::hosted_launch::o_writer_ready(
+            CHANNEL,
+            RuntimeHandoffKind::CodexTui
+        ));
+        assert!(
+            !crate::services::chat::recovery::session_reader::first_input_waits(
+                &restarted,
+                &ProviderKind::Codex,
+                channel
+            )
+            .await,
+            "fixture must not wait on first_input"
+        );
+        assert!(
+            matches!(
+                crate::services::turn_host::for_turn(
+                    Some(&pool),
+                    &ProviderKind::Codex,
+                    CHANNEL,
+                    Some(&key)
+                )
+                .await,
+                TurnHost::Hosted(_)
+            ),
+            "fixture turn_host must resolve to Hosted"
+        );
+        let mut active = None;
+        assert!(
+            busy_source::survived_restart(
+                Some(&restarted),
+                &ProviderKind::Codex,
+                CHANNEL,
+                &mut active
+            )
+            .await
+            .is_some(),
+            "fixture must observe the pre-restart running turn"
+        );
+        assert_eq!(active, Some(7));
+
+        let idle_calls = Arc::new(AtomicUsize::new(0));
+        let calls = idle_calls.clone();
+        let idle_mailbox = mailbox.clone();
+        let idle: Handoff = Arc::new(move |front| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let mailbox = idle_mailbox.clone();
+            Box::pin(async move {
+                let claim = claim_turn(&mailbox, front.1.message_id, &front)
+                    .await?
+                    .ok_or_else(|| Failure::before_key("front_not_granted"))?;
+                mailbox
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        Ok(owner.complete_claimed_locally(
+                            (claim.front(), claim.number()),
+                            claim.followers().len(),
+                        ))
+                    })
+                    .await?
+                    .map_err(Failure::from)
+            })
+        });
+        let drive = owner_drive(
+            (mailbox.clone(), Some(pool.clone())),
+            (ProviderKind::Codex, CHANNEL),
+            idle,
+            Some(restarted.clone()),
+        );
+
+        let routine_msg = CHANNEL + 101;
+        let routine_turn = format!("discord:{CHANNEL}:{routine_msg}");
+        let (routine_item, routine_ticket) =
+            synthetic_original(&routine_turn, CHANNEL, "routine follow-up", 1).unwrap();
+        let routine_ctx = json!({
+            "origin": "routine",
+            "source": "routine-runtime",
+            "turn_id": routine_turn,
+            "request_owner": 1,
+            "request_owner_name": "routine-runtime",
+            "metadata": {"routine_id": "r-join"}
+        });
+        assert!(matches!(
+            admission::admit_with_context(&mailbox, &routine_item, routine_ticket, routine_ctx)
+                .await,
+            Admission::Accepted(_)
+        ));
+        let front = grant_stalled_for_tests(mailbox.clone(), CHANNEL)
+            .await
+            .unwrap();
+        let joined = (drive.handoff)(front).await;
+        assert_eq!(joined, Ok(()));
+        assert_eq!(idle_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            core.world().sessions[0]
+                .typed
+                .iter()
+                .any(|text| text.contains("routine follow-up")),
+            "{:?}",
+            core.world().sessions[0].typed
+        );
+
+        let op = Operation::new("codex", &restarted.token_hash, CHANNEL, "message:1").unwrap();
+        let mut seed = restart_seed::Seed::of(&mailbox, &op).await.unwrap();
+        assert!(matches!(
+            seed.admit(
+                &mailbox,
+                ("!restart", "tester"),
+                restart_seed::Target {
+                    nonce: Some(&record.execution_nonce),
+                    dispatch: None,
+                },
+            )
+            .await,
+            restart_seed::Admitted::Created
+        ));
+        let front = grant_stalled_for_tests(mailbox.clone(), CHANNEL)
+            .await
+            .unwrap();
+        assert_eq!((drive.handoff)(front).await, Ok(()));
+        assert_eq!(idle_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(core.world().sessions[0].typed.len(), 1);
+
+        let next_msg = CHANNEL + 102;
+        let next_turn = format!("discord:{CHANNEL}:{next_msg}");
+        let mut next_ctx = start::HeadlessProvenance {
+            owner: (1, "routine-runtime"),
+            source: Some("routine-runtime"),
+            metadata: Some(json!({
+                "routine_id": "r-hold",
+                "interrupt_policy": "next_turn"
+            })),
+            channel_hint: None,
+            dm: None,
+        }
+        .json(&next_turn);
+        let (next_item, next_ticket) =
+            start::original(&mailbox, (&next_turn, CHANNEL, "routine next turn"), &mut next_ctx)
+                .await
+                .unwrap();
+        assert!(matches!(
+            admission::admit_with_context(&mailbox, &next_item, next_ticket, next_ctx).await,
+            Admission::Accepted(_)
+        ));
+        let front = grant_stalled_for_tests(mailbox.clone(), CHANNEL)
+            .await
+            .unwrap();
+        let held = (drive.handoff)(front).await;
+        assert_eq!(
+            held.unwrap_err().proof(),
+            Refusal::BeforeKey(Cause::TurnRunning)
+        );
+        assert_eq!(idle_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(core.world().sessions[0].typed.len(), 1);
+        let kept = mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().front().map(|f| f.1.message_id)))
+            .await
+            .unwrap();
+        assert_eq!(kept, Some(next_item.message_id));
+
+        drop(drive);
+        drop(restarted);
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 

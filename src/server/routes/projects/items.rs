@@ -144,17 +144,11 @@ pub async fn hold(
 }
 
 fn dependencies(agent: bool, input: &Value) -> AppResult<()> {
-    let ids = input["depends_on"].as_array().filter(|_| agent);
-    for id in ids.into_iter().flatten().filter_map(Value::as_str) {
-        if input["required_results"][id]
-            .as_str()
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            let why = format!("먼저 받아야 하는 결과를 required_results.{id}에 적으세요.");
-            return Err(error(invalid("dependency_result_required", why)));
-        }
+    let missing = items::missing_results(input).into_iter().next();
+    match missing.filter(|_| agent) {
+        Some(why) => Err(error(invalid("dependency_result_required", why))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 pub async fn create(
@@ -164,6 +158,9 @@ pub async fn create(
     body: Body<ItemInput>,
 ) -> AppResult<(StatusCode, Json<ProjectItemResponse>)> {
     let input = strict_body(body)?;
+    if agent && input.acceptance.is_empty() {
+        return Err(error(invalid("acceptance_required", "완료 기준이 없어요")));
+    }
     dependencies(agent, &json!(input))?;
     let item = items::create(&scope.pool, &id, input, &actor).await;
     let view = view(&scope, &id, &item.map_err(error)?.id).await?;

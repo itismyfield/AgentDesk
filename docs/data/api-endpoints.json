@@ -5266,7 +5266,7 @@
   },
   {
     "category": "admin",
-    "description": "Save to Memento when configured. Write failures and health-check backoff return 503 without inserting into local_memory. PostgreSQL handles writes only when Memento is unconfigured or ADK_FORCE_LOCAL_MEMORY=1.",
+    "description": "Save to Memento when configured. With global=true, omit workspace in this API request; the server sends an explicit empty workspace to Memento. For a shared write use agentId=default; omit agentId for a private write. Write failures and health-check backoff return 503 without inserting into local_memory. PostgreSQL handles writes only when Memento is unconfigured or ADK_FORCE_LOCAL_MEMORY=1.",
     "example": {
       "request": {
         "body": {
@@ -5284,11 +5284,35 @@
     },
     "method": "POST",
     "params": {
+      "agentId": {
+        "description": "Memento shared-write identity: default. Omit for a private write.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Non-zero Discord channel ID used to resolve memory scope when supplied.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "channel_name": {
+        "description": "Optional channel name for memory scope resolution.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "content": {
         "description": "Fragment content",
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "global": {
+        "description": "Memento global write. When true, omit workspace; the server sends an explicit empty workspace to Memento.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "importance": {
         "description": "Importance score 0.0–1.0",
@@ -5315,7 +5339,7 @@
         "type": "string"
       },
       "workspace": {
-        "description": "Optional for local storage. Memento requires workspace, channel_id, global=true or MEMENTO_WORKSPACE.",
+        "description": "Optional for local storage. For Memento, omit workspace with global=true; otherwise supply workspace, channel_id or MEMENTO_WORKSPACE.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -7531,7 +7555,7 @@
   },
   {
     "category": "ops",
-    "description": "This phone's connection: {device: {device_id, name, linked, connected_at, expires_at}, features: {cards}}. Use extends it to 90 days at most once a day. 401 device_unknown, device_revoked or device_expired. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
+    "description": "This phone's connection: {device: {device_id, name, linked, connected_at, expires_at}, features: {cards, signed_query, access}}. signed_query is true; access is none, read, talk or manage. Use extends it to 90 days at most once a day. 401 device_unknown, device_revoked or device_expired. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
     "method": "GET",
     "path": "/api/mobile/v2/device",
     "subcategory": "auth"
@@ -7758,7 +7782,7 @@
   },
   {
     "category": "agents",
-    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, multiple, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, ordinals, label, selected_at, selected_by, source} or null; ordinals lists the chosen option numbers and is empty with a null label when nothing was chosen, ordinal is null when multiple; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
+    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, multiple, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed, forum_only or null), options, selection ({ordinal, ordinals, label, selected_at, selected_by, source} or null; ordinals lists the chosen option numbers and is empty with a null label when nothing was chosen, ordinal is null when multiple; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
     "method": "GET",
     "params": {
       "status": {
@@ -7996,10 +8020,31 @@
   },
   {
     "category": "queue",
-    "description": "List the registered workspaces by name with `order` and `project_count` (archived projects are not counted). A workspace that left agentdesk.yaml but still has projects comes last, named by its id. Carries an ETag.",
+    "description": "List the registered workspaces by name with `order` and `project_count` (archived projects are not counted). A workspace that left agentdesk.yaml but still has projects comes last, named by its id. `worktree_dirs` maps a computer name to the folder that holds its project worktrees; a computer that is not listed uses the built-in folder. Carries an ETag.",
     "method": "GET",
     "path": "/api/workspaces",
     "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Set where project worktrees go on each computer and save it to agentdesk.yaml. New items use the folder; an item keeps the folder it started in. Each path is checked on its own computer. 422 `worktree_dir_unusable` with the cause when the path is not absolute, is missing, goes through a link, is the top of a disk, cannot be written, or its computer does not answer. 409 `workspace_on_hub` on a runner. 404 for an unknown workspace.",
+    "method": "PATCH",
+    "path": "/api/workspaces/{id}",
+    "subcategory": "projects",
+    "params": {
+      "id": {
+        "description": "Workspace id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "worktree_dirs": {
+        "description": "Computer name to absolute folder path; null returns that computer to the built-in folder. Computers left out keep their value.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      }
+    }
   },
   {
     "category": "queue",
@@ -8180,7 +8225,7 @@
   },
   {
     "category": "queue",
-    "description": "Read the current pipeline definition and its revision.",
+    "description": "Read the current pipeline definition and its revision. pipeline.uses lists stage groups copied from other projects; updates lists the groups whose stages differ in a newer source revision.",
     "method": "GET",
     "params": {
       "id": {
@@ -8199,10 +8244,16 @@
     "method": "PUT",
     "params": {
       "definition": {
-        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question.",
+        "description": "Whole pipeline definition. An agent stage may list its own assignees in run.candidates, using the same shape as roles entries; the stage then uses that list instead of roles[run.agent], and the role needs no entry in roles. An empty list is refused. This list is separate from the numeric stage field candidates, which is the number of drafts. When an agent judges a stage whose agent produces a commit, at least one judge of another provider must remain whichever maker is picked; otherwise the save is refused with judge_without_other_subject. A human judge may omit run.decision.images, or list 1 to 4 distinct file output names of the stage named by judges. The server attaches those images in order, subject to the decision attachment limit; missing images are named in the question. One entry of stages may instead be {\"use\": {project, revision, name, stages, bind}}: the server copies those stages from that saved revision of another project, renames stage ids in id, needs, judges, on_fail and each by bind, and stores plain stages. A later save that leaves the copied stages unchanged keeps their origin; changing one is refused with shared_stage_changed. To move to a newer revision, replace the copied stages with a new use entry. The reply to a save with use or detach also carries the expanded definition and uses. Other refusals: shared_stage_self, shared_stage_missing, shared_stage_nested, shared_stage_name_repeated.",
         "location": "body",
         "required": true,
         "type": "object"
+      },
+      "detach": {
+        "description": "Names of shared stage groups to turn into ordinary stages that can be edited here.",
+        "location": "body",
+        "required": false,
+        "type": "array"
       },
       "dry_run": {
         "description": "Check only.",
@@ -8309,11 +8360,11 @@
   },
   {
     "category": "queue",
-    "description": "The project id belongs in the URL. The JSON body must contain a separate id for the new item, for example {\"id\":\"review\",\"title\":\"Review changes\"}. Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "The project id belongs in the URL. The JSON body must contain a separate id for the new item, for example {\"id\":\"review\",\"title\":\"Review changes\"}. Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`, except agents (`X-Agent-Id`) must send non-empty `acceptance` or get 422 `acceptance_required`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
-        "description": "`{id, text}` completion criteria.",
+        "description": "`{id, text}` completion criteria. Required (non-empty) when called with `X-Agent-Id` (422 `acceptance_required`).",
         "location": "body",
         "required": false,
         "type": "array"
@@ -8644,7 +8695,7 @@
         "type": "integer"
       },
       "stage": {
-        "description": "Stage to redo.",
+        "description": "Stage to redo. A failed tool stage runs again alone.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -8924,6 +8975,21 @@
       }
     },
     "path": "/api/project-runs/{run}/receipt",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Ask the computer that answers whether it can use a folder for project worktrees. Returns null when it can, or the reason when it cannot. PATCH /api/workspaces/{id} calls it on the computer being set.",
+    "method": "GET",
+    "params": {
+      "path": {
+        "description": "Absolute folder path on that computer.",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-worktree-dir",
     "subcategory": "projects"
   },
   {

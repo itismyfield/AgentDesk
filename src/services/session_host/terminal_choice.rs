@@ -182,6 +182,11 @@ pub fn saved_mode(channel: u64) -> Option<Mode> {
     choices().modes.get(&channel)?.clone().ok()?
 }
 
+#[cfg(unix)]
+pub fn terminal_open(channel: u64, provider: &str) -> bool {
+    matches!(choices().live_for(channel, provider), Some((_, Mode::Tui)))
+}
+
 pub fn end_switch(channel: u64, committed: bool) {
     let mut choices = changing();
     let Some(moved) = choices.switching.remove(&channel).filter(|_| committed) else {

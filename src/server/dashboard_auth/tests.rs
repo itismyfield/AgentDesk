@@ -208,3 +208,37 @@ async fn dashboard_websocket_handshake_uses_ticket_or_bearer_never_query_token()
     server.abort();
     let _ = server.await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn device_ticket_is_single_use_and_expires() {
+    let access = DashboardAccess::new(&config());
+    let port = access.clone().devices_only();
+    let browser = headers("http://192.0.2.1:8791");
+    let device = DeviceUser(Uuid::new_v4());
+    let (ticket, ttl) = port.issue_to_device(device).unwrap();
+    assert_eq!(ttl, 15);
+    assert!(!access.authorize_ws(&browser, Some("other")));
+    assert_eq!(access.device_of(&ticket).unwrap().0, device.0);
+    assert!(access.device_of(&ticket).is_none());
+    let (expired, _) = port.issue_to_device(device).unwrap();
+    access
+        .tickets
+        .lock()
+        .unwrap()
+        .values_mut()
+        .for_each(|t| t.expires = Instant::now());
+    assert!(port.device_of(&expired).is_none());
+    let (own, _) = access.issue(&browser).unwrap();
+    assert!(port.device_of(&own).is_none());
+    assert!(!port.authorize_ws(&browser, Some(&own)));
+    assert!(access.authorize_ws(&browser, Some(&own)));
+
+    let socket = DeviceSocket {
+        device,
+        devices: DashboardState::new(None, Some(1)),
+        open: Arc::new(DashMap::from_iter([(device.0, 1)])),
+    };
+    let started = tokio::time::Instant::now();
+    socket.ended().await;
+    assert_eq!(started.elapsed(), DEVICE_UNCONFIRMED);
+}

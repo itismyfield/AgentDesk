@@ -157,28 +157,6 @@ pub(crate) async fn run(
         .dashboard
         .then(|| dashboard_events::spawn(runtime_pool, broadcast_tx.clone()));
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
-    let control_plane_auth_state = routes::AppState {
-        pg_pool: pg_pool.clone(),
-        config: Arc::new(config.clone()),
-        broadcast_tx: broadcast_tx.clone(),
-        batch_buffer: batch_buffer.clone(),
-        health_registry: health_registry.clone(),
-        cluster_instance_id: Some(cluster_instance_id.clone()),
-    };
-
-    routes::start_imessage(crate::services::imsg_reply::channel_role(), || {
-        control_plane_auth_state.clone()
-    });
-    let app = web_surface::router(
-        control_plane_auth_state,
-        &dashboard_dir,
-        _claude_tui_hook_endpoint.is_some(),
-    );
-    let app = match dashboard_reads {
-        Some(reads) => app.layer(axum::Extension(reads)),
-        None => app,
-    };
-
     let (bind_host, bind_decision) = routes::resolve_secure_bind_host(&config);
     bind_security_diagnostics::log_decision(&config, &bind_host, &bind_decision);
     let addr = format!("{}:{}", bind_host, config.server.port);
@@ -197,8 +175,49 @@ pub(crate) async fn run(
         })?;
     let addr = listener.local_addr()?;
     crate::config::test_instance::lifecycle::bound_listener(addr).map_err(anyhow::Error::msg)?;
+    let device_listener = match config.mobile.listen_port {
+        Some(port) if modules.dashboard => open_device_port(port).await,
+        Some(port) => {
+            tracing::warn!(
+                port,
+                "mobile.listen_port stays closed: it needs runtime_profile full"
+            );
+            None
+        }
+        None => None,
+    };
+    let mut served_config = config.clone();
+    if device_listener.is_none() {
+        served_config.mobile.access = crate::config::MobileAccess::None;
+    }
+
+    let control_plane_auth_state = routes::AppState {
+        pg_pool: pg_pool.clone(),
+        config: Arc::new(served_config),
+        broadcast_tx: broadcast_tx.clone(),
+        batch_buffer: batch_buffer.clone(),
+        health_registry: health_registry.clone(),
+        cluster_instance_id: Some(cluster_instance_id.clone()),
+    };
+
+    routes::start_imessage(crate::services::imsg_reply::channel_role(), || {
+        control_plane_auth_state.clone()
+    });
+    let (app, devices) = web_surface::router(
+        control_plane_auth_state,
+        &dashboard_dir,
+        _claude_tui_hook_endpoint.is_some(),
+    );
+    let app = match dashboard_reads {
+        Some(reads) => app.layer(axum::Extension(reads)),
+        None => app,
+    };
+
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
+    let devices = device_listener
+        .zip(devices)
+        .map(|(listener, router)| axum::serve(listener, router).into_future());
     tracing::info!("HTTP server listening on {addr}");
     on_listening(addr);
     let server = axum::serve(
@@ -225,8 +244,28 @@ pub(crate) async fn run(
     tokio::select! {
         result = serve => result?,
         () = refresh => {}
+        result = async {
+            match devices {
+                Some(devices) => devices.await,
+                None => std::future::pending().await,
+            }
+        } => result?,
     }
     Ok(())
+}
+
+async fn open_device_port(port: u16) -> Option<tokio::net::TcpListener> {
+    let addr = format!("127.0.0.1:{port}");
+    match crate::services::platform::network::bind_tcp_listener(&addr).await {
+        Ok(listener) => {
+            tracing::info!("device port listening on {addr}");
+            Some(listener)
+        }
+        Err(error) => {
+            tracing::error!(%addr, %error, "device port could not open; connected phones cannot read");
+            None
+        }
+    }
 }
 
 async fn record_github_sync_execution_pg(

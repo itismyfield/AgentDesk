@@ -141,12 +141,12 @@ impl ChannelStop {
             .await
     }
 
-    pub async fn cancel_user(&self) -> StopCancel {
+    pub async fn cancel_user(&self, reason: &str) -> StopCancel {
         if !self.same_actor() {
             return StopCancel::NotCurrent;
         }
         let mailbox = &self.mailbox;
-        let reason = CancelSource::ExplicitStop.as_label().to_owned();
+        let reason = reason.to_owned();
         let expected = self.token.clone();
         mailbox
             .cancel_active_turn_if_current_unless_hosted(expected, reason)
@@ -618,7 +618,10 @@ async fn stop_current(
             CommandStop::HostRefused
         }
     } else {
-        match stop.cancel_user().await {
+        match stop
+            .cancel_user(CancelSource::ExplicitStop.as_label())
+            .await
+        {
             StopCancel::NotCurrent => CommandStop::NoActiveTurn,
             StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,
             StopCancel::Published(_) => CommandStop::Stop(stop),

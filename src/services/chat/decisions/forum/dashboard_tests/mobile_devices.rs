@@ -75,6 +75,33 @@ impl Phone {
         signed(app, (method, path), &proof, "", &[]).await
     }
 
+    async fn post_json(&self, app: &Router, path: &str, body: &Value) -> Reply {
+        let body = body.to_string();
+        let proof = self.key.proof("POST", path, &body);
+        signed(
+            app,
+            ("POST", path),
+            &proof,
+            &body,
+            &[("content-type", "application/json")],
+        )
+        .await
+    }
+
+    async fn post_loopback(&self, app: &Router, path: &str, body: &Value) -> Reply {
+        let body = body.to_string();
+        let proof = self.key.proof("POST", path, &body);
+        signed_with_peer(
+            app,
+            ("POST", path),
+            &proof,
+            &body,
+            &[("content-type", "application/json")],
+            Some(std::net::SocketAddr::from(([127, 0, 0, 1], 43210))),
+        )
+        .await
+    }
+
     fn opening(&self) -> String {
         let link = json!({
             "aud": ORIGIN, "iat": chrono::Utc::now().timestamp(),
@@ -132,11 +159,27 @@ async fn signed(
     body: &str,
     extra: &[(&str, &str)],
 ) -> Reply {
+    signed_with_peer(app, (method, path), proof, body, extra, None).await
+}
+
+async fn signed_with_peer(
+    app: &Router,
+    (method, path): (&str, &str),
+    proof: &str,
+    body: &str,
+    extra: &[(&str, &str)],
+    peer: Option<std::net::SocketAddr>,
+) -> Reply {
     let mut request = Request::builder().method(method).uri(path);
     for (name, value) in [("dpop", proof)].iter().chain(extra) {
         request = request.header(*name, *value);
     }
-    let request = request.body(Body::from(body.to_string())).unwrap();
+    let mut request = request.body(Body::from(body.to_string())).unwrap();
+    if let Some(addr) = peer {
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+    }
     let response = app.clone().oneshot(request).await.unwrap();
     let (parts, body) = response.into_parts();
     let bytes = to_bytes(body, 1 << 20).await.unwrap();
@@ -537,4 +580,1084 @@ async fn mobile_device_revoked_from_any_side_stays_out_of_both_roads_after_resta
         401
     );
     rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mobile_device_request_covers_its_query_and_is_looked_up_and_limited_first_pg() {
+    let rig = Rig::new().await;
+    let (app, _) = rig.servers(false);
+    rig.start_bot();
+    let (phone, stranger) = (Phone::new(), Phone::new());
+    assert_eq!(
+        refused(&stranger.ask(&app, "GET", DEVICE).await),
+        (401, "device_unknown")
+    );
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM mobile_request_proofs")
+            .await,
+        0
+    );
+
+    phone.connect(&rig, &app).await;
+    let asked = format!("{DEVICE}?a=1&b=2");
+    let own = phone.ask(&app, "GET", &asked).await;
+    assert_eq!(own.status, 200, "{}", own.body);
+    assert_eq!(own.body["features"]["signed_query"], true);
+    for path in [
+        "",
+        "?",
+        "?a=1",
+        "?b=2&a=1",
+        "?a=1&b=3",
+        "?a=1&b=2&c=3",
+        "?a=1&b=%32",
+    ] {
+        let proof = phone.key.proof("GET", &asked, "");
+        let path = format!("{DEVICE}{path}");
+        let changed = signed(&app, ("GET", &path), &proof, "", &[]).await;
+        assert_eq!(refused(&changed), (401, "invalid_proof"), "{path}");
+    }
+
+    let mut limited = phone.ask(&app, "GET", DEVICE).await;
+    for _ in 0..240 {
+        if limited.status == 429 {
+            break;
+        }
+        limited = phone.ask(&app, "GET", DEVICE).await;
+    }
+    assert_eq!(refused(&limited), (429, "device_rate_limited"));
+    assert!(limited.headers.contains_key("retry-after"));
+    rig.close().await;
+}
+
+const READS: [(&str, &str); 6] = [
+    ("GET", "/api/agents?last_talk=1"),
+    ("GET", "/api/agents/asker/turn"),
+    (
+        "GET",
+        "/api/agents/asker/transcripts?limit=1&events=summary",
+    ),
+    ("GET", "/api/agents/asker/transcripts/phone-turn"),
+    ("GET", "/api/agents/asker/transcripts/live"),
+    ("POST", "/api/auth/ws-ticket"),
+];
+
+const UNLISTED: [(&str, &str); 15] = [
+    ("GET", "/"),
+    ("GET", "/index.html"),
+    ("GET", "/api/missing"),
+    ("GET", "/api/settings"),
+    ("GET", "/api/agents/asker"),
+    ("GET", "/api/agents/"),
+    ("GET", "/api//agents"),
+    ("GET", "/api/%61gents"),
+    ("GET", "/api/agents/../agents"),
+    ("HEAD", "/api/agents"),
+    ("POST", "/api/agents"),
+    ("POST", "/ws"),
+    ("POST", "/hooks/claude/Stop"),
+    ("POST", "/api/agents/asker/turn/deliver"),
+    ("GET", "/api/mobile/v2/device"),
+];
+
+impl Rig {
+    fn listeners(&self, token: Option<&str>, access: &str) -> (Router, Router) {
+        self.listeners_on(token, access, None)
+    }
+
+    fn listeners_on(
+        &self,
+        token: Option<&str>,
+        access: &str,
+        registry: Option<Arc<HealthRegistry>>,
+    ) -> (Router, Router) {
+        let mut config = crate::config::Config::default();
+        config.server.auth_token = token.map(str::to_string);
+        config.discord.owner_id = Some(OWNER);
+        config.mobile = serde_json::from_value(json!({
+            "public_origin": ORIGIN, "link_required": true, "listen_port": 8792, "access": access,
+        }))
+        .unwrap();
+        crate::config::validate_config(&config).unwrap();
+        let events = crate::eventbus::new_broadcast();
+        let pool = self.pool.clone();
+        let (usual, devices) = crate::server::routes::listeners_with_pg_on(
+            config.clone(),
+            events.clone(),
+            registry.clone(),
+            pool.clone(),
+        );
+        config.mobile.listen_port = None;
+        let unset = crate::server::routes::listeners_with_pg_on(config, events, registry, pool);
+        assert!(unset.1.is_none());
+        (usual, devices.unwrap())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_port_opens_seven_addresses_and_only_to_a_connected_signature_pg() {
+    let rig = Rig::new().await;
+    let (app, server) = rig.servers(false);
+    rig.start_bot();
+    let (phone, stranger) = (Phone::new(), Phone::new());
+    phone.connect(&rig, &app).await;
+    let cookie = rig.login(&server).await;
+    rig.sql(
+        "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, user_message)
+         VALUES ('phone-turn', '42', 'asker', 'hello')",
+    )
+    .await;
+
+    for token in [None, Some("dashboard-fixture")] {
+        let (usual, port) = rig.listeners(token, "read");
+        let (_, closed) = rig.listeners(token, "none");
+        for (method, path) in READS.into_iter().chain(UNLISTED) {
+            for app in [&port, &closed] {
+                for extra in [
+                    &[][..],
+                    &[("host", "localhost"), ("origin", "https://localhost")][..],
+                ] {
+                    let bare = signed(app, (method, path), "", "", extra).await;
+                    assert_eq!(bare.status, 401, "{token:?} {method} {path}");
+                }
+                for held in [
+                    ("authorization", "Bearer dashboard-fixture"),
+                    ("cookie", cookie.as_str()),
+                    ("x-agent-id", "asker"),
+                ] {
+                    let other = signed(app, (method, path), "", "", &[held]).await;
+                    assert_eq!(other.status, 403, "{token:?} {method} {path} {held:?}");
+                }
+            }
+        }
+        for (method, path) in READS {
+            let read = phone.ask(&port, method, path).await;
+            assert_eq!(read.status, 200, "{method} {path}: {}", read.body);
+            assert_eq!(read.headers["cache-control"], "private, no-store");
+            assert_eq!(
+                refused(&phone.ask(&closed, method, path).await),
+                (403, "device_route_not_allowed")
+            );
+            assert_eq!(
+                refused(&stranger.ask(&port, method, path).await),
+                (401, "device_unknown")
+            );
+        }
+        for (method, path) in UNLISTED {
+            let unlisted = phone.ask(&port, method, path).await;
+            assert_eq!(unlisted.status, 403, "{method} {path}");
+        }
+
+        let agents = READS[0].1;
+        let proof = phone.key.proof("GET", agents, "");
+        let forwarded = [("x-agentdesk-forwarded-by", "other")];
+        let forwarded = signed(&port, ("GET", agents), &proof, "", &forwarded).await;
+        assert_eq!(refused(&forwarded), (403, "device_route_not_allowed"));
+        let proof = phone.key.proof("GET", agents, "");
+        for (method, path, body, reason) in [
+            ("GET", "/api/agents?last_talk=0", "", "invalid_proof"),
+            ("GET", "/api/agents", "", "invalid_proof"),
+            ("POST", agents, "", "invalid_proof"),
+            ("GET", agents, "{}", "body_mismatch"),
+        ] {
+            let changed = signed(&port, (method, path), &proof, body, &[]).await;
+            assert_eq!(refused(&changed), (401, reason), "{method} {path} {body}");
+        }
+        assert_eq!(
+            signed(&port, ("GET", agents), &proof, "", &[]).await.status,
+            200
+        );
+        let (_, other_server) = rig.listeners(token, "read");
+        for app in [&port, &other_server] {
+            let again = signed(app, ("GET", agents), &proof, "", &[]).await;
+            assert_eq!(refused(&again), (401, "proof_reused"));
+        }
+
+        let host = [("host", "localhost")];
+        let usual_proof = phone.key.proof("GET", agents, "");
+        let unsigned = signed(&usual, ("GET", agents), &usual_proof, "", &host).await;
+        let expected = if token.is_some() { 401 } else { 200 };
+        assert_eq!(
+            unsigned.status, expected,
+            "the usual port ignores a signature"
+        );
+        let dashboard = http(&usual, ("GET", agents), &cookie, Value::Null).await;
+        assert_eq!(dashboard.status, 200);
+        let session = http(&usual, ("GET", "/api/user-session"), &cookie, Value::Null).await;
+        assert_eq!(session.body["authenticated"], true);
+    }
+
+    let (_, port) = rig.listeners(None, "read");
+    for (ended, reason) in [
+        (
+            "UPDATE mobile_devices SET expires_at = NOW()",
+            "device_expired",
+        ),
+        (
+            "UPDATE mobile_devices SET revoked_at = NOW()",
+            "device_revoked",
+        ),
+    ] {
+        rig.sql(ended).await;
+        for (method, path) in READS {
+            assert_eq!(
+                refused(&phone.ask(&port, method, path).await),
+                (401, reason),
+                "{method} {path}"
+            );
+        }
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_ticket_keeps_its_limits_on_either_port_pg() {
+    use futures::StreamExt;
+    use tokio_tungstenite::{connect_async, tungstenite::Error};
+
+    let rig = Rig::new().await;
+    let (app, _) = rig.servers(false);
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(&rig, &app).await;
+    for token in [None, Some("dashboard-fixture")] {
+        let (usual, port) = rig.listeners(token, "read");
+        let mut urls = Vec::new();
+        for app in [&port, &usual] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            urls.push(format!("ws://{}/ws", listener.local_addr().unwrap()));
+            let app = app.clone();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        }
+        let ticket = async || {
+            let issued = phone.ask(&port, "POST", "/api/auth/ws-ticket").await;
+            issued.body["ticket"].as_str().unwrap().to_string()
+        };
+        let status = async |url: &str| match connect_async(url).await {
+            Ok((socket, _)) => Ok(socket),
+            Err(Error::Http(refused)) => Err(refused.status().as_u16()),
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(status(&urls[0]).await.err(), Some(401));
+        let expected = token.map(|_| 401);
+        assert_eq!(status(&urls[1]).await.err(), expected, "{token:?}");
+        let origin = "http://localhost";
+        let browser = [
+            ("host", "localhost"),
+            ("origin", origin),
+            ("authorization", "Bearer dashboard-fixture"),
+        ];
+        let browser = signed(&usual, ("POST", "/api/auth/ws-ticket"), "", "", &browser).await;
+        let browser = browser.body["ticket"].as_str().unwrap();
+        let browser = status(&format!("{}?ticket={browser}", urls[0])).await;
+        assert_eq!(browser.err(), Some(401));
+
+        let mut open = Vec::new();
+        for url in [&urls[0], &urls[1], &urls[0], &urls[1]] {
+            let url = format!("{url}?ticket={}", ticket().await);
+            open.push(status(&url).await.unwrap());
+            assert_eq!(status(&url).await.err(), Some(401));
+        }
+        for url in &urls {
+            let url = format!("{url}?ticket={}", ticket().await);
+            assert_eq!(status(&url).await.err(), Some(429));
+        }
+        for socket in &mut open {
+            let first = socket.next().await.unwrap().unwrap();
+            assert!(first.to_text().unwrap().contains("connected"));
+        }
+    }
+    rig.close().await;
+}
+
+fn install_asker_config() {
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(json!([{
+        "id": "asker",
+        "name": "asker",
+        "provider": "claude",
+        "channels": {"claude": {"id": CHANNEL.to_string()}}
+    }]))
+    .unwrap();
+    crate::config_live_reload::install(config);
+}
+
+async fn prepare_owner_channel(
+    rig: &Rig,
+) -> (
+    crate::services::chat::status::HostedReadyChannel,
+    Option<Arc<dyn Fn() + Send + Sync>>,
+) {
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
+
+    rig.shared
+        .http
+        .cached_bot_token
+        .set("test-token".into())
+        .ok();
+    let hosted = crate::services::chat::status::HostedReadyChannel::claude(CHANNEL);
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "1").unwrap();
+    let id = ChannelId::new(CHANNEL);
+    crate::services::chat::host_defer_gate::tests::map_channel(&rig.shared, id, "phone-test").await;
+    crate::services::chat::status::end_turn(&rig.shared, CHANNEL).await;
+    let previous = set_owner_wake_for_tests(id, Some(Arc::new(|| {})));
+    let mailbox = rig.shared.mailbox(id);
+    let hashes = rig
+        .registry
+        .registered_token_hashes(&ProviderKind::Claude)
+        .await;
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &hashes[0], None);
+    mailbox.v2_ensure_channel(&persistence, id).await.unwrap();
+    (hosted, previous)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_cannot_send_to_a_channel_outside_the_agent_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+
+    let rig = Rig::with_env_lock().await;
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    install_asker_config();
+    let (app, _) = rig.servers(false);
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(&rig, &app).await;
+    let (hosted, previous) = prepare_owner_channel(&rig).await;
+    let (_, talk) = rig.listeners_on(
+        Some("dashboard-fixture"),
+        "talk",
+        Some(rig.registry.clone()),
+    );
+
+    let outside = phone
+        .post_json(
+            &talk,
+            "/api/agents/asker/turn/deliver",
+            &json!({
+                "text": "outside",
+                "author_discord_user_id": OWNER.to_string(),
+                "channel_id": (CHANNEL + 999).to_string(),
+                "origin_id": "phone-outside-1",
+            }),
+        )
+        .await;
+    assert_eq!(outside.status, 403, "{}", outside.body);
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM imsg_reply_obligations")
+            .await,
+        0
+    );
+
+    let missing = phone
+        .post_json(
+            &talk,
+            "/api/agents/missing-agent/turn/deliver",
+            &json!({
+                "text": "hello",
+                "author_discord_user_id": OWNER.to_string(),
+                "origin_id": "phone-missing-1",
+            }),
+        )
+        .await;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+
+    drop(hosted);
+    set_owner_wake_for_tests(ChannelId::new(CHANNEL), previous);
+    drop(live);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_message_author_is_the_signed_user_pg() {
+    use crate::db::postgres::shared_config::{Setting, insert_choice};
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::button_cards::fixtures::permission_prompt;
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+
+    let rig = Rig::with_env_lock().await;
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    install_asker_config();
+    let (app, _) = rig.servers(false);
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(&rig, &app).await;
+    let (hosted, previous) = prepare_owner_channel(&rig).await;
+    let (_, talk) = rig.listeners_on(
+        Some("dashboard-fixture"),
+        "talk",
+        Some(rig.registry.clone()),
+    );
+
+    let wrong_author = phone
+        .post_json(
+            &talk,
+            "/api/agents/asker/turn/deliver",
+            &json!({
+                "text": "impersonated",
+                "author_discord_user_id": STRANGER.to_string(),
+                "origin_id": "phone-wrong-author",
+            }),
+        )
+        .await;
+    assert_eq!(wrong_author.status, 403, "{}", wrong_author.body);
+    assert_eq!(wrong_author.body["error"], "author_mismatch");
+
+    for missing_origin in [
+        json!({"text": "no origin", "author_discord_user_id": OWNER.to_string()}),
+        json!({"text": "blank origin", "author_discord_user_id": OWNER.to_string(), "origin_id": "   "}),
+    ] {
+        let reply = phone
+            .post_json(&talk, "/api/agents/asker/turn/deliver", &missing_origin)
+            .await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert_eq!(reply.body["error"], "origin_id_required");
+    }
+
+    for reserved in [
+        "handoff",
+        "a2ui_card",
+        "decision",
+        "imessage",
+        "routine-runtime",
+    ] {
+        let reply = phone
+            .post_json(
+                &talk,
+                "/api/agents/asker/turn/deliver",
+                &json!({
+                    "text": "special source",
+                    "author_discord_user_id": OWNER.to_string(),
+                    "source": reserved,
+                    "origin_id": format!("phone-src-{reserved}"),
+                }),
+            )
+            .await;
+        assert_eq!(reply.status, 403, "{reserved}: {}", reply.body);
+        assert_eq!(reply.body["error"], "source_not_allowed");
+    }
+
+    let perm_nonce = Uuid::new_v4().simple().to_string();
+    let trust_nonce = Uuid::new_v4().simple().to_string();
+    let opened = Uuid::new_v4();
+    let perm_card = json!({
+        "boot": opened,
+        "provider": "claude",
+        "bot": rig.shared.token_hash,
+        "nonce": perm_nonce,
+        "opened": opened,
+        "guild": GUILD,
+        "channel": CHANNEL,
+        "message": 41,
+        "state": "open",
+        "revision": 1,
+        "shown": 1,
+        "tool_permission": true,
+        "deadline": chrono::Utc::now() + chrono::TimeDelta::minutes(10),
+        "prompt": permission_prompt("Claude Bash\necho hi"),
+    });
+    let trust_card = json!({
+        "boot": opened,
+        "provider": "claude",
+        "bot": rig.shared.token_hash,
+        "nonce": trust_nonce,
+        "opened": opened,
+        "guild": GUILD,
+        "channel": CHANNEL,
+        "message": 42,
+        "state": "open",
+        "revision": 1,
+        "shown": 1,
+        "tool_permission": true,
+        "prompt": {"title": "Claude 권한 요청", "text": "폴더 신뢰", "choices": ["trust", "deny"]},
+    });
+    insert_choice(&rig.pool, &perm_nonce, &perm_card.to_string())
+        .await
+        .unwrap();
+    insert_choice(&rig.pool, &trust_nonce, &trust_card.to_string())
+        .await
+        .unwrap();
+
+    for (idx, text) in [(1, "!allowall"), (2, "trust")] {
+        let sent = phone
+            .post_json(
+                &talk,
+                "/api/agents/asker/turn/deliver",
+                &json!({
+                    "text": text,
+                    "author_discord_user_id": OWNER.to_string(),
+                    "source": "custom-client",
+                    "origin_id": format!("phone-text-{idx}"),
+                }),
+            )
+            .await;
+        assert_eq!(sent.status, 200, "{}", sent.body);
+    }
+
+    let mailbox = rig.shared.mailbox(ChannelId::new(CHANNEL));
+    let state = mailbox
+        .v2_request(|owner| owner.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let mut origins = Vec::new();
+    for binding in state["admission_binds"].as_array().unwrap() {
+        let context = &binding["context"];
+        assert_eq!(context["original"]["author_id"], OWNER);
+        let execution = &context["execution"];
+        assert_eq!(execution["request_owner"], OWNER);
+        assert_eq!(execution["source"], "phone");
+        let human = &execution["metadata"]["human_input"];
+        assert_eq!(human["source"], "phone");
+        assert_eq!(human["author_discord_user_id"], OWNER.to_string());
+        origins.push(human["origin_id"].as_str().unwrap());
+    }
+    origins.sort_unstable();
+    assert_eq!(origins, ["phone-text-1", "phone-text-2"]);
+    for nonce in [&perm_nonce, &trust_nonce] {
+        let raw = Setting("session_choice", nonce)
+            .read(&rig.pool)
+            .await
+            .unwrap()
+            .unwrap();
+        let stored: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(stored["state"], "open");
+        assert!(stored.get("answered_by").is_none_or(Value::is_null));
+    }
+
+    drop(hosted);
+    set_owner_wake_for_tests(ChannelId::new(CHANNEL), previous);
+    drop(live);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_is_never_a_local_operator_pg() {
+    let rig = Rig::new().await;
+    let (app, _) = rig.servers(false);
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(&rig, &app).await;
+
+    for token in [None, Some("dashboard-fixture")] {
+        let (_, manage) = rig.listeners_on(token, "manage", Some(rig.registry.clone()));
+        for action in ["stop", "resume"] {
+            let reply = phone
+                .post_loopback(
+                    &manage,
+                    "/api/automations/control",
+                    &json!({"action": action, "scope": "all"}),
+                )
+                .await;
+            assert_eq!(reply.status, 403, "{token:?} {action}: {}", reply.body);
+            assert_eq!(reply.body["error"], "global_stop_local_operator_only");
+        }
+        assert!(
+            crate::db::global_stop::current(&rig.pool)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let listed = phone.ask(&manage, "GET", "/api/automations").await;
+        assert_eq!(listed.status, 200, "{}", listed.body);
+        assert!(listed.body["items"].is_array());
+
+        let item_stop = phone
+            .post_loopback(
+                &manage,
+                "/api/automations/control",
+                &json!({"action": "stop", "scope": "item", "id": "delegation:missing"}),
+            )
+            .await;
+        assert_eq!(item_stop.status, 404, "{}", item_stop.body);
+
+        let mode_path = format!("/api/channels/{CHANNEL}/mode");
+        let image_path = format!("/api/decision-inbox/{}/images/0", Uuid::new_v4());
+        for (method, path) in [
+            ("GET", "/api/settings"),
+            ("PATCH", "/api/settings/runtime-config"),
+            ("GET", "/api/agents/asker"),
+            ("POST", "/api/agents/asker/turn/start"),
+            ("POST", mode_path.as_str()),
+            ("POST", "/api/decision"),
+            ("POST", "/api/decisions"),
+            ("GET", "/api/routines"),
+            ("GET", "/api/users"),
+            ("GET", "/api/user-session"),
+            ("GET", "/api/mobile/v2/device"),
+            ("GET", "/api/mobile/v2/bridge/revocations"),
+            ("GET", "/api/automations/inputs"),
+            ("GET", image_path.as_str()),
+        ] {
+            let reply = phone.ask(&manage, method, path).await;
+            assert_eq!(
+                refused(&reply),
+                (403, "device_route_not_allowed"),
+                "{token:?} {method} {path}"
+            );
+        }
+    }
+    rig.close().await;
+}
+
+async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::chat::status::{claim_kinded, end_turn};
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+
+    let (hosted, previous) = prepare_owner_channel(rig).await;
+    let _active = claim_kinded(&rig.shared, CHANNEL, ActiveTurnKind::UserOrAgent).await;
+    let valid_body = json!({
+        "text": "hello from phone",
+        "author_discord_user_id": OWNER.to_string(),
+        "channel_id": CHANNEL.to_string(),
+        "origin_id": "phone-direct-1",
+    });
+    let sent = phone
+        .post_json(talk, "/api/agents/asker/turn/deliver", &valid_body)
+        .await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    assert_eq!(sent.body["delivery"], "queued", "{}", sent.body);
+    assert_eq!(sent.body["channel_id"], CHANNEL.to_string());
+    let replayed = phone
+        .post_json(talk, "/api/agents/asker/turn/deliver", &valid_body)
+        .await;
+    assert_eq!(replayed.status, 200, "{}", replayed.body);
+    assert_eq!(replayed.body, sent.body);
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM imsg_reply_obligations")
+            .await,
+        1
+    );
+
+    let queued_path = format!("/api/channels/{CHANNEL}/queued-inputs");
+    let queued = phone.ask(talk, "GET", &queued_path).await;
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    assert_eq!(queued.body["count"], 1, "{}", queued.body);
+    assert_eq!(queued.body["inputs"][0]["text"], valid_body["text"]);
+    let cancel_path = format!("/api/channels/{CHANNEL}/queued-inputs/cancel");
+    let cancelled = phone.post_json(talk, &cancel_path, &json!({})).await;
+    assert_eq!(cancelled.status, 200, "{}", cancelled.body);
+    let after_cancel = phone.ask(talk, "GET", &queued_path).await;
+    assert_eq!(after_cancel.status, 200, "{}", after_cancel.body);
+    assert_eq!(after_cancel.body["count"], 0, "{}", after_cancel.body);
+
+    end_turn(&rig.shared, CHANNEL).await;
+    let clear_path = format!("/api/channels/{CHANNEL}/clear");
+    for forwarded in [
+        json!({"reason": "new chat", "discord_actor": OWNER}),
+        json!({"reason": "new chat", "idle_family": [CHANNEL]}),
+    ] {
+        let refused_clear = phone.post_json(talk, &clear_path, &forwarded).await;
+        assert_eq!(refused_clear.status, 409, "{}", refused_clear.body);
+        assert_eq!(refused_clear.body["error"], "unverified forwarded clear");
+    }
+
+    drop(hosted);
+    let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
+    let cleared = phone
+        .post_json(talk, &clear_path, &json!({"reason": "new chat"}))
+        .await;
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert_eq!(cleared.body["cleared"], true, "{}", cleared.body);
+
+    set_owner_wake_for_tests(ChannelId::new(CHANNEL), previous);
+}
+
+async fn stop_older_channel(rig: &Rig, phone: &Phone) {
+    use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::restarted_stop_tests::record_reply;
+    use crate::services::chat::input::test_fixture::StoredRuntime;
+    use crate::services::chat::stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
+    use crate::services::chat::stop::codex_stop_delivery_test_support::{Case, Switch};
+    use crate::services::session_host::session_fixture_tests::NODE;
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    let _switch = Switch::on();
+    let root = tempfile::tempdir().unwrap();
+    let _log = TestBindingRoot::enter(Some(root.path()));
+    let case = Case::new(
+        crate::services::chat::make_shared_data_for_tests_with_storage,
+        &rig.pool,
+        root.path(),
+        ProviderKind::Claude,
+        13323,
+    )
+    .await;
+    case.append_claude_row(json!({
+        "type":"assistant","uuid":"tool-a","timestamp":chrono::Utc::now(),"sessionId":"parent",
+        "apiBlockIndex":0,"message":{"id":"reply","role":"assistant","content":[
+            {"type":"tool_use","id":"bash","name":"Bash","input":{}}
+        ]}
+    }));
+    case.claude_tool_hook(
+        crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
+        "bash",
+    );
+    let _registry = case.rig.register();
+    let channel = case.channel.get();
+    let _turns = TestConfirmation::new(channel);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]).with_screen();
+    let key: String = sqlx::query_scalar("UPDATE sessions SET status='turn_active', agent_id='asker', claude_session_id='parent', active_turn_nonce='turn-nonce', last_heartbeat=NOW() WHERE channel_id=$1 RETURNING session_key")
+        .bind(channel.to_string()).fetch_one(&rig.pool).await.unwrap();
+    let settlement = tempfile::tempdir().unwrap();
+    let stored = StoredRuntime::at(settlement.path());
+    let mut before = stored.restart(case.shared.clone()).await;
+    Arc::get_mut(&mut before)
+        .unwrap()
+        .restart
+        .current_generation = 1;
+    record_reply(&before, &case, settlement.path(), &case.record, 0).await;
+    let shared = stored.restart(before).await;
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    registry.register("claude".into(), shared).await;
+    let (_, talk) = rig.listeners_on(None, "talk", Some(registry));
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, agent_id, channel_id, thread_channel_id, active_turn_nonce, last_heartbeat)
+        VALUES ('newer-thread','claude','turn_active','asker',$1,$2,'thread-turn',NOW() + interval '1 second')")
+        .bind(channel.to_string()).bind((channel+10).to_string()).execute(&rig.pool).await.unwrap();
+    let wrong_stop = phone
+        .post_json(
+            &talk,
+            "/api/agents/asker/turn/stop",
+            &json!({"channel_id": (CHANNEL + 999).to_string()}),
+        )
+        .await;
+    assert_eq!(wrong_stop.status, 409, "{}", wrong_stop.body);
+    assert_eq!(wrong_stop.body["code"], "channel_mismatch");
+    let empty_stop = phone
+        .post_json(
+            &talk,
+            "/api/agents/asker/turn/stop",
+            &json!({"channel_id": "   "}),
+        )
+        .await;
+    assert_eq!(empty_stop.status, 400, "{}", empty_stop.body);
+    let stopped = phone
+        .post_json(
+            &talk,
+            "/api/agents/asker/turn/stop",
+            &json!({"channel_id":channel.to_string()}),
+        )
+        .await;
+    assert_eq!(stopped.status, 200, "{}", stopped.body);
+    assert_eq!(stopped.body["session_key"], key);
+    assert_eq!(stopped.body["status"], "stopping");
+    assert_eq!(stopped.body["intent"], "recorded");
+    assert_eq!(stopped.body["delivery"], "sent");
+    assert_eq!(case.escapes(), 1);
+}
+
+#[test]
+fn device_port_opens_talk_and_manage_stages_and_shares_decision_admission_pg() {
+    use crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(|| HOSTED_CANCEL_OVERRIDE.set(Some(true)))
+        .build()
+        .unwrap();
+    let rig = runtime.block_on(Rig::with_env_lock());
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    install_asker_config();
+    let dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    runtime.block_on(check_device_stages(&rig));
+    drop(dedupe);
+    drop(live);
+    runtime.block_on(rig.close());
+}
+
+async fn check_device_stages(rig: &Rig) {
+    let (app, server) = rig.servers(false);
+    rig.start_bot();
+    let phone = Phone::new();
+    phone.connect(rig, &app).await;
+    let owner_cookie = rig.login(&server).await;
+
+    for access in ["talk", "manage"] {
+        let mut bad = crate::config::Config::default();
+        bad.mobile = serde_json::from_value(json!({
+            "public_origin": ORIGIN, "listen_port": 8792, "access": access
+        }))
+        .unwrap();
+        assert!(crate::config::validate_config(&bad).is_err());
+
+        let mobile: MobileConfig = serde_json::from_value(json!({
+            "public_origin": ORIGIN,
+            "link_required": true,
+            "listen_port": 8792,
+            "access": access,
+        }))
+        .unwrap();
+        let device_api = Router::new().nest("/api", rig.api_with(Some(OWNER), mobile));
+        let info = phone.ask(&device_api, "GET", DEVICE).await;
+        assert_eq!(info.status, 200, "{}", info.body);
+        assert_eq!(info.body["features"]["access"], access);
+    }
+
+    let decision_a = rig.ask_with(json!({"ref": "phone-a"})).await;
+    let owner_dm = rig
+        .ask_with(json!({"ref": "phone-dm-owner", "recipient": {"dm_only": OWNER.to_string()}}))
+        .await;
+    let stranger_dm = rig
+        .ask_with(
+            json!({"ref": "phone-dm-stranger", "recipient": {"dm_only": STRANGER.to_string()}}),
+        )
+        .await;
+    rig.sweep().await;
+
+    let (_, read_port) = rig.listeners_on(None, "read", Some(rig.registry.clone()));
+    let (_, talk_port) = rig.listeners_on(None, "talk", Some(rig.registry.clone()));
+    let (usual_port, manage_port) = rig.listeners_on(
+        Some("dashboard-fixture"),
+        "manage",
+        Some(rig.registry.clone()),
+    );
+
+    let queued_path = format!("/api/channels/{CHANNEL}/queued-inputs");
+    let cancel_path = format!("/api/channels/{CHANNEL}/queued-inputs/cancel");
+    let clear_path = format!("/api/channels/{CHANNEL}/clear");
+    let settings_path = format!("/api/channels/{CHANNEL}/settings");
+    let detail_a = format!("/api/decision-inbox/{decision_a}");
+    let select_a = format!("/api/decision-inbox/{decision_a}/selection");
+    let opine_a = format!("/api/decision-inbox/{decision_a}/opinions");
+    let select_owner_dm = format!("/api/decision-inbox/{owner_dm}/selection");
+    let detail_stranger = format!("/api/decision-inbox/{stranger_dm}");
+    let select_stranger = format!("/api/decision-inbox/{stranger_dm}/selection");
+
+    let talk_routes = [
+        ("POST", "/api/agents/asker/turn/deliver"),
+        ("POST", "/api/agents/asker/turn/stop"),
+        ("POST", clear_path.as_str()),
+        ("GET", queued_path.as_str()),
+        ("POST", cancel_path.as_str()),
+    ];
+    let manage_routes = [
+        ("GET", settings_path.as_str()),
+        ("POST", settings_path.as_str()),
+        ("GET", "/api/decision-inbox"),
+        ("GET", detail_a.as_str()),
+        ("POST", select_a.as_str()),
+        ("POST", opine_a.as_str()),
+        ("GET", "/api/automations"),
+        ("POST", "/api/automations/control"),
+    ];
+
+    for (method, path) in talk_routes.into_iter().chain(manage_routes) {
+        assert_eq!(
+            refused(&phone.ask(&read_port, method, path).await),
+            (403, "device_route_not_allowed"),
+            "read {method} {path}"
+        );
+    }
+    for (method, path) in manage_routes {
+        assert_eq!(
+            refused(&phone.ask(&talk_port, method, path).await),
+            (403, "device_route_not_allowed"),
+            "talk {method} {path}"
+        );
+    }
+
+    for port in [&talk_port, &manage_port] {
+        assert_eq!(
+            refused(&phone.ask(port, "GET", "/api/settings").await),
+            (403, "device_route_not_allowed")
+        );
+    }
+    stop_older_channel(rig, &phone).await;
+    talk_actions(rig, &phone, &talk_port).await;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let hosts = crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)])
+        .with_screen();
+    let settings = phone.ask(&manage_port, "GET", &settings_path).await;
+    assert_eq!(settings.status, 200, "{}", settings.body);
+    assert_eq!(settings.body["provider"], "claude");
+    let set_effort = phone
+        .post_json(&manage_port, &settings_path, &json!({"effort": "high"}))
+        .await;
+    assert_eq!(set_effort.status, 200, "{}", set_effort.body);
+    let updated = phone.ask(&manage_port, "GET", &settings_path).await;
+    assert_eq!(updated.body["effort"], "high", "{}", updated.body);
+    let available = &settings.body["available_models"];
+    let current = &settings.body["model"];
+    let model = available
+        .as_array()
+        .expect("Claude settings should list selectable models")
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|m| current != *m)
+        .unwrap_or_else(|| panic!("no alternative to {current} in {available}"));
+    let set_model = phone
+        .post_json(&manage_port, &settings_path, &json!({"model":model}))
+        .await;
+    assert_eq!(set_model.status, 200, "{}", set_model.body);
+    let saved = phone.ask(&manage_port, "GET", &settings_path).await;
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(saved.body["model"], model, "{}", saved.body);
+    drop(hosts);
+
+    rig.sql(
+        "INSERT INTO routines (id,agent_id,name,script_ref,status,next_due_at)
+        VALUES ('phone-task','asker','phone task','run.js','enabled','2035-01-01'),
+               ('other-task','asker','other task','run.js','enabled','2035-01-01')",
+    )
+    .await;
+    let active = async || {
+        let list = phone.ask(&manage_port, "GET", "/api/automations").await;
+        assert_eq!(list.status, 200, "{}", list.body);
+        list.body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["allowed_actions"] == json!(["stop"]))
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let id = "routine:phone-task".to_owned();
+    assert!(active().await.contains(&id));
+    let stopped = phone
+        .post_json(
+            &manage_port,
+            "/api/automations/control",
+            &json!({"action":"stop","scope":"item","id":id}),
+        )
+        .await;
+    assert_eq!(stopped.status, 200, "{}", stopped.body);
+    assert_eq!(stopped.body["summary"]["stopped"], 1, "{}", stopped.body);
+    let remaining = active().await;
+    assert!(!remaining.contains(&id));
+    assert!(remaining.iter().any(|item| item == "routine:other-task"));
+    for forbidden_setting in [
+        json!({"allowall": true}),
+        json!({"trust": true}),
+        json!({"folder_trust": true}),
+        json!({"bypass": true}),
+    ] {
+        let bad = phone
+            .post_json(&manage_port, &settings_path, &forbidden_setting)
+            .await;
+        assert_eq!(bad.status, 400, "{forbidden_setting}: {}", bad.body);
+    }
+
+    let inbox = phone.ask(&manage_port, "GET", "/api/decision-inbox").await;
+    assert_eq!(inbox.status, 200, "{}", inbox.body);
+    assert_eq!(inbox.headers["cache-control"], "private, no-store");
+    assert!(inbox.cookies().is_empty());
+    let listed_ids: Vec<&str> = inbox.body["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["request_id"].as_str())
+        .collect();
+    assert!(listed_ids.contains(&decision_a.to_string().as_str()));
+    assert!(listed_ids.contains(&owner_dm.to_string().as_str()));
+    assert!(!listed_ids.contains(&stranger_dm.to_string().as_str()));
+
+    let detail = phone.ask(&manage_port, "GET", &detail_a).await;
+    assert_eq!(detail.status, 200, "{}", detail.body);
+    assert!(detail.cookies().is_empty());
+    assert_eq!(
+        refused(&phone.ask(&manage_port, "GET", &detail_stranger).await),
+        (404, "decision_not_found")
+    );
+    assert_eq!(
+        refused(
+            &phone
+                .post_json(
+                    &manage_port,
+                    &select_stranger,
+                    &json!({"option_ordinal": 1})
+                )
+                .await
+        ),
+        (404, "decision_not_found")
+    );
+
+    let opinion_body = json!({"text": "폰 의견", "idempotency_key": Uuid::new_v4()});
+    let opined = phone.post_json(&manage_port, &opine_a, &opinion_body).await;
+    assert_eq!(opined.status, 201, "{}", opined.body);
+    assert_eq!(opined.body["recorded"], true);
+    assert!(opined.cookies().is_empty());
+    let repeated_opinion = phone.post_json(&manage_port, &opine_a, &opinion_body).await;
+    assert_eq!(repeated_opinion.status, 200, "{}", repeated_opinion.body);
+    assert_eq!(repeated_opinion.body["recorded"], false);
+
+    let open_a = rig.read(decision_a).await;
+    let pressed = click(&open_a, OWNER, &open_a.button_handles[0], 800);
+    rig.gateway(serenity::FullEvent::InteractionCreate {
+        interaction: serenity::Interaction::Component(pressed),
+    })
+    .await;
+    assert_eq!(rig.read(decision_a).await.selected_option, Some(1));
+
+    let conflict_select = phone
+        .post_json(&manage_port, &select_a, &json!({"option_ordinal": 2}))
+        .await;
+    assert_eq!(refused(&conflict_select), (409, "already_selected"));
+    let same_select = phone
+        .post_json(&manage_port, &select_a, &json!({"option_ordinal": 1}))
+        .await;
+    assert_eq!(same_select.status, 200, "{}", same_select.body);
+    assert_eq!(same_select.body["recorded"], false);
+
+    let phone_first = phone
+        .post_json(
+            &manage_port,
+            &select_owner_dm,
+            &json!({"option_ordinal": 2}),
+        )
+        .await;
+    assert_eq!(phone_first.status, 201, "{}", phone_first.body);
+    assert_eq!(phone_first.body["recorded"], true);
+    assert!(phone_first.cookies().is_empty());
+    assert_eq!(rig.read(owner_dm).await.selected_option, Some(2));
+    let phone_second = phone
+        .post_json(
+            &manage_port,
+            &select_owner_dm,
+            &json!({"option_ordinal": 1}),
+        )
+        .await;
+    assert_eq!(refused(&phone_second), (409, "already_selected"));
+
+    let browser_headers = [
+        ("authorization", "Bearer dashboard-fixture"),
+        ("content-type", "application/json"),
+        ("cookie", owner_cookie.as_str()),
+        ("host", "localhost"),
+    ];
+    let browser_no_origin = signed(
+        &usual_port,
+        ("POST", &select_owner_dm),
+        "",
+        &json!({"option_ordinal": 2}).to_string(),
+        &browser_headers,
+    )
+    .await;
+    assert_eq!(refused(&browser_no_origin), (403, "origin_mismatch"));
+    let api_no_origin = signed(
+        &server,
+        ("POST", select_owner_dm.strip_prefix("/api").unwrap()),
+        "",
+        &json!({"option_ordinal": 2}).to_string(),
+        &browser_headers,
+    )
+    .await;
+    assert_eq!(refused(&api_no_origin), (403, "origin_mismatch"));
+
+    let revoked = phone.ask(&app, "DELETE", DEVICE).await;
+    assert_eq!(revoked.status, 200, "{}", revoked.body);
+    assert_eq!(revoked.body["revoked"], true);
+    for (method, path) in talk_routes.into_iter().chain(manage_routes) {
+        assert_eq!(
+            refused(&phone.ask(&manage_port, method, path).await),
+            (401, "device_revoked"),
+            "revoked {method} {path}"
+        );
+    }
 }

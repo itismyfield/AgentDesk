@@ -89,6 +89,23 @@ impl Case {
         Some((landed, merged))
     }
 
+    pub(super) fn rejoin_merge(&mut self) {
+        let left = |run: &Run| run.evidence[MARK] == false;
+        let landed = self.runs.iter().position(left);
+        let merged = landed.and_then(|landed| Some((landed, self.merged_at(landed)?)));
+        let Some((landed, merged)) = merged else {
+            return;
+        };
+        let ahead = |from: Option<Uuid>| {
+            let mut runs = self.runs.iter().filter(|run| Some(run.id) == from);
+            runs.any(|by| merged.stages.contains(&*by.stage_id))
+        };
+        let runs = merged.runs.iter().map(|index| &self.runs[*index]);
+        let mut failures = runs.flat_map(|run| run.failures.iter().flatten());
+        let kept = failures.all(|failure| ahead(failure.from));
+        self.runs[landed].evidence[MARK] = json!(kept);
+    }
+
     pub(super) fn reopen_merge(&mut self, made: usize, from: Option<Uuid>) {
         let merged = self.merged_outside();
         let mut runs = self.runs.iter().filter(|run| Some(run.id) == from);

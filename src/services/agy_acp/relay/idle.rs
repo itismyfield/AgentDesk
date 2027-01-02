@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use std::{fs, io, path::Path};
 
+use chrono::{DateTime, Local};
 use serde_json::Value;
 
 use super::{Action, Direction, Header, Prefix, Record, State};
@@ -59,7 +60,7 @@ pub(super) struct Activity {
     incoming: HashMap<Value, Option<Value>>,
     writes: HashMap<u64, (bool, Option<PendingChoice>)>,
     setup_write_failed: bool,
-    tools: HashSet<(String, String)>,
+    tools: HashMap<(String, String), Option<String>>,
     tasks: HashSet<String>,
     subagents: HashMap<String, Instant>,
     holds_turn: bool,
@@ -67,6 +68,7 @@ pub(super) struct Activity {
     dialect: Dialect,
     repeating: bool,
     wakes_at: Option<Instant>,
+    replayed: Option<(Instant, DateTime<Local>)>,
     setup: Option<SetupDeadline>,
     prompt_admitted: Option<u64>,
     unreadable: bool,
@@ -80,7 +82,7 @@ impl Activity {
             incoming: HashMap::new(),
             writes: HashMap::new(),
             setup_write_failed: false,
-            tools: HashSet::new(),
+            tools: HashMap::new(),
             tasks: HashSet::new(),
             subagents: HashMap::new(),
             holds_turn: false,
@@ -88,6 +90,7 @@ impl Activity {
             dialect: Dialect::default(),
             repeating: false,
             wakes_at: None,
+            replayed: None,
             setup: None,
             prompt_admitted: None,
             unreadable: false,
@@ -238,7 +241,7 @@ impl Activity {
                         if self.prompts_for(&session).next().is_none()
                             && !(self.dialect.streams() && reason.completed())
                         {
-                            self.tools.retain(|(owner, _)| owner != &session);
+                            self.tools.retain(|(owner, _), _| owner != &session);
                         }
                         if reason == wire::StopReason::EndTurn {
                             self.owed_report.take_if(|owed| *owed == Owed::Told);
@@ -292,14 +295,6 @@ impl Activity {
         }
         self.follow_subagent(update);
         if new_call || kind == Some("tool_call_update") {
-            let called = chrono::Local::now() - self.since.elapsed();
-            match self.dialect.wake(update, called) {
-                Some(Wake::Repeating) => self.repeating = true,
-                Some(Wake::Once(after)) => {
-                    self.wakes_at = self.wakes_at.max(self.since.checked_add(after));
-                }
-                None => {}
-            }
             let (Some(session), Some(tool)) =
                 (params["sessionId"].as_str(), update["toolCallId"].as_str())
             else {
@@ -307,12 +302,29 @@ impl Activity {
                 return false;
             };
             let key = (session.to_owned(), tool.to_owned());
+            let known = self.tools.get(&key).cloned().flatten();
+            let name = self.dialect.tool_name(update).map(str::to_owned).or(known);
+            let called = match self.replayed {
+                Some((opened, wall)) => wall + self.since.saturating_duration_since(opened),
+                None => Local::now() - self.since.elapsed(),
+            };
+            let input = &update["rawInput"];
+            match name
+                .as_deref()
+                .and_then(|name| self.dialect.wake(name, input, called))
+            {
+                Some(Wake::Repeating) => self.repeating = true,
+                Some(Wake::Once(after)) => {
+                    self.wakes_at = self.wakes_at.max(self.since.checked_add(after));
+                }
+                None => {}
+            }
             match wire::tool_open(new_call, update["status"].as_str()) {
                 Some(true) => {
-                    self.tools.insert(key);
+                    self.tools.insert(key, name);
                 }
                 Some(false) => {
-                    if self.tools.remove(&key)
+                    if self.tools.remove(&key).is_some()
                         && !self.dialect.sent_by_subagent(update)
                         && let Some(owed) = &mut self.owed_report
                     {
@@ -372,7 +384,7 @@ impl Activity {
                 .all(|op| matches!(op, Outgoing::Prompt(owner) if owner == session))
             && self
                 .tools
-                .iter()
+                .keys()
                 .all(|(owner, id)| owner == session && schedule(id))
     }
 
@@ -428,7 +440,7 @@ impl State {
     }
 
     pub(super) fn can_retire_quiet(&self, header: &Header, end: u64) -> bool {
-        !self.idle.repeating && self.idle.resting(Instant::now()) && self.can_retire_at(header, end)
+        !self.idle.background(Instant::now()) && self.can_retire_at(header, end)
     }
 
     fn can_retire_at(&self, header: &Header, end: u64) -> bool {
@@ -476,16 +488,22 @@ pub fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {
 }
 
 pub(in crate::services::agy_acp) fn at_rest(mut prefix: Prefix, end: u64) -> io::Result<bool> {
-    let (now, wall) = (Instant::now(), chrono::Utc::now().timestamp_millis());
-    let mut at = now;
-    let mut activity = Activity::new(now);
+    let (opened, wall) = (Instant::now(), chrono::Utc::now().timestamp_millis());
+    let after = |from: i64, to: i64| {
+        opened + Duration::from_millis(u64::try_from(to - from).unwrap_or_default())
+    };
+    let (mut first, mut at) = (None, opened);
+    let mut activity = Activity::new(opened);
     while let Some(entry) = prefix.next_until(end)? {
         if let Some(observed) = entry.observed_ms {
-            let age = u64::try_from(wall - observed).unwrap_or_default();
-            at = now.checked_sub(Duration::from_millis(age)).unwrap_or(now);
+            let first = *first.get_or_insert(observed);
+            activity.replayed =
+                DateTime::from_timestamp_millis(first).map(|wall| (opened, wall.into()));
+            at = after(first, observed);
         }
         activity.record(&entry.record, entry.span.start, at);
     }
+    let now = first.map_or(opened, |first| after(first, wall));
     Ok(activity.quiet()
         && !activity.repeating
         && activity.owed_report.is_none()
@@ -763,6 +781,13 @@ mod tests {
             let meta = serde_json::json!({"toolName": "ScheduleWakeup"});
             call("wake", meta, serde_json::json!({"delaySeconds": 60}))
         };
+        let once = || {
+            let at = Local::now() - chrono::Duration::minutes(50);
+            let cron = at.format("%-M %-H * * *").to_string();
+            let meta = serde_json::json!({"toolName": "CronCreate"});
+            let input = serde_json::json!({"cron": cron, "recurring": false});
+            call("once", meta, input)
+        };
         let over = || {
             update(serde_json::json!({"sessionUpdate": "usage_update",
                 "cost": {"amount": 0.1, "currency": "USD"}}))
@@ -834,6 +859,7 @@ mod tests {
             ),
             ("wakes soon", 0, false, vec![wake(), over()], false),
             ("woke long ago", hour, false, vec![wake(), over()], true),
+            ("one cron fired", hour, false, vec![once(), over()], true),
             ("held turn runs", 0, true, vec![prompt(), launch()], false),
             (
                 "held turn ended",
@@ -871,32 +897,77 @@ mod tests {
 
     #[test]
     fn cron_session_outlives_the_thirty_minute_idle_limit() {
-        let schedule = |tool: &str, input: Value| {
-            update(
-                serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "t",
-                "status": "completed", "_meta": {"claudeCode": {"toolName": tool}},
-                "rawInput": input}),
-            )
-        };
+        use crate::services::agy_acp::relay::Relay;
         let now = Instant::now();
-        let mut idle = agent("claude-agent-acp", now);
+        let scheduled = |tool: &str, input: Value| {
+            let mut idle = agent("claude-agent-acp", now);
+            let named = |id: &str, tool: &str| {
+                update(
+                    serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": id,
+                    "status": "pending", "rawInput": {},
+                    "_meta": {"claudeCode": {"toolName": tool}}}),
+                )
+            };
+            let patch = |mut patch: Value| {
+                patch["sessionUpdate"] = "tool_call_update".into();
+                update(patch)
+            };
+            for record in [
+                named("t", tool),
+                named("other", "Bash"),
+                patch(serde_json::json!({"toolCallId": "other", "rawInput": {"command": "ls"}})),
+                patch(serde_json::json!({"toolCallId": "t", "rawInput": input})),
+                patch(serde_json::json!({"toolCallId": "other", "status": "completed"})),
+                patch(serde_json::json!({"toolCallId": "t", "status": "completed"})),
+            ] {
+                idle.record(&record, 0, now);
+            }
+            idle
+        };
         let cron = serde_json::json!({"cron": "0 9 * * *", "recurring": true});
-        idle.record(&schedule("CronCreate", cron), 0, now);
+        let mut idle = scheduled("CronCreate", cron.clone());
         assert!(!idle.expired(now + 359 * MINUTE) && idle.expired(now + 360 * MINUTE));
         assert!(!idle.expired_after(now + 5 * MINUTE, 5 * MINUTE));
+        let late = serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "t",
+            "rawInput": {"delaySeconds": 3000}});
+        idle.record(&update(late), 0, now);
+        assert!(idle.tools.is_empty() && idle.wakes_at.is_none());
+        assert!(scheduled("Bash", cron.clone()).expired(now + 30 * MINUTE));
+
+        let whole = serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "t",
+            "status": "completed", "_meta": {"claudeCode": {"toolName": "CronCreate"}},
+            "rawInput": cron});
+        let mut idle = agent("claude-agent-acp", now);
+        idle.record(&update(whole), 0, now);
+        assert!(!idle.expired(now + 359 * MINUTE) && idle.expired(now + 360 * MINUTE));
 
         let mut agy = agent("antigravity", now);
         agy.repeating = true;
         assert!(!agy.expired(now + 359 * MINUTE) && agy.expired(now + 360 * MINUTE));
 
-        let mut idle = agent("claude-agent-acp", now);
-        let wake = serde_json::json!({"delaySeconds": 3000});
-        idle.record(&schedule("ScheduleWakeup", wake), 0, now);
+        let wakes = || scheduled("ScheduleWakeup", serde_json::json!({"delaySeconds": 3000}));
         assert!(
-            !idle.expired(now + 79 * MINUTE),
+            !wakes().expired(now + 79 * MINUTE),
             "50 minutes and then 30 more"
         );
-        assert!(idle.expired(now + 81 * MINUTE));
+        assert!(wakes().expired(now + 81 * MINUTE));
+
+        let root = tempfile::tempdir().unwrap();
+        let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+        let relay = Relay::create(&root.path().join("relay"), header.clone()).unwrap();
+        let mut state = relay.state.0.lock().unwrap();
+        let end = state.log.end();
+        for chosen in [idle, wakes()] {
+            state.idle = chosen;
+            assert!(!state.retire_idle(&header, end, now + MIN_IDLE, MIN_IDLE));
+            assert!(
+                state.can_retire_quiet(&header, end),
+                "a person's move waits for a schedule"
+            );
+        }
+        let task = serde_json::json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": "a"});
+        state.idle.record(&update(task), 0, now);
+        assert!(!state.can_retire_quiet(&header, end));
     }
 
     #[test]
@@ -933,8 +1004,8 @@ mod tests {
         idle.rpc(br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"target"}}"#, true, None);
         idle.rpc(br#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"target"}}"#, true, None);
         idle.tools.extend([
-            ("target".into(), "one".into()),
-            ("foreign".into(), "two".into()),
+            (("target".into(), "one".into()), None),
+            (("foreign".into(), "two".into()), None),
         ]);
         idle.rpc(
             br#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#,
@@ -949,7 +1020,7 @@ mod tests {
         );
         assert_eq!(
             idle.tools,
-            HashSet::from([("foreign".into(), "two".into())])
+            HashMap::from([(("foreign".into(), "two".into()), None)])
         );
     }
 

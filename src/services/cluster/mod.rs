@@ -1,8 +1,6 @@
 pub mod agent_execution_node;
 pub mod attachment_transfer;
 pub mod execution_requirements;
-#[cfg(test)]
-pub(crate) mod input_fallback;
 pub mod input_fallback_config;
 pub mod intake_router_hook;
 pub mod placement;

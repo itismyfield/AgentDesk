@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::agents_turn_target::target_error as failure;
 use super::agents_turn_target::{AgentTurnTarget, resolve_agent_turn_target};
-use super::auth::HumanInputCaller;
+use super::auth::{HumanInputCaller, HumanSender};
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agents::input_result::{MAX_ORIGIN_ID_LEN, validate_public_origin};
 use crate::services::chat::status::{
@@ -27,6 +27,25 @@ pub(super) mod channel;
 mod origin_admission;
 
 const MAX_SOURCE_LEN: usize = 64;
+const DEVICE_SOURCE: &str = "phone";
+
+fn reserved_device_source(source: &str) -> bool {
+    matches!(
+        source.to_ascii_lowercase().as_str(),
+        "handoff"
+            | "a2ui_card"
+            | "decision"
+            | "imessage"
+            | "routine-runtime"
+            | "agentdesk_restart_seed"
+            | "agentdesk_effort_continue"
+            | "permission_timeout"
+            | "routing_transition"
+            | "retained_input_notice"
+            | "lifecycle_notifier"
+            | "system"
+    )
+}
 
 #[derive(Debug, Deserialize)]
 struct DeliverTurnInputBody {
@@ -105,7 +124,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
 }
 
 pub async fn deliver_turn_input(
-    caller: HumanInputCaller,
+    caller: HumanSender,
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: axum::http::HeaderMap,
@@ -115,7 +134,7 @@ pub async fn deliver_turn_input(
 }
 
 async fn deliver(
-    caller: HumanInputCaller,
+    caller: HumanSender,
     state: &AppState,
     id: &str,
     headers: axum::http::HeaderMap,
@@ -125,7 +144,26 @@ async fn deliver(
     let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(raw) else {
         return bad_request("invalid_body");
     };
-    let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.text);
+    let requested_source = non_empty(body.source);
+    if requested_source
+        .as_ref()
+        .is_some_and(|source| source.len() > MAX_SOURCE_LEN)
+    {
+        return bad_request("source_too_long");
+    }
+    let source = match caller {
+        HumanSender::Device(_) => {
+            if requested_source
+                .as_deref()
+                .is_some_and(reserved_device_source)
+            {
+                return failure(StatusCode::FORBIDDEN, "source_not_allowed");
+            }
+            DEVICE_SOURCE.to_string()
+        }
+        HumanSender::Local(_) => requested_source.unwrap_or_else(|| "external".to_string()),
+    };
+    let notice = super::imessage_input_notice::notice_line(Some(&source), &body.text);
     let not_echoed = |channel, reason: &str| {
         super::imessage_input_notice::not_echoed(notice.as_deref(), channel, "deliver", reason)
     };
@@ -138,17 +176,21 @@ async fn deliver(
         not_echoed(0, "invalid_author_id");
         return bad_request("invalid_author_id");
     };
-    let source = non_empty(body.source).unwrap_or_else(|| "external".to_string());
-    let handoff = source == "handoff";
-    if source.len() > MAX_SOURCE_LEN {
-        return bad_request("source_too_long");
+    if let HumanSender::Device(signed_owner) = caller
+        && author_id != signed_owner
+    {
+        return failure(StatusCode::FORBIDDEN, "author_mismatch");
     }
+    let handoff = source == "handoff";
     let raw_origin = body.origin_id;
     if let Err(error) = validate_public_origin(raw_origin.as_deref()) {
         not_echoed(0, error);
         return bad_request(error);
     }
     let origin_id = non_empty(raw_origin);
+    if matches!(caller, HumanSender::Device(_)) && origin_id.is_none() {
+        return bad_request("origin_id_required");
+    }
     if origin_id
         .as_ref()
         .is_some_and(|origin| origin.len() > MAX_ORIGIN_ID_LEN)
@@ -170,7 +212,7 @@ async fn deliver(
         return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
     if handoff
-        && (caller != HumanInputCaller::CompletedHandoff
+        && (caller != HumanSender::Local(HumanInputCaller::CompletedHandoff)
             || state.config.discord.owner_id != Some(author_id))
     {
         return failure(StatusCode::FORBIDDEN, "invalid_handoff");
@@ -233,7 +275,7 @@ async fn deliver(
     let channel_name_hint = (thread.is_none()
         && !target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
     .then(|| target.primary_channel.clone());
-    let request = HumanInputRequest {
+    let mut request = HumanInputRequest {
         channel_id: crate::domain::ids::ChannelId::new(channel_id),
         provider: target.provider.clone(),
         text: text.to_string(),
@@ -244,7 +286,7 @@ async fn deliver(
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
     let caller = AuditCaller::direct(
-        caller == HumanInputCaller::ServerToken && !handoff,
+        caller == HumanSender::Local(HumanInputCaller::ServerToken) && !handoff,
         &headers,
     );
     let audit = audit::DeliveryAudit::new(pool, registry, &target, caller);
@@ -255,6 +297,9 @@ async fn deliver(
         .and_then(|a| a.card)
         .is_some_and(|(_, card)| card["auto_continue"].is_string())
     {
+        if let Some(metadata) = request.metadata.as_mut() {
+            metadata["human_input"]["automatic"] = true.into();
+        }
         Some(
             adk_runtime::services::session_transition::continuation_handoff(request.channel_id)
                 .await,

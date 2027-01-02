@@ -45,8 +45,34 @@ async fn scoped_calls_with_workspace(
     agent_id: Option<&str>,
     workspace: Option<&str>,
 ) -> Vec<Value> {
-    scoped_calls_with_group_change(group, anchor, workspace_override, agent_id, workspace, None)
-        .await
+    scoped_calls_with_group_change(
+        group,
+        anchor,
+        workspace_override,
+        agent_id,
+        workspace,
+        false,
+        None,
+    )
+    .await
+}
+
+async fn scoped_calls_with_global(
+    group: Option<&str>,
+    workspace_override: Option<&str>,
+    agent_id: Option<&str>,
+    global: bool,
+) -> Vec<Value> {
+    scoped_calls_with_group_change(
+        group,
+        false,
+        workspace_override,
+        agent_id,
+        None,
+        global,
+        None,
+    )
+    .await
 }
 
 async fn scoped_calls_with_group_change(
@@ -55,6 +81,7 @@ async fn scoped_calls_with_group_change(
     workspace_override: Option<&str>,
     agent_id: Option<&str>,
     workspace: Option<&str>,
+    global: bool,
     changed_group: Option<&str>,
 ) -> Vec<Value> {
     let root = tempfile::tempdir().unwrap();
@@ -97,6 +124,7 @@ async fn scoped_calls_with_group_change(
             channel_id: Some(4242),
             agent_id: agent_id.map(str::to_owned),
             workspace: workspace.map(str::to_owned),
+            global,
             ..Default::default()
         })
         .await
@@ -191,6 +219,18 @@ async fn memory_group_api_shape_explicit_shared_agent_id_stays_default() {
 }
 
 #[tokio::test]
+async fn global_remember_sends_empty_workspace_with_default_agent() {
+    let calls = scoped_calls_with_global(Some("cookingheart"), None, None, true).await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["name"], "remember");
+    assert_eq!(calls[0]["arguments"].get("workspace"), Some(&json!("")));
+    assert_eq!(
+        calls[0]["arguments"].get("agentId"),
+        Some(&json!("default"))
+    );
+}
+
+#[tokio::test]
 async fn memory_group_anchor_cache_tracks_group_changes() {
     let calls = scoped_calls_with_group_change(
         Some("cookingheart"),
@@ -198,6 +238,7 @@ async fn memory_group_anchor_cache_tracks_group_changes() {
         None,
         Some("ch-td"),
         None,
+        false,
         Some("family-counsel"),
     )
     .await;

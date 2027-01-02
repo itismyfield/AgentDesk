@@ -1,4 +1,4 @@
-use super::runtime_resolve::resolve_direct_channel_runtime;
+use super::runtime_resolve::resolve_existing_channel_runtime;
 use super::{ChannelId, HealthRegistry, ProviderKind};
 use crate::domain::outbound::intent::direct_intent;
 use crate::services::chat::actions::{
@@ -29,12 +29,50 @@ pub struct ChannelClearOutcome {
     pub notice_message_id: Option<String>,
 }
 
-#[derive(serde::Serialize)]
+impl SharedData {
+    pub(in crate::services::chat) async fn inherited_overrides(
+        &self,
+        channel: ChannelId,
+    ) -> (Option<String>, Option<String>) {
+        use crate::services::channel_roles::config_projection::inherited_settings_parent;
+        use crate::services::chat::{
+            actions::session_owner::remote_clear_owner, e2e_channels::is_e2e_channel,
+        };
+        use crate::services::routines::discord_port::forward_receipt;
+
+        let provider = &self.provider;
+        let read = async {
+            let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
+            let Some(parent) = parent.filter(|parent| !is_e2e_channel(*parent)) else {
+                return Ok((None, None));
+            };
+            if let Some(pool) = &self.pg_pool
+                && let Some(node) = remote_clear_owner(self, pool, provider, parent).await?
+            {
+                let path = format!("/api/channels/{parent}/settings");
+                let view: ChannelSettingsView = forward_receipt(pool, &node, &path).await?;
+                anyhow::ensure!(
+                    view.provider == provider.as_str(),
+                    "parent provider differs"
+                );
+                return Ok((view.model, view.effort));
+            }
+            self.check_settings_owner(provider, parent).await?;
+            Ok(channel_overrides(self, parent).await)
+        };
+        read.await.unwrap_or_else(|error: anyhow::Error| {
+            tracing::warn!(%channel, %error, "parent settings unread");
+            (None, None)
+        })
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
 pub struct ChannelSettingsView {
     channel_id: ChannelId,
-    provider: String,
-    model: Option<String>,
-    effort: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     available_models: Vec<String>,
 }
 
@@ -61,9 +99,9 @@ impl HealthRegistry {
         if let Some(token) = row.token.as_deref().filter(|token| !token.is_empty()) {
             candidates.retain(|shared| shared.token_hash == token);
         }
-        let (shared, _) =
-            super::runtime_resolve::select_direct_channel_shared(&candidates, channel, &provider)
-                .await?;
+        let bots =
+            super::runtime_resolve::find_channel_bots(&candidates, channel, None, &provider).await;
+        let (shared, _) = bots?.for_existing()?;
         let mut core = shared.core.lock().await;
         let session = core.sessions.get_mut(&channel);
         let current = session
@@ -138,7 +176,7 @@ impl HealthRegistry {
             kind = binding();
         }
         let provider = kind.ok_or(ChannelClearError::ProviderUnknown)?;
-        resolve_direct_channel_runtime(self, channel_id, &provider)
+        resolve_existing_channel_runtime(self, channel_id, &provider)
             .await
             .map_err(ChannelClearError::Runtime)
     }
@@ -174,7 +212,7 @@ impl HealthRegistry {
         confirm_new: bool,
         actor: &str,
     ) -> Result<(ProviderKind, Option<Mode>, String), ChannelClearError> {
-        use crate::services::chat::actions::tuimode::{TuiMode, apply};
+        use crate::services::chat::actions::mode_switch::{TuiMode, apply};
         let (io, data) = self.settings_runtime(channel).await?;
         let mode = enabled.map(|on| match (on, confirm_new) {
             (false, _) => TuiMode::Off,
@@ -202,14 +240,7 @@ impl HealthRegistry {
         channel: ChannelId,
     ) -> Result<ChannelSettingsView, ChannelClearError> {
         let (_, data) = self.settings_runtime(channel).await?;
-        let (model, effort) = {
-            let settings = data.shared.settings.read().await;
-            channel_overrides(
-                channel,
-                &data.shared.overrides.model_overrides,
-                &settings.channel_effort_levels,
-            )
-        };
+        let (model, effort) = channel_overrides(&data.shared, channel).await;
         let provider = data.provider.as_str().to_owned();
         let available_models = tokio::task::spawn_blocking(move || {
             selectable_models(&data.provider)

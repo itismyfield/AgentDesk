@@ -24,8 +24,7 @@ fn eligible(message: OutboxMessage<'_>) -> bool {
                     | "codex_local_control"
                     | "codex_unsupported_control"
             )
-        ) | ("queue_overflow_notice", Some("queue_overflow.evict"))
-            | ("adopt_fence_forward_notice", Some("adopt.fence_forward"))
+        ) | ("adopt_fence_forward_notice", Some("adopt.fence_forward"))
     )
 }
 

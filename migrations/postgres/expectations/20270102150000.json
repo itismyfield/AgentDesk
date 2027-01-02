@@ -1,0 +1,8 @@
+[
+  "table:github_issue_states",
+  "validated_constraint:public.github_issue_states:github_issue_states_pkey",
+  "not_null_column:github_issue_states.state",
+  "column:github_issue_states.state_reason",
+  "not_null_column:github_issue_states.title",
+  "not_null_column:github_issue_states.observed_at"
+]

@@ -24,6 +24,17 @@ import { PROJECTS_PATH } from "../projects/projectView";
 import { loadHealthDetailOnDemand, useAgentTurns, type Loaded } from "./useHomeData";
 
 const TODO_ROWS = 5;
+
+function TodoText({ tone, chip, title, detail }: Pick<TodoItem, "tone" | "chip" | "title" | "detail">) {
+  return (
+    <span className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 sm:gap-x-3 sm:gap-y-0.5">
+      <Chip tone={tone} className="row-start-2 justify-center sm:row-span-2 sm:row-start-1 sm:min-w-[4.5rem]">{chip}</Chip>
+      <span className="col-span-2 row-start-1 truncate text-sm leading-5 font-medium sm:col-span-1 sm:col-start-2" title={title}>{title}</span>
+      <Cap className="col-start-2 row-start-2 truncate" title={detail}>{detail}</Cap>
+    </span>
+  );
+}
+
 const BUTTON_STYLE = {
   "--aui-button-clean-muted": "var(--fg-dim)",
   "--aui-button-clean-surface": "var(--bg-2)",
@@ -139,12 +150,8 @@ export function HomeTodoCard({
                 const assignee = item.agentId ? agentById.get(item.agentId) : undefined;
                 return (
                   <li key={item.key} className="flex min-w-0 items-center border-t border-[var(--line-soft)] first:border-t-0">
-                    <RowLink to={item.to} className="min-h-16 flex-1">
-                      <Chip tone={item.tone} className="justify-center sm:min-w-[4.5rem]">{item.chip}</Chip>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm leading-5 font-medium" title={item.title}>{item.title}</span>
-                        <Cap className="mt-0.5 block truncate">{item.detail}</Cap>
-                      </span>
+                    <RowLink to={item.to} className="min-h-16 flex-1 max-sm:py-2.5">
+                      <TodoText {...item} />
                       {assignee ? (
                         <span aria-hidden className="hidden sm:inline-flex">
                           <AgentPersona agent={assignee} size={24} />
@@ -164,12 +171,8 @@ export function HomeTodoCard({
                 return (
                   <li key={alert.key} data-testid={`home-triage-${alert.kind}`} className="border-t border-[var(--line-soft)] first:border-t-0">
                     <div className="flex min-w-0 items-center">
-                      <RowLink to={alert.to} className="min-h-14 flex-1">
-                        <Chip tone={alert.tone} className="justify-center sm:min-w-[4.5rem]">{alert.chip}</Chip>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm leading-5 font-medium" title={alert.title}>{alert.title}</span>
-                          <Cap className="mt-0.5 block truncate" title={alert.detail}>{alert.detail}</Cap>
-                        </span>
+                      <RowLink to={alert.to} className="min-h-14 flex-1 max-sm:py-2.5">
+                        <TodoText {...alert} />
                       </RowLink>
                       {alert.kind === "health" ? (
                         <span className="shrink-0 pr-3 sm:pr-4">
@@ -356,7 +359,7 @@ function WorkingAgents({ items, tr, isKo, onOpen, onStopTurn }: {
   onOpen: (entry: HomeAgent) => void;
   onStopTurn?: (agent: Agent) => void;
 }) {
-  const now = useNow(30_000);
+  const now = useNow(1_000);
   return (
     <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
       {items.map(({ entry, view }) => {

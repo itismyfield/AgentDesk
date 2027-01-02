@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::domain::ids::ChannelId;
 
 use super::intent::cancel_pending;
-use super::{notice, witness};
+use super::witness;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
 use crate::services::chat::queue::input_owner::ingress::Intake;
@@ -72,8 +72,8 @@ pub(super) async fn owed(shared: &Arc<SharedData>, channel: ChannelId) -> (Optio
 }
 
 pub(super) enum Step {
-    Admitted { told: bool },
-    Admitting { told: bool },
+    Admitted,
+    Admitting,
     Unproven(String),
     Cancelled,
     Refused(String),
@@ -95,9 +95,9 @@ impl Step {
         if intent.cancelled {
             return Step::Cancelled;
         }
-        let Some(episode) = intent.interrupted_episode.clone() else {
+        if intent.interrupted_episode.is_none() {
             return Step::Refused("중단한 턴이 없습니다".into());
-        };
+        }
         if !intent.ready {
             if let Some(cut) = &intent.cut {
                 let at = (channel.get(), cut.tmux.clone(), intent.operation.clone());
@@ -117,16 +117,9 @@ impl Step {
                 Err(reason) => return Step::refused(shared, channel, reason).await,
             }
         }
-        let told = match shared.pg_pool.as_ref() {
-            Some(pool) => {
-                let staged = notice::interrupted(pool, provider.as_str(), channel.get(), &episode);
-                staged.await.is_ok()
-            }
-            None => false,
-        };
         match admit(shared, provider, channel, &intent).await {
-            Admission::Accepted => Step::Admitted { told },
-            Admission::Pending => Step::Admitting { told },
+            Admission::Accepted => Step::Admitted,
+            Admission::Pending => Step::Admitting,
             Admission::Rejected(reason) => Step::refused(shared, channel, reason).await,
         }
     }

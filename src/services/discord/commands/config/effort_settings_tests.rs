@@ -10,10 +10,13 @@ use crate::services::chat::actions::provider_settings::{
     update_channel_fast_mode, update_channel_model_override,
 };
 use crate::services::chat::discord_fixture::make_shared_data_for_tests;
-use crate::services::chat::models::launch::{channel_effort_level, turn_launch_settings};
+use crate::services::chat::models::launch::{
+    channel_effort_level, effective_model_snapshot, resolve_model_for_turn, turn_launch_settings,
+};
 use crate::services::chat::settings::{SettingsChannel, resolve_role_binding};
 use crate::services::chat::{SharedData, settings::direct_role_binding};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const TOKEN: &str = "effort-fixture-token";
 const ASTRA: &str = "gpt-6-astra";
@@ -182,7 +185,7 @@ fn capability_false_or_unknown_has_zero_save_stop() {
 
 #[test]
 fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier() {
-    use crate::services::chat::actions::fast_mode::fast_save_notice;
+    use crate::services::chat::actions::fast_mode_save::fast_save_notice;
     use crate::services::codex::{CodexLaunchOptions, tui_option_args};
 
     fixture(ProviderKind::Codex, |shared, channel, home| {
@@ -201,7 +204,8 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
         .unwrap();
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
-            let toggle = || fast_save_notice(shared, TOKEN, channel, &provider, async { channel });
+            let toggle =
+                || fast_save_notice(shared, TOKEN, (42, channel), &provider, async { channel });
             for (model, notice) in [
                 (ASTRA, "이 모델에서는 빠른 모드를 켤 수 없어요."),
                 (SOL, "현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요."),
@@ -481,7 +485,7 @@ fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
                 effort_entry_choices(shared, &provider, channel, "u").await,
                 ["ultra"]
             );
-            let notice = super::super::tui_effort::effort_save_notice;
+            let notice = crate::services::chat::actions::tui_effort::effort_save_notice;
             let saved = notice(shared, TOKEN, channel, &provider, "ultra").await;
             assert!(
                 saved.contains("다음에 Claude TUI를 시작할 때 적용돼요."),
@@ -879,8 +883,92 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
 
 #[cfg(unix)]
 #[test]
+fn a_thread_takes_the_settings_of_the_computer_that_owns_its_parent_pg() {
+    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+    use serde_json::json;
+    for (offset, provider, effort) in [
+        (0, ProviderKind::Claude, None),
+        (2, ProviderKind::Codex, Some("ultra")),
+        (4, ProviderKind::Antigravity, None),
+    ] {
+        fixture(provider.clone(), |_, first, _| {
+            let parent = ChannelId::new(first.get() + 100 + offset);
+            let thread = ChannelId::new(parent.get() + 1);
+            crate::services::channel_roles::config_projection::remember_thread_parent(
+                thread, parent,
+            );
+            let local =
+                crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+            let _hosts = crate::config::session_hosts::force_for_test(
+                Some(&local),
+                &[(thread.get(), &local), (parent.get(), "parent-owner")],
+            );
+            let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            runtime().block_on(async {
+                let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+                let pool = db.connect_and_migrate().await;
+                let mut shared =
+                    crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                        Some(pool.clone()),
+                    );
+                Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+                let models = &shared.overrides.model_overrides;
+                models.insert(parent, LUNA.into());
+                let stale = (parent.to_string(), "low".to_owned());
+                let mut settings = shared.settings.write().await;
+                settings.channel_effort_levels.extend([stale]);
+                drop(settings);
+
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let origin = format!("http://{address}");
+                let _seam = allow_loopback_for_test(address);
+                let mut config = crate::config::Config::default();
+                let node = crate::config::ClusterNodeConfig {
+                    trusted_forward_origin: Some(origin.clone()),
+                    allow_private_forwarding: true,
+                    allow_insecure_http_forwarding: true,
+                };
+                config.cluster.nodes.insert("parent-owner".into(), node);
+                crate::config_live_reload::install(config);
+                sqlx::query("INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ('parent-owner', 'online', $1, NOW())")
+                    .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}))
+                    .execute(&pool).await.unwrap();
+                let view = json!({"channel_id":parent.to_string(),"provider":provider.as_str(),
+                    "model":ASTRA,"effort":effort,"available_models":[]});
+                let app = axum::Router::new().route(
+                    &format!("/api/channels/{parent}/settings"),
+                    axum::routing::get(move || std::future::ready(axum::Json(view))),
+                );
+                let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                let launched = || channel_model_and_effort(&shared, &provider, thread);
+
+                assert_eq!(
+                    launched().await,
+                    (Some(ASTRA.into()), effort.map(str::to_owned))
+                );
+                let own = shared.overrides.model_overrides.insert(thread, SOL.into());
+                assert_eq!((own, launched().await.0), (None, Some(SOL.into())));
+
+                sqlx::query("UPDATE worker_nodes SET status='offline', last_heartbeat_at=NOW()-INTERVAL '1 day'")
+                    .execute(&pool).await.unwrap();
+                server.abort();
+                assert_eq!(launched().await.0, Some(SOL.into()));
+                shared.overrides.model_overrides.remove(&thread);
+                let unread = launched().await;
+                assert_ne!(unread.0, Some(LUNA.into()));
+                assert_eq!(unread.1, None);
+                pool.close().await;
+                db.drop().await;
+            })
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn setting_notices_across_providers_pg() {
-    use crate::services::chat::actions::fast_mode::fast_save_notice;
+    use crate::services::chat::actions::fast_mode_save::fast_save_notice;
     use crate::services::chat::actions::tui_effort::effort_save_notice;
     use crate::services::chat::models::settings::save_model;
 
@@ -911,7 +999,8 @@ fn setting_notices_across_providers_pg() {
                 let again = effort_save_notice(shared, TOKEN, channel, &provider, "high").await;
                 assert!(
                     again.contains("`high`")
-                        && again.contains(super::super::channel_settings::NO_CHANGE),
+                        && again
+                            .contains(crate::services::chat::actions::channel_settings::NO_CHANGE),
                     "{provider:?}: {again}"
                 );
                 let selected =
@@ -925,7 +1014,8 @@ fn setting_notices_across_providers_pg() {
                     mismatches.push((provider.clone(), effort, selected));
                 }
                 let fast =
-                    fast_save_notice(shared, TOKEN, channel, &provider, async { channel }).await;
+                    fast_save_notice(shared, TOKEN, (42, channel), &provider, async { channel })
+                        .await;
                 if provider == ProviderKind::Antigravity {
                     let reason = fast.unwrap_err().to_string();
                     if !reason.contains("빠른 모드")
@@ -1009,7 +1099,7 @@ fn default_settings_round_trip_without_a_session() {
                 assert_eq!(launch().await, (None, Some("high".into())));
                 model(Some(chosen.into())).await.unwrap().unwrap();
                 if provider == ProviderKind::Claude {
-                    let notice = super::super::tui_effort::effort_save_notice(
+                    let notice = crate::services::chat::actions::tui_effort::effort_save_notice(
                         shared,
                         TOKEN,
                         channel,
@@ -1057,7 +1147,7 @@ fn default_settings_codex_uses_launch_home_on_reset() {
             model(Some(SOL.into())).await.unwrap().unwrap();
             config(LUNA);
             let notice =
-                crate::services::chat::model_picker_interaction::persist_model_picker_notice(
+                crate::services::chat::actions::model_options::persist_model_picker_notice(
                     shared,
                     TOKEN,
                     channel,

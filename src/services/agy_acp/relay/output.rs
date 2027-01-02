@@ -315,6 +315,8 @@ pub struct TurnOutput {
     pub notice_ends: BTreeSet<usize>,
     pub screen_error: Option<&'static str>,
     pub screen_inputs: Vec<u64>,
+    pub answered_inputs: BTreeSet<u64>,
+    pub opening_answered: bool,
     pub body: String,
     pub activity: Vec<(usize, Activity)>,
     thought_starts: BTreeSet<usize>,
@@ -419,6 +421,19 @@ impl TurnOutput {
 
     pub fn live_tool_spans(&self, started_ms: i64) -> Vec<RecordedToolSpan> {
         self.spans(Some(started_ms), true)
+    }
+
+    pub fn running_tool(&self) -> Option<(String, Option<i64>)> {
+        self.activity.iter().rev().find_map(|(_, activity)| {
+            let Activity::Tool(id) = activity else {
+                return None;
+            };
+            let tool = self.tools.get(id)?;
+            (tool.visible() && !tool_ended(tool.recorded_status)).then(|| {
+                let name = class(tool.card_name().unwrap_or("Tool").trim());
+                (name, tool.observed_ms)
+            })
+        })
     }
 
     fn spans(&self, started_ms: Option<i64>, visible_only: bool) -> Vec<RecordedToolSpan> {
@@ -986,7 +1001,7 @@ struct Completion {
     id: String,
     call: Option<String>,
     result: Option<String>,
-    name: String,
+    label: String,
     status: String,
     at: usize,
 }
@@ -996,12 +1011,12 @@ impl TurnOutput {
         use crate::services::tui_task_card as card;
 
         self.completions.iter().enumerate().map(|(index, done)| {
-            let summary = format!(
-                r#"{} "{}" {}"#,
-                card::BACKGROUND_COMMAND,
-                done.name,
-                done.status
-            );
+            let ending = match done.status.as_str() {
+                "completed" if done.label.starts_with(card::MONITOR) => "stream ended",
+                "failed" if done.label.starts_with(card::MONITOR) => "script failed",
+                status => status,
+            };
+            let summary = format!("{} {ending}", done.label);
             let mut payload = card::footer_marker(card::notice_title(&done.status, &summary));
             if let Some(result) = &done.result {
                 let whole = format!("{payload}\n{}", fenced(result));
@@ -1023,13 +1038,32 @@ impl TurnOutput {
         })
     }
 
+    fn task_label(&self, update: &Value) -> Option<String> {
+        use crate::domain::tool_summary::description_text;
+        use crate::services::tui_task_card as card;
+
+        let (kind, name) = match update["taskType"].as_str()? {
+            "shell" => (card::BACKGROUND_COMMAND, self.command_name(update)),
+            "monitor" => (card::MONITOR, self.command_name(update)),
+            "workflow" => (
+                card::WORKFLOW,
+                update["description"]
+                    .as_str()
+                    .and_then(|text| description_text(text, true))
+                    .unwrap_or_else(|| card::WORKFLOW_LABEL.into()),
+            ),
+            _ => return None,
+        };
+        Some(format!(r#"{kind} "{name}""#))
+    }
+
     fn command_name(&self, update: &Value) -> String {
         use crate::domain::tool_summary::{description_text, program_name};
 
         let tool = update["toolCallId"]
             .as_str()
             .and_then(|id| self.tools.get(id))
-            .filter(|tool| tool.name.as_deref() == Some("Bash"));
+            .filter(|tool| matches!(tool.name.as_deref(), Some("Bash" | "Monitor")));
         let input = |key: &str| tool?.input.get(key)?.as_str();
         input("description")
             .and_then(|text| description_text(text, true))
@@ -1050,7 +1084,7 @@ pub struct SessionOutput<'a> {
     options: ModelOptions,
     requested_model: Option<String>,
     autonomous: bool,
-    commands: BTreeMap<String, String>,
+    tasks: BTreeMap<String, String>,
     open_tasks: BTreeSet<String>,
     outputs: BTreeMap<String, String>,
     completions: Vec<Completion>,
@@ -1119,7 +1153,14 @@ impl<'a> SessionOutput<'a> {
 
     fn ends_command(&self, update: &Value) -> bool {
         let ended = self.turn.dialect.task(update);
-        ended.is_some_and(|(id, open)| !open && self.commands.contains_key(id))
+        ended.is_some_and(|(id, open)| !open && self.runs_command(id))
+    }
+
+    fn runs_command(&self, id: &str) -> bool {
+        let label = self.tasks.get(id);
+        label.is_some_and(|label| {
+            label.starts_with(crate::services::tui_task_card::BACKGROUND_COMMAND)
+        })
     }
 
     fn begin_autonomous(&mut self) {
@@ -1136,9 +1177,10 @@ impl<'a> SessionOutput<'a> {
             if dialect.turn_task(update).is_none() {
                 self.open_tasks.insert(id.to_owned());
             }
-            if update["taskType"] == "shell" && update["sessionUpdate"] == "async_task_spawned" {
-                self.commands
-                    .insert(id.to_owned(), self.turn.command_name(update));
+            if update["sessionUpdate"] == "async_task_spawned"
+                && let Some(label) = self.turn.task_label(update)
+            {
+                self.tasks.insert(id.to_owned(), label);
             }
             return;
         }
@@ -1146,7 +1188,7 @@ impl<'a> SessionOutput<'a> {
         let Some(status) = update["state"].as_str() else {
             return;
         };
-        let Some(name) = self.commands.remove(id) else {
+        let Some(label) = self.tasks.remove(id) else {
             if status != "stopped"
                 && let Some(done) = self
                     .completions
@@ -1171,7 +1213,7 @@ impl<'a> SessionOutput<'a> {
             id: id.to_owned(),
             call: update["toolCallId"].as_str().map(str::to_owned),
             result: None,
-            name,
+            label,
             status: status.to_owned(),
             at,
         };

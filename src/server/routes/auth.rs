@@ -8,6 +8,7 @@ use serde_json::json;
 use std::net::SocketAddr;
 
 use super::AppState;
+use super::request_actor::{DashboardState, DeviceUser, device_user};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::services::session_forwarding::is_forwarded_request;
 
@@ -52,11 +53,16 @@ pub async fn get_session(
     )
 }
 
-pub(crate) async fn issue_ws_ticket(
+pub(in crate::server) async fn issue_ws_ticket(
     axum::Extension(access): axum::Extension<crate::server::dashboard_auth::DashboardAccess>,
+    device: Option<axum::Extension<DeviceUser>>,
     headers: HeaderMap,
 ) -> Response {
-    match access.issue(&headers) {
+    let issued = match device {
+        Some(axum::Extension(device)) => access.issue_to_device(device),
+        None => access.issue(&headers),
+    };
+    match issued {
         Ok((ticket, expires_in)) => (
             [("cache-control", "no-store")],
             Json(DashboardSocketTicket { ticket, expires_in }),
@@ -352,9 +358,51 @@ impl FromRequestParts<AppState> for HumanInputCaller {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        if parts.extensions.get::<DeviceUser>().is_some() {
+            return Err(caller_not_allowed());
+        }
         let peer = peer_addr(&parts.extensions);
         human_input_caller(&state.config, &parts.headers, peer)
             .ok_or_else(|| refuse_human_input_caller(&parts.headers, peer))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HumanSender {
+    Local(HumanInputCaller),
+    Device(u64),
+}
+
+impl From<HumanInputCaller> for HumanSender {
+    fn from(caller: HumanInputCaller) -> Self {
+        Self::Local(caller)
+    }
+}
+
+impl FromRequestParts<AppState> for HumanSender {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(&device) = parts.extensions.get::<DeviceUser>() {
+            let dashboard =
+                DashboardState::new(state.pg_pool.clone(), state.config.discord.owner_id);
+            let Some(signed_in) = device_user(&dashboard, device)
+                .await
+                .map_err(IntoResponse::into_response)?
+            else {
+                return Err(caller_not_allowed());
+            };
+            let Ok(discord_user_id) = signed_in.user.discord_user_id.parse::<u64>() else {
+                return Err(caller_not_allowed());
+            };
+            return Ok(Self::Device(discord_user_id));
+        }
+        HumanInputCaller::from_request_parts(parts, state)
+            .await
+            .map(Self::Local)
     }
 }
 

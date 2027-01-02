@@ -5,9 +5,9 @@ use super::super::{
     execution_mode::{PROMPT, RunnerSpec, map_definition_write_error},
 };
 use super::{
-    DateTime, ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutineLifecycle,
-    RoutinePatch, RoutineRecord, RoutineStore, Utc, Uuid, anyhow, json, next_due_on,
-    normalize_optional_text, source_message_channel, validate_routine_schedule,
+    DateTime, ExecutionDefinition, NewRoutine, OriginTaken, ProviderChoice, Result,
+    RoutineLifecycle, RoutinePatch, RoutineRecord, RoutineStore, Utc, Uuid, anyhow, json,
+    next_due_on, normalize_optional_text, source_message_channel, validate_routine_schedule,
 };
 
 macro_rules! editable_routine {
@@ -166,7 +166,7 @@ impl RoutineStore {
             "#,
         )
         .bind(&id)
-        .bind(new_routine.agent_id)
+        .bind(&new_routine.agent_id)
         .bind(new_routine.script_ref)
         .bind(new_routine.name)
         .bind(status)
@@ -179,7 +179,7 @@ impl RoutineStore {
         .bind(fallback_agent_id)
         .bind(max_retries)
         .bind(execution.map(|definition| definition.mode.as_str()))
-        .bind(runner)
+        .bind(&runner)
         .bind(headless_failure_notice_limit)
         .bind(&choice.provider)
         .bind(&choice.model)
@@ -189,13 +189,33 @@ impl RoutineStore {
         .bind(new_routine.post_prompt.unwrap_or(true))
         .bind(lifecycle.requester.user_id)
         .bind(lifecycle.requester.agent_id)
-        .bind(lifecycle.requester.channel_id)
-        .bind(new_routine.source_message_url)
+        .bind(&lifecycle.requester.channel_id)
+        .bind(&new_routine.source_message_url)
         .bind(last_result.as_ref().and_then(serde_json::Value::as_str))
         .execute(&mut *tx)
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))?;
         if inserted.rows_affected() == 0 {
+            let input = runner
+                .as_ref()
+                .and_then(|runner| runner.pointer("/$adk/check_input"));
+            let same: bool = sqlx::query_scalar(
+                "SELECT agent_id IS NOT DISTINCT FROM $2
+                    AND source_message_url IS NOT DISTINCT FROM $3
+                    AND requester_channel_id IS NOT DISTINCT FROM $4
+                    AND runner #> '{$adk,check_input}' IS NOT DISTINCT FROM $5
+                 FROM routines WHERE id = $1",
+            )
+            .bind(&id)
+            .bind(&new_routine.agent_id)
+            .bind(&new_routine.source_message_url)
+            .bind(&lifecycle.requester.channel_id)
+            .bind(input)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !same {
+                return Err(OriginTaken.into());
+            }
             return finish_write(tx, &id, None, None, None).await;
         }
         finish_write(

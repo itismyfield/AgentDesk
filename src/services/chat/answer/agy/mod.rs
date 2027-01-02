@@ -14,10 +14,10 @@ mod producer;
 #[cfg(unix)]
 pub(in crate::services::chat) use producer::resident_ready;
 pub use producer::{
-    ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, for_discord_turn,
-    keeps_own_conversation, number_conversation, official_ready, open_recorded, prepare_recorded,
-    produce_recorded, recorded_conversation, recorded_resume_selector, replace_quiet,
-    retire_recorded, stop_screen,
+    ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, REPLACE_REQUIRED_WAIT, can_reattach,
+    for_discord_turn, keeps_own_conversation, number_conversation, official_ready, open_recorded,
+    prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
+    replace_quiet, retire_recorded, stop_screen,
 };
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -63,8 +63,8 @@ pub(crate) mod recovery_tests {
     use super::*;
     use crate::services::tui_o::ownership::OwnershipGate;
     pub(crate) use agy_delivery_tests::{
-        Delivery, Settled, Wire, agy_screen_takes_people, check_timer_settlement, contents,
-        finish_switch_reply, restarted_footer,
+        Delivery, Settled, Wire, agy_screen_asks_permission_first, agy_screen_takes_people,
+        check_timer_settlement, contents, finish_switch_reply, restarted_footer,
     };
     use std::num::NonZeroU64;
 

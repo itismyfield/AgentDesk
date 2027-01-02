@@ -10,6 +10,7 @@ export const projectFixture = (patch: Partial<Project> = {}): Project => ({
   control_epoch: 0,
   max_active_items: 2,
   decision_agent: null,
+  owner_channel_id: null,
   wake_owner: false,
   paid_cap_usd: null,
   private: false,

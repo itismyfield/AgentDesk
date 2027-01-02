@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::provider::LaunchContextFallback;
 use crate::services::memory::{SessionAnchorRequest, load_session_anchor_snapshot};
 
 impl BuiltSystemPrompt {
@@ -16,10 +17,16 @@ impl BuiltSystemPrompt {
         });
         let pool = shared.pg_pool.clone();
         let fallback = recent
-            .filter(|input| match provider {
-                ProviderKind::Claude => input.allow_launch_previous,
-                ProviderKind::Codex | ProviderKind::Antigravity => input.restart_pairs.is_some(),
-                _ => false,
+            .filter(|input| {
+                match provider
+                    .descriptor()
+                    .ok()
+                    .and_then(|entry| entry.launch_context_fallback)
+                {
+                    Some(LaunchContextFallback::AllowLaunchPrevious) => input.allow_launch_previous,
+                    Some(LaunchContextFallback::RestartPairs) => input.restart_pairs.is_some(),
+                    None => false,
+                }
             })
             .zip(token);
         let Some((recent, token)) = fallback else {
@@ -100,8 +107,11 @@ impl BuiltSystemPrompt {
     }
 
     pub async fn with_session_anchors(mut self, request: SessionAnchorRequest<'_>) -> Self {
-        let agy_launch_channel = (!self.inspection
-            && matches!(request.provider, ProviderKind::Antigravity)
+        let envelope_launch_channel = (!self.inspection
+            && request
+                .provider
+                .descriptor()
+                .is_ok_and(|entry| entry.system_prompt_transport == "envelope")
             && (request.fresh || request.session_id.is_none()))
         .then_some(request.channel_id);
         if self.inspection {
@@ -113,7 +123,7 @@ impl BuiltSystemPrompt {
             self.anchor_count = snapshot.records.len();
             self.append_anchor_layer(&snapshot.text);
             self.anchors = snapshot.records;
-            if let Some(channel_id) = agy_launch_channel {
+            if let Some(channel_id) = envelope_launch_channel {
                 tracing::info!(
                     channel_id,
                     turn_id = self
@@ -186,7 +196,7 @@ mod tests {
                         let payload = json!({
                             "anchorCount": 1,
                             "anchors": {"permanent": [{"content": content}]},
-                            "injectionText": format!("[ANCHOR MEMORY]\n- {content}")
+                            "injectionText": "[SYSTEM HINT]\n- ordinary hint"
                         });
                         json!({"content": [{"type": "text", "text": payload.to_string()}]})
                     };

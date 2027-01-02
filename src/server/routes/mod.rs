@@ -77,6 +77,7 @@ use axum::{
     RequestPartsExt, Router,
     http::{header::CONTENT_TYPE, request::Parts},
     response::{IntoResponse, Response},
+    routing::MethodRouter,
 };
 
 #[cfg(test)]
@@ -181,7 +182,7 @@ mod bind_security_tests {
 }
 
 #[cfg(test)]
-pub use api_transport_tests::api_router_with_pg;
+pub use api_transport_tests::{api_router_with_pg, listeners_with_pg, listeners_with_pg_on};
 
 pub(super) fn api_router_with_dashboard_access(
     state: AppState,
@@ -197,6 +198,71 @@ pub(super) fn api_router_with_dashboard_access(
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(axum::middleware::from_fn(
             crate::logging::intake_timing::api_trace_middleware,
+        ))
+}
+
+async fn mark_device_dashboard_action(
+    mut request: axum::extract::Request,
+) -> axum::extract::Request {
+    if request
+        .extensions()
+        .get::<request_actor::DeviceUser>()
+        .is_some()
+    {
+        request
+            .extensions_mut()
+            .insert(crate::api_caller_observability::DashboardAction);
+    }
+    request
+}
+
+pub(super) fn device_router(
+    state: AppState,
+    access: super::dashboard_auth::DashboardAccess,
+    ticket: MethodRouter<AppState>,
+    socket: MethodRouter<AppState>,
+) -> Router {
+    let dashboard =
+        request_actor::DashboardState::new(state.pg_pool.clone(), state.config.discord.owner_id);
+    let opened = domains::runtime::device_routes(
+        state.config.mobile.access,
+        dashboard.clone(),
+        ticket,
+        socket,
+    );
+    let phone = mobile::Mobile::new(dashboard, state.config.mobile.clone(), None);
+    let rule = access.clone();
+    let origin = request_actor::OriginRule::new(move |headers| rule.request_origin(headers).ok());
+    let router = opened
+        .into_iter()
+        .fold(Router::new(), |router, (path, handler)| {
+            router.route(path, handler)
+        });
+    let router = if state.config.mobile.access >= crate::config::MobileAccess::Talk {
+        router.route_layer(axum::middleware::map_request(mark_device_dashboard_action))
+    } else {
+        router
+    };
+    router
+        .method_not_allowed_fallback(|| async { mobile::route_not_allowed() })
+        .fallback(|| async { mobile::route_not_allowed() })
+        .with_state(state)
+        .layer(axum::Extension(origin))
+        .layer(axum::Extension(access))
+        .layer(axum::middleware::map_request(route_calls::count))
+        .layer(axum::middleware::from_fn_with_state(
+            phone,
+            mobile::device_gate,
+        ))
+        .layer(tower_http::compression::CompressionLayer::new())
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async {
+                let no_store = axum::http::HeaderValue::from_static("private, no-store");
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::CACHE_CONTROL, no_store);
+                response
+            },
         ))
 }
 

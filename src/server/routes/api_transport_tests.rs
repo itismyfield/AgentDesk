@@ -49,6 +49,32 @@ fn api_router_with_pg_and_cluster(
     )
 }
 
+pub fn listeners_with_pg(
+    config: crate::config::Config,
+    broadcast_tx: crate::eventbus::BroadcastTx,
+    pg_pool: sqlx::PgPool,
+) -> (Router, Option<Router>) {
+    listeners_with_pg_on(config, broadcast_tx, None, pg_pool)
+}
+
+pub fn listeners_with_pg_on(
+    config: crate::config::Config,
+    broadcast_tx: crate::eventbus::BroadcastTx,
+    health_registry: Option<Arc<HealthRegistry>>,
+    pg_pool: sqlx::PgPool,
+) -> (Router, Option<Router>) {
+    let state = AppState {
+        pg_pool: Some(pg_pool),
+        config: Arc::new(config),
+        broadcast_tx,
+        batch_buffer: Default::default(),
+        health_registry,
+        cluster_instance_id: None,
+    };
+    let no_dashboard = std::path::Path::new("missing-dashboard");
+    crate::server::web_surface::router(state, no_dashboard, false)
+}
+
 pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> AppState {
     let mut config = crate::config::Config::default();
     if let Some(auth_token) = auth_token {

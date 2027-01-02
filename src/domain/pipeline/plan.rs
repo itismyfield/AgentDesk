@@ -12,12 +12,13 @@ use super::definition::{
 use crate::domain::provider::ProviderKind;
 
 use super::run::{
-    Ask, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Run, State,
+    Ask, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Returned, Run, State,
 };
 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
 const RECENT_ROUNDS: usize = 3;
+const TOLD_ROUND: usize = 3;
 
 enum Release {
     Clock,
@@ -72,6 +73,7 @@ waits! {
     PausedBuildNodes, "paused_build_nodes", Action, "빌드 컴퓨터를 멈춰 두었어요. 일시 정지 설정을 확인해 주세요";
     NoNode, "no_node", Action, "실행을 확인할 수 없어요. 작업 컴퓨터의 연결과 허용 목록, 자원과 봇 채널 연결을 확인해 주세요";
     RepoUnmapped, "repo_unmapped", Action, "저장소를 열 수 없어요. 저장소 연결과 경로를 확인해 주세요";
+    WorkDisk, "work_disk", Event, "외장 디스크를 기다려요";
     Stuck, "stuck", Action, "이어서 할 일을 찾지 못했어요. 남은 단계의 시작 조건을 확인해 주세요";
     Unposted, "unposted", Action, "결정 요청이 세 번 이상 실패했어요. 담당자와 채널 연결을 확인하고 결정을 제출해 주세요";
 }
@@ -101,6 +103,8 @@ pub struct PickRequest {
 #[derive(Clone, Debug)]
 pub struct Picked {
     pub provider: ProviderKind,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub reason: Option<String>,
 }
 
@@ -319,7 +323,8 @@ impl Case {
         let targets = run.input.ask.as_ref().and_then(|ask| ask.targets.as_ref());
         slots.get(&run.instance_key).is_none_or(|slot| {
             let moved = slot.input.is_some() && !run.fits(&slot.digest);
-            moved || slot.exempt || targets.is_some() && targets != slot.appeal.as_ref()
+            let spare = slot.made.is_some() && slot.appeal.is_none();
+            moved || slot.exempt || spare || targets.is_some() && targets != slot.appeal.as_ref()
         })
     }
 
@@ -414,6 +419,7 @@ impl Case {
                 Reserved | Consumed | Started if evidence["node_offline"] == true => W::NoNode,
                 Reserved if evidence["paused_build"] == true => W::PausedBuildNodes,
                 Reserved | Consumed if repo_error => W::RepoUnmapped,
+                Reserved | Consumed if evidence["worktree_dir_missing"].is_string() => W::WorkDisk,
                 Reserved if run.waiting_resource().is_some() => W::Resource,
                 Reserved if evidence[NODE_STRAINED] == true => W::NodeStrained,
                 Consumed | Started if run.session_waits(self.now) => {
@@ -650,6 +656,7 @@ impl Case {
             step.ask.get_or_insert_with(|| triage_ask(stage));
         }
         let input = slot.input.clone().unwrap_or_default();
+        let implements = step.kind == Kind::Work && !asks && stage.implements();
         let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
         let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
         if let Some((note, answered)) = assignment {
@@ -657,6 +664,10 @@ impl Case {
             if let Some(reason) = answered {
                 run.evidence["pick_reason"] = json!(reason);
             }
+        }
+        let returned = implements.then(|| self.returned_to(&run)).flatten();
+        if let Some(returned) = returned.filter(|by| by.round == TOLD_ROUND) {
+            run.evidence["returned"] = json!(returned);
         }
         Ok(run)
     }
@@ -697,12 +708,23 @@ impl Case {
         let mut ranked = Vec::new();
         let mut unavailable: BTreeMap<&str, W> = BTreeMap::new();
         let pool = self.definition.pool(stage, role, self.level.as_deref());
+        let same_candidate = |other: &Candidate, by: &Candidate| {
+            other == by
+                || (other.subject() == by.subject()
+                    && other.level == by.level
+                    && other.rework == by.rework
+                    && (pool.iter().filter(|c| c.subject() == by.subject()).count() == 1
+                        || (by.model.is_none() && by.effort.is_none())))
+        };
         for by in &pool {
             let by = *by;
-            let mine = || past().filter(|run| run.agent() == Some(by));
+            let mine =
+                || past().filter(|run| run.agent().is_some_and(|other| same_candidate(other, by)));
             let full =
                 |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
-            let full = mine().find(full);
+            let login = |r: &Run| r.provider_wait() == Some(W::ProviderLogin);
+            let moves = |r: &Run| login(r) && r.node_id.as_ref().is_some_and(|n| n != "threads");
+            let full = mine().find(|run| full(run) && !moves(run));
             let own = makers.iter().any(|(made, maker)| {
                 maker.subject() == by.subject()
                     || maker.provider == by.provider
@@ -721,7 +743,7 @@ impl Case {
                 continue;
             }
             let failed = |run: &Run| run.ended(Outcome::Errored) && run.input_digest == slot.digest;
-            let other = previous.is_some_and(|previous| previous != by);
+            let other = previous.is_some_and(|previous| !same_candidate(previous, by));
             let near = makers.iter().any(|(_, m)| m.provider == by.provider);
             let why = match (desk.load)(stage, role, by) {
                 Err(blocked) => blocked,
@@ -778,13 +800,11 @@ impl Case {
                 .as_ref()
                 .filter(|levels| levels.len() == 1)
                 .and_then(BTreeSet::first);
-            let difficulty = if matches!(
-                only.or(self.level.as_ref()).map(String::as_str),
-                Some("top" | "극상")
-            ) {
-                "극상"
-            } else {
-                "상"
+            let difficulty = match only.or(self.level.as_ref()).map(String::as_str) {
+                Some("top" | "극상") => "극상",
+                Some("high" | "상") => "상",
+                Some("low" | "small" | "하") => "하",
+                _ => "중",
             };
             Some(pick(PickRequest {
                 revision: self.revision_id,
@@ -835,8 +855,23 @@ impl Case {
             ),
             None => format!("배정 규칙의 답이 없어 담당 목록 순서대로 {actual}가 맡았어요"),
         });
-        let answered = picked.flatten().and_then(|answer| answer.reason);
-        Ok((by.clone(), note.map(|note| (note, answered))))
+        let mut chosen = by.clone();
+        let valid_token = |token: &String| {
+            !token.is_empty() && !token.starts_with('-') && !token.contains(char::is_whitespace)
+        };
+        let answered = picked.flatten().and_then(|answer| {
+            if answer.provider == selected && self.definition.takes_model(role) {
+                let effort = answer.effort.filter(valid_token);
+                if let Some(model) = answer.model.filter(valid_token) {
+                    chosen.model = Some(model);
+                    chosen.effort = effort;
+                } else if let Some(effort) = effort {
+                    chosen.effort = Some(effort);
+                }
+            }
+            answer.reason
+        });
+        Ok((chosen, note.map(|note| (note, answered))))
     }
 
     pub(super) fn reserve(
@@ -997,22 +1032,36 @@ impl Case {
         self.runs.iter().filter(earlier).count()
     }
 
+    fn undone<'a>(&'a self, previous: &'a Run, next: &Run) -> impl Iterator<Item = &'a Run> {
+        let kept = self.ancestors(&next.input);
+        let left = self.ancestors(&previous.input).into_iter();
+        let left = left.filter(move |index| !kept.contains(index));
+        let made = std::iter::once(previous).chain(left.map(|index| &self.runs[index]));
+        made.filter(|run| run.ended(Outcome::Rejected) && !run.accepted())
+    }
+
+    fn returned_to(&self, next: &Run) -> Option<Returned> {
+        let made = |run: &&Run| {
+            let ended = run.ended(Outcome::Passed) || run.ended(Outcome::Rejected);
+            run.beside(next) && run.kind == Kind::Work && ended
+        };
+        let rounds: Vec<_> = self.runs.iter().filter(made).chain([next]).collect();
+        let back = |pair: &&[&Run]| self.undone(pair[0], pair[1]).next().is_some();
+        let last = rounds.windows(2).next_back().filter(back)?;
+        Some(Returned {
+            round: rounds.windows(2).filter(back).count() + 1,
+            after: last[0].attempt,
+            reason: self.retry_reason(last[0], last[1]),
+        })
+    }
+
     fn retry_reason(&self, previous: &Run, next: &Run) -> String {
-        let changed = previous
-            .input
-            .refs
-            .iter()
-            .filter(|input| !next.input.refs.iter().any(|new| new.run_id == input.run_id));
-        let rejected = changed.filter_map(|input| {
-            self.runs
-                .iter()
-                .find(|run| run.id == input.run_id && run.ended(Outcome::Rejected))
-        });
-        let mut causes = std::iter::once(previous).chain(rejected);
+        let mut causes = std::iter::once(previous).chain(self.undone(previous, next));
         let reason = causes.find_map(|run| {
             run.failures
                 .iter()
                 .flatten()
+                .rev()
                 .flat_map(|failure| &failure.reasons)
                 .map(String::as_str)
                 .find(|text| !text.trim().is_empty())

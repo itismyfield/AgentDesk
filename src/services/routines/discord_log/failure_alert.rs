@@ -9,23 +9,22 @@ pub(super) async fn failure_streak(
     run_id: &str,
     pre_delivery: bool,
     include_delivered_run: bool,
-) -> sqlx::Result<(i64, i64, bool, Option<String>)> {
+) -> sqlx::Result<(i64, Option<String>)> {
     sqlx::query_as(
         r#"
         WITH recent AS (
-            SELECT id, error, lookup_retry,
+            SELECT id, error,
                    COUNT(*) FILTER (WHERE NOT failed) OVER (ORDER BY created_at DESC, id DESC) AS breaks
             FROM (SELECT id, error, created_at,
-                         COALESCE(result_json -> 'thread_lookup_retry' = 'true'::jsonb, FALSE) AS lookup_retry,
-                         status = 'failed' AND (NOT $3 OR result_json -> 'delivery' IS NULL OR $4 AND id = $2) AS failed
+                         status = 'failed' AND (NOT $3 OR retry_count > 0 OR result_json -> 'delivery' IS NULL OR $4 AND id = $2) AS failed
                   FROM routine_runs
                   WHERE routine_id = $1
                     AND status NOT IN ('running', 'interrupted')
+                    AND next_retry_at IS NULL
                     AND (created_at, id) <= (SELECT created_at, id FROM routine_runs WHERE id = $2)
                   ORDER BY created_at DESC, id DESC
                   LIMIT 1000) runs)
-        SELECT COUNT(*), COUNT(*) FILTER (WHERE NOT lookup_retry),
-               COALESCE(BOOL_OR(lookup_retry) FILTER (WHERE id = $2), FALSE), MAX(error) FILTER (WHERE id = $2)
+        SELECT COUNT(*), MAX(error) FILTER (WHERE id = $2)
         FROM recent WHERE breaks = 0
         "#,
     )
@@ -37,10 +36,11 @@ pub(super) async fn failure_streak(
     .await
 }
 
-pub fn failure_reason(error: Option<&str>, unknown: &'static str) -> &'static str {
-    use super::super::builtin_check::{WEB_OPEN_ERROR, WEB_PRIVATE, WEB_TIMEOUT};
+pub fn failure_reason<'a>(error: Option<&'a str>, unknown: &'static str) -> &'a str {
+    use super::super::builtin_check::{WEB_HTTPS, WEB_OPEN_ERROR, WEB_PRIVATE, WEB_TIMEOUT};
     match error {
-        Some(error) if error.starts_with(WEB_OPEN_ERROR) => WEB_OPEN_ERROR,
+        Some(error) if error.starts_with(WEB_OPEN_ERROR) => error,
+        Some(WEB_HTTPS) => WEB_HTTPS,
         Some(WEB_PRIVATE) => WEB_PRIVATE,
         Some(WEB_TIMEOUT) => WEB_TIMEOUT,
         Some(super::super::loader::ROUTINE_TICK_ERROR_PUBLIC_REASON) => {

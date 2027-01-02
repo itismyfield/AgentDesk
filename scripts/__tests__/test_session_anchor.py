@@ -51,11 +51,11 @@ class Handler(BaseHTTPRequestHandler):
                 payload = {"success": True, "anchorCount": 2,
                            "anchors": {"permanent": [{"content": "Global 'quoted' $(touch BAD) `false` $HOME"},
                                                        {"content": "작업 기준"}]},
-                           "injectionText": ANCHOR + "\n\n[CORE MEMORY]\nNEVER_INJECT"}
+                           "injectionText": "[SYSTEM HINT]\nNEVER_INJECT"}
                 if self.server.mode == "empty":
-                    payload = {"success": True, "anchorCount": 0, "injectionText": "[CORE MEMORY]\nCORE"}
+                    payload = {"success": True, "anchorCount": 0, "injectionText": "[SYSTEM HINT]\nHINT"}
                 elif self.server.mode == "malformed":
-                    payload = {"success": True, "anchorCount": 2, "injectionText": "not anchors"}
+                    payload = {"success": True, "anchorCount": 2, "injectionText": "[SYSTEM HINT]\nnot anchors"}
                 elif self.server.mode == "partial":
                     payload["_meta"] = {"anchorSelection": {"partial": True}}
             result = {"content": [{"type": "text", "text": json.dumps(payload)}]}
@@ -157,6 +157,52 @@ cdxt() { _fixture_tmux codex "$@" }
         self.assertNotIn("Global 'quoted'", result.stdout + result.stderr)
         log = self.root / "args.json"
         return json.loads(log.read_text()) if log.exists() else None
+
+    def run_agy(self, args, event, **fields):
+        result = subprocess.run([sys.executable, SCRIPT, "agy", *args], cwd=self.root, env=self.env,
+                                input=json.dumps({"hookEventName": event, **fields}),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("DO_NOT_LEAK_SECRET", result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def install_fake_agy(self):
+        cli = self.bin / "agy"
+        cli.write_text("#!" + sys.executable + "\nimport os,sys\n"
+                       "os.execl(sys.executable, sys.executable, os.environ['ADK_SESSION_ANCHOR_HELPER'], 'agy-hook')\n")
+        cli.chmod(0o755)
+
+    def test_agy_launch_mode_session_start(self):
+        self.install_fake_agy()
+        path = self.root / ".gemini/config/mcp_config.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"mcpServers": {"memento": {
+            "serverUrl": self.env.pop("MEMENTO_MCP_URL"),
+            "headers": {"Authorization": "Bearer " + self.env.pop("MEMENTO_ACCESS_KEY")},
+        }}}))
+        self.env["ADK_AGY_SESSION_ANCHOR"] = "1"
+        self.assertEqual(self.run_agy(["mcp", "list"], "SessionStart"), {})
+        self.assertEqual(self.run_agy(["--resume=saved"], "SessionStart"), {})
+        self.assertFalse(self.server.calls)
+        del self.env["ADK_AGY_SESSION_ANCHOR"]
+        result = self.run_agy(["--model", "agent", "--", "--resume"], "SessionStart")
+        step, = result["injectSteps"]
+        prompt = step["systemMessage"]["systemMessage"]
+        self.assertEqual(prompt.count(ANCHOR), 1)
+        self.assertNotIn("NEVER_INJECT", prompt)
+
+    def test_agy_pre_invocation_restores_once_after_checkpoint(self):
+        self.install_fake_agy()
+        start = self.run_agy([], "SessionStart")
+        prompt = start["injectSteps"][0]["systemMessage"]["systemMessage"]
+        record = json.dumps({"type": "SYSTEM_MESSAGE", "content": prompt}) + "\n"
+        path = self.root / "transcript.jsonl"
+        path.write_text(record + '{"type":"CHECKPOINT"}\n')
+        self.server.mode = "http_error"
+        self.assertEqual(self.run_agy(["-c"], "PreInvocation", transcriptPath=str(path)), start)
+        with path.open("a") as stream:
+            stream.write(record)
+        self.assertEqual(self.run_agy(["-c"], "PreInvocation", transcriptPath=str(path)), {})
 
     def test_four_launch_paths_preserve_arguments_and_inject_once(self):
         prompt = "single ' double \" dollar $(touch BAD) backtick `false`\n두 번째 줄"
@@ -276,7 +322,7 @@ cdxt() { _fixture_tmux codex "$@" }
     def test_extractor_rejects_partial_metadata_even_with_valid_records(self):
         with self.assertRaises(ValueError):
             anchor.extract_anchors({"anchorCount": 1, "anchors": {"permanent": [{"content": "complete-looking"}]},
-                                    "injectionText": "[ANCHOR MEMORY]\n- complete-looking",
+                                    "injectionText": "[SYSTEM HINT]\n- hint",
                                     "_meta": {"anchorSelection": {"partial": True}}})
 
     def test_existing_tmux_session_does_not_refetch(self):
@@ -299,8 +345,13 @@ cdxt() { _fixture_tmux codex "$@" }
         self.assertEqual(self.run_wrapper("cct")["compact"], "456")
 
     def test_malformed_and_oversize_anchor_rejected(self):
-        for payload in ({}, {"anchorCount": 1, "injectionText": "[ANCHOR MEMORY]\n"},
-                        {"anchorCount": 1, "injectionText": "[ANCHOR MEMORY]\n" + "x" * 70000}):
+        for payload in (
+            {},
+            {"anchorCount": 1, "injectionText": "[SYSTEM HINT]\n"},
+            {"anchorCount": 0, "anchors": {"permanent": [{"content": "unexpected"}]}},
+            {"anchorCount": 1, "anchors": {"permanent": [{"content": "   "}]}},
+            {"anchorCount": 1, "anchors": {"permanent": [{"content": "x" * 70000}]}},
+        ):
             with self.assertRaises(ValueError):
                 anchor.extract_anchors(payload)
 
@@ -309,18 +360,7 @@ cdxt() { _fixture_tmux codex "$@" }
         expected = "[ANCHOR MEMORY]\n- " + content
         self.assertEqual(anchor.extract_anchors({"anchorCount": 1,
                          "anchors": {"permanent": [{"content": content}]},
-                         "injectionText": expected + "\n\n[CORE MEMORY]\nnot an anchor"}), expected)
-
-    def test_annotated_anchor_lines_are_accepted(self):
-        records = [{"content": "first"}, {"content": "second"}, {"content": "[ops] literal label"}]
-        expected = ("[ANCHOR MEMORY]\n- first (2026-09-10, verified)\n- [team:a1] second (observed)"
-                    "\n- [ops] literal label (2026-10-01)")
-        self.assertEqual(anchor.extract_anchors({"anchorCount": 3, "anchors": {"permanent": records},
-                         "injectionText": expected + "\n\n[CORE MEMORY]\nnot an anchor"}), expected)
-        for bad in (" (Verified)", " (2026-09-10, verified, inferred, extra)", " (note"):
-            with self.assertRaises(ValueError):
-                anchor.extract_anchors({"anchorCount": 1, "anchors": {"permanent": [{"content": "first"}]},
-                                        "injectionText": "[ANCHOR MEMORY]\n- first" + bad})
+                         "injectionText": "[SYSTEM HINT]\nnot an anchor"}), expected)
 
 
 INPUT_FIXTURES = SCRIPT.parent.parent / "tests/fixtures/tui_input"

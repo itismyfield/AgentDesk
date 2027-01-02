@@ -5,10 +5,11 @@ pub(super) mod runs;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{FromRequestParts, Path, Query};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -35,9 +36,12 @@ use crate::db::projects::{
 use crate::domain::pipeline::{Command, ProjectInput, ProjectStatus, StopMode};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
+use crate::services::chat::agentdesk_config::save_worktree_dirs;
 use crate::services::git::project_repo;
+use crate::services::git::worktree_resolver::{mount_point, real_place, writable_place};
+use crate::services::platform::lasting_node_name;
 use crate::services::project_engine::agent::registered_parent;
-use crate::services::routines::discord_port::RoutineBotHttpPort;
+use crate::services::routines::discord_port::{RoutineBotHttpPort, forward_receipt};
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
 };
@@ -205,7 +209,7 @@ impl Scope {
         &self,
         id: &str,
         wanted: (i64, bool),
-        source: &Value,
+        source: impl Into<pipelines::Draft>,
         actor: &str,
         why: &str,
     ) -> AppResult<pipelines::Saved> {
@@ -222,9 +226,61 @@ impl Scope {
         .map_err(error)
     }
 
-    async fn asks(&self, workspace: &str, agent: Option<&str>) -> AppResult<()> {
+    async fn asks(
+        &self,
+        workspace: &str,
+        agent: Option<&str>,
+        selected: Option<&str>,
+    ) -> AppResult<Option<String>> {
         let agent = agent.unwrap_or(&self.workspace(workspace)?.decision_agent);
         let channels = self.channels(agent).await?;
+        if let Some(id) = selected {
+            let refused = || {
+                AppError::new(
+                    StatusCode::BAD_REQUEST,
+                    ErrorCode::Validation,
+                    "담당 에이전트의 채널 또는 그 아래에 있는 스레드 ID를 적으세요.",
+                )
+                .with_context("reason", "owner_channel_invalid")
+            };
+            let id = id
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(refused)?;
+            let channels = channels.ok_or_else(refused)?;
+            if let Some((provider, _)) = channels.registered_parent(id, None) {
+                if let Some(bots) = &self.bots {
+                    let target = bots
+                        .input_target(provider.as_str(), id, false)
+                        .await
+                        .map_err(|_| refused())?;
+                    if !target.has_category(id).await.map_err(|_| refused())? {
+                        return Err(refused());
+                    }
+                }
+                return Ok(None);
+            }
+            let bots = self.bots.as_ref().ok_or_else(refused)?;
+            for provider in channels.owner_providers() {
+                let Ok((name, parent)) =
+                    registered_parent(&channels, agent, Some(provider.as_str()))
+                else {
+                    continue;
+                };
+                let Ok(target) = bots.input_target(&name, parent, true).await else {
+                    continue;
+                };
+                if let Ok(Some(found)) = target.read_parent(id).await
+                    && found == parent
+                    && channels.registered_parent(parent, None).is_some()
+                    && target.has_category(parent).await.map_err(|_| refused())?
+                {
+                    return Ok(Some(parent.to_string()));
+                }
+            }
+            return Err(refused());
+        }
         let route = channels.map(|by| by.route(agent, &ProviderChoice::default()));
         let route = route.and_then(Result::ok);
         let route = route.and_then(|by| Some((by.provider, channel_snowflake(&by.channel)?)));
@@ -241,7 +297,7 @@ impl Scope {
             (route, _) => route.is_some(),
         };
         if found {
-            return Ok(());
+            return Ok(None);
         }
         let refused = invalid(
             "decision_target_missing",
@@ -260,6 +316,7 @@ struct ProjectWorkspace {
     project_count: i64,
     decision_agent: Option<String>,
     nodes: Vec<String>,
+    worktree_dirs: BTreeMap<String, String>,
     tools: Vec<String>,
 }
 
@@ -304,6 +361,7 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
             project_count: counts.remove(id).unwrap_or_default(),
             decision_agent: Some(by.decision_agent.clone()),
             nodes: by.nodes.clone(),
+            worktree_dirs: by.worktree_dirs.clone(),
             tools: by.regular_tools().into_keys().collect(),
         });
     }
@@ -315,10 +373,96 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
             project_count,
             decision_agent: None,
             nodes: Vec::new(),
+            worktree_dirs: BTreeMap::new(),
             tools: Vec::new(),
         });
     }
     revalidated(&headers, ProjectWorkspacesResponse { workspaces: listed })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspacePatch {
+    worktree_dirs: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeDir {
+    path: String,
+}
+
+async fn worktree_dir_refusal(path: String) -> Option<String> {
+    let check = move || {
+        let place = std::path::Path::new(&path);
+        real_place(place)?;
+        if mount_point(place) {
+            return Err("디스크 맨 위 대신 그 안에 만든 폴더를 적어 주세요");
+        }
+        writable_place(place)
+    };
+    match tokio::task::spawn_blocking(check).await {
+        Ok(checked) => checked.err().map(str::to_owned),
+        Err(_) => Some("폴더를 확인하지 못했어요".into()),
+    }
+}
+
+pub async fn worktree_dir(Query(asked): Query<WorktreeDir>) -> Json<Option<String>> {
+    Json(worktree_dir_refusal(asked.path).await)
+}
+
+pub async fn patch_workspace(
+    State(site): State<Site>,
+    scope: Scope,
+    _: Author,
+    Path(id): Path<String>,
+    body: Body<WorkspacePatch>,
+) -> AppResult<Json<Value>> {
+    let body = strict_body(body)?;
+    let cluster = &scope.config.cluster;
+    if cluster.enabled && cluster.role == crate::config::ClusterRole::Runner {
+        let why = "작업 공간 설정은 허브 컴퓨터에서 바꿔 주세요.";
+        return Err(error(conflict("workspace_on_hub", why)));
+    }
+    if !scope.config.workspaces.contains_key(&id) {
+        return Err(error(missing("workspace", &id)));
+    }
+    let local = lasting_node_name(&site.node);
+    let mut dirs = BTreeMap::new();
+    for (node, dir) in body.worktree_dirs {
+        let here = node == site.node || node == local;
+        if let Some(path) = &dir {
+            let refusal = if here {
+                worktree_dir_refusal(path.clone()).await
+            } else {
+                let asked = reqwest::Url::parse_with_params("http://node", [("path", path)])
+                    .map_err(|_| AppError::internal("worktree directory check"))?;
+                let query = asked.query().unwrap_or_default();
+                let asked = format!("/api/project-worktree-dir?{query}");
+                forward_receipt(&scope.pool, &node, &asked)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Some("컴퓨터에 물어보지 못했어요. 이름과 연결을 확인해 주세요".into())
+                    })
+            };
+            if let Some(why) = refusal {
+                let refused = invalid("worktree_dir_unusable", format!("{node}: {why}"));
+                return Err(error(refused.with_context("node", &node)));
+            }
+        }
+        dirs.insert(if here { local.clone() } else { node }, dir);
+    }
+    let workspace = id.clone();
+    let saved = tokio::task::spawn_blocking(move || save_worktree_dirs(&workspace, dirs))
+        .await
+        .map_err(|failed| AppError::internal(failed.to_string()))?
+        .map_err(AppError::internal)?;
+    if !saved {
+        return Err(error(missing("workspace", &id)));
+    }
+    let config = crate::config::snapshot().unwrap_or(scope.config);
+    let dirs = config.workspaces.get(&id).map(|by| &by.worktree_dirs);
+    Ok(Json(json!({"id": id, "worktree_dirs": dirs})))
 }
 
 #[derive(Deserialize)]
@@ -388,9 +532,14 @@ pub async fn create(
     body: Body<Create>,
 ) -> AppResult<(StatusCode, Json<ProjectResponse>)> {
     let body = strict_body(body)?;
-    let definition = match (body.pipeline, body.pipeline_from) {
-        (Some(definition), None) => definition,
-        (None, Some(from)) => current(&scope, &from).await?.0.definition,
+    let draft = match (body.pipeline, body.pipeline_from) {
+        (Some(source), None) => {
+            let consumer = (&*body.project.id, &*body.project.owner_user_id);
+            pipelines::expand(&mut *scope.conn().await?, consumer, &source, Vec::new())
+                .await
+                .map_err(error)?
+        }
+        (None, Some(from)) => current(&scope, &from).await?.0.into(),
         _ => {
             let rule = "pipeline과 pipeline_from 가운데 하나만 적으세요.";
             return Err(error(invalid("pipeline_missing", rule)));
@@ -401,13 +550,16 @@ pub async fn create(
         let refused = invalid("workspace_not_found", "등록한 워크스페이스가 아닙니다.");
         return Err(error(refused.with_context("workspace_id", workspace)));
     }
-    scope.check(workspace, &definition).await?;
+    scope.check(workspace, &draft.definition).await?;
     let agent = body.project.decision_agent.as_deref();
-    scope.asks(workspace, agent).await?;
+    let parent = scope
+        .asks(workspace, agent, body.project.owner_channel_id.as_deref())
+        .await?;
     let project = projects::create(
         &scope.pool,
         &body.project,
-        &definition,
+        parent,
+        draft,
         &actor,
         &scope.config.workspaces,
     )
@@ -438,16 +590,31 @@ pub async fn patch(
     let body = strict_body(body)?;
     let starting = body.fields.get("status") == Some(&json!("active"));
     let moved = ["repo", "umbrella_issue"].map(|field| body.fields.contains_key(field));
-    if let Some(agent) = body.fields.get("decision_agent") {
+    let parent = if body.fields.contains_key("decision_agent")
+        || body.fields.contains_key("owner_channel_id")
+    {
         let project = scope.project(&id).await?;
-        scope.asks(&project.workspace_id, agent.as_str()).await?;
-    }
+        let agent = body
+            .fields
+            .get("decision_agent")
+            .map(Value::as_str)
+            .unwrap_or(project.decision_agent.as_deref());
+        let selected = body
+            .fields
+            .get("owner_channel_id")
+            .map(Value::as_str)
+            .unwrap_or(project.owner_channel_id.as_deref());
+        scope.asks(&project.workspace_id, agent, selected).await?
+    } else {
+        None
+    };
     let expected = body.expected_revision;
     let project = projects::patch(
         &scope.pool,
         &id,
         expected,
         body.fields,
+        parent,
         (&actor, agent),
         &scope.config.workspaces,
     )
@@ -460,10 +627,10 @@ pub async fn patch(
     Ok(Json(scope.response(&id, repo).await?))
 }
 
-async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, String)> {
+async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, Project)> {
     let project = scope.project(id).await?;
     let current = pipelines::get(&mut *scope.conn().await?, id, project.pipeline_revision).await;
-    Ok((current.map_err(error)?, project.workspace_id))
+    Ok((current.map_err(error)?, project))
 }
 
 #[derive(Serialize)]
@@ -473,6 +640,9 @@ pub struct PipelineResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     options: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    updates: Option<Vec<pipelines::UseUpdate>>,
 }
 
 #[derive(Serialize)]
@@ -482,12 +652,22 @@ pub struct PipelineRevisionsResponse {
 }
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
-    let (pipeline, workspace) = current(&scope, &id).await?;
+    let (mut pipeline, project) = current(&scope, &id).await?;
+    let owner = &project.owner_user_id;
+    let mut conn = scope.conn().await?;
+    let updates = pipelines::updates(&mut conn, &pipeline, owner).await;
+    let updates = Some(updates.map_err(error)?).filter(|updates| !updates.is_empty());
+    let veiled = pipelines::veil(&mut conn, std::slice::from_mut(&mut pipeline)).await;
+    veiled.map_err(error)?;
+    drop(conn);
     let saved = pipelines::candidates(&scope.pool, &id).await;
     let saved = saved.map_err(error)?;
-    let Some(ws) = scope.config.workspaces.get(&workspace) else {
-        let options = None;
-        return Ok(Json(PipelineResponse { pipeline, options }));
+    let Some(ws) = scope.config.workspaces.get(&project.workspace_id) else {
+        return Ok(Json(PipelineResponse {
+            pipeline,
+            options: None,
+            updates,
+        }));
     };
     let threads = agent_threads(&scope, &saved).await?;
     let options = Some(pipeline_options::list(
@@ -496,7 +676,11 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
         &threads,
         false,
     ));
-    Ok(Json(PipelineResponse { pipeline, options }))
+    Ok(Json(PipelineResponse {
+        pipeline,
+        options,
+        updates,
+    }))
 }
 
 async fn agent_threads(scope: &Scope, saved: &[Value]) -> AppResult<Vec<Value>> {
@@ -674,10 +858,13 @@ pub async fn revision(
     scope: Scope,
     Path((id, n)): Path<(String, i64)>,
 ) -> AppResult<Json<PipelineResponse>> {
-    let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
-    json_result(found.map(|pipeline| PipelineResponse {
+    let mut conn = scope.conn().await?;
+    let mut pipeline = pipelines::get(&mut conn, &id, n).await.map_err(error)?;
+    let veiled = pipelines::veil(&mut conn, std::slice::from_mut(&mut pipeline)).await;
+    json_result(veiled.map(|()| PipelineResponse {
         pipeline,
         options: None,
+        updates: None,
     }))
 }
 
@@ -689,6 +876,8 @@ pub struct Save {
     reason: String,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    detach: Vec<String>,
 }
 
 pub async fn save(
@@ -699,11 +888,18 @@ pub async fn save(
 ) -> AppResult<Json<pipelines::Saved>> {
     let body = strict_body(body)?;
     let project = scope.project(&id).await?;
-    scope.check(&project.workspace_id, &body.definition).await?;
-    let reason = explained(&body.reason)?;
-    let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
+    let consumer = (&*project.id, &*project.owner_user_id);
+    let mut conn = scope.conn().await?;
+    let draft = pipelines::expand(&mut conn, consumer, &body.definition, body.detach).await;
+    drop(conn);
+    let draft = draft.map_err(error)?;
     scope
-        .save_definition(&id, wanted, definition, &actor, reason)
+        .check(&project.workspace_id, &draft.definition)
+        .await?;
+    let reason = explained(&body.reason)?;
+    let wanted = (body.expected_revision, body.dry_run);
+    scope
+        .save_definition(&id, wanted, draft, &actor, reason)
         .await
         .map(Json)
 }

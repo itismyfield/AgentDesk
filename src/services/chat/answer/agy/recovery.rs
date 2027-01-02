@@ -155,6 +155,12 @@ pub(super) enum Recovery<'a> {
     Screen(ScreenRecovery<'a>),
 }
 
+pub fn restart_token(lease: TurnLease) -> Arc<CancelToken> {
+    Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+        lease.key.nonce.to_string(),
+    )))
+}
+
 pub(super) async fn recover(
     (root, channel): (&Path, u64),
     source: Recovery<'_>,
@@ -247,7 +253,14 @@ pub(super) async fn recover(
             };
             if follow.is_some() || screen.is_some() {
                 let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
+                let restart = screen
+                    .filter(|_| cancel.is_none())
+                    .map(|s| restart_token(s.turn.lease));
+                let cancel = cancel.or(restart.as_ref());
                 let mut resumed = ResumedTurn {
+                    resume: screen
+                        .zip(restart.clone())
+                        .map(|(s, token)| projection.resume_turn(s.turn.lease, token)),
                     pool: screen.map(|s| s.pool).or_else(|| projection.usage_pool()),
                     typing_bot: live
                         .transcript
@@ -261,6 +274,7 @@ pub(super) async fn recover(
                     changes: activity.changes(),
                     translations: &mut translations,
                     steps,
+                    tool: Default::default(),
                 };
                 let authority = (gate, epoch);
                 let notices = screen.map(|screen| (screen, activity.screen_notices()));
@@ -279,7 +293,8 @@ pub(super) async fn recover(
                 };
                 let (recovered, delivered) = tokio::join!(
                     read,
-                    deliver_resumed(&mut activity, observed, port, delivery)
+                    deliver_resumed(&mut activity, observed, port, delivery, || projection
+                        .progressed(channel))
                 );
                 delivered.map_err(failed("resumed activity held"))?;
                 prompt = match (recovered, attached) {
@@ -506,6 +521,12 @@ impl ScreenRecovery<'_> {
             location.endpoint_config_key.clone(),
         );
         header.owner_node = Some(record.owner.owner_node.clone());
+        let raw = serde_json::to_value(record).map_err(|error| error.to_string())?;
+        let claim = record.claim_turn_pg(pool, &raw, Some(key.nonce.to_string()));
+        replay::guarded(authority.0, authority.1, claim, || Ok(()))
+            .await
+            .map_err(|error| format!("{error:?}"))?
+            .map_err(failed_read)?;
         let inputs = steering::screen_inputs(pool, key, execution)
             .await
             .map_err(failed_read)?;
@@ -523,11 +544,13 @@ impl ScreenRecovery<'_> {
 }
 
 enum ResumedStep {
+    Seen,
     Cards(Vec<VisibleCard>),
     Translated(ThoughtPiece),
 }
 
-struct ResumedTurn<'a> {
+struct ResumedTurn<'a, F> {
+    resume: Option<F>,
     pool: Option<&'a sqlx::PgPool>,
     typing_bot: Option<&'a str>,
     follow: bool,
@@ -538,9 +561,10 @@ struct ResumedTurn<'a> {
     changes: CardChanges,
     translations: &'a mut Translations,
     steps: tokio::sync::mpsc::UnboundedSender<ResumedStep>,
+    tool: super::live::ToolNotice,
 }
 
-impl ResumedTurn<'_> {
+impl<F> ResumedTurn<'_, F> {
     fn hand_over(&self, step: ResumedStep) -> Result<(), String> {
         self.steps
             .send(step)
@@ -548,9 +572,16 @@ impl ResumedTurn<'_> {
     }
 }
 
-impl RecordedObserver for ResumedTurn<'_> {
+impl<F: std::future::Future<Output = bool> + Send> RecordedObserver for ResumedTurn<'_, F> {
     fn follow_until_terminal(&self) -> bool {
         self.follow
+    }
+
+    fn published_within(&mut self, prompt: &RecordedPrompt) -> bool {
+        self.screen.is_some_and(|(_, cards)| {
+            let verify = (self.changes).verify_screen(self.root, self.channel, prompt, cards);
+            verify.is_ok()
+        })
     }
 
     #[cfg(unix)]
@@ -608,15 +639,13 @@ impl RecordedObserver for ResumedTurn<'_> {
         self.typing_bot
     }
 
-    fn waits_for_commands(&self) -> bool {
-        crate::services::agents::delegation::delegations_of(self.inputs)
-            .next()
-            .is_some()
-    }
-
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         if let Some(pool) = self.pool {
             super::live::delegation_progress(pool, self.inputs, prompt).await;
+            self.tool.announce(pool, prompt).await;
+        }
+        if prompt.terminal.is_none() {
+            self.hand_over(ResumedStep::Seen)?;
         }
         if let Some((_, cards)) = &mut self.screen {
             self.changes
@@ -624,6 +653,11 @@ impl RecordedObserver for ResumedTurn<'_> {
             *cards = &[];
             if prompt.terminal.is_some() {
                 return Ok(());
+            }
+            if let Some(resume) = self.resume.take()
+                && !resume.await
+            {
+                return Err("agy screen recovery mailbox changed".into());
             }
         }
         let (cards, thoughts) = resumed_cards(self.root, self.channel, prompt, &mut self.changes);
@@ -660,11 +694,13 @@ async fn deliver_resumed(
     mut steps: tokio::sync::mpsc::UnboundedReceiver<ResumedStep>,
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
+    progressed: impl Fn(),
 ) -> Result<(), Error> {
     while let Some(first) = steps.recv().await {
         let mut next = Some(first);
         while let Some(step) = next {
             match step {
+                ResumedStep::Seen => progressed(),
                 ResumedStep::Cards(cards) => {
                     live.record(cards)?;
                 }

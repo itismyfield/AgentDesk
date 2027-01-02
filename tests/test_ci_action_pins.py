@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import yaml
 
-from scripts.ci import nextest_ci
+from scripts.ci import nextest_ci, pg_test_classifier, rust_test_sources
 from scripts.ci.check_action_pins import action_pin, audit_pins, failures
 
 
@@ -113,7 +113,7 @@ class CiWorkflowTests(unittest.TestCase):
             inventory = {"pg_by_binary": {"adk-engine": {needs_pg: "src/db.rs"}, "adk-base": {}}}
             (root / "classified.json").write_text(json.dumps(inventory))
             for name, body in {
-                "python3": 'cp "$FIXTURE/classified.json" "${@: -1}"',
+                "python3": '[[ "$2" == classify ]] || exec "$REAL_PYTHON" "$@"\ncp "$FIXTURE/classified.json" "${@: -1}"',
                 "gtimeout": 'shift 2; exec "$@"',
                 "time": 'shift; "$@"; echo "  4096  maximum resident set size"',
                 "cargo": 'printf "%s\\n" "$@" > "$FIXTURE/args"',
@@ -122,19 +122,36 @@ class CiWorkflowTests(unittest.TestCase):
                 (root / name).chmod(0o755)
             script = Path("scripts/ci/macos-library.sh").read_text().replace("/usr/bin/time", str(root / "time"))
             env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FIXTURE": str(root),
-                   "RUNNER_TEMP": str(root), "GITHUB_STEP_SUMMARY": str(root / "summary")}
+                   "REAL_PYTHON": sys.executable, "RUNNER_TEMP": str(root), "GITHUB_STEP_SUMMARY": str(root / "summary")}
             for crate, expected in [("adk-engine", without_pg), ("adk-base", [needs_pg, *without_pg])]:
                 with self.subTest(crate=crate):
                     subprocess.run(["bash", "-c", script, "macos-library.sh", crate], env=env, check=True,
                                    capture_output=True)
                     args = (root / "args").read_text().splitlines()
                     self.assertEqual(args[:2], ["nextest", "run"])
-                    skipped = [value for flag, value in zip(args, args[1:]) if flag == "--skip"]
-                    hit = (lambda name, skip: name == skip) if "--exact" in args else (lambda name, skip: skip in name)
+                    self.assertIn("-E", args)
+                    left_out = re.fullmatch(r"not \((.+)\)", args[args.index("-E") + 1])[1]
                     self.assertEqual([name for name in [needs_pg, *without_pg]
-                                      if not any(hit(name, skip) for skip in skipped)], expected)
+                                      if name not in re.findall(r"test\(=([^)]+)\)", left_out)], expected)
             self.assertNotEqual(subprocess.run(["bash", "-c", script, "macos-library.sh", "absent"], env=env,
                                                capture_output=True).returncode, 0)
+            (root / "src").mkdir()
+            (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\n')
+            (root / "src/lib.rs").write_text(
+                "#[cfg(test)]\nmod tests {\n"
+                "    mod support { pub fn open() { TestPostgresDb::create(); } }\n"
+                "    #[test]\n    fn wrapped() { support::\n        open(); }\n"
+                "    #[test]\n    fn opens() {\n"
+                "        fn check() { connect(); }\n"
+                "        fn connect() { TestPostgresDb::create(); }\n"
+                "        check();\n    }\n"
+                "    #[test]\n    fn plain() {\n"
+                "        fn unused() { TestPostgresDb::create(); }\n"
+                "        assert!(true);\n    }\n}\n")
+            inventory = rust_test_sources.lib_inventory(root)
+            self.assertEqual(set(inventory.tests), {"tests::opens", "tests::wrapped", "tests::plain"})
+            classified = pg_test_classifier.discover_pg_inventory(root, inventory=inventory)
+            self.assertEqual(set(classified.tests), {"tests::opens", "tests::wrapped"})
 
 
 class MainBuildReuseTests(unittest.TestCase):

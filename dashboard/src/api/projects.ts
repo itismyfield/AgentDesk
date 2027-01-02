@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ApiRequestError, request } from "./httpClient";
 import type * as Wire from "./generated/dashboardResponses";
 
@@ -6,6 +7,7 @@ export type Project = Wire.ProjectCard;
 export type ProjectItem = Wire.ProjectItemCard;
 export type ProjectItemDetail = Wire.ProjectItemResponse["item"];
 export type Pipeline = Wire.PipelineRevision;
+export type SharedUse = Wire.PipelineUse;
 export type DashboardUser = Wire.DashboardUser;
 
 const QUIET = { suppressErrorToast: true } as const;
@@ -26,6 +28,11 @@ async function everyPage<T>(read: (cursor: string | null) => Promise<{ rows: T[]
 
 export const listWorkspaces = async (signal?: AbortSignal) =>
   (await request("/api/workspaces", { ...QUIET, signal }, "ProjectWorkspacesResponse")).workspaces;
+
+const savedDirs = z.object({ worktree_dirs: z.record(z.string(), z.string()) });
+
+export const saveWorktreeDir = (workspace: string, node: string, dir: string | null) =>
+  request(`/api/workspaces/${encodeURIComponent(workspace)}`, { ...QUIET, method: "PATCH", body: JSON.stringify({ worktree_dirs: { [node]: dir } }) }, savedDirs);
 
 export const listUsers = async (signal?: AbortSignal) =>
   (await request("/api/users", { ...QUIET, signal }, "UserListResponse")).users;
@@ -89,8 +96,8 @@ export const getDraftPipelineOptions = (workspaceId: string, definition: unknown
   } });
 
 export async function getPipeline(id: string, signal?: AbortSignal) {
-  const { pipeline, options } = await request(`${at(id)}/pipeline`, { ...QUIET, signal }, "PipelineResponse");
-  return { ...pipeline, options: options as PipelineOptions | undefined };
+  const { pipeline, options, updates } = await request(`${at(id)}/pipeline`, { ...QUIET, signal }, "PipelineResponse");
+  return { ...pipeline, options: options as PipelineOptions | undefined, updates };
 }
 
 export const listPipelineRevisions = async (id: string, signal?: AbortSignal) =>
@@ -99,7 +106,7 @@ export const listPipelineRevisions = async (id: string, signal?: AbortSignal) =>
 export const getPipelineRevision = async (id: string, revision: number, signal?: AbortSignal) =>
   (await request(`${at(id)}/pipeline/revisions/${revision}`, { ...QUIET, signal }, "PipelineResponse")).pipeline;
 
-export const savePipeline = (id: string, body: { definition: unknown; expected_revision: number; reason: string; dry_run?: boolean }) =>
+export const savePipeline = (id: string, body: { definition: unknown; expected_revision: number; reason: string; dry_run?: boolean; detach?: string[] }) =>
   request(`${at(id)}/pipeline`, { ...QUIET, method: "PUT", body: JSON.stringify(body) }, "PipelineSaveResponse");
 
 export const isMissing = (error: unknown) => error instanceof ApiRequestError && error.status === 404;

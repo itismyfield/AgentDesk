@@ -25,9 +25,26 @@ except ImportError:
 MAX_RESPONSE = 1024 * 1024
 MAX_ANCHORS = 64 * 1024
 ANCHOR_HEADER = "[ANCHOR MEMORY]\n"
-# Same line grammar as memento_anchor.rs: optional principal label and annotation suffix.
-ANCHOR_PRINCIPAL = re.compile(r"\[[a-z0-9:]+\] ")
-ANCHOR_SUFFIX = re.compile(r" \((?:[0-9]{4}-[0-9]{2}-[0-9]{2}(?:, [a-z_]+){0,2}|[a-z_]+(?:, [a-z_]+)?)\)")
+ANCHOR_CONTEXT_START = "[Memento anchor context]\n"
+ANCHOR_CONTEXT_END = "[End Memento anchor context]"
+HOOK_ANCHOR_PREFIX = re.compile(
+    r"\A(?:The following is a <SYSTEM_MESSAGE>[^\n]*\n\n<SYSTEM_MESSAGE>\n)?"
+    r"(?:The following system message was injected by [^\n]*hook:\n)?"
+    + re.escape(ANCHOR_CONTEXT_START)
+)
+AGY_HOOK_ENV = "ADK_AGY_SESSION_ANCHOR"
+AGY_RESUME_FLAGS = ("--continue", "-c", "--conversation", "--resume", "-r")
+AGY_VALUE_OPTIONS = {
+    "--add-dir", "--agent", "--conversation", "-r", "--resume", "--effort", "--input-format",
+    "--json-schema", "--log-file", "--mode", "--model", "--output-format",
+    "-p", "--print", "--print-timeout", "--project", "--prompt",
+    "-i", "--prompt-interactive", "--settings", "-v",
+}
+AGY_SUBCOMMANDS = {
+    "acp", "agent", "agents", "changelog", "help", "install",
+    "mcp", "mic-serve", "models", "plugin", "plugins",
+    "remote-control", "update",
+}
 NOTICE = (
     "Memento에서 세션 시작 시 조회한 과거 기억입니다. 출처는 Memento anchor이며 "
     "현재 작업의 참고 자료로 사용하세요. 최신 사용자 지시와 현재 확인한 사실을 우선하고, "
@@ -119,12 +136,13 @@ def mcp_settings(user):
     server = user.get("mcp_servers", {}).get("memento", {})
     endpoint = os.environ.get("MEMENTO_MCP_URL") or server.get("url", "")
     token = os.environ.get(server.get("bearer_token_env_var", "MEMENTO_ACCESS_KEY"), "")
-    if not endpoint or not token:
-        # Claude's configured MCP is also supported, without exposing its token.
-        path = Path.home() / ".claude.json"
+    for path, url_key in ((Path.home() / ".claude.json", "url"),
+                          (Path.home() / ".gemini/config/mcp_config.json", "serverUrl")):
+        if endpoint and token:
+            break
         if path.is_file():
             server = json.loads(path.read_text()).get("mcpServers", {}).get("memento", {})
-            endpoint = endpoint or server.get("url", "")
+            endpoint = endpoint or server.get(url_key) or server.get("url", "")
             auth = server.get("headers", {}).get("Authorization", "")
             token = token or auth.removeprefix("Bearer ")
     endpoint = endpoint.removesuffix("/sse").removesuffix("/mcp").rstrip("/") + "/mcp"
@@ -222,46 +240,22 @@ def extract_anchors(payload):
     if payload.get("success") is False or anchors_partial(payload):
         raise ValueError("context error")
     count = payload.get("anchorCount")
-    if count == 0:
-        return ""
-    if type(count) is not int or count < 1:
+    if type(count) is not int or count < 0:
         raise ValueError("anchor count absent")
-    injection = payload.get("injectionText", "")
-    records = payload.get("anchors", {}).get("permanent", [])
-    if len(records) != count or any(not isinstance(item.get("content"), str) or not item["content"].strip()
-                                     for item in records):
+    anchors = payload.get("anchors")
+    records = anchors.get("permanent") if isinstance(anchors, dict) else None
+    if count == 0:
+        if isinstance(records, list) and records:
+            raise ValueError("anchor count mismatch")
+        return ""
+    if (not isinstance(records, list) or len(records) != count or
+            any(not isinstance(item, dict) or not isinstance(item.get("content"), str) or not item["content"].strip()
+                for item in records)):
         raise ValueError("anchor records absent or incomplete")
-    anchor = injection[:anchor_injection_end(injection, [item["content"] for item in records])]
+    anchor = ANCHOR_HEADER + "\n".join("- " + item["content"] for item in records)
     if len(anchor.encode()) > MAX_ANCHORS:
         raise ValueError("invalid anchor section")
     return anchor
-
-
-def anchor_injection_end(injection, contents):
-    if not injection.startswith(ANCHOR_HEADER):
-        raise ValueError("anchor injection mismatch")
-    cursor = len(ANCHOR_HEADER)
-    for index, content in enumerate(contents):
-        if not injection.startswith("- ", cursor):
-            raise ValueError("anchor injection mismatch")
-        cursor += 2
-        # Prefer literal content so records that start with a label-like prefix still match.
-        label = None if injection.startswith(content, cursor) else ANCHOR_PRINCIPAL.match(injection, cursor)
-        if label:
-            cursor = label.end()
-        if not injection.startswith(content, cursor):
-            raise ValueError("anchor injection mismatch")
-        cursor += len(content)
-        if injection.startswith(" (", cursor):
-            suffix = ANCHOR_SUFFIX.match(injection, cursor)
-            if not suffix:
-                raise ValueError("anchor injection mismatch")
-            cursor = suffix.end()
-        if index + 1 < len(contents):
-            if not injection.startswith("\n", cursor):
-                raise ValueError("anchor injection mismatch")
-            cursor += 1
-    return cursor
 
 
 def merge_claude(args, anchor):
@@ -285,9 +279,30 @@ def merge_claude(args, anchor):
     return ["--append-system-prompt", "\n\n".join([*existing, anchor]), *remaining]
 
 
+def agy_launch_mode(args):
+    before_separator = args[:args.index("--")] if "--" in args else args
+    if any(arg in ("--help", "-h", "--version", "-V") for arg in before_separator):
+        return "passthrough"
+    skip = False
+    seen_positional = False
+    for arg in before_separator:
+        if skip:
+            skip = False
+            continue
+        if arg.split("=", 1)[0] in AGY_RESUME_FLAGS:
+            return "resume"
+        if arg in AGY_VALUE_OPTIONS:
+            skip = True
+        elif not arg.startswith("-") and not seen_positional:
+            seen_positional = True
+            if arg in AGY_SUBCOMMANDS:
+                return "passthrough"
+    return "inject"
+
+
 def should_inject(provider, args):
-    # Existing conversations retain their original persistent instructions.
-    # Slash /clear starts fresh inside that process with its launch instructions.
+    if provider == "agy":
+        return agy_launch_mode(args) == "inject"
     before_separator = args[:args.index("--")] if "--" in args else args
     if any(arg in ("--help", "-h", "--version", "-V") or (provider == "claude" and arg == "-v")
            for arg in before_separator):
@@ -317,10 +332,113 @@ def should_inject(provider, args):
     return True
 
 
+def is_anchor_system_step(record):
+    content = record.get("content") if record.get("type") == "SYSTEM_MESSAGE" else None
+    return isinstance(content, str) and HOOK_ANCHOR_PREFIX.match(content) is not None
+
+
+def extract_anchor_prompt(record):
+    if not is_anchor_system_step(record) or record.get("truncated_fields"):
+        return None
+    content = record["content"]
+    start = content.find(ANCHOR_CONTEXT_START)
+    end = content.rfind(ANCHOR_CONTEXT_END)
+    if start < 0 or end < start:
+        return None
+    prompt = content[start:end + len(ANCHOR_CONTEXT_END)]
+    if "\n\n" + ANCHOR_HEADER not in prompt or len(prompt.encode()) > MAX_ANCHORS + 1024:
+        return None
+    return prompt
+
+
+def restore_compacted_agy_anchor(transcript_path):
+    if not transcript_path.is_file():
+        return None
+    raw = transcript_path.read_text()
+    if "CHECKPOINT" not in raw:
+        return None
+    first_anchor = None
+    has_checkpoint = False
+    restored_after_checkpoint = False
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if record.get("type") == "CHECKPOINT":
+            has_checkpoint = True
+            restored_after_checkpoint = False
+        elif is_anchor_system_step(record):
+            if first_anchor is None:
+                first_anchor = record
+            if has_checkpoint:
+                restored_after_checkpoint = True
+    if first_anchor is None or not has_checkpoint or restored_after_checkpoint:
+        return None
+    full_path = transcript_path.with_name("transcript_full.jsonl")
+    if full_path.is_file():
+        with full_path.open() as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                prompt = extract_anchor_prompt(json.loads(line))
+                if prompt:
+                    return prompt
+    return extract_anchor_prompt(first_anchor)
+
+
+def agy_hook():
+    gate = os.environ.get(AGY_HOOK_ENV)
+    if gate not in ("1", "resume"):
+        return {}
+    try:
+        raw = sys.stdin.read()
+        hook_input = json.loads(raw) if raw.strip() else {}
+        event = hook_input.get("hookEventName", "SessionStart")
+        if event == "PreInvocation":
+            path = hook_input.get("transcriptPath")
+            prompt = restore_compacted_agy_anchor(Path(path).expanduser()) if path else None
+            if not prompt:
+                return {}
+            message = "Memento anchors restored after compaction"
+        elif event == "SessionStart" and gate == "1":
+            workspaces = hook_input.get("workspacePaths") or []
+            cwd = Path(hook_input.get("cwd") or (workspaces[0] if workspaces else ".")).expanduser().resolve()
+            user = codex_config([], cwd)[1] if tomllib else {}
+            endpoint, token = mcp_settings(user)
+            workspace = workspace_for(cwd)
+            anchor = fetch_anchors(endpoint, token, workspace, "agy")
+            if not anchor:
+                return {}
+            prompt = "\n\n".join([ANCHOR_CONTEXT_START + NOTICE, anchor, ANCHOR_CONTEXT_END])
+            message = "Memento anchors loaded for " + (workspace or "global")
+        else:
+            return {}
+        print("[session-anchor] " + message, file=sys.stderr)
+        return {"injectSteps": [{"systemMessage": {"systemMessage": prompt}}]}
+    except Exception:
+        print("[session-anchor] Memento unavailable; continuing with original instructions.", file=sys.stderr)
+        return {}
+
+
 def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ("claude", "codex", "agy", "agy-hook"):
+        raise SystemExit("expected claude, codex, agy, or agy-hook")
     provider, *original = sys.argv[1:]
-    if provider not in ("claude", "codex"):
-        raise SystemExit("expected claude or codex")
+    if provider == "agy-hook":
+        print(json.dumps(agy_hook(), ensure_ascii=False))
+        return
+    if provider == "agy":
+        env = dict(os.environ)
+        mode = agy_launch_mode(original)
+        if mode == "inject":
+            env[AGY_HOOK_ENV] = "1"
+        elif mode == "resume":
+            env[AGY_HOOK_ENV] = "resume"
+            print("[session-anchor] Resuming saved instructions; anchors are not refreshed or retrofitted.",
+                  file=sys.stderr)
+        else:
+            env.pop(AGY_HOOK_ENV, None)
+        os.execvpe(provider, [provider, *original], env)
     args = original
     if tomllib and should_inject(provider, original):
         try:

@@ -171,7 +171,7 @@ use std::{net::SocketAddr, path::Path as FsPath, sync::Arc};
 use tower::ServiceExt;
 
 use crate::services::routines::RoutineScriptLoader;
-use crate::services::routines::test_support::run_due_tick;
+use crate::services::routines::test_support::{elapse_start_retry, run_due_tick};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn conditional_state(pool: sqlx::PgPool, dir: &FsPath) -> AppState {
@@ -345,12 +345,13 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         created["routine"]["id"].as_str().unwrap().to_owned()
     };
     let loader = RoutineScriptLoader::new().unwrap();
-    register(&PROMPT_CLAUDE.to_string()).await;
+    let first = register(&PROMPT_CLAUDE.to_string()).await;
     for _ in 0..4 {
         let (_, runs) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert_eq!(runs[0].status, "failed");
+        elapse_start_retry(&pool, &first).await;
     }
     let notices = async || -> Vec<String> {
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE source='routine-runtime'")
@@ -367,6 +368,11 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
         Arc::new(Http::new("test")),
         ("claude", PROMPT_CLAUDE, false),
     );
+    sqlx::query("UPDATE routines SET next_due_at=NOW() WHERE id=$1")
+        .bind(&first)
+        .execute(&pool)
+        .await
+        .unwrap();
     run_due_tick(&store, &loader, Some(&port), None, 1, false)
         .await
         .unwrap();
@@ -390,12 +396,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     assert_eq!(change("pause", 8484181).await, StatusCode::OK);
     let paused = store.get_routine(&id).await.unwrap().unwrap();
     assert!(paused.status == "paused" && paused.next_due_at.is_some());
-    assert!(
-        notices()
-            .await
-            .iter()
-            .any(|card| card.ends_with("이 채널에 다시 켜 달라고 쓰면 돼요."))
-    );
+    assert_eq!(notices().await.len(), 1, "a command answers by itself");
     let resume = format!("/api/routines/{id}/resume");
     assert_eq!(
         conditional_request(&app, "POST", &resume, "127.0.0.1:1", "{}")
@@ -407,10 +408,13 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     let gone = store.get_routine(&id).await.unwrap().unwrap();
     assert!(gone.status == "detached" && gone.next_due_at.is_none());
     let failed_id = register("8484181").await;
-    let (_, failed) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
-        .await
-        .unwrap();
-    assert_eq!(failed[0].status, "failed");
+    for _ in 0..4 {
+        let (_, failed) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
+            .await
+            .unwrap();
+        assert_eq!(failed[0].status, "failed");
+        elapse_start_retry(&pool, &failed_id).await;
+    }
     let path =
         format!("/api/routines/{failed_id}/detach?agent_id=prompt-agent&caller_channel_id=8484182");
     let refused = conditional_request(&app, "POST", &path, "127.0.0.1:1", "")
@@ -422,14 +426,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     .fetch_all(&pool)
     .await
     .unwrap();
-    let expected = [
-        "attached",
-        "paused",
-        "resumed",
-        "detached",
-        "attached",
-        "run_attention",
-    ];
+    let expected = ["run_attention"];
     assert_eq!(mine["routines"].as_array().unwrap().len(), 1);
     assert_eq!(mine["routines"][0]["id"], id);
     assert_eq!(other["routines"], json!([]));
@@ -474,7 +471,7 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
     let body = json!({"agent_id":"prompt-agent","requester_channel_id":PROMPT_CLAUDE.to_string(),
-        "prompt":"stretch now","schedule":"@every 5m","next_due_at":chrono::Utc::now()});
+        "prompt":"stretch now","next_due_at":chrono::Utc::now()});
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["routine"]["id"].as_str().unwrap();
@@ -487,7 +484,7 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
                 .await
         );
     };
-    let call = async |channel: u64, verb: &str| {
+    let request = async |channel: u64, verb: &str, body: &str| {
         let (method, suffix) = if verb == "list" {
             ("GET", String::new())
         } else {
@@ -495,8 +492,9 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
         };
         let path =
             format!("/api/routines{suffix}?agent_id=prompt-agent&caller_channel_id={channel}");
-        conditional_request(&app, method, &path, "127.0.0.1:1", "{}").await
+        conditional_request(&app, method, &path, "127.0.0.1:1", body).await
     };
+    let call = async |channel: u64, verb: &str| request(channel, verb, "{}").await;
     start(PROMPT_CLAUDE, bot, 111).await;
     let (status, _, list) = call(PROMPT_CLAUDE, "list").await;
     assert_eq!(status, StatusCode::OK, "{list}");
@@ -513,24 +511,35 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
         ))
         .await;
     let loader = RoutineScriptLoader::new().unwrap();
-    let (_, runs) = run_due_tick(&store, &loader, None, None, 1, true)
-        .await
-        .unwrap();
-    assert_eq!(runs[0].status, "failed");
+    for attempt in 0..4 {
+        if attempt > 0 {
+            elapse_start_retry(&pool, id).await;
+        }
+        let (_, runs) = run_due_tick(&store, &loader, None, None, 1, true)
+            .await
+            .unwrap();
+        assert_eq!(runs[0].status, "failed");
+    }
+    let next = json!({"next_due_at":chrono::Utc::now() + chrono::Duration::hours(1)}).to_string();
     start(PROMPT_AGY, owner, 112).await;
     let (status, _, other) = call(PROMPT_AGY, "list").await;
     assert_eq!(status, StatusCode::OK, "{other}");
     assert_eq!(other["routines"], json!([]));
-    assert_eq!(call(PROMPT_AGY, "resume").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        request(PROMPT_AGY, "resume", &next).await.0,
+        StatusCode::NOT_FOUND
+    );
     start(PROMPT_CLAUDE, owner, 113).await;
     let (_, _, mine) = call(PROMPT_CLAUDE, "list").await;
     assert_eq!(mine["routines"][0]["id"], id);
     assert_eq!(mine["routines"][0]["pause_reason"], "failure");
-    assert_eq!(call(PROMPT_CLAUDE, "resume").await.0, StatusCode::OK);
     assert_eq!(
-        call(PROMPT_CLAUDE, "list").await.2["routines"][0]["status"],
-        "enabled"
+        request(PROMPT_CLAUDE, "resume", &next).await.0,
+        StatusCode::OK
     );
+    let (_, _, resumed) = call(PROMPT_CLAUDE, "list").await;
+    assert_eq!(resumed["routines"][0]["status"], "enabled");
+    assert!(resumed["routines"][0]["next_due_at"].is_string());
     pool.close().await;
     db.drop().await;
 }
@@ -830,6 +839,15 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
             one_shot_id = Some(id.to_owned());
         }
     }
+    let mut keyed = json!({"agent_id":"prompt-agent","prompt":prompt,"one_shot":true,
+        "next_due_at":due + Duration::days(1),"origin_id":"menu-1"});
+    let (status, first) = prompt_request(&app, &keyed).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let (_, again) = prompt_request(&app, &keyed).await;
+    assert_eq!(again["routine"]["id"], first["routine"]["id"], "{again}");
+    keyed["prompt"] = json!("Review other notes");
+    let (status, refused) = prompt_request(&app, &keyed).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     let id = one_shot_id.unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let mock = MockDiscord::start().await;
@@ -902,6 +920,7 @@ async fn script_without_a_schedule_consumes_its_due_time_only_on_success_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg() {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("resume.js");
     std::fs::write(&script, r#"agentdesk.routines.register({name:"resume",metadata:{hook:true},tick(ctx){
@@ -912,26 +931,32 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     prompt_agent(&pool).await;
-    let boot = async || {
+    let boot = async |provider: &str| {
         let mut state = conditional_state(pool.clone(), dir.path());
         Arc::make_mut(&mut state.config).cluster.enabled = false;
         let registry = crate::services::chat::outbound::registry::new_registry();
-        let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
-        registry.register("claude".into(), shared.clone()).await;
-        state.health_registry = Some(Arc::new(registry));
+        let mut shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider =
+            crate::domain::provider::ProviderKind::from_str(provider).unwrap();
+        registry.register(provider.into(), shared.clone()).await;
+        let registry = Arc::new(registry);
+        state.health_registry = Some(registry.clone());
         let store = super::helpers::routine_store(&state).unwrap();
         let app = conditional_router(state);
-        (app, store, shared)
+        (app, store, shared, registry)
     };
     let mock = MockDiscord::start().await;
-    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
-    let mut body = json!({"name":"hook","agent_id":"prompt-agent","script_ref":"resume.js","hook":true,"execution_mode":"channel"});
-    for scheduled in [false, true] {
+    for (name, provider, channel, scheduled) in [
+        ("hook", "claude", PROMPT_CLAUDE, false),
+        ("daily", "claude", PROMPT_CLAUDE, true),
+        ("daily-agy", "antigravity", PROMPT_AGY, true),
+    ] {
+        let port = PromptInputProbe::new(mock.http.clone(), (provider, channel, false));
+        let mut body = json!({"name":name,"agent_id":"prompt-agent","provider":provider,"script_ref":"resume.js","hook":true,"execution_mode":"channel"});
         if scheduled {
             body["schedule"] = json!("@every 5m");
-            body["name"] = json!("daily");
         }
-        let (app, store, shared) = boot().await;
+        let (app, store, shared, registry) = boot(provider).await;
         let (status, created) = prompt_request(&app, &body).await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         let id = created["routine"]["id"].as_str().unwrap();
@@ -952,8 +977,8 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             .await
             .unwrap()
             .unwrap();
-        drop((app, store, shared));
-        let (app, store, shared) = boot().await;
+        drop((app, store, shared, registry));
+        let (app, store, shared, registry) = boot(provider).await;
         let hook = created["hook"]["path"].as_str().unwrap();
         let (status, _, rejected) =
             conditional_request(&app, "POST", hook, "100.64.0.1:1", "{}").await;
@@ -987,7 +1012,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             .clone()
             .oneshot(
                 Request::post(format!(
-                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CLAUDE}"
+                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={channel}"
                 ))
                 .header("x-agent-id", "prompt-agent")
                 .header("x-agentdesk-restart-key", until.to_rfc3339())
@@ -1000,7 +1025,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         let run_now = |agent: &'static str| {
             app.clone().oneshot(
                 Request::post(format!(
-                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={PROMPT_CLAUDE}"
+                    "{path}/run-now?agent_id=prompt-agent&caller_channel_id={channel}"
                 ))
                 .header("x-agent-id", agent)
                 .body(Body::from("{}"))
@@ -1016,7 +1041,7 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
         assert!(
             adk_chat::services::chat::mailbox_try_start_turn_kinded(
                 &shared,
-                PROMPT_CLAUDE.into(),
+                channel.into(),
                 Arc::new(crate::services::provider::CancelToken::new()),
                 crate::domain::ids::UserId::new(7),
                 crate::domain::ids::MessageId::new(snowflake),
@@ -1024,6 +1049,34 @@ async fn stopped_run_now_verifies_the_cli_query_against_the_live_human_turn_pg()
             )
             .await
         );
+        let asked_at = async || {
+            use crate::services::automation::list::LiveInputs;
+            let inputs = registry.live_inputs(Some(channel)).await.unwrap();
+            let [input] = inputs.as_slice() else {
+                panic!("expected one running turn, got {inputs:?}");
+            };
+            input.human_message_at()
+        };
+        let before = asked_at().await;
+        assert!(before.is_some());
+        #[cfg(unix)]
+        if provider == "antigravity" {
+            let mut turn =
+                adk_chat::services::chat::finish::execution_context::ExecutionContext::new(
+                    shared.provider.clone(),
+                    channel,
+                    7,
+                    snowflake,
+                    "run it again".into(),
+                );
+            turn.receive(None, true);
+            crate::server::routes::agents_input_result::tests::hold_recorded(
+                channel,
+                snowflake,
+                &turn.input_origin_ids,
+            );
+            assert_eq!(asked_at().await, before);
+        }
         assert_eq!(
             run_now("other").await.unwrap().status(),
             StatusCode::CONFLICT
@@ -1268,18 +1321,6 @@ async fn thread_prompt_lands(
     }
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let posted: Vec<(String, String)> =
-        sqlx::query_as("SELECT target,content FROM message_outbox WHERE source='routine-runtime'")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    let name = if hidden {
-        "알림"
-    } else {
-        "Check the weather"
-    };
-    let made = format!("‘{name}’ 예약 작업을 만들었어요.");
-    assert_eq!(posted, [(format!("channel:{thread}"), made)]);
     let mock = MockDiscord::start_with(Arc::new(move |_, path| {
         (path == format!("/api/v10/channels/{thread}")).then(|| (thread_answer, json!({
             "id":thread.to_string(), "type":if answer_parent.is_some() {11} else {0},
@@ -1308,6 +1349,7 @@ async fn thread_prompt_lands(
     let retried_once = thread_answer == 403 && schedule.is_none() && !auto_pause;
     if retried_once {
         assert_eq!(tick(None).await.status, "failed");
+        elapse_start_retry(&pool, id).await;
     }
     let outcome = tick(Some(&port)).await;
     let after = store.get_routine(id).await.unwrap().unwrap();
@@ -1324,8 +1366,10 @@ async fn thread_prompt_lands(
         assert_eq!(outcome.status, "failed");
         if thread_answer == 503 {
             assert_eq!(after.status, "enabled");
-            assert_eq!(after.next_due_at, original.next_due_at);
-            for port in [Some(&port), None] {
+            let wait = after.next_due_at.unwrap() - chrono::Utc::now();
+            assert!((1..=30).contains(&wait.num_seconds()), "{wait}");
+            for port in [Some(&port), None, Some(&port)] {
+                elapse_start_retry(&pool, id).await;
                 assert_eq!(tick(port).await.status, "failed");
             }
             let notices: Vec<(String, String)> = sqlx::query_as(
@@ -1335,7 +1379,7 @@ async fn thread_prompt_lands(
                 notices,
                 [(
                     format!("channel:{thread}"),
-                    String::from("routine_consecutive_failures")
+                    String::from("routine_run_attention")
                 )]
             );
         } else {
@@ -2828,26 +2872,6 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     }
     let (_, listed) = call("GET", "/api/routines?agent_id=agent-b", Value::Null).await;
     assert!(listed.to_string().contains("지금은 접속되지 않아요."));
-    sqlx::query("UPDATE routines SET runner=jsonb_set(runner,'{$adk,requested_in_thread}','true') WHERE id=$1")
-        .bind(down)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let logged = crate::services::routines::RoutineDiscordLogger::new(Arc::new(pool.clone()), None)
-        .log_routine_event_by_id(
-            &super::helpers::routine_store(&state).unwrap(),
-            down,
-            crate::services::routines::RoutineLifecycleEvent::Attached,
-        )
-        .await;
-    assert_eq!(logged.status, "ok", "{:?}", logged.warning);
-    let told: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM message_outbox WHERE content LIKE '%만들었어요. 지금은 접속되지 않아요.')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(told);
     let (status, body) = call("POST", &format!("/api/routines/{down}/detach"), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (unknown, _) = register(json!({"agent_id": "agent-a"})).await;

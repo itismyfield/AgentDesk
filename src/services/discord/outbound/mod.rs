@@ -30,10 +30,9 @@ pub use serenity_reference::recovery_notice;
 mod transport;
 
 pub use crate::domain::outbound::key::{outbound_fingerprint, outbound_full_fingerprint};
-pub use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 pub use crate::domain::outbound::result::DeliveryResult;
 pub use message::DiscordOutboundMessage;
-pub use policy::DiscordOutboundPolicy;
+pub use policy::{DISCORD_HARD_LIMIT_CHARS, OutboundPolicy};
 pub(super) use transport::{DiscordOutboundClient, SerenityOutboundClient};
 pub use transport::{
     HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDeduper,

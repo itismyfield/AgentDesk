@@ -194,6 +194,14 @@ impl Transport for GatewayPort {
         Ok(messages.into_iter().map(evidence).collect())
     }
 
+    async fn history_message(
+        &self,
+        channel: u64,
+        id: NonZeroU64,
+    ) -> Result<Option<Evidence>, String> {
+        crate::services::chat::agy_delivery::LiveTransport::activity(self, channel, id).await
+    }
+
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
         let http = &*self.http;
         let mut channel = match admitted(http.get_channel(serenity::ChannelId::new(channel)))
@@ -267,7 +275,7 @@ impl crate::services::chat::agy_delivery::LiveTransport for GatewayPort {
             let edit = serenity::EditMessage::new()
                 .content(payload)
                 .allowed_mentions(serenity::CreateAllowedMentions::new());
-            let embed = title.map(crate::domain::outbound::intent::notice_embed);
+            let embed = title.map(crate::services::chat::http::notice_embed);
             let edit =
                 crate::services::chat::http::with_embed(serde_json::json!(edit), embed.as_ref());
             match crate::services::chat::http::dispatch_channel_edit(
@@ -621,6 +629,7 @@ mod tests {
             .unwrap();
         };
         let source = TranscriptSource {
+            person_wrote: true,
             resumed: vec![(
                 stopped,
                 crate::services::tui_input::human_frame::idle("user", "7", "resumed question"),
@@ -716,6 +725,13 @@ mod tests {
                 .await
                 .unwrap();
                 assert_eq!(receipt, outcome.as_str());
+                let origins: Vec<String> =
+                    sqlx::query_scalar("SELECT consumed_origin_ids FROM turns WHERE turn_id=$1")
+                        .bind(&turn)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert!(origins.contains(&crate::db::turns::human_origin(&turn)));
                 assert_eq!(assistant.as_deref(), saved);
                 let Some(text) = saved else {
                     assert!(events.is_none());
@@ -1385,6 +1401,7 @@ mod tests {
         let provider = ProviderKind::Antigravity;
         let channel = 8_340;
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "acp-cut".into(),

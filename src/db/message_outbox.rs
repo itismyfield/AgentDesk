@@ -1,7 +1,8 @@
 use sqlx::postgres::{PgQueryResult, PgRow};
-use sqlx::{AssertSqlSafe, PgConnection, PgPool};
+use sqlx::types::Json;
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row};
 
-use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::outbound::outbox::{CARD_ITEMS, CardNotice, OutboxMessage};
 use routine_incident::Lease;
 
 macro_rules! leased_update {
@@ -92,17 +93,80 @@ pub(crate) async fn insert_unless_duplicate(
         .await
 }
 
-pub async fn send_once(pool: &PgPool, message: OutboxMessage<'_>, key: &str) -> sqlx::Result<()> {
+pub async fn send_once(
+    connection: &mut PgConnection,
+    (bot, channel): (&str, u64),
+    (reason, key): (&str, &str),
+    card: &CardNotice,
+) -> sqlx::Result<()> {
+    let notice = serde_json::to_value(card).map_err(|error| sqlx::Error::Encode(error.into()))?;
     let row = NewRow {
-        message,
+        message: OutboxMessage {
+            target: &format!("channel:{channel}"),
+            content: &card.plain(),
+            bot,
+            source: "system",
+            reason_code: Some(reason),
+            session_key: Some(key),
+        },
         dedupe_key: Some(key),
         dedupe_ttl_secs: 0,
-        session_notice: None,
+        session_notice: Some(notice),
         output_origin: None,
         producer_turn_nonce: None,
     };
-    insert_unless_duplicate(&mut *pool.acquire().await?, row).await?;
+    insert_unless_duplicate(connection, row).await?;
     Ok(())
+}
+
+pub async fn append_item(
+    connection: &mut PgConnection,
+    (bot, channel): (&str, u64),
+    (reason, key): (&str, &str),
+    card: &CardNotice,
+) -> sqlx::Result<()> {
+    let (cards, open): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT count(*), max(id) FILTER (WHERE status IN ('pending', 'processing', 'sent')
+                AND bot = $2 AND target = $3 AND jsonb_array_length(session_notice->'items') < $4)
+         FROM message_outbox WHERE starts_with(dedupe_key, $1)",
+    )
+    .bind(key)
+    .bind(bot)
+    .bind(format!("channel:{channel}"))
+    .bind(CARD_ITEMS as i32)
+    .fetch_one(&mut *connection)
+    .await?;
+    let Some(id) = open else {
+        let key = format!("{key}{}", cards + 1);
+        return send_once(connection, (bot, channel), (reason, &key), card).await;
+    };
+    sqlx::query(
+        "UPDATE message_outbox SET retry_count = 0, next_attempt_at = NULL,
+             session_notice = jsonb_set(session_notice, '{items}', session_notice->'items' || $2),
+             status = CASE status WHEN 'processing' THEN status ELSE 'pending' END
+         WHERE id = $1 AND status IN ('pending', 'processing', 'sent')",
+    )
+    .bind(id)
+    .bind(Json(&card.items))
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+pub async fn patch_card(
+    pool: &PgPool,
+    lease: Lease<'_>,
+    patch: serde_json::Value,
+) -> sqlx::Result<Option<serde_json::Value>> {
+    let kept = leased_update!(
+        lease,
+        "session_notice = COALESCE(session_notice, '{}') || $4",
+        " AND status = 'processing' RETURNING session_notice"
+    )
+    .bind(patch)
+    .fetch_optional(pool)
+    .await?;
+    kept.map(|row| row.try_get(0)).transpose()
 }
 
 pub async fn release_dedupe_keys(pool: &PgPool, keys: &[String]) -> sqlx::Result<()> {
@@ -145,7 +209,7 @@ pub async fn claim_pending(
     pool: &PgPool,
     claim_owner: &str,
     stale_secs: i64,
-    (routing_source, routing_stale_secs): (&str, i64),
+    mailbox_stale_secs: i64,
 ) -> Result<Vec<PgRow>, sqlx::Error> {
     sqlx::query(AssertSqlSafe(format!(
         "WITH candidates AS (
@@ -162,7 +226,7 @@ pub async fn claim_pending(
                     status = 'processing'
                     AND (
                         claimed_at IS NULL
-                        OR claimed_at <= NOW() - ((CASE WHEN source = $3 OR starts_with(reason_code,'remote_agent.') THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
+                        OR claimed_at <= NOW() - ((CASE WHEN starts_with(reason_code,'remote_agent.') THEN $3 ELSE $1 END)::bigint * INTERVAL '1 second')
                     )
                 )) AND attachment_data IS NULL{ORDERED}
              ORDER BY id ASC
@@ -180,8 +244,7 @@ pub async fn claim_pending(
     )))
     .bind(stale_secs)
     .bind(claim_owner)
-    .bind(routing_source)
-    .bind(routing_stale_secs)
+    .bind(mailbox_stale_secs)
     .fetch_all(pool)
     .await
 }
@@ -207,7 +270,8 @@ pub async fn settle(
 ) -> Result<bool, sqlx::Error> {
     let settled = leased_update!(
         lease,
-        "status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
+        "status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held'
+                    WHEN $4='sent' AND jsonb_array_length(session_notice->'items') > (session_notice->>'shown')::int THEN 'pending' ELSE $4 END,
                 dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
                 sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
                 error = $5,

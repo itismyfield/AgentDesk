@@ -45,7 +45,29 @@ impl Case {
                 if let Some(code) = refused(&report.question, &report.options) {
                     return Err(Refusal::new(code, report.question));
                 }
-                run.input.ask = Some(Ask::new(report.question, report.options));
+                let ask = Ask::new(report.question, report.options);
+                let previous = self.runs[..index].iter().rev().filter(|by| by.beside(&run));
+                if let Some(answered) = previous
+                    .filter(|by| !by.voided())
+                    .take_while(|by| {
+                        by.input_digest == run.input_digest
+                            && by.pipeline_revision_id == run.pipeline_revision_id
+                            && by.revoked_at.is_none()
+                            && by.evidence["manual_redo"] != true
+                            && (by.kind == Kind::Ask || by.ended(Outcome::NeedsDecision))
+                    })
+                    .find(|by| by.answered() && by.input.ask.as_ref() == Some(&ask))
+                {
+                    let answer = answered.stop_reason().unwrap_or_default();
+                    return Err(Refusal::new(
+                        "already_answered",
+                        format!("같은 질문에 이미 답했어요. 이 답으로 계속하세요. {answer}"),
+                    ));
+                }
+                if report.owner_device == Some(true) {
+                    run.evidence["owner_device"] = json!(true);
+                }
+                run.input.ask = Some(ask);
                 if kind == Kind::Triage {
                     run.executor = Executor::Decision;
                     run.state = State::Reserved;
@@ -169,17 +191,65 @@ impl Case {
         !stale
     }
 
+    pub fn answer_device(
+        &mut self,
+        run: &Run,
+        choice: Option<&str>,
+        outcome: Outcome,
+    ) -> Result<bool, Refusal> {
+        let options = run.input.ask.iter().flat_map(|ask| &ask.options);
+        let keys = options.map(|by| by.key.as_ref().unwrap_or(&by.label).as_str());
+        let resume = |key: &str| {
+            matches!(
+                key,
+                "go" | "unlock"
+                    | "unlocked"
+                    | "continue"
+                    | "resume"
+                    | "retry"
+                    | "ready"
+                    | "yes"
+                    | "풀었어요"
+                    | "계속"
+            )
+        };
+        let answer = choice.and_then(|key| {
+            keys.clone()
+                .find(|k| *k == key)
+                .or_else(|| keys.clone().find(|k| resume(key) && resume(k)))
+        });
+        match answer {
+            Some(key) => self.choose(run.id, key, Some("같은 기기에 대한 답을 반영했어요.")),
+            None => self.end(run.id, outcome, "기기 잠금 해제를 확인하지 못했어요."),
+        }
+    }
+
     pub fn choose(&mut self, id: Uuid, choice: &str, note: Option<&str>) -> Result<bool, Refusal> {
         let index = self.index(id)?;
         let mut run = self.runs[index].clone();
         if !run.open() {
             return Ok(false);
         }
-        let ask = run.input.ask.clone().unwrap_or_default();
-        let mut options = ask.options.iter();
-        let named = |key: &Option<String>| key.as_deref() == Some(choice);
-        let option = options.find(|option| option.label == choice || named(&option.key));
-        let option = option.ok_or_else(|| Refusal::new("choice_unknown", choice))?;
+        let mut ask = run.input.ask.clone().unwrap_or_default();
+        let recovering = choice == "retry" && self.tool_failure_question(&run);
+        if recovering
+            && !ask
+                .options
+                .iter()
+                .any(|by| by.key.as_deref() == Some(choice))
+        {
+            ask.options.push(option(
+                "retry",
+                "다시 시도",
+                "고친 도구 단계를 다시 실행해요.",
+            ));
+            run.input.ask = Some(ask.clone());
+        }
+        let opt = ask
+            .options
+            .iter()
+            .find(|by| by.key.as_deref() == Some(choice) || !recovering && by.label == choice);
+        let option = opt.ok_or_else(|| Refusal::new("choice_unknown", choice))?;
         let key = option.key.as_ref().unwrap_or(&option.label);
         let said = [Some(&*option.label), note].into_iter().flatten();
         let reason = said.collect::<Vec<_>>().join(": ");
@@ -285,12 +355,43 @@ impl Case {
         Ok(open)
     }
 
+    pub fn tool_failure_question(&self, run: &Run) -> bool {
+        if run.executor != Executor::Decision || run.input.ask.is_none() {
+            return false;
+        }
+        if run.failure_limit() {
+            return self
+                .definition
+                .stage(&run.stage_id)
+                .is_some_and(|stage| stage.tool().is_some());
+        }
+        run.kind == Kind::Triage
+            && self.runs.iter().any(|by| {
+                Some(by.id) == run.target_run_id
+                    && by.executor.tool().is_some()
+                    && !by.open()
+                    && by.ended(Outcome::Errored)
+            })
+    }
+
     pub fn redo(&mut self, stage: &str, key: &str, reason: &str) -> Result<Uuid, Refusal> {
         self.adopt_merge();
+        let recovery = self
+            .runs
+            .iter()
+            .position(|run| run.open() && run.at(stage, key) && self.tool_failure_question(run));
+        if let Some(index) = recovery {
+            let id = self.runs[index].id;
+            self.choose(id, "retry", Some(reason))?;
+            self.runs[index].evidence["manual_redo"] = json!(true);
+            return Ok(id);
+        }
         let maker = self.definition.stage(stage);
         let maker = maker.filter(|stage| stage.maker().is_some());
         let made = maker.and_then(|_| self.board().made(stage, key));
-        let made = made.ok_or_else(|| Refusal::new("nothing_to_redo", stage))?;
+        let Some(made) = made else {
+            return self.rerun(stage, key);
+        };
         self.strike(made, Failure::new(None, reason));
         self.reopen_merge(made, None);
         let restart = (stage.to_owned(), key.to_owned(), self.last(stage, key));
@@ -347,6 +448,12 @@ impl Case {
         {
             ask.options
                 .push(option("wait", "기다리기", "정한 시각을 기다려요."));
+        }
+        if review["split"].is_string()
+            && let Some(ask) = &mut run.input.ask
+        {
+            let detail = "실패한 일감은 취소하고 남은 완료 기준을 새 일감으로 나눠요.";
+            ask.options = vec![option("go", "다시 나누기", detail), stop()];
         }
         run.evidence = json!({"waiting_condition":true,"hold_review":review});
         Ok(())

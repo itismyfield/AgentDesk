@@ -45,7 +45,7 @@ impl ModelOptions {
         };
         if self.resolve(model).is_none() {
             return Err(format!(
-                "Antigravity model '{model}' is unavailable for this Google account. Select an available model."
+                "Antigravity model '{model}' is unavailable for this Google account. Select an available model.\n설정을 바꾸면 대기 중인 글부터 다시 보내요."
             ));
         }
         if self.current() == Some(model) {

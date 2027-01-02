@@ -73,6 +73,8 @@ fn a_provider_never_reviews_its_own_commit() {
         checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Some(crate::domain::pipeline::Picked {
             provider: crate::domain::provider::ProviderKind::Codex,
+            model: Some("gpt-6.3-astra".to_owned()),
+            effort: Some("xhigh".to_owned()),
             reason: None,
         }))
     };
@@ -88,7 +90,10 @@ fn a_provider_never_reviews_its_own_commit() {
     };
     flow.case.plan(&desk);
     let review = flow.only("review");
-    assert_eq!(flow.run(review).agent().unwrap().provider, "claude");
+    let review_agent = flow.run(review).agent().unwrap();
+    assert_eq!(review_agent.provider, "claude");
+    assert_eq!(review_agent.model.as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(review_agent.effort.as_deref(), Some("high"));
     assert_eq!(
         flow.run(review).evidence["assignment_reason"],
         "배정 규칙은 Codex였지만 만든 회사라서 Claude가 맡았어요"
@@ -530,29 +535,99 @@ fn unstarted() -> Value {
 
 #[test]
 fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
-    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
-    assert_eq!(implementer(&flow), "claude");
-    withdraw(&mut flow, "implement");
-    flow.plan();
-    assert_eq!(implementer(&flow), "codex");
-    flow.load = |stage, _, by| match (&*stage.id, &*by.provider) {
-        ("review", "antigravity") => Err(WaitReason::ProviderPaused),
-        _ => Ok(0),
+    let commit = json!({"name": "a", "preview": null, "outputs": {
+        "commit": {"kind": "commit", "hash": "b".repeat(40), "value": null}}});
+    let cases = [
+        (json!({"cwd": "/tree"}), json!([commit]), true),
+        (
+            json!({"cwd": "/tree", "merge_conflict": "a.rs"}),
+            Value::Null,
+            true,
+        ),
+        (
+            json!({"cwd": "/tree", "turn_id": "turn"}),
+            Value::Null,
+            true,
+        ),
+        (json!({}), Value::Null, true),
+        (json!({"cwd": 1, "turn_id": []}), Value::Null, true),
+        (json!({}), Value::Null, false),
+    ];
+    for (evidence, outputs, began) in cases {
+        let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
+        assert_eq!(implementer(&flow), "claude");
+        let run = flow.case.runs.last_mut().unwrap();
+        run.evidence = evidence.clone();
+        run.outputs = serde_json::from_value(outputs).unwrap();
+        run.started_at = began.then_some(run.reserved_at);
+        withdraw(&mut flow, "implement");
+        flow.plan();
+        assert_eq!(implementer(&flow), "codex");
+        flow.load = |stage, _, by| match (&*stage.id, &*by.provider) {
+            ("review", "antigravity") => Err(WaitReason::ProviderPaused),
+            _ => Ok(0),
+        };
+        for place in ["implement", "precheck", "pre_devverify"] {
+            flow.pass(place);
+        }
+        flow.pass("review");
+        if !began {
+            let judge = flow.run(flow.only("review")).agent().unwrap();
+            assert_eq!(judge.provider, "claude");
+            continue;
+        }
+        let waits = |flow: &mut Flow| {
+            let waiting = flow.plan().waiting.into_iter();
+            let mut waiting = waiting.filter(|by| by.stage == "review");
+            waiting.next().map(|by| by.reason)
+        };
+        assert_eq!(
+            waits(&mut flow),
+            Some(WaitReason::ProviderPaused),
+            "{evidence}"
+        );
+        assert_eq!(flow.works("review"), 0);
+        let reviewers = flow.case.definition.roles.get_mut("reviewer").unwrap();
+        reviewers.retain(|by| by.provider != "antigravity");
+        assert_eq!(waits(&mut flow), Some(WaitReason::OnlyMakersLeft));
+    }
+}
+
+#[test]
+fn only_returns_count_toward_the_third_implementation() {
+    let (_, workspace, text) = FLOWS[0];
+    let mut source = yaml(text);
+    let mut stages = source["stages"].as_array_mut().unwrap().iter_mut();
+    let review = stages.find(|stage| stage["id"] == "review").unwrap();
+    review["on_fail"] = json!({"default": "implement", "design": "design"});
+    let mut flow = Flow::of(source, workspace, 0);
+    flow.case.level = Some("high".into());
+    let mut flow = until(flow, "implement");
+    let returned = |flow: &Flow| flow.run(flow.only("implement")).evidence["returned"].clone();
+    let again = |flow: &mut Flow| {
+        withdraw(flow, "implement");
+        flow.case.now += Duration::minutes(10);
+        flow.plan();
+        returned(flow)
     };
-    for place in ["implement", "precheck", "pre_devverify"] {
+    assert!(again(&mut flow).is_null());
+    flow.pass("implement");
+    flow.miss("precheck", "default", &[]);
+    assert!(returned(&flow).is_null() && again(&mut flow).is_null());
+    for place in ["implement", "precheck", "pre_devverify", "review"] {
         flow.pass(place);
     }
-    flow.pass("review");
-    let waits = |flow: &mut Flow| {
-        let waiting = flow.plan().waiting.into_iter();
-        let mut waiting = waiting.filter(|by| by.stage == "review");
-        waiting.next().map(|by| by.reason)
-    };
-    assert_eq!(waits(&mut flow), Some(WaitReason::ProviderPaused));
-    assert_eq!(flow.works("review"), 0);
-    let reviewers = flow.case.definition.roles.get_mut("reviewer").unwrap();
-    reviewers.retain(|by| by.provider != "antigravity");
-    assert_eq!(waits(&mut flow), Some(WaitReason::OnlyMakersLeft));
+    flow.miss("review", "design", &[]);
+    let mut flow = until(flow, "implement");
+    let third = returned(&flow);
+    assert_eq!(
+        (&third["round"], &third["reason"]),
+        (&json!(3), &json!("틀렸다"))
+    );
+    assert_eq!(again(&mut flow), third);
+    flow.pass("implement");
+    flow.miss("precheck", "default", &[]);
+    assert!(returned(&flow).is_null());
 }
 
 #[test]
@@ -651,6 +726,68 @@ fn a_cancelled_dead_hold_leaves_an_appealed_stage_to_its_appeal() {
     assert_eq!(flow.run(flow.only("compose")).kind, Kind::Limit);
 }
 
+fn merge_sent_back() -> (Flow, Value) {
+    let mut flow = until(Flow::new("code", 0), "land");
+    let landed = json!({"status": "ok", "outputs": {"pr": {"pr": 123}}});
+    flow.settle(flow.only("land"), landed.clone()).unwrap();
+    let mut flow = until(flow, "merge");
+    flow.miss("merge", "default", &[]);
+    (flow, landed)
+}
+
+#[test]
+fn the_same_landing_after_a_failed_merge_counts_only_when_a_new_merge_fails() {
+    let (mut flow, landed) = merge_sent_back();
+    let judged = ["implement", "ci", "devverify"].map(|stage| flow.works(stage));
+    for round in 2..=5 {
+        flow.settle(flow.only("land"), landed.clone()).unwrap();
+        flow.plan();
+        let trace = flow.trace();
+        assert_eq!(flow.works("merge"), round, "{trace:#?}");
+        let back = flow.at("land", "").into_iter();
+        let back = back.filter(|run| run.ended(Outcome::Rejected)).count();
+        assert_eq!((back, flow.asks("land")), (round - 1, 0), "{trace:#?}");
+        flow.miss("merge", "default", &[]);
+    }
+    let asked = flow.run(flow.only("land"));
+    assert_eq!(asked.kind, Kind::Limit, "{:#?}", flow.trace());
+    let again = ["implement", "ci", "devverify"].map(|stage| flow.works(stage));
+    assert_eq!(again, judged);
+}
+
+#[test]
+fn redoing_a_failed_tool_stage_runs_that_stage_alone() {
+    let (mut flow, landed) = merge_sent_back();
+    flow.miss("land", "default", &[]);
+    let relanding = flow.only("land");
+    flow.case.redo("merge", "", "합치기만 다시").unwrap();
+    assert_eq!(flow.plan().cancel, [relanding]);
+    flow.only("merge");
+    assert_eq!(flow.settle(relanding, landed.clone()), Ok(true));
+    flow.miss("merge", "default", &[]);
+    while flow.asks("land") == 0 {
+        flow.settle(flow.only("land"), landed.clone()).unwrap();
+        flow.plan();
+        flow.miss("merge", "default", &[]);
+    }
+    let asked = flow.only("land");
+    let before = ["implement", "land", "ci", "merge"].map(|stage| flow.works(stage));
+    flow.case.redo("merge", "", "합치기만 다시").unwrap();
+    flow.plan();
+    assert_eq!(flow.run(asked).outcome, Some(Outcome::Superseded));
+    flow.pass("merge");
+    flow.only("deploy");
+    let after = ["implement", "land", "ci", "merge"].map(|stage| flow.works(stage));
+    assert_eq!(after, [before[0], before[1], before[2], before[3] + 1]);
+    flow.miss("deploy", "main_red", &[]);
+    flow.case.redo("deploy", "", "배포만 다시").unwrap();
+    flow.plan();
+    flow.only("deploy");
+    assert_eq!((flow.works("implement"), flow.works("deploy")), (2, 2));
+    let again = flow.case.redo("ci", "", "통과한 검사").unwrap_err();
+    assert_eq!(again.code, "nothing_to_redo");
+}
+
 #[test]
 fn a_failed_verification_after_an_ordinary_merge_still_rebuilds() {
     let mut flow = until(Flow::new("code", 0), "verify");
@@ -706,4 +843,318 @@ fn a_cloud_run_keeps_its_deadline_seat_and_stop_boundary() {
     assert_eq!(flow.run(id).check_after, next);
     assert_eq!(flow.run(id).evidence["cancel"], true);
     assert!(flow.run(id).open());
+}
+
+#[test]
+fn a_shared_review_sends_work_back_to_the_bound_maker_and_asks_after_three_misses() {
+    let mut flow = Flow::of(super::definition::shared_game(), "agentdesk", 0);
+    flow.plan();
+    flow.pass("plan");
+    flow.choose("plan_ok", "good");
+    for round in 1..=3 {
+        for place in ["build", "precheck", "editor", "art_review"] {
+            flow.pass(place);
+        }
+        assert_eq!(flow.works("build"), round);
+        let skip = flow.only("review");
+        let judged = json!({"status": "ok", "measures": {"skip": false}});
+        flow.settle(skip, judged).unwrap();
+        flow.plan();
+        flow.miss("review", "default", &[]);
+    }
+    assert_eq!((flow.works("build"), flow.asks("build")), (3, 1));
+}
+
+#[test]
+fn picked_model_and_effort_apply_when_provider_matches_and_skip_on_fallback() {
+    use crate::domain::provider::ProviderKind;
+
+    fn pick_desk<'a>(
+        only: &'a str,
+        load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, WaitReason>,
+        pick: &'a PickOrder<'a>,
+    ) -> Desk<'a> {
+        Desk {
+            only: Some((only, "")),
+            seat: true,
+            tools_allowed: true,
+            files_available: true,
+            repeat: None,
+            released: false,
+            load,
+            pick: Some(pick),
+        }
+    }
+    fn picked(
+        provider: ProviderKind,
+        model: &str,
+        effort: &str,
+    ) -> Result<Option<Picked>, WaitReason> {
+        Ok(Some(Picked {
+            provider,
+            model: Some(model.to_owned()),
+            effort: Some(effort.to_owned()),
+            reason: None,
+        }))
+    }
+    fn summary<'a>(flow: &'a Flow, stage: &str) -> (&'a str, Option<&'a str>, Option<&'a str>) {
+        let agent = flow.run(flow.only(stage)).agent().unwrap();
+        (
+            agent.provider.as_str(),
+            agent.model.as_deref(),
+            agent.effort.as_deref(),
+        )
+    }
+
+    fn flow_for(source: Value, skip_design: bool) -> Flow {
+        let mut flow = Flow::of(source, "agentdesk", 0);
+        flow.case.level = Some("high".into());
+        if skip_design {
+            flow.case.spec.skip = vec!["design".to_owned()];
+        }
+        flow
+    }
+
+    let mut source = Flow::new("code", 0).source;
+    source["roles"]["implementer"] = json!([
+        {"agent": "project-agentdesk", "provider": "claude"},
+        {"agent": "project-agentdesk", "provider": "codex"},
+        {"agent": "project-agentdesk", "provider": "antigravity"},
+    ]);
+
+    let mut design_flow = flow_for(source.clone(), false);
+    let pick_design = |_: PickRequest| picked(ProviderKind::Codex, "gpt-6.3-astra", "high");
+    design_flow
+        .case
+        .plan(&pick_desk("design", &|_, _, _| Ok(0), &pick_design));
+    assert_eq!(summary(&design_flow, "design"), ("codex", None, None));
+
+    let mut impl_flow = flow_for(source.clone(), true);
+    let pick_agy = |_: PickRequest| picked(ProviderKind::Antigravity, "gemini-4-carbon", "xhigh");
+    let impl_desk = pick_desk("implement", &|_, _, _| Ok(0), &pick_agy);
+    impl_flow.case.plan(&impl_desk);
+    let picked_run = impl_flow.only("implement");
+    assert_eq!(
+        summary(&impl_flow, "implement"),
+        ("antigravity", Some("gemini-4-carbon"), Some("xhigh"))
+    );
+
+    withdraw(&mut impl_flow, "implement");
+    impl_flow.case.plan(&impl_desk);
+    assert_ne!(impl_flow.only("implement"), picked_run);
+    assert_eq!(summary(&impl_flow, "implement"), ("claude", None, None));
+
+    let mut fallback_flow = flow_for(source, true);
+    let blocked = |_: &Stage, _: &str, by: &Candidate| {
+        (by.provider != "antigravity")
+            .then_some(0)
+            .ok_or(WaitReason::ProviderLimited)
+    };
+    fallback_flow
+        .case
+        .plan(&pick_desk("implement", &blocked, &pick_agy));
+    assert_eq!(summary(&fallback_flow, "implement"), ("claude", None, None));
+}
+
+#[test]
+fn pick_forwards_difficulty_and_clears_legacy_effort_on_two_token_override() {
+    use crate::domain::provider::ProviderKind;
+
+    fn pick_desk<'a>(
+        only: &'a str,
+        load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, WaitReason>,
+        pick: &'a PickOrder<'a>,
+    ) -> Desk<'a> {
+        Desk {
+            only: Some((only, "")),
+            seat: true,
+            tools_allowed: true,
+            files_available: true,
+            repeat: None,
+            released: false,
+            load,
+            pick: Some(pick),
+        }
+    }
+    fn answer(
+        provider: ProviderKind,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Option<Picked>, WaitReason> {
+        Ok(Some(Picked {
+            provider,
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+            reason: None,
+        }))
+    }
+    fn summary<'a>(flow: &'a Flow, stage: &str) -> (&'a str, Option<&'a str>, Option<&'a str>) {
+        let agent = flow.run(flow.only(stage)).agent().unwrap();
+        (
+            agent.provider.as_str(),
+            agent.model.as_deref(),
+            agent.effort.as_deref(),
+        )
+    }
+
+    let mut source = Flow::new("code", 0).source;
+    source["roles"]["implementer"] = json!([
+        {
+            "agent": "project-agentdesk",
+            "provider": "claude",
+            "model": "claude-opus-5-6",
+            "effort": "high"
+        },
+        {
+            "agent": "project-agentdesk",
+            "provider": "codex",
+            "model": "gpt-6.3-astra",
+            "effort": "high"
+        },
+        {
+            "agent": "project-agentdesk",
+            "provider": "antigravity",
+            "model": "claude-opus-4-6-thinking",
+            "effort": "high"
+        },
+    ]);
+    let flow_for = |level: Option<&str>, skip_design: bool| {
+        let mut flow = Flow::of(source.clone(), "agentdesk", 0);
+        flow.case.level = level.map(str::to_owned);
+        if skip_design {
+            flow.case.spec.skip = vec!["design".to_owned()];
+        }
+        flow
+    };
+
+    let difficulty_cases = [
+        (Some("top"), "극상", Some("claude-opus-5-6"), Some("max")),
+        (Some("극상"), "극상", Some("claude-opus-5-6"), Some("max")),
+        (Some("high"), "상", Some("claude-opus-5-6"), Some("high")),
+        (Some("상"), "상", Some("claude-opus-5-6"), Some("high")),
+        (
+            Some("medium"),
+            "중",
+            Some("claude-sonnet-4-6"),
+            Some("medium"),
+        ),
+        (
+            Some("normal"),
+            "중",
+            Some("claude-sonnet-4-6"),
+            Some("medium"),
+        ),
+        (Some("중"), "중", Some("claude-sonnet-4-6"), Some("medium")),
+        (None, "중", Some("claude-sonnet-4-6"), Some("medium")),
+        (
+            Some("custom"),
+            "중",
+            Some("claude-sonnet-4-6"),
+            Some("medium"),
+        ),
+        (Some("low"), "하", Some("claude-sonnet-4-6"), Some("medium")),
+        (
+            Some("small"),
+            "하",
+            Some("claude-sonnet-4-6"),
+            Some("medium"),
+        ),
+        (Some("하"), "하", Some("claude-sonnet-4-6"), Some("medium")),
+    ];
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    for (level, expected_difficulty, model, effort) in difficulty_cases {
+        let mut flow = flow_for(level, true);
+        let pick = |request: PickRequest| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(request.difficulty, expected_difficulty, "level={level:?}");
+            answer(ProviderKind::Claude, model, effort)
+        };
+        flow.case
+            .plan(&pick_desk("implement", &|_, _, _| Ok(0), &pick));
+        assert_eq!(
+            summary(&flow, "implement"),
+            ("claude", model, effort),
+            "level={level:?}"
+        );
+    }
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        difficulty_cases.len()
+    );
+
+    let override_cases = [
+        (
+            ProviderKind::Antigravity,
+            Some("gemini-4-carbon-high"),
+            None,
+            ("antigravity", Some("gemini-4-carbon-high"), None),
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("gemini-4-carbon"),
+            Some("xhigh"),
+            ("antigravity", Some("gemini-4-carbon"), Some("xhigh")),
+        ),
+        (
+            ProviderKind::Claude,
+            Some("claude-opus-5-6"),
+            None,
+            ("claude", Some("claude-opus-5-6"), None),
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("-bad-model"),
+            Some("--bad-effort"),
+            (
+                "antigravity",
+                Some("claude-opus-4-6-thinking"),
+                Some("high"),
+            ),
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("-bad-model"),
+            Some("medium"),
+            (
+                "antigravity",
+                Some("claude-opus-4-6-thinking"),
+                Some("medium"),
+            ),
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("gemini-4-carbon-high"),
+            Some("-bad-effort"),
+            ("antigravity", Some("gemini-4-carbon-high"), None),
+        ),
+    ];
+    for (provider, model, effort, expected) in override_cases {
+        let mut flow = flow_for(Some("high"), true);
+        let pick = |_: PickRequest| answer(provider.clone(), model, effort);
+        flow.case
+            .plan(&pick_desk("implement", &|_, _, _| Ok(0), &pick));
+        assert_eq!(summary(&flow, "implement"), expected);
+    }
+
+    let mut fallback_flow = flow_for(Some("high"), true);
+    let pick_codex =
+        |_: PickRequest| answer(ProviderKind::Codex, Some("gpt-6.3-astra"), Some("xhigh"));
+    let block_codex = |_: &Stage, _: &str, by: &Candidate| {
+        (by.provider != "codex")
+            .then_some(0)
+            .ok_or(WaitReason::ProviderLimited)
+    };
+    fallback_flow
+        .case
+        .plan(&pick_desk("implement", &block_codex, &pick_codex));
+    assert_eq!(
+        summary(&fallback_flow, "implement"),
+        ("claude", Some("claude-opus-5-6"), Some("high"))
+    );
+
+    let mut design_flow = flow_for(Some("high"), false);
+    design_flow
+        .case
+        .plan(&pick_desk("design", &|_, _, _| Ok(0), &pick_codex));
+    assert_eq!(summary(&design_flow, "design"), ("codex", None, None));
 }

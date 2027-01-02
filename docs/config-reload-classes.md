@@ -35,6 +35,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.bots.*.agent` | restart | `src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.auth` | restart | `src/services/chat/settings/read.rs` load_bot_settings (channel access and mention lists update live in owner_cleanup) |
 | `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
+| `discord.auto_models` | live | `src/services/chat/models/auto.rs` choose and `src/services/chat/models.rs` auto_first_companies (validated snapshot per new conversation) |
 | `discord.auto_reads_owner_text` | live | `src/services/chat/models/auto.rs` choose (agent IDs whose owner-written first text may be judged) |
 | `discord.channel_ai_switch` | live | `src/db/agents/channel_common.rs` channel_switchable |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
@@ -161,7 +162,7 @@ seconds with content comparison, independently of native filesystem notification
 | `tui_o.tool_cards.default_thinking` | live | `src/services/tui_o/store/tool_card_switch.rs` policy (current()) |
 | `tui_o.turn` | restart | `src/services/chat/finish/retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
 | `tui_o.alert_channel_id` | restart | `src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot) |
-| `mobile` | restart | `src/server/routes/mobile.rs` caller, relay_key and card answers (AppState.config Arc built in server::run) |
+| `mobile` | restart | `src/server/routes/mobile.rs` caller, relay_key and card answers, `src/server/routes/mod.rs` device_router, `src/server/mod.rs` run (listen_port bind) (AppState.config Arc built in server::run) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/chat/answer/agy/translate.rs` configured_endpoint (current()) |
 | `session_idle.close_minutes` | live | `src/config.rs` session_idle (each terminal sweep and structured relay retirement request) |

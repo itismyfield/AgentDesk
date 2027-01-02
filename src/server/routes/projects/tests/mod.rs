@@ -20,6 +20,8 @@ mod board;
 #[cfg(unix)]
 mod loops;
 #[cfg(unix)]
+mod owner_channel;
+#[cfg(unix)]
 mod rules;
 #[cfg(unix)]
 mod waits;
@@ -384,6 +386,8 @@ impl Site {
         if let Some(port) = source["server"]["port"].as_u64() {
             config.server.port = port as u16;
         }
+        let base = source["cluster"]["api_base_url"].as_str();
+        config.cluster.api_base_url = base.map(str::to_owned);
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
         config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
         if let Some(agents) = source.get("agents") {
@@ -691,7 +695,10 @@ async fn a_paused_tool_frees_the_project_seat_in_the_same_tick_pg() {
         runs::Submission::Token(token),
         &json!({"status":"ok","outputs":{"doc":{"text":"초안"}}}),
         "fixture",
-        crate::services::git::worktree_resolver::clean_review,
+        (
+            crate::services::git::worktree_resolver::clean_review,
+            async |_, _| None,
+        ),
     )
     .await
     .unwrap();
@@ -807,23 +814,62 @@ fn tick_engine(
 
 #[cfg(unix)]
 async fn item_lines(world: &world::World) -> Vec<String> {
+    let mut config = (*world.site.config).clone();
+    config.cluster.api_base_url = Some("https://desk.example.com".into());
     for _ in 0..3 {
         tick_engine(world, Some(world.bots()))
-            .tick(&world.site.config)
+            .tick(&config)
             .await
             .unwrap();
     }
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target, content FROM message_outbox WHERE reason_code = 'project_item' ORDER BY id",
+    let rows: Vec<(String, String, Option<Value>)> = sqlx::query_as(
+        "SELECT target || ' ' || bot, content, session_notice FROM message_outbox
+         WHERE reason_code IN ('project_item', 'project_merges') ORDER BY id",
     )
     .fetch_all(&world.site.pool)
     .await
     .unwrap();
     assert!(
-        rows.iter().all(|(target, _)| target == "channel:4242"),
+        rows.iter()
+            .all(|(target, ..)| target == "channel:4242 claude"),
         "{rows:?}"
     );
-    rows.into_iter().map(|(_, content)| content).collect()
+    let line = |(_, content, card): (String, String, Option<Value>)| {
+        let card = card.expect("every project notice is a card");
+        for part in ["title", "project", "reason"] {
+            assert!(content.contains(card[part].as_str().unwrap_or_default()));
+        }
+        assert!(
+            !content.contains("http") && !content.contains("<#"),
+            "{content}"
+        );
+        let links = card["links"].as_array().unwrap();
+        assert!(links.len() <= 1, "{card}");
+        let button = links.first().map(|link| link[0].as_str().unwrap());
+        let body = card["body"].as_str().unwrap_or_default();
+        let order = ["결정 보기", "PR 보기", "작업 대화 보기", "일감 보기"];
+        let first = order
+            .into_iter()
+            .find(|label| button == Some(*label) || body.contains(*label));
+        assert_eq!(button, first, "{card}");
+        if let Some(label) = button {
+            assert!(!body.contains(label), "{card}");
+        }
+        match card["kind"].as_str().unwrap() {
+            "merges" => assert!(card["items"][0]["url"].is_string(), "{card}"),
+            "stalled" => {
+                assert_eq!(button, Some("작업 대화 보기"), "{card}");
+                assert_eq!(
+                    body,
+                    "[일감 보기](<https://desk.example.com/projects?id=code&item=old>)"
+                );
+            }
+            "returned" => assert_eq!(button, Some("작업 대화 보기"), "{card}"),
+            _ => {}
+        }
+        content
+    };
+    rows.into_iter().map(line).collect()
 }
 
 #[cfg(unix)]
@@ -1025,7 +1071,7 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
+async fn a_finished_project_is_recorded_once_even_after_a_restart_pg() {
     let world = world::World::open().await;
     world.flag("land-two.hold");
     let server = world.serve(world::SOON);
@@ -1037,46 +1083,21 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.called("land-two", 1).await;
     world.lift("land-two.hold");
     world.steps("code", "two").await;
-    world.told(&[("4242", "code")]).await;
+    world.finished(&["code"]).await;
     drop(server);
     let server = world.serve(world::SOON);
-    let hidden = ["fixture", "value"].join("-");
-    let next = format!("B 완료 일감 <@42> password={hidden} {}", "가".repeat(120));
-    world.add("code", "again", &next).await;
+    world.add("code", "again", "B 완료 일감").await;
     world.steps("code", "again").await;
-    world.told(&[("4242", "code"), ("4242", "code")]).await;
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT content, session_key FROM message_outbox WHERE reason_code = 'project_done' ORDER BY id",
-    )
-    .fetch_all(&world.site.pool)
-    .await
-    .unwrap();
-    assert_eq!(rows.len(), 2);
-    let titles = rows
-        .iter()
-        .map(|(message, _)| {
-            let (_, end) = message.split_once("마지막 일감 ‘").unwrap();
-            end.strip_suffix("’까지 마쳤어요. 따로 하실 일은 없어요.")
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(titles[0], "A 완료 일감");
-    let title = titles[1];
-    assert!(title.starts_with("B 완료 일감"));
-    assert_eq!(title.chars().count(), 100);
-    assert!(!title.contains("<@42>"));
-    assert!(!title.contains(hidden.as_str()));
-    assert!(
-        rows.iter()
-            .all(|(_, key)| key.starts_with("project:code:done:"))
-    );
-    assert_ne!(rows[0].1, rows[1].1);
+    world.finished(&["code", "code"]).await;
     world.project("followup", world::headless()).await;
     world.add("followup", "three", "초안").await;
     world.steps("followup", "three").await;
-    world
-        .told(&[("4242", "code"), ("4242", "code"), ("4242", "followup")])
-        .await;
+    world.finished(&["code", "code", "followup"]).await;
+    let told: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(told, 0, "a finish leaves the user nothing to do");
     world.close(server).await;
 }
 
@@ -1354,5 +1375,665 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     assert_eq!(known, ["fresh", "given", "made", "pinned"]);
     let left: Vec<_> = files.chain(&logs).map(|file| file.exists()).collect();
     assert_eq!(left, [true, true, true, false, true, false, true]);
+    site.close().await;
+}
+
+fn ok(outputs: Value) -> Value {
+    json!({"status": "ok", "outputs": outputs})
+}
+
+fn split_pipeline() -> Value {
+    json!({"pipeline": "split", "release_after": "land", "stages": [
+        {"id": "design", "name": "설계", "optional": true, "run": {"tool": "write"},
+         "outputs": {"doc": "file", "items": "data"}},
+        {"id": "design_review", "name": "설계 리뷰", "judges": "design", "run": {"tool": "check"},
+         "pass": [{"measure": "score", "op": ">=", "value": 5}]},
+        {"id": "implement", "name": "구현", "optional": true, "needs": ["design"],
+         "run": {"tool": "write"}, "outputs": {"commit": "data"}},
+        {"id": "land", "name": "머지", "optional": true, "needs": ["implement"],
+         "run": {"tool": "merge"}, "outputs": {"main": "data"}},
+        {"id": "deploy", "name": "배포", "optional": true, "needs": ["land"],
+         "run": {"tool": "write"}, "outputs": {"rollout": "data"}},
+        {"id": "close", "name": "이슈 닫기", "needs": ["deploy"],
+         "run": {"tool": "join"}, "outputs": {"done": "data"}}]})
+}
+
+fn two_items() -> Value {
+    json!([
+        {"id": "store", "title": "목록을 저장한다", "body": "할 일과 시험", "level": "중",
+         "acceptance": [{"id": "dod-1", "text": "재시작해도 목록이 남는다"}],
+         "input": {"target_files": ["src/a.rs", "src/b.rs"], "new_files": ["src/b.rs"]}},
+        {"id": "show", "title": "목록을 보여 준다", "body": "할 일과 시험",
+         "acceptance": [{"id": "dod-2", "text": "화면에 목록이 보인다"}],
+         "input": {"target_files": ["src/c.rs"]},
+         "depends_on": ["store"], "required_results": {"store": "목록을 읽는 함수"}}])
+}
+
+fn design(items: Value) -> Value {
+    ok(json!({"doc": format!("sha256:{}", "a".repeat(64)), "items": items}))
+}
+
+async fn split_site() -> Site {
+    let site = Site::open().await;
+    let project = json!({"id": "code", "workspace_id": "lab", "name": "code", "status": "active"});
+    let body = json!({"project": project, "pipeline": split_pipeline()});
+    site.done("POST", "/projects", body).await;
+    let item = json!({"id": "big", "title": "큰 이슈", "body": "큰 일", "priority": "1",
+        "repo": "owner/repo", "issue_number": 7, "closes_issue": true,
+        "acceptance": [{"id": "dod-1", "text": "재시작해도 목록이 남는다"},
+                       {"id": "dod-2", "text": "화면에 목록이 보인다"}]});
+    site.done("POST", "/projects/code/items", item).await;
+    site
+}
+
+impl Site {
+    async fn plan(&self, id: &str) {
+        use crate::db::projects::runs;
+        let uid = self.item(id).await["uid"].take();
+        let uid = uid.as_str().unwrap().parse().unwrap();
+        let seat = runs::Seat {
+            seat: true,
+            load: &|_, _, _| Ok(0),
+            ..runs::NO_SEAT
+        };
+        runs::plan(&self.pool, &self.config.workspaces, uid, seat, "server")
+            .await
+            .unwrap();
+    }
+
+    async fn offer(&self, items: Value) -> Reply {
+        let run = self.start("/projects/code/items/big", "design").await;
+        let path = format!(
+            "/project-runs/{}/result",
+            run.unwrap()["id"].as_str().unwrap()
+        );
+        let body = json!({"token": "held", "report": design(items)});
+        self.send("POST", &path, body).await
+    }
+
+    async fn split(&self, items: Value) {
+        let taken = self.offer(items).await;
+        assert!(taken.status.is_success(), "{}", taken.json());
+        let good = json!({"status": "ok", "measures": {"score": 9}});
+        self.finish("big", "design_review", good).await;
+        self.plan("big").await;
+    }
+
+    async fn build(&self, id: &str) {
+        self.finish(id, "implement", ok(json!({"commit": 1}))).await;
+        self.finish(id, "land", ok(json!({"main": 1}))).await;
+        self.finish(id, "deploy", ok(json!({"rollout": 1}))).await;
+        self.finish(id, "close", ok(json!({"done": 1}))).await;
+    }
+
+    async fn ids(&self) -> Vec<String> {
+        let items = self.get("/projects/code/items").await["items"].take();
+        let ids = items.as_array().unwrap().iter();
+        let mut ids: Vec<_> = ids
+            .map(|by| by["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    }
+}
+
+#[tokio::test]
+async fn a_design_list_becomes_ordered_items_and_the_parent_closes_last_pg() {
+    let site = split_site().await;
+    let after = json!({"id": "after", "title": "다음 일", "priority": "1", "depends_on": ["big"],
+        "required_results": {"big": "목록"},
+        "acceptance": [{"id": "done", "text": "된다"}]});
+    site.done("POST", "/projects/code/items", after).await;
+    let taken = site.offer(two_items()).await;
+    assert!(taken.status.is_success(), "{}", taken.json());
+    site.plan("big").await;
+    assert_eq!(site.ids().await, ["after", "big"]);
+    let good = json!({"status": "ok", "measures": {"score": 9}});
+    site.finish("big", "design_review", good).await;
+    assert_eq!(site.ids().await, ["after", "big"]);
+    site.plan("big").await;
+    assert_eq!(site.ids().await, ["after", "big", "big-show", "big-store"]);
+
+    let written = two_items();
+    for (id, written, needs) in [
+        ("big-store", &written[0], json!([])),
+        ("big-show", &written[1], json!(["big-store"])),
+    ] {
+        let item = site.item(id).await;
+        for field in ["title", "acceptance", "input", "level"] {
+            assert_eq!(item[field], written[field], "{id} {field}");
+        }
+        assert_eq!(item["depends_on"], needs);
+        assert_eq!(item["repo"], "owner/repo");
+        assert_eq!(item["issue_number"], 7);
+        assert_eq!(item["closes_issue"], false);
+        assert_eq!(item["priority"], "1");
+        assert_eq!(item["skip"], json!(["design"]));
+        let body = item["body"].as_str().unwrap();
+        let last = body.lines().last().unwrap();
+        assert!(body.starts_with("할 일과 시험"), "{body}");
+        assert!(
+            last.contains("big") && last.contains(&"a".repeat(64)),
+            "{last}"
+        );
+    }
+    let parent = site.item("big").await;
+    assert_eq!(parent["depends_on"], json!(["big-show", "big-store"]));
+    let children = parent["children"].as_array().unwrap();
+    let seen: Vec<_> = children
+        .iter()
+        .map(|by| (by["id"].as_str().unwrap(), by["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(seen, [("big-store", "ready"), ("big-show", "waiting")]);
+
+    let store = "big-store";
+    site.finish(store, "implement", ok(json!({"commit": 1})))
+        .await;
+    site.finish(store, "land", ok(json!({"main": 1}))).await;
+    assert_eq!(site.item("big-show").await["status"], "ready");
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+    let parent = site.item("big").await;
+    assert_eq!(parent["status"], "running");
+    assert_eq!(parent["released_at"], Value::Null);
+    assert_eq!(site.item("after").await["status"], "waiting");
+    site.finish(store, "deploy", ok(json!({"rollout": 1})))
+        .await;
+    site.finish(store, "close", ok(json!({"done": 1}))).await;
+    site.build("big-show").await;
+
+    site.finish("big", "close", ok(json!({"done": 1}))).await;
+    site.plan("big").await;
+    let parent = site.item("big").await;
+    assert_eq!(parent["status"], "done");
+    assert!(parent["released_at"].is_string());
+    assert_eq!(site.item("after").await["status"], "ready");
+    let runs = site.get("/project-runs").await["runs"].take();
+    let runs = runs.as_array().unwrap().iter();
+    let mine = runs.filter(|run| run["item_uid"] == parent["uid"]);
+    let mut mine: Vec<_> = mine.map(|run| run["stage_id"].as_str().unwrap()).collect();
+    mine.sort();
+    assert_eq!(mine, ["close", "design", "design_review"]);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_person_approves_the_split_before_any_item_exists_pg() {
+    use crate::db::projects::runs;
+    let site = split_site().await;
+    let mut definition = split_pipeline();
+    definition["stages"].as_array_mut().unwrap().insert(2, json!(
+        {"id": "approve_split", "name": "나누기 승인", "judges": "design", "needs": ["design_review"],
+         "run": {"decision": {"ask": "이렇게 나눠 시작할까요?", "options": [
+             {"key": "yes", "label": "시작", "result": "pass"},
+             {"key": "no", "label": "다시 나누기", "result": "fail"}]}}}));
+    let save = json!({"definition": definition, "expected_revision": 1, "reason": "승인"});
+    site.done("PUT", "/projects/code/pipeline", save).await;
+    for (choice, kept) in [
+        ("no", &["big"][..]),
+        ("yes", &["big", "big-show", "big-store"]),
+    ] {
+        let mut items = two_items();
+        items[0]["title"] = json!(choice);
+        site.split(items).await;
+        assert_eq!(site.ids().await, ["big"]);
+        site.start("/projects/code/items/big", "approve_split")
+            .await;
+        let runs = site.get("/project-runs").await["runs"].take();
+        let mut runs = runs.as_array().unwrap().iter();
+        let asked = runs
+            .find(|run| run["stage_id"] == "approve_split" && run["state"] != "settled")
+            .unwrap();
+        let id = asked["id"].as_str().unwrap().parse().unwrap();
+        let workspaces = &site.config.workspaces;
+        runs::choose(&site.pool, workspaces, id, choice, None, "시험")
+            .await
+            .unwrap();
+        site.plan("big").await;
+        assert_eq!(site.ids().await, kept);
+    }
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_wrong_split_list_is_refused_with_every_reason_and_costs_no_round_pg() {
+    let site = split_site().await;
+    let other = json!({"id": "big-store", "title": "먼저 있던 일", "priority": "1",
+        "acceptance": [{"id": "done", "text": "된다"}]});
+    let alone = |id: &str, rule: Value| {
+        json!({"id": id, "title": id, "body": "", "acceptance": [rule],
+               "input": {"target_files": [format!("src/{id}.rs")]}})
+    };
+    let rule = |id: &str, text: &str| json!({"id": id, "text": text});
+    let changed = |change: fn(&mut Value)| {
+        let mut items = two_items();
+        change(&mut items);
+        items
+    };
+    let many: Vec<_> = (0..11)
+        .map(|n| alone(&format!("n{n}"), rule(&format!("own-{n}"), &format!("{n}"))))
+        .collect();
+    let cases: Vec<(Value, &[&str])> = vec![
+        (
+            json!({"id": "store"}),
+            &["items에는 일감 목록을 배열로 내세요."],
+        ),
+        (
+            changed(|by| {
+                by[0]["depends_on"] = json!(["show"]);
+                by[0]["required_results"] = json!({"show": "화면"});
+            }),
+            &["앞선 일감이 서로를 기다려요.", " → "],
+        ),
+        (
+            changed(|by| {
+                by[1]["depends_on"] = json!(["nobody"]);
+                by[1]["required_results"] = json!({"nobody": "결과"});
+            }),
+            &["앞선 일감으로 적은 일감이 없어요. (nobody)"],
+        ),
+        (
+            changed(|by| by[0]["id"] = json!("show")),
+            &["show 일감이 이미 있어요. 다른 id를 쓰세요."],
+        ),
+        (
+            changed(|by| by[0]["id"] = json!("Not Good")),
+            &["ID는 영문 소문자, 숫자, -, _ 1~64자입니다."],
+        ),
+        (
+            changed(|by| by[0]["input"]["target_files"] = json!(["../a.rs"])),
+            &["target_files에는 저장소 상대 파일 경로를 적으세요."],
+        ),
+        (
+            changed(|by| by[1]["required_results"] = json!({})),
+            &["먼저 받아야 하는 결과를 required_results.store에 적으세요."],
+        ),
+        (
+            json!([two_items()[0]]),
+            &[
+                "일감은 2~10개로 나누세요. 나눌 필요가 없으면 []를 내세요. 지금은 1개예요.",
+                "이슈의 완료 기준 dod-2를 맡은 일감이 없어요.",
+            ],
+        ),
+        (
+            json!(many),
+            &[
+                "지금은 11개예요.",
+                "이슈의 완료 기준 dod-1, dod-2를 맡은 일감이 없어요.",
+            ],
+        ),
+        (
+            changed(|by| by[1]["acceptance"] = json!([])),
+            &["show 일감에 완료 기준이 없어요."],
+        ),
+        (
+            changed(|by| by[1]["input"] = json!({})),
+            &["show 일감에 고칠 파일(target_files)이 없어요."],
+        ),
+        (
+            changed(|by| {
+                let first = by[0]["acceptance"][0].clone();
+                by[1]["acceptance"].as_array_mut().unwrap().push(first);
+            }),
+            &["완료 기준 dod-1를 store, show가 같이 맡았어요. 하나에만 넣으세요."],
+        ),
+        (
+            changed(|by| {
+                for index in 0..2 {
+                    let own = json!({"id": format!("own-{index}"), "text": "같은 글"});
+                    by[index]["acceptance"].as_array_mut().unwrap().push(own);
+                }
+            }),
+            &["가 같이 맡았어요. 하나에만 넣으세요."],
+        ),
+        (
+            changed(|by| by[0]["acceptance"][0]["text"] = json!("더 쉬운 기준")),
+            &["완료 기준 dod-1의 글이 이슈와 달라요. 그대로 옮기세요."],
+        ),
+        (
+            changed(|by| {
+                by[0]["repo"] = json!("owner/repo");
+                by[1]["skip"] = json!([]);
+            }),
+            &[
+                "store 일감의 repo은 서버가 채워요. 빼 주세요.",
+                "show 일감의 skip은 서버가 채워요. 빼 주세요.",
+            ],
+        ),
+    ];
+    for (items, reasons) in cases {
+        let refused = site.offer(items).await.refused(422, "items_invalid");
+        let text = refused["error"].as_str().unwrap();
+        for reason in reasons {
+            assert!(text.contains(reason), "{reason}: {text}");
+        }
+        assert_eq!(site.ids().await, ["big"]);
+    }
+    site.done("POST", "/projects/code/items", other).await;
+    let taken = site.offer(two_items()).await.refused(422, "items_invalid");
+    let text = taken["error"].as_str().unwrap();
+    assert!(text.contains("store 일감이 이미 있어요. 다른 id를 쓰세요."));
+    let runs = site.get("/project-runs").await["runs"].take();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(runs[0]["attempt"], 1);
+    assert_ne!(runs[0]["state"], "settled");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_split_item_asks_once_while_the_others_go_on_pg() {
+    use crate::db::projects::runs;
+    let site = split_site().await;
+    let mut items = two_items();
+    items.as_array_mut().unwrap().push(json!({"id": "solo", "title": "따로 하는 일",
+        "acceptance": [{"id": "own", "text": "따로 된다"}], "input": {"target_files": ["src/d.rs"]}}));
+    site.split(items).await;
+    let solo = "/projects/code/items/big-solo";
+    let ask = json!({"stage": "implement", "question": "이어서 할까요?", "options": [
+        {"key": "go", "label": "진행"}, {"key": "stop", "label": "중단"}]});
+    site.done("POST", &format!("{solo}/ask"), ask).await;
+    let big = site.item("big").await["uid"].take();
+    let asks = async |uid: &Value| {
+        let runs = site.get("/project-runs").await["runs"].take();
+        let Value::Array(mut runs) = runs else {
+            unreachable!()
+        };
+        runs.retain(|run| {
+            run["item_uid"] == *uid && run["kind"] == "ask" && run["state"] != "settled"
+        });
+        runs
+    };
+    let choose = async |run: &Value, key: &str| {
+        let id = run["id"].as_str().unwrap().parse().unwrap();
+        let chosen = runs::choose(&site.pool, &site.config.workspaces, id, key, None, "시험");
+        assert!(chosen.await.unwrap().0);
+    };
+    let uid = site.item("big-solo").await["uid"].take();
+    choose(&asks(&uid).await[0], "stop").await;
+    assert_eq!(site.item("big-solo").await["status"], "failed");
+    for _ in 0..3 {
+        site.plan("big").await;
+    }
+    site.build("big-store").await;
+    site.build("big-show").await;
+    site.plan("big").await;
+    assert_eq!(site.item("big-show").await["status"], "done");
+    let asked = asks(&big).await;
+    assert_eq!(asked.len(), 1);
+    let question = &asked[0]["input"]["ask"];
+    assert_eq!(
+        question["question"],
+        "‘큰 이슈’에서 나눈 일감이 멈췄어요: ‘따로 하는 일’ 실패. 그 일감을 다시 열면 이어 가요. 다시 나누기를 고르면 남은 완료 기준을 새 일감으로 나눠요."
+    );
+    let labels: Vec<_> = question["options"].as_array().unwrap().iter().collect();
+    let labels: Vec<_> = labels
+        .iter()
+        .map(|by| by["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["다시 나누기", "중단"]);
+    assert_eq!(site.start("/projects/code/items/big", "close").await, None);
+
+    let again = json!({"action": "reopen", "reason": "다시"});
+    site.done("POST", &format!("{solo}/actions"), again).await;
+    site.plan("big").await;
+    assert!(asks(&big).await.is_empty());
+    choose(&asks(&uid).await[0], "go").await;
+    site.build("big-solo").await;
+    site.finish("big", "close", ok(json!({"done": 1}))).await;
+    assert_eq!(site.item("big").await["status"], "done");
+    site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_split_file_must_be_in_main_or_made_by_an_earlier_item_pg() {
+    let site = split_site().await;
+    let listed = |change: &dyn Fn(&mut Value)| {
+        let mut items = two_items();
+        change(&mut items);
+        items
+    };
+    let taken = site.offer(listed(&|_| ())).await;
+    assert!(taken.status.is_success(), "{}", taken.json());
+    let site = {
+        site.close().await;
+        split_site().await
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &str| world::git(repo.path(), args);
+    git("init");
+    git("config user.name tester");
+    git("config user.email test@example.org");
+    git("remote add origin https://github.com/owner/repo.git");
+    std::fs::create_dir(repo.path().join("src")).unwrap();
+    for name in ["a", "c"] {
+        std::fs::write(repo.path().join(format!("src/{name}.rs")), "").unwrap();
+    }
+    git("add .");
+    git("commit -m first");
+    git("update-ref refs/remotes/origin/main HEAD");
+    std::fs::write(repo.path().join("src/local.rs"), "").unwrap();
+    git("add .");
+    git("commit -m second");
+    let path = repo.path().join("agentdesk.yaml");
+    let yaml = "server: {}\ngithub:\n  repo_dirs: {'owner/repo': '.'}";
+    std::fs::write(&path, yaml).unwrap();
+    let mut config = crate::config::load_from_path(&path).unwrap();
+    config.workspaces = site.config.workspaces.clone();
+    config.projects = site.config.projects.clone();
+    crate::config_live_reload::install(config);
+    let gone = |id: &str, path: &str| {
+        format!("{id} 일감의 {path}가 main에 없어요. 새로 만들 파일이면 new_files에도 적으세요.")
+    };
+    let refused = site
+        .offer(listed(&|by| {
+            by[0]["input"]["target_files"] = json!(["src/a.rs", "src/local.rs"]);
+            by[0]["input"]["new_files"] = json!([]);
+            by[1]["input"]["target_files"] = json!(["src/A.rs"]);
+            by[1]["acceptance"] = json!([]);
+        }))
+        .await
+        .refused(422, "items_invalid");
+    let text = refused["error"].as_str().unwrap();
+    for reason in [
+        gone("store", "src/local.rs"),
+        gone("show", "src/A.rs"),
+        "show 일감에 완료 기준이 없어요.".to_owned(),
+    ] {
+        assert!(text.contains(&reason), "{text}");
+    }
+    let apart = |by: &mut Value| {
+        by[1]["input"]["target_files"] = json!(["src/b.rs"]);
+        by[1]["depends_on"] = json!([]);
+        by[1]["required_results"] = json!({});
+    };
+    let refused = site
+        .offer(listed(&apart))
+        .await
+        .refused(422, "items_invalid");
+    assert_eq!(refused["error"], gone("show", "src/b.rs"));
+    let after = |by: &mut Value| by[1]["input"]["target_files"] = json!(["src/b.rs"]);
+    let taken = site.offer(listed(&after)).await;
+    assert!(taken.status.is_success(), "{}", taken.json());
+    site.close().await;
+}
+
+fn shared_check(project: &str, revision: i64) -> Value {
+    json!({"use": {"project": project, "revision": revision, "name": "검사 묶음",
+        "stages": ["check"], "bind": {"make": "write"}}})
+}
+
+fn with_shared(entry: Value) -> Value {
+    json!({"pipeline": "doc", "stages": [
+        {"id": "write", "name": "쓰기", "run": {"tool": "write"}, "outputs": {"doc": "data"}},
+        entry]})
+}
+
+impl Site {
+    async fn shared_projects(&self) {
+        self.project("base", "checked").await;
+        let project =
+            json!({"id": "doc", "workspace_id": "lab", "name": "문서", "status": "active"});
+        let body = json!({"project": project, "pipeline": with_shared(shared_check("base", 1))});
+        self.done("POST", "/projects", body).await;
+    }
+
+    async fn save_pipeline(&self, id: &str, revision: i64, definition: &Value) {
+        let save =
+            json!({"definition": definition, "expected_revision": revision, "reason": "고침"});
+        let path = format!("/projects/{id}/pipeline");
+        self.done("PUT", &path, save).await;
+    }
+
+    async fn hide_base(&self) {
+        self.sql("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#123456', 'member', '82')")
+            .await;
+        self.sql("UPDATE projects SET private = true, owner_user_id = 'u_other' WHERE id = 'base'")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn private_origin_is_indistinguishable_from_missing_project_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    site.hide_base().await;
+    site.sql("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'doc'")
+        .await;
+    site.project("own", "checked").await;
+    let ask = async |entry: Value, reason: &str| {
+        let save = json!({"definition": with_shared(entry), "expected_revision": 1,
+            "reason": "확인", "dry_run": true});
+        let refused = site.send("PUT", "/projects/own/pipeline", save).await;
+        refused.refused(422, reason).to_string()
+    };
+    let missing = ask(shared_check("nobody", 1), "shared_stage_missing").await;
+    let private = ask(shared_check("base", 1), "shared_stage_missing").await;
+    assert_eq!(private.replace("base", "nobody"), missing);
+    let mut nested = shared_check("doc", 1);
+    nested["use"]["bind"] = json!({"write": "write"});
+    let nested = ask(nested, "shared_stage_nested").await;
+    assert!(!nested.contains("base"), "{nested}");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn use_and_detach_save_replies_include_expanded_definition_and_uses_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let mut base = pipeline("checked");
+    base["stages"][1]["pass"][0]["value"] = json!(8);
+    site.save_pipeline("base", 1, &base).await;
+    let plain = site.get(path).await["pipeline"]["definition"].take();
+    let mut save = json!({"definition": with_shared(shared_check("base", 2)),
+        "expected_revision": 1, "reason": "올리기", "dry_run": true});
+    let raised = site.done("PUT", path, save.clone()).await;
+    let gate = &raised["definition"]["stages"][1]["pass"][0];
+    assert_eq!(
+        (&gate["value"], &raised["uses"][0]["revision"]),
+        (&json!(8), &json!(2))
+    );
+    save["definition"] = plain.clone();
+    let kept = site.done("PUT", path, save.clone()).await;
+    assert!(kept.get("definition").is_none() && kept.get("uses").is_none());
+    save["detach"] = json!(["검사 묶음"]);
+    let detached = site.done("PUT", path, save).await;
+    assert_eq!(
+        (&detached["definition"], &detached["uses"]),
+        (&plain, &json!([]))
+    );
+    site.close().await;
+}
+
+#[tokio::test]
+async fn shared_stages_are_stored_plain_with_their_origin_and_refused_alike_in_a_preview_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let shown = site.get(path).await;
+    let mut check = pipeline("checked")["stages"][1].take();
+    check["judges"] = json!("write");
+    assert_eq!(shown["pipeline"]["definition"], with_shared(check));
+    let uses = json!([shared_check("base", 1)["use"]]);
+    assert_eq!(shown["pipeline"]["uses"], uses);
+    assert!(shown.get("updates").is_none());
+
+    let project = json!({"id": "secret", "workspace_id": "lab", "name": "비공개", "private": true});
+    let body = json!({"project": project, "pipeline": pipeline("checked")});
+    site.done("POST", "/projects", body).await;
+    sqlx::query("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#123456', 'member', '82')")
+        .execute(&site.pool).await.unwrap();
+    sqlx::query("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'secret'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let mut nested = shared_check("doc", 1);
+    nested["use"]["bind"] = json!({});
+    let mut unknown = shared_check("base", 1);
+    unknown["use"]["stages"] = json!(["nothing"]);
+    let refusals = [
+        ("doc", shared_check("base", 9), "shared_stage_missing"),
+        ("doc", shared_check("nobody", 1), "shared_stage_missing"),
+        ("doc", unknown, "shared_stage_missing"),
+        ("doc", shared_check("doc", 1), "shared_stage_self"),
+        ("base", nested, "shared_stage_nested"),
+        ("doc", shared_check("secret", 1), "shared_stage_missing"),
+    ];
+    for (id, entry, reason) in refusals {
+        for dry_run in [true, false] {
+            let save = json!({"definition": with_shared(entry.clone()), "expected_revision": 1,
+                "reason": "교체", "dry_run": dry_run});
+            let path = format!("/projects/{id}/pipeline");
+            let refused = site.send("PUT", &path, save).await.refused(422, reason);
+            if reason == "shared_stage_nested" {
+                assert_eq!(refused["context"]["origin"], uses[0]);
+            }
+        }
+    }
+    sqlx::query("UPDATE projects SET owner_user_id = 'u_owner' WHERE id = 'secret'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let save = json!({"definition": with_shared(shared_check("secret", 1)),
+        "expected_revision": 1, "reason": "교체", "dry_run": true});
+    assert_eq!(site.done("PUT", path, save).await["dry_run"], true);
+
+    let copy = json!({"id": "copy", "workspace_id": "lab", "name": "복사"});
+    let copy = json!({"project": copy, "pipeline_from": "doc"});
+    site.done("POST", "/projects", copy).await;
+    let copied = site.get("/projects/copy/pipeline").await;
+    assert_eq!(copied["pipeline"]["uses"], uses);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_shared_stage_is_edited_only_after_its_group_is_detached_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let mut definition = site.get(path).await["pipeline"]["definition"].take();
+    definition["stages"][0]["name"] = json!("새로 쓰기");
+    site.save_pipeline("doc", 1, &definition).await;
+    let kept = site.get(path).await["pipeline"]["uses"].take();
+    assert_eq!(kept, json!([shared_check("base", 1)["use"]]));
+    definition["stages"][1]["pass"][0]["value"] = json!(1);
+    let mut save = json!({"definition": definition, "expected_revision": 2, "reason": "합격선", "dry_run": true});
+    for dry_run in [true, false] {
+        save["dry_run"] = json!(dry_run);
+        let refused = site.send("PUT", path, save.clone()).await;
+        let refused = refused.refused(422, "shared_stage_changed");
+        let context = &refused["context"];
+        let told = ["stage", "project", "name"].map(|key| &context[key]);
+        assert_eq!(told, ["check", "base", "검사 묶음"]);
+    }
+    save["detach"] = json!(["검사 묶음"]);
+    assert_eq!(site.done("PUT", path, save.clone()).await["revision"], 3);
+    let shown = site.get(path).await["pipeline"].take();
+    assert!(shown.get("uses").is_none());
+    assert_eq!(shown["definition"], definition);
+    save["expected_revision"] = json!(3);
+    site.send("PUT", path, save)
+        .await
+        .refused(422, "shared_stage_unknown");
     site.close().await;
 }

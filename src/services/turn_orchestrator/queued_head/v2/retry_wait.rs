@@ -290,7 +290,9 @@ impl Owner {
 
     pub fn resume_setup_wait(&mut self) -> Result<bool, String> {
         let mut next = self.snapshot.clone();
-        if !next.resume_setup() {
+        let setup = next.resume_setup();
+        let setting = next.login_wait.as_mut().filter(|wait| wait.1 == u64::MAX);
+        if setting.map(|wait| wait.1 = 0).is_none() && !setup {
             return Ok(false);
         }
         self.commit(next)?;

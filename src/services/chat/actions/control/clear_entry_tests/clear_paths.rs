@@ -11,8 +11,8 @@ use crate::db::{
 };
 use crate::services::chat::{
     actions::ClearCommand,
-    input::receive::build_reply_context,
     mailbox_finish_turn, mailbox_try_start_turn_kinded,
+    messenger::READER,
     prompt::{
         ChannelRecentContextManifestInput as History, DispatchProfile, load_channel_recent_context,
     },
@@ -125,7 +125,16 @@ async fn record_previous_turn(
         assert!(saved.await?);
     }
     let session = Some("first");
-    History::unread(pg, "claude", None, channel, session, (id, &[]), |_| false).await?;
+    History::unread(
+        pg,
+        "claude",
+        None,
+        channel,
+        session,
+        (id, &[]),
+        (|_| false, crate::services::chat::messenger::post_url),
+    )
+    .await?;
     visible(pool, id, "claude", &[id], None).await?;
     let read = channel_snapshot(pool, id).await?;
     assert_eq!(read["read"]["claude"]["session"], "first");
@@ -137,9 +146,8 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
     let shared = rig.shared();
     let channel = ChannelId::new(id);
     let io = shared.turn_io(channel).unwrap();
-    let mut user = serenity::User::default();
-    user.id = serenity::UserId::new(OWNER);
-    let clear = |cmd: ClearCommand| cmd.clear_all(&io, &rig.data, channel, &user);
+    let clear =
+        |cmd: ClearCommand| cmd.clear_all(&io, &rig.data, channel, UserId::new(OWNER), false);
     let run = |cmd: ClearCommand| cmd.run(&io, shared, &rig.data.provider, channel, OWNER);
     match path {
         Slash | Text | Background | Notice | Scheduled | Failed | Retry => {
@@ -288,7 +296,17 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         let (proxy, gateway, server) = discord_mock::start(state).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let http = Some(ctx.http.as_ref());
-        let read = |p, n| History::unread(pg, p, http, channel, None, (n, &[]), |_| false);
+        let read = |p, n| {
+            History::unread(
+                pg,
+                p,
+                http,
+                channel,
+                None,
+                (n, &[]),
+                (|_| false, crate::services::chat::messenger::post_url),
+            )
+        };
         post(first - 2).await?;
         let synthetic = crate::domain::human_input::SYNTHETIC_KEY_BASE + 42;
         let prepared = match path {
@@ -297,7 +315,7 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
                 msg["message_reference"] = reference(first - 2);
                 msg["referenced_message"] = notice;
                 let reply = serde_json::from_value(msg)?;
-                let quote = build_reply_context(&ctx.http, channel, &reply)
+                let quote = (READER.reply_context)(&ctx.http, channel, &reply)
                     .await
                     .unwrap();
                 assert!(quote.contains("notice-card"), "{quote}");

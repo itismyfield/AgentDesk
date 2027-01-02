@@ -1,0 +1,150 @@
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use serde_json::json;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::trees::{
+    SweepReport, child_directories, has_live_host_owner, infer_repo_root_from_worktree,
+    run_blocking_filesystem,
+};
+use crate::db::projects::events::{Place, record};
+use crate::services::git::worktree_cleanup::record_preserved;
+use crate::services::git::{KeptUntil, ManagedWorktreeCleanup, cleanup_managed_worktree};
+use crate::services::project_engine::ACTOR;
+
+fn item_of(tree: &Path) -> Option<Uuid> {
+    let name = tree.file_name()?.to_str()?.strip_prefix("project-")?;
+    let (uid, rest) = name.split_at_checked(36)?;
+    (rest.is_empty() || rest.starts_with("-review-"))
+        .then(|| uid.parse().ok())
+        .flatten()
+}
+
+pub(super) async fn sweep(
+    pool: &PgPool,
+    root: &Path,
+    live: &HashSet<String>,
+    report: &mut SweepReport,
+) -> Result<HashSet<String>> {
+    let places: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT evidence->>'worktree_dir' FROM stage_runs
+         WHERE evidence->>'worktree_dir' IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let roots: HashSet<_> = places
+        .into_iter()
+        .map(PathBuf::from)
+        .chain([root.to_path_buf()])
+        .collect();
+    let found = run_blocking_filesystem(move || {
+        let mut found = BTreeMap::<Uuid, Vec<PathBuf>>::new();
+        for repo in roots.iter().flat_map(|root| child_directories(root)) {
+            for tree in child_directories(&repo) {
+                if let Some(uid) = item_of(&tree) {
+                    found.entry(uid).or_default().push(tree);
+                }
+            }
+        }
+        found
+    })
+    .await?;
+    let uids: Vec<_> = found.keys().copied().collect();
+    let known: HashSet<Uuid> =
+        sqlx::query_scalar("SELECT uid FROM project_items WHERE uid = ANY($1)")
+            .bind(&uids)
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect();
+    let mut kept = HashSet::new();
+    for (uid, trees) in found {
+        if !known.contains(&uid) {
+            continue;
+        }
+        if let Err(error) = clear(pool, uid, &trees, live, report).await {
+            tracing::warn!(item = %uid, %error, "finished project worktree not cleared");
+            report.errors += 1;
+        }
+        let paths = trees.iter().map(|tree| tree.to_string_lossy().into_owned());
+        kept.extend(paths);
+    }
+    Ok(kept)
+}
+
+async fn clear(
+    pool: &PgPool,
+    uid: Uuid,
+    trees: &[PathBuf],
+    live: &HashSet<String>,
+    report: &mut SweepReport,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let project: Option<String> = sqlx::query_scalar(
+        "SELECT i.project_id FROM project_items i
+         WHERE i.uid = $1 AND i.status IN ('done', 'cancelled')
+           AND NOT EXISTS (SELECT FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled')
+           AND NOT EXISTS (SELECT FROM stage_runs r JOIN sessions s
+               ON r.evidence->>'thread_id' = COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id)
+               WHERE r.item_uid = i.uid AND s.status NOT IN ('disconnected', 'aborted'))
+         FOR NO KEY UPDATE OF i SKIP LOCKED",
+    )
+    .bind(uid)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(project) = project else {
+        return Ok(());
+    };
+    let mut dirty = false;
+    for tree in trees {
+        report.managed_scanned += 1;
+        if has_live_host_owner(tree, live) {
+            record_preserved(&mut report.preserved, tree, "host_owner");
+            continue;
+        }
+        let path = tree.clone();
+        let cleaned = run_blocking_filesystem(move || cleaned(&path)).await?;
+        dirty |= cleaned.skipped_dirty > 0;
+        report.managed_removed += cleaned.removed as u64;
+        report.errors += cleaned.failed as u64;
+        if let Some(reason) = cleaned.preserved {
+            *report.preserved.entry(reason).or_default() += 1;
+        }
+    }
+    let untold: bool = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(seq) FILTER (WHERE kind = 'worktree_kept'), -1)
+              < COALESCE(MAX(seq) FILTER (WHERE kind = 'item_status'), 0)
+         FROM project_events WHERE item_uid = $1",
+    )
+    .bind(uid)
+    .fetch_one(&mut *tx)
+    .await?;
+    if dirty && untold {
+        let at = Place {
+            project: &project,
+            item: Some(uid),
+            run: None,
+        };
+        let why = json!({"why": "커밋하지 않은 변경"});
+        record(&mut tx, at, "worktree_kept", ACTOR, why).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+fn cleaned(tree: &Path) -> ManagedWorktreeCleanup {
+    match infer_repo_root_from_worktree(tree) {
+        Some(repo) => cleanup_managed_worktree(
+            &repo.to_string_lossy(),
+            &tree.to_string_lossy(),
+            KeptUntil::AnyBranch,
+        ),
+        None => ManagedWorktreeCleanup {
+            preserved: Some("git_pointer_unreadable"),
+            ..Default::default()
+        },
+    }
+}

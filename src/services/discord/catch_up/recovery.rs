@@ -75,7 +75,7 @@ impl Scan {
     async fn expire<A: CatchUpDiscordApi + ?Sized>(
         &mut self,
         context: &SweepContext<'_, A>,
-        msg: &serenity::Message,
+        (msg, text): (&serenity::Message, &str),
         channel_id: ChannelId,
         age: (i64, i64),
         notify_if_unrecorded: bool,
@@ -117,7 +117,8 @@ impl Scan {
                 self.frontier.seal(mid);
                 return false;
             }
-            let Some(recorded) = record_exhausted_hold_expiry(api, shared, retry, msg).await else {
+            let Some(recorded) = record_exhausted_hold_expiry(api, shared, retry, msg, text).await
+            else {
                 self.frontier.seal(mid);
                 return false;
             };
@@ -130,7 +131,7 @@ impl Scan {
                 channel_id: channel_id.to_string(),
                 author_id: Some(msg.author.id.get().to_string()),
                 message_id: Some(mid.to_string()),
-                content: msg.content.trim().to_owned(),
+                content: text.to_owned(),
                 reason: format!("age_secs={age_secs} > max_age_secs={max_age_secs}"),
             };
             #[cfg(any(test, feature = "test-support"))]
@@ -254,6 +255,8 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             .collect(),
     )
     .await;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let planned = target.as_ref().map_or(provider, |target| &target.provider);
     let reference =
         catch_up_message_age_reference_time(context.scan_wall_time, context.scan_instant, retry);
     let hold_expired = retry.is_some_and(|s| s.hold_expired_at(context.scan_instant));
@@ -298,8 +301,9 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         };
+        let received = (api.reader().receive)(msg);
         let (rejection, deferred_human_rejection) = classification::catch_up_turn_rejection(
-            msg,
+            &received.turn,
             current_bot,
             shared.known_slash_commands.get(),
             &bots.allowed,
@@ -307,7 +311,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             bots.notify,
         );
         if let Some(reason) = rejection {
-            use input::receive::TurnMessageRejection::*;
+            use crate::services::chat::turn_admission::TurnMessageRejection::*;
             let outcome = match reason {
                 SystemKind => CatchUpClassification::SystemKind,
                 SelfAuthored => CatchUpClassification::SelfAuthored,
@@ -319,11 +323,12 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(outcome);
             continue;
         }
-        if input::receive::should_skip_for_missing_required_mention(
-            &*shared.settings.read().await,
+        if crate::services::chat::turn_admission::should_skip_for_missing_required_mention(
+            &shared.settings.read().await.require_mention_channel_ids,
             ChannelId::new(parent),
-            &msg.content,
-            current_bot.map(serenity::UserId::new),
+            current_bot.is_some_and(|id| {
+                ids::content_has_explicit_user_mention(&msg.content, serenity::UserId::new(id))
+            }),
         ) {
             if current_bot.is_none() {
                 pass.defer(context, channel_id, mid, &history, Block::Deferred);
@@ -333,8 +338,6 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(CatchUpClassification::NotAllowed);
             continue;
         }
-        let forwarded = input::receive::forwarded_message(msg);
-        let msg = forwarded.as_deref().unwrap_or(msg);
         let age_reference =
             tenure_gate::credited_reference(shared, reference, *msg.id.created_at());
         let (age_secs, max_age_secs, notify_if_unrecorded) = match unanswered {
@@ -361,7 +364,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 )
             }
             Some(Unanswered { checkpoint }) => {
-                let age = match phase2_pre_gate(msg, &known, checkpoint, age_reference) {
+                let age = match phase2_pre_gate(&received, &known, checkpoint, age_reference) {
                     Phase2PreGate::Skip => continue,
                     Phase2PreGate::Duplicate => {
                         let duplicate = CatchUpClassification::Duplicate;
@@ -387,14 +390,14 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 (age, phase2::MAX_AGE_SECS, false)
             }
         };
-        let text = msg.content.trim();
+        let text = received.text.trim();
         let view = CatchUpMessageView {
             message_id: mid,
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
             deferred_human_rejection,
             age_secs,
-            trimmed_text: o_threads::classification_text(text, msg),
+            trimmed_text: o_threads::classification_text(text, &received),
         };
         let expired = hold_expired && age_secs > max_age_secs;
         let decision = classify_catch_up_message_with_utility_resolution(
@@ -434,13 +437,43 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.defer(context, channel_id, mid, &history, Block::Command);
             break;
         }
+        if matches!(
+            outcome,
+            CatchUpClassification::Recover | CatchUpClassification::TooOld
+        ) && let Some(pool) = &shared.pg_pool
+        {
+            use crate::services::chat::input::dispatch::replay_admission::discord_input;
+            use crate::services::cluster::intake_router_hook::owner_record::input_start;
+            use crate::services::tui_o::cutover::intake_route::input_writer;
+
+            let input = discord_input(
+                planned.as_str(),
+                channel_id.get(),
+                msg.id.get(),
+                [],
+                &intervention,
+            );
+            match input_start::peer_holds_source(pool, &input, &local, input_writer).await {
+                Ok(true) => {
+                    pass.stats.record(CatchUpClassification::Duplicate);
+                    pass.frontier.settle(mid);
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, message_id = mid, "routed custody lookup deferred");
+                    pass.defer(context, channel_id, mid, &history, Block::Deferred);
+                    break;
+                }
+                Ok(false) => {}
+            }
+        }
         if outcome != CatchUpClassification::Recover {
             let too_old = outcome == CatchUpClassification::TooOld;
             if unanswered.is_some() {
                 pass.stats.record(outcome);
                 if too_old {
                     if pass.frontier.can_settle(mid)
-                        && record_exhausted_hold_expiry(api, shared, retry, msg)
+                        && record_exhausted_hold_expiry(api, shared, retry, msg, text)
                             .await
                             .is_some()
                     {
@@ -463,7 +496,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 && !pass
                     .expire(
                         context,
-                        msg,
+                        (msg, text),
                         channel_id,
                         (age_secs, max_age_secs),
                         notify_if_unrecorded && command != TextCommandEvidence::ReplierUnknown,
@@ -482,7 +515,6 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             continue;
         }
         if let Some(pool) = &shared.pg_pool {
-            let planned = target.as_ref().map_or(provider, |target| &target.provider);
             let assigned = crate::db::agents::auto_channel_assignment(pool, channel_id.get()).await;
             if !assigned.is_ok_and(|saved| saved.is_none_or(|a| &a.provider == planned)) {
                 pass.defer(context, channel_id, mid, &history, Block::Deferred);
@@ -494,7 +526,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         {
             let current =
                 resolve_channel_ai(pool, channel_id.get(), parent, provider, None, Some(mid)).await;
-            if !current.is_ok_and(|p| &p == target.as_ref().map_or(provider, |t| &t.provider)) {
+            if !current.is_ok_and(|p| &p == planned) {
                 pass.defer(context, channel_id, mid, &history, Block::Deferred);
                 break;
             }
@@ -504,6 +536,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             context,
             (channel_id, observed?, target.as_ref()),
             msg,
+            &received,
             &intervention,
             noticed.contains(&mid),
             &consumed,

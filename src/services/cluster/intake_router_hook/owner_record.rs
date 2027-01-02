@@ -9,7 +9,6 @@ use std::future::Future;
 pub(crate) mod adoption;
 pub mod cleanup;
 pub mod custody;
-pub mod event;
 pub mod fallback;
 pub mod input_start;
 pub mod output;

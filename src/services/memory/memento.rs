@@ -387,7 +387,7 @@ impl MementoBackend {
             channel_name,
         );
         let workspace = match (request.global, request.workspace, channel_id) {
-            (true, _, _) => None,
+            (true, _, _) => Some(String::new()),
             (_, Some(workspace), _) => Some(workspace),
             (_, None, Some(id)) => Some(resolve_memento_workspace_for_channel(
                 UNBOUND_MEMORY_ROLE_ID,
@@ -433,7 +433,7 @@ impl MementoBackend {
         ] {
             if let Some(value) = value
                 .map(|value| normalize_whitespace(&value))
-                .filter(|value| !value.is_empty())
+                .filter(|value| !value.is_empty() || (request.global && key == "workspace"))
             {
                 args.insert(key.to_string(), json!(value));
             }

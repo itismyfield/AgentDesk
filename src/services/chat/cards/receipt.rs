@@ -12,7 +12,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::{
     binding_provider, channel_has_agent_binding, find_channel_binding, known_thread_parent,
 };
-use crate::services::chat::a2ui::{CATALOG, Control, Surface, SurfaceError};
+use crate::services::chat::a2ui::{CATALOG, Control, ModalForm, Surface, SurfaceError};
 use crate::services::chat::models::canonical_known_model;
 use crate::services::chat::questions::Input;
 use crate::services::chat::shared_state::{ClaudeTurn, Messenger, RuntimeHttpCache};
@@ -124,13 +124,6 @@ pub(in crate::services::chat) fn question(plain: &str) -> Option<&str> {
         .find(|s| ASK.is_match(s))
 }
 
-fn quoted<'a>(token: &str, surface: &'a Surface, text: Option<&'a str>) -> Option<&'a str> {
-    let automatic = token.starts_with("a1157e12a1157e12");
-    let kept = surface.model()["question"].as_str();
-    kept.filter(|_| automatic)
-        .or_else(|| text.and_then(question))
-}
-
 pub(in crate::services::chat) fn answer_token(id: u64) -> String {
     format!("a1157e12a1157e12{id:016x}")
 }
@@ -170,6 +163,18 @@ pub(in crate::services::chat) struct Opened<'a> {
     late: Option<String>,
 }
 
+impl Opened<'_> {
+    pub(in crate::services::chat) fn copy_text(
+        &self,
+        index: usize,
+    ) -> Result<Option<String>, SurfaceError> {
+        match self.surface.controls()?.into_iter().nth(index) {
+            Some(Control::Copy { text }) => Ok(Some(text)),
+            _ => Ok(None),
+        }
+    }
+}
+
 pub(in crate::services::chat) enum Receipt {
     Recorded(String),
     Lost,
@@ -201,11 +206,33 @@ pub(in crate::services::chat) async fn open<'a>(
         let place = (channel, message);
         cards::renew_notice(pool, at.token, at.revision, place, provider, NOTICE).await?;
     }
+    open_current(pool, at, provider, true, enabled).await
+}
+
+pub(in crate::services::chat) async fn open_copy<'a>(
+    pool: &PgPool,
+    at: At<'a>,
+    provider: &'a str,
+    enabled: impl FnOnce(u64, &str) -> bool,
+) -> Result<Option<Opened<'a>>, Error> {
+    open_current(pool, at, provider, false, enabled).await
+}
+
+async fn open_current<'a>(
+    pool: &PgPool,
+    at: At<'a>,
+    provider: &'a str,
+    answer: bool,
+    enabled: impl FnOnce(u64, &str) -> bool,
+) -> Result<Option<Opened<'a>>, Error> {
+    let channel = i64::try_from(at.channel.get())?;
+    let message = i64::try_from(at.message.get())?;
     let row = sqlx::query_as::<_, (String, i64, Value, DateTime<Utc>, Option<String>)>(
         "SELECT agent_id,COALESCE(parent_channel_id,channel_id),snapshot,created_at,question
         FROM discord_chat_cards WHERE card_token=$1 AND revision=$2 AND status='active'
         AND channel_id=$3 AND card_message_id=$4 AND provider=$5
-        AND (answerable_until IS NULL OR answerable_until>now())
+        AND (NOT $6 OR answerable_until IS NULL OR answerable_until>now())
+        AND ($6 OR (discord_view='card' AND created_at>now()-interval '24 hours'))
         AND expires_at>now() AND delivery_state IN ('idle','confirmed')",
     )
     .bind(at.token)
@@ -213,15 +240,18 @@ pub(in crate::services::chat) async fn open<'a>(
     .bind(channel)
     .bind(message)
     .bind(provider)
+    .bind(answer)
     .fetch_optional(pool)
     .await?;
-    let Some((_, parent, snapshot, asked_at, question)) =
+    let Some((_, parent, snapshot, asked_at, text)) =
         row.filter(|(agent, parent, ..)| enabled(*parent as u64, agent))
     else {
         return Ok(None);
     };
     let surface = Surface::publication(&snapshot)?;
-    let question = quoted(at.token, &surface, question.as_deref());
+    let paired =
+        at.token == answer_token(at.message.get()) && surface.model()["question"].is_string();
+    let question = text.as_deref().filter(|_| !paired).and_then(question);
     Ok(Some(Opened {
         at,
         parent: parent as u64,
@@ -282,7 +312,9 @@ pub(in crate::services::chat) async fn accept(
             "이어서 진행해 주세요.".to_owned()
         } else if token == answer_token(at.message.get()) {
             let answer = surface.model()["answers"][at.index].as_str();
-            late(answer.ok_or("missing answer")?.to_owned())
+            let answer = answer.ok_or("missing answer")?;
+            let question = surface.model()["question"].as_str();
+            late(question.map_or(answer.into(), |question| format!("{question} → {answer}")))
         } else {
             late(action.to_string())
         };
@@ -605,58 +637,43 @@ pub fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) {
 }
 
 pub(in crate::services::chat) struct Form {
-    pub data: Value,
+    pub form: ModalForm,
     close: bool,
-    numbers: Vec<String>,
     selections: serde_json::Map<String, Value>,
 }
 
 impl Opened<'_> {
     pub(in crate::services::chat) fn form(&self) -> Result<Option<Form>, SurfaceError> {
-        let At {
-            token,
-            revision,
-            index,
-            ..
-        } = self.at;
-        let id = format!("a2m:{token}:{revision}:{index}");
-        let mut rendered = self.surface.unbounded(token, revision)?;
         let Some(Control::Modal {
-            mut data,
+            form,
             close,
-            numbers,
             selections,
             ready: true,
-        }) = rendered.controls.remove(&id)
+        }) = self.surface.controls()?.into_iter().nth(self.at.index)
         else {
             return Ok(None);
         };
-        data["custom_id"] = json!(id);
         Ok(Some(Form {
-            data,
+            form,
             close,
-            numbers,
             selections,
         }))
     }
 }
 
 fn fill(form: Form, mut values: serde_json::Map<String, Value>) -> Option<(Option<Value>, bool)> {
-    let fields = form.data["components"].as_array()?;
+    let fields = &form.form.fields;
     if fields.len() != values.len() || values.values().any(|value| !value.is_string()) {
         return None;
     }
-    for row in fields {
-        let field = &row["components"][0];
-        let id = field["custom_id"].as_str()?;
-        let value = values.get_mut(id)?;
-        if value.as_str()?.encode_utf16().count() > 4000 || field["required"] == true && value == ""
-        {
+    for field in fields {
+        let value = values.get_mut(&field.id)?;
+        if value.as_str()?.encode_utf16().count() > 4000 || field.required && value == "" {
             return None;
         }
-        if form.numbers.iter().any(|n| n == id) {
+        if field.number {
             let raw = value.as_str().unwrap_or_default().trim();
-            *value = if raw.is_empty() && field["required"] != true {
+            *value = if raw.is_empty() && !field.required {
                 Value::Null
             } else {
                 modal_number(raw)?

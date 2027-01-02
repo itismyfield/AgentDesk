@@ -22,6 +22,7 @@ pub async fn clear_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     principal: Option<Extension<RequestPrincipal>>,
+    device: Option<Extension<super::request_actor::DeviceUser>>,
     headers: axum::http::HeaderMap,
     peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
@@ -32,8 +33,14 @@ pub async fn clear_channel(
     if body.reason.trim().is_empty() {
         return Err(refusal(StatusCode::BAD_REQUEST, "reason is required"));
     }
+    if device.is_some() && (body.idle_family.is_some() || body.discord_actor.is_some()) {
+        return Err(refusal(StatusCode::CONFLICT, "unverified forwarded clear"));
+    }
     let registry = super::channel_registry(&state)?;
-    let actor = api_actor(principal);
+    let actor = match device {
+        Some(_) => "api:phone".into(),
+        None => api_actor(principal),
+    };
     let local = state.cluster_instance_id.as_deref();
     if body.idle_family.is_some() || body.discord_actor.is_some() {
         use crate::services::session_forwarding;
@@ -176,7 +183,6 @@ pub async fn get_settings(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, Reply> {
-    require_full(&state)?;
     let channel = respond::channel_id(&id)?;
     super::channel_registry(&state)?
         .read_channel_settings(channel)

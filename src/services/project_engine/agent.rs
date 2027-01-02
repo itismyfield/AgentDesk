@@ -13,8 +13,9 @@ use crate::domain::pipeline::{
     Candidate, Executor, Kind, Outcome, Run, Stage, State, WaitReason as W,
 };
 use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED, RESTRICTED_TOOLS, login_required};
-use crate::services::git::{ProjectRepo, project_repo};
+use crate::services::git::{ProjectRepo, project_repo, worktree_resolver::usable_place};
 use crate::services::org_schema::{project_account, project_setup_failure};
+use crate::services::platform::lasting_node_name;
 use crate::services::provider_usage::snapshots::project_reset;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineNotice,
@@ -59,7 +60,7 @@ fn lane_pending<'a>(e: &'a Value, consumed: &[String]) -> Vec<&'a str> {
         .collect()
 }
 
-fn thread_of(run: &Run) -> Option<u64> {
+pub(super) fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
 }
 
@@ -121,6 +122,43 @@ pub async fn parent_of<'e>(
     registered_parent(&channels, agent, by)
 }
 
+#[derive(Clone, PartialEq)]
+pub struct OwnerRoute(pub String, pub u64, pub Option<u64>);
+
+impl OwnerRoute {
+    pub fn target(&self) -> u64 {
+        self.2.unwrap_or(self.1)
+    }
+
+    pub fn recipient(&self, who: &str) -> Value {
+        json!([who, self.0, self.target()])
+    }
+}
+
+pub async fn owner_route<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    who: &str,
+    project: Option<&crate::db::projects::Project>,
+    second: Option<&str>,
+) -> Result<OwnerRoute> {
+    let selected = project
+        .filter(|_| second.is_none())
+        .and_then(|p| Some((p.owner_channel_id.as_deref()?, p.owner_parent_id.as_deref())));
+    let Some((id, parent)) = selected else {
+        let (provider, channel) = parent_of(db, who, second).await?;
+        return Ok(OwnerRoute(provider, channel, None));
+    };
+    let channel = channel_snowflake(parent.unwrap_or(id)).context("담당 채널이 없어요")?;
+    let thread = parent
+        .map(|_| channel_snowflake(id).context("담당 스레드가 없어요"))
+        .transpose()?;
+    let channels = AgentProviderChannels::load(db, who).await?;
+    let (provider, _) = channels
+        .registered_parent(channel, None)
+        .context("담당의 채널이 아니에요")?;
+    Ok(OwnerRoute(provider.as_str().to_owned(), channel, thread))
+}
+
 pub fn registered_parent(
     channels: &AgentProviderChannels,
     agent: &str,
@@ -155,11 +193,29 @@ fn channel_limit(
     profiles.iter().map(reset).min().flatten()
 }
 
+pub(super) fn worktree_dir(open: &Open, node: &str) -> Option<String> {
+    let node = lasting_node_name(node);
+    let kept = open.case.runs.iter().rev().find_map(|run| {
+        let evidence = &run.evidence;
+        evidence["cwd"].as_str()?;
+        match evidence["cwd_node"].as_str() {
+            None => Some(None),
+            Some(at) => (at == node).then(|| evidence["worktree_dir"].as_str()),
+        }
+    });
+    let chosen = || open.workspace()?.worktree_dirs.get(&node);
+    match kept {
+        Some(dir) => dir.map(str::to_owned),
+        None => chosen().cloned(),
+    }
+}
+
 async fn workspace(
     open: &Open,
     run: &Run,
     stage: &Stage,
     repo: ProjectRepo,
+    place: Option<String>,
 ) -> Result<(String, Option<String>)> {
     use crate::services::git::worktree_resolver::project_tree;
     let lane = open.case.spec.input.get("lane");
@@ -181,7 +237,8 @@ async fn workspace(
         "main"
     };
     let (path, conflict) = tokio::task::spawn_blocking(move || {
-        project_tree(repo, &name, branch.as_deref(), base.as_deref())
+        let place = place.as_deref().map(std::path::Path::new);
+        project_tree(repo, &name, branch.as_deref(), base.as_deref(), place)
     })
     .await??;
     let notice = conflict.map(|by| {
@@ -810,6 +867,9 @@ impl Engine {
     }
 
     async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {
+        if let Some(bots) = &self.bots {
+            bots.drop_ended_runs(&self.pool).await;
+        }
         if let Some(thread) = thread_of(run)
             && self.over(run, by).await?.is_none()
         {
@@ -824,6 +884,9 @@ impl Engine {
             };
             if accepted && (self.agent_ports.end_turn)(thread).await != Ok(false) {
                 return Ok(());
+            }
+            if let Some(bot) = self.bots.as_deref() {
+                bot.withdraw_input(thread, origin(run)).await?;
             }
         }
         end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await
@@ -910,7 +973,37 @@ impl Engine {
                 }
             }
             let Ok(repo) = repo else { return Ok(()) };
-            Some((stage, repo))
+            let place = match run.evidence.get("worktree_dir") {
+                Some(dir) => dir.as_str().map(str::to_owned),
+                None => worktree_dir(open, &self.node),
+            };
+            let missing = match place.clone() {
+                Some(dir) => {
+                    tokio::task::spawn_blocking(move || {
+                        usable_place(std::path::Path::new(&dir)).err()
+                    })
+                    .await?
+                }
+                None => None,
+            };
+            let waited = run.evidence["worktree_dir_missing"].is_string();
+            if missing != run.evidence["worktree_dir_missing"].as_str() {
+                mark(&self.pool, config, run, |run, _| {
+                    run.evidence["worktree_dir_missing"] = json!(missing);
+                    if missing.is_none() && run.state == State::Reserved {
+                        run.node_id = None;
+                    }
+                })
+                .await?;
+            }
+            if let Some(why) = missing {
+                tracing::warn!(run = %run.id, why, "project work folder unavailable");
+                return Ok(());
+            }
+            if waited && run.node_id.is_some() && run.state == State::Reserved {
+                return Ok(());
+            }
+            Some((stage, repo, place))
         } else {
             None
         };
@@ -932,15 +1025,20 @@ impl Engine {
             *slots -= 1;
             run = taken;
         }
-        let (cwd, conflict) = match tree {
-            Some((stage, repo)) => {
-                let (cwd, conflict) = workspace(open, &run, stage, repo).await?;
-                (Some(cwd), conflict)
+        let conflict = match tree {
+            Some((stage, repo, place)) => {
+                let (cwd, conflict) = workspace(open, &run, stage, repo, place.clone()).await?;
+                if run.evidence["cwd"] != cwd.as_str() {
+                    mark(&self.pool, config, &run, |run, _| {
+                        run.evidence["cwd"] = json!(cwd);
+                        run.evidence["cwd_node"] = json!(lasting_node_name(&self.node));
+                        run.evidence["worktree_dir"] = json!(place);
+                    })
+                    .await?;
+                }
+                conflict
             }
-            None => {
-                let kept = run.evidence["merge_conflict"].as_str();
-                (None, kept.map(str::to_owned))
-            }
+            None => run.evidence["merge_conflict"].as_str().map(str::to_owned),
         };
         let known = matching_thread(open, &run, by)
             .filter(|r| {
@@ -967,9 +1065,6 @@ impl Engine {
                 run.evidence["parent"] = json!(parent.to_string());
                 if let Some(lane) = lane {
                     run.evidence["lane_role"] = lane["role"].clone();
-                }
-                if let Some(cwd) = cwd {
-                    run.evidence["cwd"] = json!(cwd);
                 }
                 if let Some(notice) = &conflict {
                     run.evidence["merge_conflict"] = json!(notice);

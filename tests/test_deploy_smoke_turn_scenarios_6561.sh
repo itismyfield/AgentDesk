@@ -32,7 +32,7 @@ import yaml
 parser = argparse.ArgumentParser()
 for flag in ("--base-url", "--cell", "--channel-id", "--scenarios", "--filter", "--output",
              "--queue-runtime-root", "--phase-deadline-s", "--phase-deadline-per-turn-s", "--required-agent-mode",
-             "--required-coverage-class", "--run-id", "--herdr-endpoint", "--herdr-status-bin"):
+             "--required-coverage-class", "--run-id", "--health-ready-deadline-s", "--herdr-endpoint", "--herdr-status-bin"):
     parser.add_argument(flag)
 parser.add_argument("--no-reset-before-each", action="store_true")
 args = parser.parse_args()
@@ -166,6 +166,7 @@ PY
                     fi
                     if [ "${2:-}" = quota ] && [ -z "${FAKE_REL_PORT:-}" ]; then return 1; fi
                     if [ "${2:-}" = preflight ]; then
+                        printf '%s\n' "$*" >> "$root/preflight-argv"
                         [ "$preflight_rc" -eq 0 ] && { echo idle; return 0; }
                         echo "busy: mailbox fixture active_turn"; return 1
                     fi ;;
@@ -254,6 +255,10 @@ grep -q '^relay E-50 cell=claude-hc result=pass path=hc deliveries T1=1 T2=1 AFT
 grep -q '^relay E-51 cell=codex-hc result=pass ' "$root/evidence" || fail_test "clean: E-51 pass line missing"
 grep -q -- '--cell claude-hc --channel-id 1000000000000047611 .*--filter E-50 --run-id fixture-E-50-claude-hc --no-reset-before-each --phase-deadline-per-turn-s 60 ' "$root/argv" \
     || fail_test "clean: E-50 driver args $(cat "$root/argv")"
+grep -q -- '--health-ready-deadline-s 120' "$root/argv" \
+    || fail_test "clean: missing --health-ready-deadline-s 120 in driver args $(cat "$root/argv")"
+grep -q -- '--deadline-s 120' "$root/preflight-argv" \
+    || fail_test "clean: missing --deadline-s 120 in preflight args $(cat "$root/preflight-argv")"
 grep -q -- '--cell codex-hc --channel-id 1000000000000084751 .*--filter E-51 --run-id fixture-E-51-codex-hc --no-reset-before-each --phase-deadline-s 150 ' "$root/argv" \
     || fail_test "clean: E-51 driver args"
 ! grep -q '^FAIL:' "$root/evidence" || fail_test "clean: unexpected FAIL"

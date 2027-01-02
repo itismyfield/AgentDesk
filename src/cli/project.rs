@@ -156,11 +156,16 @@ impl Seat {
 
 #[derive(Subcommand)]
 enum ItemCommand {
-    #[command(about = "Send one finished stage back to be made again")]
+    #[command(
+        about = "Send one finished stage back to be made again, or run one failed tool stage again"
+    )]
     Redo {
         project: String,
         item: String,
-        #[arg(long, help = "Stage that made the result")]
+        #[arg(
+            long,
+            help = "Stage that made the result, or the tool stage that failed"
+        )]
         stage: String,
         #[arg(long, default_value = "", help = "Element key of a repeated stage")]
         key: String,
@@ -180,7 +185,7 @@ enum ItemCommand {
         text: Option<String>,
         #[arg(long, requires = "reason", value_parser = str::parse::<Value>)]
         #[arg(
-            help = "JSON: {kind: after, at, automatic: quota|scheduled|user_time, why, optional earlier: item_released or deployment} requires owner review, {kind: item_released, uid, required_result}, {kind: deployment, run_id}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked"
+            help = "JSON: {kind: after, at, automatic: quota|scheduled|user_time, why, optional earlier: item_released or deployment} requires owner review, {kind: item_released, uid, required_result}, {kind: deployment, run_id}, {kind: issue_closed, repo: owner/repo, issue_number}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked"
         )]
         condition: Option<Value>,
         #[arg(long, help = "Remove the hold")]
@@ -280,7 +285,7 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
             clean(&item["status"]),
             seconds / 3600,
             seconds / 60 % 60,
-            brief(&item["blocked_reason"]),
+            clean(&item["blocked_reason"]),
             clean(&item["decision_url"])
         ));
         let progress = &item["progress"];
@@ -322,6 +327,8 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
                 let fields = ["what", "state", "why_now", "recommend"]
                     .map(|name| spec[name].as_str().unwrap_or_default());
                 body["report"]["decision"]["context"] = json!(fields.join("\n"));
+            }
+            if body["report"]["decision"].is_object() || body["report"]["forward"] == true {
                 let root = crate::config::runtime_root().ok_or("decision: no runtime root")?;
                 let scope = json!({"agent_id":agent,"ref":id,"record_only":true});
                 let cap = super::decision::ask(&root, &scope, |cap| Ok(cap.to_owned()))?;

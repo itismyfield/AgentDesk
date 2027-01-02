@@ -23,6 +23,7 @@ import { AgentTurnsProvider, stopAgentTurn, stoppedCommands, useAgentTurns } fro
 import { useProjectLive } from "../components/projects/projectLive";
 import { ProjectScopeProvider } from "../components/projects/workspaces";
 import { useOfflineRecheck } from "../lib/liveChanges";
+import { leaveDraft } from "../lib/useDraftLeaveGuard";
 import { MOBILE_LAYOUT_MEDIA_QUERY, TABLET_RAIL_MEDIA_QUERY } from "./breakpoints";
 import { DEFAULT_ROUTE_PATH, PRIMARY_ROUTES, findRouteByPath, type AppRouteEntry } from "./routes";
 import { AppMobileNavigation } from "./AppMobileNavigation";
@@ -318,7 +319,7 @@ export default function AppShell({
   const navigateToRoute = useCallback(
     (path: string) => {
       setShowMobileMoreMenu(false);
-      navigate(path);
+      leaveDraft(() => navigate(path));
     },
     [navigate],
   );

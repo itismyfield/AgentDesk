@@ -20,7 +20,7 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::ids;
 use crate::services::chat::terminal::relay_e2e::discord_mock;
-use crate::services::chat::{Data, input, mailbox_snapshot, session_runtime as route};
+use crate::services::chat::{Data, input, mailbox_ops::mailbox_snapshot, session_runtime as route};
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, pending_queue_item_to_intervention,
@@ -174,7 +174,7 @@ impl Transport {
         let event = serenity::FullEvent::Message {
             new_message: message,
         };
-        let handler = Box::pin(input::handle_event(&self.ctx, &event, data));
+        let handler = Box::pin(super::handle_event(&self.ctx, &event, data));
         crate::logging::intake_stage::gateway(Some(id), handler)
             .await
             .unwrap();
@@ -332,7 +332,7 @@ async fn verify_dm_components(transport: &Transport, data: &Data, original: &ser
         let event = serenity::FullEvent::InteractionCreate {
             interaction: serenity::Interaction::Component(component),
         };
-        Box::pin(input::handle_event(&transport.ctx, &event, data))
+        Box::pin(super::handle_event(&transport.ctx, &event, data))
             .await
             .unwrap();
     }
@@ -594,17 +594,17 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     );
     shared.turn_view_reconciler.enable_test_http_reactions();
     assert_eq!(
-        crate::services::chat::resolve_runtime_channel_binding_status(
+        route::resolve_runtime_channel_binding_status(
             &turn_io(&transport.ctx.http),
             &ProviderKind::Claude,
             channel
         )
         .await,
-        crate::services::chat::RuntimeChannelBindingStatus::Owned,
+        route::RuntimeChannelBindingStatus::Owned,
         "fixture has a real AgentDef-owned GuildText binding"
     );
     assert!(
-        crate::services::chat::provider_handles_channel(
+        route::provider_handles_channel(
             &turn_io(&transport.ctx.http),
             &ProviderKind::Claude,
             &shared.settings.read().await.clone(),
@@ -614,7 +614,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         "fixture passes current provider routing"
     );
     assert!(
-        crate::services::chat::check_auth(
+        crate::services::chat::settings::check_auth(
             ids::user_id(message.author.id),
             &message.author.name,
             &shared,
@@ -648,7 +648,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let task_data = data.clone();
     let task_ctx = ctx.clone();
     let mut called = tokio::spawn(async move {
-        let _ = input::handle_event(&task_ctx, &event, &task_data).await;
+        let _ = super::handle_event(&task_ctx, &event, &task_data).await;
         event
     });
     let completed = tokio::time::timeout(Duration::from_secs(10), &mut called).await;
@@ -708,7 +708,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     }
     let later_event = serenity::FullEvent::Message { new_message: later };
     for _ in 0..2 {
-        input::handle_event(&ctx, &later_event, &data)
+        super::handle_event(&ctx, &later_event, &data)
             .await
             .expect("later input and its duplicate succeed");
     }
@@ -746,7 +746,10 @@ fn with_gateway(
     run: impl FnOnce(&Path, &Trace, tokio::runtime::Runtime),
 ) {
     let qualified = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
-    if !crate::services::chat::admin_host_guard::tests::api_child(&qualified) {
+    if !crate::services::chat::test_fixtures::recorder::api_child(
+        &qualified,
+        env!("CARGO_CRATE_NAME"),
+    ) {
         return;
     }
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -943,8 +946,10 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
                     })).unwrap());
                 }
                 let event = serenity::FullEvent::Message { new_message: message.clone() };
-                Box::pin(input::handle_event(&transport.ctx,&event,&data)).await.unwrap();
+                Box::pin(super::handle_event(&transport.ctx,&event,&data)).await.unwrap();
                 wait_started(&delivered, started + 1).await;
+                Box::pin(super::handle_event(&transport.ctx, &event, &data)).await.unwrap();
+                assert_eq!(delivered.borrow().len(), started + 1);
                 assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
                 assert!(shared.channel_restart_recovery_pending(other));
             }
@@ -980,8 +985,9 @@ fn drain_and_idle_backlog_ask_to_resend_a_lost_input() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
-    use super::gate::{Arrival, admit_message_id, parent_owns_message};
-    use dashmap::try_result::TryResult;
+    use crate::services::chat::input::queue_effects::{
+        Arrival, admit_message_id, parent_owns_message,
+    };
     use std::future::{pending, ready};
     use tokio::sync::{Barrier, mpsc, oneshot};
 
@@ -1025,7 +1031,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false, None)),
+        matches!(entries.try_get(&key).try_unwrap(), Some(stamp) if *stamp == (first, false, None)),
         "an unfinished mailbox probe must not pin its DashMap shard"
     );
     let right = promote();
@@ -1168,7 +1174,9 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
 
 #[tokio::test]
 async fn a_thread_message_runs_when_its_parent_queue_cannot_be_read() {
-    use super::gate::{Arrival, admit_message_id, parent_owns_message};
+    use crate::services::chat::input::queue_effects::{
+        Arrival, admit_message_id, parent_owns_message,
+    };
 
     let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests();
     let provider = &shared.provider;
@@ -1326,7 +1334,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
 
 #[tokio::test(flavor = "current_thread")]
 async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
-    use crate::services::chat::catch_up::classification_order_tests::agy_boot;
+    use crate::services::chat::test_fixtures::classification_order_tests::agy_boot;
     if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
         "::agy_standby_live_gate_leaves_checkpoint_untouched"
@@ -1676,8 +1684,78 @@ async fn check_across_receivers(root: &Path, branch: Branch) {
 }
 
 #[test]
+fn first_input_goes_to_the_chosen_ai_outside_its_bot_channel_list_pg() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let branch = Branch::IdleBacklog;
+    let check = async |root: &Path| {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = crate::config::runtime_config_optional().unwrap();
+        let agent_id = format!("c2b-live-{}", branch as u64);
+        config.discord.channel_ai_switch = vec![agent_id];
+        crate::config_live_reload::install(config.clone());
+        crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
+            .await
+            .unwrap();
+        let (message, _) = live_fixture(branch, root).await;
+        let channel = ids::channel_id(message.channel_id);
+        let (claude, codex) = (ProviderKind::Claude, ProviderKind::Codex);
+        use crate::db::agents::{channel_ai, finish_switch};
+        channel_ai(&pool, channel.get(), channel.get(), &claude, Some(&codex))
+            .await
+            .unwrap();
+        finish_switch(&pool, channel.get(), &claude, &codex)
+            .await
+            .unwrap();
+        let transport = Transport::start().await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let mut runtimes = Vec::new();
+        for (provider, allowed) in [(&claude, channel.get()), (&codex, channel.get() + 900)] {
+            let (_, mut shared) = live_fixture(branch, root).await;
+            let data = Arc::get_mut(&mut shared).unwrap();
+            data.pg_pool = Some(pool.clone());
+            data.provider = provider.clone();
+            data.health_registry = Arc::downgrade(&registry);
+            shared.settings.write().await.allowed_channel_ids = vec![allowed];
+            shared.restart.reconcile_done.store(true, Ordering::Release);
+            let token = "test-token".to_string();
+            shared.http.cached_bot_token.set(token.clone()).unwrap();
+            let connected = bot_http::connection(transport.ctx.clone());
+            assert!(shared.http.gateway.set(connected).is_ok());
+            registry
+                .register(provider.as_str().into(), shared.clone())
+                .await;
+            runtimes.push(Data {
+                shared,
+                token,
+                provider: provider.clone(),
+            });
+        }
+        let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = delivered.clone();
+        let _probe = input::boot_probe::install_final_local_probe(move |submission| {
+            seen.borrow_mut().push((
+                submission.request.user_msg_id.get(),
+                submission.provider.clone(),
+            ));
+            Ok(input::IntakeExecution::Executed)
+        });
+        transport.send(&runtimes[0], message.clone()).await;
+        wait_started(&delivered, 1).await;
+        assert_eq!(*delivered.borrow(), [(message.id.get(), codex)]);
+        pool.close().await;
+        db.drop().await;
+    };
+    with_gateway(
+        "first_input_goes_to_the_chosen_ai_outside_its_bot_channel_list_pg",
+        &[branch],
+        |root, _, runtime| runtime.block_on(await_within(check(root), WAIT_CAP)),
+    );
+}
+
+#[test]
 fn forwarded_inputs_reach_live_intake() {
-    use crate::services::chat::catch_up::classification_order_tests::forwarded_inputs;
+    use crate::services::chat::test_fixtures::classification_order_tests::forwarded_inputs;
     let branch = Branch::IdleBacklog;
     with_gateway(
         "forwarded_inputs_reach_live_intake",
@@ -1898,7 +1976,7 @@ fn a_full_queue_gives_one_same_notice_while_recovering_or_draining() {
                     let event = serenity::FullEvent::Message {
                         new_message: message,
                     };
-                    let handled = Box::pin(input::handle_event(&transport.ctx, &event, &data))
+                    let handled = Box::pin(super::handle_event(&transport.ctx, &event, &data))
                         .await
                         .is_ok();
                     let rows = mailbox

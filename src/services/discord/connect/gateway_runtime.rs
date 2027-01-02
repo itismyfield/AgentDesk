@@ -1,8 +1,8 @@
 use super::*;
+use crate::commands::message_menu;
 use crate::services::channel_roles::config_projection::{
     inherited_settings_parent, remember_channel_identity,
 };
-use crate::services::chat::actions::message_menu;
 use crate::services::chat::ids::{self, channel_info};
 use crate::services::chat::settings::check_owner;
 use crate::services::chat::{
@@ -19,7 +19,7 @@ use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
 use std::sync::atomic::AtomicBool;
 
-use crate::services::chat::input::receive::handle_event;
+use crate::receive::handle_event;
 
 #[path = "gateway_runtime/command_guard.rs"]
 mod command_guard;
@@ -63,7 +63,7 @@ pub(super) async fn run_bot_start_gateway_runtime(
     let shared_clone = shared.clone();
     let reconcile_for_setup = reconcile.clone();
 
-    let mut slash_commands = actions::registration::slash_commands();
+    let mut slash_commands = crate::commands::registration::slash_commands();
     let _ = shared
         .known_slash_commands
         .set(slash_commands.iter().map(|c| c.name.to_string()).collect());
@@ -213,7 +213,12 @@ impl serenity::Framework for CommandBot {
                     Err(_) => tracing::warn!("Command gateway channel names unavailable"),
                 }
                 if self.leader() {
-                    actions::registration::register(&ctx, self.guild, &self.options.commands).await;
+                    crate::commands::registration::register(
+                        &ctx,
+                        self.guild,
+                        &self.options.commands,
+                    )
+                    .await;
                 }
             }
             serenity::FullEvent::InteractionCreate { interaction }
@@ -269,7 +274,7 @@ impl CommandBot {
             pool,
             presses: message_menu::Presses::default(),
             options: poise::FrameworkOptions {
-                commands: actions::registration::command_bot_commands(),
+                commands: crate::commands::registration::command_bot_commands(),
                 ..Default::default()
             },
         }
@@ -446,15 +451,15 @@ impl CommandBot {
             Interaction::Component(c) => {
                 let channel = ids::channel_id(c.channel_id);
                 let id = &c.data.custom_id;
-                let name = if let Some(name) = crate::services::chat::a2ui::command::route(id) {
+                let name = if let Some(name) = crate::a2ui::command::route(id) {
                     name
                 } else if message_menu::target(id).is_some() {
                     message_menu::NAME
-                } else if actions::node::is_node_picker_custom_id(id) {
+                } else if crate::commands::node::is_node_picker_custom_id(id) {
                     "node"
                 } else if is_sidecar_custom_id(id) {
                     "sidecar"
-                } else if actions::config::parse_model_picker_custom_id(id, channel)
+                } else if crate::commands::config::parse_model_picker_custom_id(id, channel)
                     .is_some_and(|(_, target)| target == channel)
                 {
                     "model"
@@ -466,19 +471,21 @@ impl CommandBot {
             _ => return,
         };
         let picker = match event {
-            Interaction::Component(c) => actions::node::node_picker_target(&c.data.custom_id)
-                .or_else(|| message_menu::target(&c.data.custom_id)),
+            Interaction::Component(c) => {
+                crate::commands::node::node_picker_target(&c.data.custom_id)
+                    .or_else(|| message_menu::target(&c.data.custom_id))
+            }
             Interaction::Modal(m) => message_menu::target(&m.data.custom_id),
             _ => None,
         };
-        let deadline = actions::autocomplete::interaction_deadline(Some(event.id()));
+        let deadline = crate::commands::autocomplete::interaction_deadline(Some(event.id()));
         let here = gateway_holder::gateway_instance_tag(self.cluster.instance_id());
         if let Some(opener) = picker.filter(|target| *target != here) {
-            if name == message_menu::NAME
-                && self.leader()
-                && tokio::time::timeout_at(deadline.into(), self.receiving(event, opener)).await
-                    == Ok(false)
-            {
+            if name == message_menu::NAME && self.leader() {
+                let receiving = self.receiving(event, opener);
+                if tokio::time::timeout_at(deadline.into(), receiving).await != Ok(Ok(false)) {
+                    tokio::time::sleep_until(deadline.into()).await;
+                }
                 self.answer_interaction(ctx, event, message_menu::PRESS_AGAIN)
                     .await;
             }
@@ -530,15 +537,12 @@ impl CommandBot {
         self.answer_interaction(ctx, event, notice).await;
     }
 
-    async fn receiving(&self, event: &Interaction, opener: &str) -> bool {
-        let Ok(nodes) =
-            crate::services::chat::actions::node_choice::registry_nodes(self.pool.as_ref()).await
-        else {
-            return true;
-        };
-        command_receivers(&nodes, event)
+    async fn receiving(&self, event: &Interaction, opener: &str) -> Result<bool, String> {
+        let nodes =
+            crate::services::chat::actions::node_choice::registry_nodes(self.pool.as_ref()).await?;
+        Ok(command_receivers(&nodes, event)
             .iter()
-            .any(|id| gateway_holder::gateway_instance_tag(id) == opener)
+            .any(|id| gateway_holder::gateway_instance_tag(id) == opener))
     }
 
     async fn answer_interaction(&self, ctx: &serenity::Context, event: &Interaction, notice: &str) {
@@ -560,9 +564,7 @@ impl CommandBot {
         }
         match event {
             Interaction::Component(c) => {
-                let result =
-                    crate::services::chat::input::receive::handle_command_panel(ctx, c, data, name)
-                        .await;
+                let result = crate::receive::handle_command_panel(ctx, c, data, name).await;
                 if result.is_err() {
                     tracing::warn!("Command panel interaction failed");
                 }

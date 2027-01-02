@@ -18,35 +18,15 @@ async fn read_live(
     channel: u64,
     after: Option<u64>,
 ) -> Result<Vec<adk_runtime::services::transcript_view::LiveTranscriptView>, String> {
-    use super::finish::terminal_handler::writer_completion::live_agent;
     use adk_runtime::services::transcript_view::LiveTranscriptView;
 
-    let runtime = Arc::clone(shared);
-    let recorded = tokio::task::spawn_blocking(move || {
-        super::agy_delivery::running_transcript(
-            runtime.provider.as_str(),
-            &runtime.token_hash,
-            &runtime.receiver_gate,
-            channel,
-            after,
-        )
-    })
-    .await
-    .map_err(|err| err.to_string())
-    .and_then(|result| result);
+    let recorded = shared.recorded_live(channel, after).await;
     #[cfg(unix)]
     let native = super::finish::live_turn::read(shared, channel, after).await;
     #[cfg(not(unix))]
     let native: Result<Vec<LiveTranscriptView>, String> = Ok(Vec::new());
     match (recorded, native) {
-        (Ok(Some((mut live, channel_name))), others) => {
-            live.turn.agent_id = live_agent(
-                shared.pg_pool.as_ref(),
-                channel,
-                channel_name.as_deref(),
-                live.turn.session_key.as_deref(),
-            )
-            .await;
+        (Ok(Some(live)), others) => {
             let mut turns: Vec<LiveTranscriptView> = others.unwrap_or_default();
             turns.retain(|v| v.turn.turn_id != live.turn.turn_id);
             turns.push(live);
@@ -77,7 +57,7 @@ pub mod recovery;
 pub mod reply_bots;
 pub mod role_expected;
 pub mod runtime_registry;
-pub use channel_clear::ChannelClearError;
+pub use channel_clear::{ChannelClearError, ChannelSettingsView};
 pub mod relay_snapshot;
 mod runtime_resolve;
 pub mod session_enrichment;
@@ -131,8 +111,8 @@ pub use turn_deliver::{HumanInputRequest, deliver_human_input, preflight_human_i
 #[cfg(any(test, feature = "test-support"))]
 pub use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
 pub mod routine_ports;
-use runtime_resolve::resolve_direct_channel_shared;
 pub use runtime_resolve::resolve_intake_worker_runtime;
+use runtime_resolve::{resolve_direct_channel_shared, resolve_existing_channel_shared};
 #[allow(unused_imports)]
 pub use snapshot::{
     DiscordHealthSnapshot, HealthStatus, WatcherStateSnapshot, build_health_snapshot,
@@ -298,12 +278,20 @@ impl HealthRegistry {
         self.registrations.load(Ordering::Acquire)
     }
 
+    pub async fn runtime_for_new_input(
+        &self,
+        provider: &ProviderKind,
+        channel_id: ChannelId,
+    ) -> Result<Arc<SharedData>, String> {
+        resolve_direct_channel_shared(self, channel_id, provider).await
+    }
+
     pub async fn shared_for_provider_on_channel(
         &self,
         provider: &ProviderKind,
         channel_id: ChannelId,
     ) -> Option<Arc<SharedData>> {
-        resolve_direct_channel_shared(self, channel_id, provider)
+        resolve_existing_channel_shared(self, channel_id, provider)
             .await
             .ok()
     }

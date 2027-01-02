@@ -4,40 +4,28 @@ use crate::services::routines::execution_mode::RunAi;
 
 pub const INPUT_LOCK: &str = "routine_input";
 
-pub(in crate::services::routines) fn routine_input_origin(
-    routine: &str,
-    run: &str,
-    one_shot: bool,
-    seq: Option<u64>,
-) -> String {
-    if let Some(seq) = seq {
-        format!("routine:{routine}:seq:{seq}")
-    } else if one_shot {
-        format!("routine:{routine}:once")
-    } else {
-        format!("routine:{routine}:run:{run}")
-    }
-}
-
 pub async fn bind_run_turn(pool: &PgPool, origin: &str, turn_id: &str) -> sqlx::Result<()> {
-    let Some(origin) = origin.strip_prefix("routine:") else {
+    let Some(named) = origin.strip_prefix("routine:") else {
         return Ok(());
     };
-    let (routine, run) = match origin.split_once(":run:") {
-        Some((_, run)) => (None, Some(run)),
+    let (routine, run) = match named.split_once(":run:") {
+        Some((routine, run)) => (Some(routine), Some(run)),
         None => (
-            origin
+            named
                 .strip_suffix(":once")
-                .or_else(|| origin.rsplit_once(":seq:").map(|(id, _)| id)),
+                .or_else(|| named.rsplit_once(":seq:").map(|(id, _)| id)),
             None,
         ),
     };
     sqlx::query(
-        "UPDATE routine_runs SET turn_id = $3 WHERE status = 'running'
-         AND id = COALESCE($1, (SELECT in_flight_run_id FROM routines WHERE id = $2))",
+        "UPDATE routine_runs SET turn_id = $4
+         WHERE status = 'running'
+           AND (id = $1 OR (id = (SELECT in_flight_run_id FROM routines WHERE id = $2)
+                AND ($1::text IS NULL OR run_spec->>'input_origin' = $3)))",
     )
     .bind(run)
     .bind(routine)
+    .bind(origin)
     .bind(turn_id)
     .execute(pool)
     .await?;
@@ -71,8 +59,11 @@ impl RoutineStore {
             one_shot,
             claimed.checkpoint.as_ref(),
         )?;
-        let origin = routine_input_origin(&claimed.routine_id, &claimed.run_id, one_shot, seq);
-        if !one_shot && seq.is_none() {
+        let origin = match spec["input_origin"].as_str().filter(|_| seq.is_none()) {
+            Some(origin) => origin.to_owned(),
+            None => routine_input_origin(&claimed.routine_id, &claimed.run_id, one_shot, seq),
+        };
+        if !one_shot && seq.is_none() && spec["scheduled_start"] != true {
             return Ok(origin);
         }
         let mut location = json!({"node":node(),"input_provider":provider,"input_channel_id":parent,"input_origin":origin});

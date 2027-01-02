@@ -270,9 +270,9 @@ fn slash_command_control_turn_is_duplicate_external_replay(
     !slash_command_control_turn_is_first_sighting(tmux_session_name, kind)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "terminal/local_model_queue_wake_e2e_tests.rs"]
-mod local_model_queue_wake_e2e;
+pub mod local_model_queue_wake_e2e;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod relay_e2e;
 #[cfg(test)]

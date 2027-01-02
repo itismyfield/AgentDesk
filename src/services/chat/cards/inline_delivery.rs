@@ -51,7 +51,8 @@ pub(super) async fn reconcile_legacy<T: TaskCardTransport>(
                 disposition: CardDisposition::Existing,
             })
         }
-        CardPostReconcile::Ambiguous(error)
+        CardPostReconcile::Missing(error)
+        | CardPostReconcile::Ambiguous(error)
         | CardPostReconcile::Transient(error)
         | CardPostReconcile::Permanent(error) => {
             store::mark_failure(pool, claimed, &error)

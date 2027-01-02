@@ -13,13 +13,13 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::adk_session::registered_channel_fallback_name;
 use crate::services::chat::agentdesk_config::thread_inheritance_enabled;
 use crate::services::chat::input::HeadlessTurnStartError;
+use crate::services::chat::recovery::boot::owner_execution::claim_routine;
 impl RoutineOwner {
     fn owns(self, target: &RoutineInputTarget) -> bool {
         target.owns(self.owner)
     }
 }
 use crate::services::chat::session_runtime::resolve_channel_name;
-use crate::services::chat::settings::validate_bot_channel_routing;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_port::{
     RoutineAiRequest, RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
@@ -27,6 +27,7 @@ use crate::services::routines::discord_port::{
 };
 use crate::services::routines::provider_choice::{ProviderChoice, RunAi, RunAiMode};
 use crate::services::routines::store::{INPUT_LOCK, bind_run_turn};
+use crate::services::turn_orchestrator::QueuedCancelTarget;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 
@@ -150,12 +151,13 @@ async fn placed_channel(
     channel: u64,
     mode: Option<&str>,
 ) -> anyhow::Result<RoutineTarget> {
-    let Some(bot_hash) = routine_bot_hash(registry, provider, channel).await else {
+    let id = ChannelId::new(channel);
+    let Ok(bot) = registry.runtime_for_new_input(provider, id).await else {
         return Ok(RoutineTarget::Unavailable("bot_unresolved"));
     };
     let Some(gateway) = crate::services::chat::gateway_holder::registered_gateway_holder(
         pool,
-        &bot_hash,
+        &bot.token_hash,
         provider.as_str(),
     )
     .await?
@@ -174,24 +176,6 @@ async fn placed_channel(
         RoutineTarget::Unavailable("execution_target_unavailable"),
         RoutineTarget::Node,
     ))
-}
-
-async fn routine_bot_hash(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    channel: u64,
-) -> Option<String> {
-    let bots = registry.all_shared_for_provider(provider).await;
-    let mut bot = None;
-    for runtime in &bots {
-        let settings = runtime.settings.read().await;
-        let candidate = settings.allowed_channel_ids.contains(&channel)
-            || (bots.len() == 1 && settings.allowed_channel_ids.is_empty());
-        if candidate && bot.replace(runtime).is_some() {
-            return None;
-        }
-    }
-    bot.map(|runtime| runtime.token_hash.clone())
 }
 
 pub fn build_routine_discord_logger(
@@ -222,6 +206,32 @@ impl RoutineBotHttpPort for HealthRegistry {
             resolve_recipient(&bot, recipient)
                 .await
                 .map_err(anyhow::Error::msg)
+        })
+    }
+
+    fn drop_ended_runs<'a>(&'a self, pool: &'a PgPool) -> BoxFuture<'a, ()> {
+        use crate::db::projects::runs;
+        use crate::services::{project_engine::agent::project_input, turn_orchestrator as queue};
+        Box::pin(async move {
+            for shared in self.provider_runtimes().await {
+                let ai = shared.provider.as_str();
+                for channel in queue::boot_queue_channels(&shared.provider, &shared.token_hash).1 {
+                    let inputs = queue::live_origins(ai, channel.get());
+                    for (_, input, sent) in inputs.unwrap_or_default() {
+                        if let Some((id, _)) = project_input(std::slice::from_ref(&input))
+                            && let Ok(run) = runs::get(pool, id).await
+                            && !sent
+                            && (!run.open() || run.evidence["cancel"] == true)
+                        {
+                            let input = Some(queue::QueuedCancelTarget::Origin(input));
+                            let done = self.cancel_waiting_inputs(channel, Some(ai), input);
+                            if !done.await.is_ok_and(|report| report.error.is_none()) {
+                                tracing::warn!(%channel, %id, "ended project input still waiting");
+                            }
+                        }
+                    }
+                }
+            }
         })
     }
 
@@ -285,6 +295,15 @@ impl RoutineBotHttpPort for HealthRegistry {
         ((self.bots.messenger)(ChannelId::new(channel)).routine)(self, bot)
     }
 
+    fn withdraw_input(&self, thread: u64, origin: String) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let (id, origin) = (ChannelId::new(thread), QueuedCancelTarget::Origin(origin));
+            let report = self.cancel_waiting_inputs(id, None, Some(origin)).await;
+            let withdrawn = report.is_ok_and(|report| report.error.is_none());
+            withdrawn.then_some(()).context("waiting input remains")
+        })
+    }
+
     fn input_target<'a>(
         &'a self,
         provider: &'a str,
@@ -325,8 +344,6 @@ impl RoutineBotHttpPort for HealthRegistry {
             if owner.provider != kind || settings.provider != kind {
                 bail!("routine target provider differs from channel binding");
             }
-            validate_bot_channel_routing(&settings, &kind, parent, name.as_deref(), false)
-                .map_err(|error| anyhow!("routine bot cannot route this channel: {error:?}"))?;
             let shared = owner.clone();
             let mut target = (owner_bot.target)(Box::new(move |parent, name, private, strict| {
                 let shared = shared.clone();
@@ -336,7 +353,6 @@ impl RoutineBotHttpPort for HealthRegistry {
                     (shared.messenger(parent).open_thread)(&shared.http, parent, name, open)
                         .await
                         .map(ChannelId::get)
-                        .map_err(anyhow::Error::msg)
                 })
             }));
             let (owner, pool) = (owner.clone(), pool.clone());
@@ -404,7 +420,7 @@ pub(super) async fn start_routine_turn(
     let provider = ProviderKind::from_str(&request.provider)
         .ok_or_else(|| anyhow!("unknown routine channel provider"))?;
     let thread = if channel != parent {
-        let thread = ThreadTurnRuntime::startable(registry, parent, &provider, channel)
+        let thread = ThreadTurnRuntime::startable_with(registry, parent, &provider, channel, true)
             .await
             .map_err(anyhow::Error::msg)?;
         if !ready_owner(&thread.shared, channel)?.0.owns(target) {
@@ -428,15 +444,16 @@ pub(super) async fn start_routine_turn(
     if !bot.owns(target) {
         bail!("routine channel owner changed before start");
     }
-    let lock = PooledAdvisoryLock::acquire(pool, INPUT_LOCK, &request.origin_id).await?;
+    let pool = pool.clone();
+    let lock = PooledAdvisoryLock::acquire(&pool, INPUT_LOCK, &request.origin_id).await?;
     let (turn_id, status) = match start
-        .previous(pool, &request.origin_id)
+        .previous(&pool, &request.origin_id)
         .await
         .map_err(anyhow::Error::msg)?
     {
         Some((turn_id, status)) => (turn_id, status),
         None => {
-            bind_run_turn(pool, &request.origin_id, &start.turn_id()).await?;
+            bind_run_turn(&pool, &request.origin_id, &start.turn_id()).await?;
             if crate::services::session_host::surface_policy::uses_relay(&provider, channel.get()) {
                 use crate::services::chat::agy_delivery::official_ready;
                 official_ready(&provider, channel.get(), &start.shared().settings)
@@ -446,11 +463,14 @@ pub(super) async fn start_routine_turn(
             let outcome = start
                 .preserving_prompt_whitespace()
                 .start_after_ready(request.prompt, async {
-                    request
-                        .admission
-                        .check()
-                        .await
-                        .map_err(|error| HeadlessTurnStartError::Conflict(error.to_string()))?;
+                    claim_routine(
+                        &pool,
+                        &provider,
+                        (parent.get(), channel.get()),
+                        &request.admission,
+                    )
+                    .await
+                    .map_err(HeadlessTurnStartError::Conflict)?;
                     starting();
                     Ok(())
                 })

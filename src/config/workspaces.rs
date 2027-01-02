@@ -98,6 +98,14 @@ pub(super) fn validate(
             let empty = value.trim().is_empty();
             ensure!(!empty, "workspaces.{id}.{field} must not be empty");
         }
+        for (node, dir) in &workspace.worktree_dirs {
+            let at = format!("workspaces.{id}.worktree_dirs.{node}");
+            ensure!(!node.trim().is_empty(), "{at} must name a computer");
+            ensure!(
+                Path::new(dir).is_absolute(),
+                "{at} must be an absolute path"
+            );
+        }
         ensure!(
             workspace
                 .nodes

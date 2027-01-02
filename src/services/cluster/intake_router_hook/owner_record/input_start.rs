@@ -15,6 +15,31 @@ pub struct StoredDelivery {
     pub done: bool,
 }
 
+impl StoredDelivery {
+    fn checked(stored: Option<Self>) -> Result<Option<Self>, sqlx::Error> {
+        if stored.as_ref().is_some_and(|row| !row.matches_input) {
+            return Err(sqlx::Error::Protocol(
+                "routed input source or body changed".into(),
+            ));
+        }
+        Ok(stored)
+    }
+
+    pub fn waiting_on_peer(&self, local: &str) -> bool {
+        self.waiting && !self.local && self.target_instance_id != local
+    }
+}
+
+pub async fn peer_holds_source(
+    pool: &PgPool,
+    input: &write::CanonicalInput,
+    local: &str,
+    writer: fn(&str, &str, &str) -> InputWriter,
+) -> Result<bool, sqlx::Error> {
+    let row = admit_on(pool, input, None, None, writer).await?;
+    Ok(row.is_some_and(|row| row.matches_input && row.waiting_on_peer(local)))
+}
+
 async fn lock_source(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     input: &write::CanonicalInput,
@@ -49,11 +74,11 @@ pub async fn admit_source(
     if front.is_some() || worker.is_some() {
         let mut tx = pool.begin().await?;
         lock_source(&mut tx, input, matches!(worker, Some((_, true)))).await?;
-        let row = admit_on(&mut *tx, input, worker, front, writer).await?;
+        let row = StoredDelivery::checked(admit_on(&mut *tx, input, worker, front, writer).await?)?;
         tx.commit().await?;
         Ok(row)
     } else {
-        admit_on(pool, input, worker, front, writer).await
+        StoredDelivery::checked(admit_on(pool, input, worker, front, writer).await?)
     }
 }
 
@@ -66,7 +91,7 @@ pub async fn admit_busy(
     for (input, key) in inputs {
         lock_source(&mut tx, &input, false).await?;
         let row = admit_on(&mut *tx, &input, None, Some((key, false)), writer).await?;
-        if row.is_some_and(|row| !row.local) {
+        if StoredDelivery::checked(row)?.is_some_and(|row| !row.local) {
             return Err(sqlx::Error::Protocol("busy input custody changed".into()));
         }
     }
@@ -126,10 +151,5 @@ async fn admit_on(
          FROM delivery")
         .bind(&input.request_key).bind(&input.sources).bind(&input.original_text).bind(&input.provider).bind(&input.channel)
         .bind(&front).bind(local).bind(delivery).bind(crate::services::cluster::readiness::boot_id()).bind(enqueue.unwrap_or(false)).bind(unmanaged).bind(generation).bind(preparing.unwrap_or(false));
-    let stored: Option<StoredDelivery> = query.fetch_optional(db).await?;
-    if stored.as_ref().is_some_and(|row| !row.matches_input) {
-        let error = "routed input source or body changed";
-        return Err(sqlx::Error::Protocol(error.into()));
-    }
-    Ok(stored)
+    query.fetch_optional(db).await
 }

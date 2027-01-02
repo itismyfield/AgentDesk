@@ -14,7 +14,7 @@ use crate::domain::tool_text::CardChanges;
 use crate::services::agent_protocol::choice::ChoiceRequest;
 
 const HALF_HOUR: Duration = Duration::from_secs(30 * 60);
-pub(super) const LONG_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
+pub(crate) const LONG_IDLE: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -102,7 +102,7 @@ pub(super) fn answer_by(params: &Value) -> Option<DateTime<Utc>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Wake {
+pub(crate) enum Wake {
     Once(Duration),
     Repeating,
 }
@@ -150,6 +150,10 @@ impl Dialect {
 
     pub fn streams(self) -> bool {
         self != Self::Agy
+    }
+
+    pub fn ends_turn_on_refusal(self) -> bool {
+        self == Self::Agy
     }
 
     pub(super) fn exit_grace(self) -> Duration {
@@ -495,12 +499,14 @@ impl Dialect {
         "_session/steering"
     }
 
-    pub(super) fn wake(self, update: &Value, now: DateTime<Local>) -> Option<Wake> {
-        let input = &update["rawInput"];
-        let tool = update["name"]
+    pub(super) fn tool_name(self, update: &Value) -> Option<&str> {
+        update["name"]
             .as_str()
-            .or(update["_meta"]["claudeCode"]["toolName"].as_str());
-        let delay = match (self, tool?) {
+            .or(update["_meta"]["claudeCode"]["toolName"].as_str())
+    }
+
+    pub(crate) fn wake(self, tool: &str, input: &Value, now: DateTime<Local>) -> Option<Wake> {
+        let delay = match (self, tool) {
             (Self::Claude, "ScheduleWakeup") => {
                 Duration::try_from_secs_f64(input["delaySeconds"].as_f64()?).ok()
             }
