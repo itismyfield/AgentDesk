@@ -31,7 +31,7 @@ const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(crate) const PROJECT_STOP: &str = "project stopped";
 type ChannelProfiles = Result<Option<Vec<String>>, W>;
 type CloseRefusals = BTreeMap<(String, i64, String), String>;
-pub(super) const FINISHED: &str = "SELECT e.seq FROM project_events e
+pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
      WHERE e.kind = 'item_status' AND e.payload->>'status' = 'done'
        AND EXISTS (SELECT 1 FROM projects WHERE id = $1 AND status = 'active')
