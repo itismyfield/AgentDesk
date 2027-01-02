@@ -833,6 +833,14 @@ pub async fn prepare_recorded(
         let (launch, changed) =
             RelayLaunch::resident(&root, place.clone(), &source, &provider_launch)
                 .map_err(problem)?;
+        let lane_changed = dialect.streams() && launch.header().lane_review != lane;
+        #[cfg(unix)]
+        if (changed || lane_changed)
+            && resident.is_some()
+            && let RecordedSeat::Core(target) = &seat
+        {
+            place.core = Some(relay_core(target.clone()).await.map_err(|_| reconnect())?);
+        }
         let ended = if resident.is_some() {
             launch
                 .inspect_resident_setup(selector.as_deref())
@@ -842,7 +850,6 @@ pub async fn prepare_recorded(
         } else {
             inspect_bound(pool, &current, &launch, selector.as_deref()).await?
         };
-        let lane_changed = dialect.streams() && launch.header().lane_review != lane;
         let retired = match ended {
             None if (changed || lane_changed) && dialect.streams() => {
                 match replace_quiet(pool, &current).await {
@@ -879,13 +886,7 @@ pub async fn prepare_recorded(
             .is_none_or(|core| core.witness.is_none())
         && let RecordedSeat::Core(target) = seat
     {
-        place.core = Some(relay_core(target).await.map_err(|error| {
-            if resident.is_some() {
-                reconnect()
-            } else {
-                error.into()
-            }
-        })?);
+        place.core = Some(relay_core(target).await?);
     }
     let enabled = dialect.streams() || agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     let execution =
