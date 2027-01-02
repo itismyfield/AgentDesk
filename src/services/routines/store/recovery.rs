@@ -325,7 +325,6 @@ mod tests {
             is_test: false,
             agent_id: None,
             fallback_agent_id: None,
-            max_retries: None,
             script_ref: Some(format!("{name}.js")),
             name: name.into(),
             status: None,

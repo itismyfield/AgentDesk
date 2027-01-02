@@ -43,7 +43,6 @@ fn routine(script_ref: &str, strategy: &str, thread: Option<&str>) -> NewRoutine
         is_test: false,
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
-        max_retries: Some(0),
         script_ref: Some(script_ref.into()),
         name: script_ref.trim_end_matches(".js").into(),
         status: None,
@@ -135,7 +134,6 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
             &routine.id,
             RoutinePatch {
                 fallback_agent_id: Some(Some("fallback-agent".into())),
-                max_retries: Some(3),
                 discord_thread_id: Some(Some("222".into())),
                 timeout_secs: Some(Some(77)),
                 execution_definition: Some(thread_definition("legacy.js")),

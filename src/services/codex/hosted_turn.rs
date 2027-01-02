@@ -34,9 +34,9 @@ use crate::services::claude::hosted_turn::{
     Confirmed, HoldRelease, Seat, launched, load, not_held, release_hold,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
+use crate::services::claude_tui::host_input::{InputRefusal, InputRun, LegacyInput, PlanRun};
 use crate::services::claude_tui::owner_input::Lineage;
 use crate::services::codex_tui::busy_inject::Veto;
-use crate::services::codex_tui::host_input::{InputRefusal, InputRun, LEGACY_INPUT, PlanRun};
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, TuiInputAction, plan_prompt_submit, with_composer_mutation_lock,
 };
@@ -853,7 +853,7 @@ fn write_guarded(
         crate::services::claude_tui::owner_input::first_key_held("hosted_input_untouched");
         return Err(owned_hold("gate_refused"));
     }
-    LEGACY_INPUT.result(run.run)?;
+    LegacyInput::Codex.result(run.run)?;
     Ok(true)
 }
 
@@ -916,7 +916,7 @@ mod coldstop_input_tests {
         };
         for (run, untouched) in [
             (
-                InputRun::Refused(crate::services::codex_tui::host_input::InputRefusal::Unknown),
+                InputRun::Refused(crate::services::claude_tui::host_input::InputRefusal::Unknown),
                 true,
             ),
             (InputRun::Cancelled { confirmed: 0 }, true),

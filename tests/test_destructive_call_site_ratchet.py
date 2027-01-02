@@ -56,7 +56,6 @@ class SourceContractTests(unittest.TestCase):
     def test_input_executors_have_no_direct_tmux_primitive_calls(self) -> None:
         paths = [
             "src/services/claude_tui/host_input.rs",
-            "src/services/codex_tui/host_input.rs",
             "src/services/claude_tui/busy_inject.rs",
             "src/services/codex_tui/busy_inject.rs",
             "src/services/chat/queue/input_owner/effect/codex.rs",

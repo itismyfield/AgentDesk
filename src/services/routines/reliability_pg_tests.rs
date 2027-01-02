@@ -37,7 +37,6 @@ fn new_routine(name: &str, agent_id: Option<&str>, thread: Option<&str>) -> NewR
         is_test: false,
         agent_id: agent_id.map(str::to_string),
         fallback_agent_id: None,
-        max_retries: Some(0),
         script_ref: Some(format!("{name}.js")),
         name: name.to_string(),
         status: None,

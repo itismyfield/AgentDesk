@@ -1,5 +1,5 @@
 use super::{busy_inject::Screen, guarded_outcome, submission_fence};
-use crate::services::tui_input::target_epoch::PaneEpoch;
+use crate::domain::session_identity::PaneEpoch;
 use std::{
     cell::RefCell,
     sync::{

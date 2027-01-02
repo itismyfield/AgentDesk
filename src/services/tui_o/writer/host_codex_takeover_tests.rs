@@ -151,7 +151,7 @@ fn confirm_fresh(harness: &Harness) {
     let channel = harness.channel_id;
     let confirmed = crate::services::chat::turn_retirement::confirm_at_boot(
         &crate::domain::provider::ProviderKind::Codex,
-        Some(&crate::services::tui_o::shadow::tap::TuiOConfig::default()),
+        Some(&crate::config::TuiOConfig::default()),
     );
     assert!(confirmed.contains(&channel));
     drop(crate::services::tui_o::turn_mode::TestConfirmation::confirmed(channel));
