@@ -4679,7 +4679,7 @@ fn screen_watch_missing_dir_warns_once_per_path_pg() {
                     async || {
                         (!autonomous::watching_screen(channel))
                             .then_some(())
-                            .ok_or("screen watch still active")
+                            .ok_or_else(|| "screen watch still active".to_string())
                     },
                     WAIT_CAP,
                     "screen watch exit",
