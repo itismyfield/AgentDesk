@@ -1,0 +1,3 @@
+adk-runtime services::remote_agent_mailbox::store::channel_tests::gemini_channel_and_ask_deadlines_are_isolated_pg | removed | Refs #13562: gemini 채널 바인딩과 채널 수신 경로를 제거해 채널 격리 시험을 삭제하고 채널 없는 정시 픽업(ask-external) 시험으로 대체했다.
+adk-runtime services::remote_agent_mailbox::store::channel_tests::grok_channels_do_not_block_each_other_pg | removed | Refs #13562: grokbot 채널 바인딩(grok_agent)과 채널 수신 경로를 제거해 해당 채널 전용 시험을 삭제했다.
+adk-runtime services::remote_agent_mailbox::store::channel_tests::grok_notices_start_at_enable_and_survive_restart_once_pg | removed | Refs #13562: grokbot 채널 publication(notices) 경로를 제거해 해당 시험을 삭제했다.
