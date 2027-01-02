@@ -185,7 +185,7 @@ enum ItemCommand {
         text: Option<String>,
         #[arg(long, requires = "reason", value_parser = str::parse::<Value>)]
         #[arg(
-            help = "JSON: {kind: after, at, automatic: quota|scheduled|user_time, why, optional earlier: item_released or deployment} requires owner review, {kind: item_released, uid, required_result}, {kind: deployment, run_id}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked"
+            help = "JSON: {kind: after, at, automatic: quota|scheduled|user_time, why, optional earlier: item_released or deployment} requires owner review, {kind: item_released, uid, required_result}, {kind: deployment, run_id}, {kind: issue_closed, repo: owner/repo, issue_number}, or {kind: decision, request_id, option, optional after, optional owner_device: true}; link human waits to a published decision; without a condition the operator is asked"
         )]
         condition: Option<Value>,
         #[arg(long, help = "Remove the hold")]
@@ -285,7 +285,7 @@ pub(crate) fn format_status(reply: &Value) -> Result<String, String> {
             clean(&item["status"]),
             seconds / 3600,
             seconds / 60 % 60,
-            brief(&item["blocked_reason"]),
+            clean(&item["blocked_reason"]),
             clean(&item["decision_url"])
         ));
         let progress = &item["progress"];

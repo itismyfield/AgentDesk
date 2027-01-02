@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::a2ui::DiscordMessage;
+use crate::services::chat::discord_a2ui::DiscordMessage;
 use crate::services::chat::runtime_store;
 use crate::services::chat::runtime_store::channel_store_path::{
     channel_file_path_in_root, provider_dir_in_root,

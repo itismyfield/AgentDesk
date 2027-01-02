@@ -511,7 +511,7 @@ impl SerenityManualOutboundClient {
         handoff: &HandoffPost,
     ) -> Result<String, DispatchMessagePostError> {
         use crate::services::chat::{
-            a2ui::DiscordMessage,
+            discord_a2ui::DiscordMessage,
             http::{HANDOFF_TAG, handoff_input},
             ids,
         };

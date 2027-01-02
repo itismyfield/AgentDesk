@@ -1,1 +1,1 @@
-adk-discord src/services/discord/a2ui/tests.rs services::discord::a2ui::tests::button_defaults_to_saved_selections adk-chat src/services/discord/a2ui/tests.rs services::chat::a2ui::tests::button_defaults_to_saved_selections
+adk-discord src/services/discord/a2ui/tests.rs services::discord::a2ui::tests::button_defaults_to_saved_selections adk-chat src/services/chat/a2ui/tests.rs services::chat::a2ui::tests::button_defaults_to_saved_selections

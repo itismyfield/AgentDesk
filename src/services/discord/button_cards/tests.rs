@@ -6361,10 +6361,13 @@ async fn answer_buttons_60() {
             } else {
                 assert!(answers.len() >= 2 && answers.iter().all(|s| text.contains(s)));
             }
-            Surface::publication(&snapshot)
-                .unwrap()
-                .card(&answer_token(8), 1, Phase::Live)
-                .unwrap();
+            discord_a2ui::card(
+                &Surface::publication(&snapshot).unwrap(),
+                &answer_token(8),
+                1,
+                Phase::Live,
+            )
+            .unwrap();
             hits += 1;
         }
     }

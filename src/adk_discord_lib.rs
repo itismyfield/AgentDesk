@@ -46,6 +46,8 @@ mod services {
     };
 }
 
+#[path = "services/discord/a2ui/mod.rs"]
+mod a2ui;
 #[path = "services/discord/commands.rs"]
 pub mod commands;
 #[path = "services/discord/inbound.rs"]

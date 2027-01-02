@@ -1,9 +1,9 @@
 use super::{
     SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE, effort::LEVELS,
-    effort_capability::for_model, is_default_picker_value,
+    effort_capability::for_model, is_default_picker_value, named_effort,
 };
 use crate::domain::ids::ChannelId;
-use crate::domain::provider::{ProviderKind, SettingMethod};
+use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::chat::{
     SharedData,
@@ -18,13 +18,6 @@ pub fn same_model_override(current: Option<&str>, next: Option<&str>) -> bool {
         (Some(lhs), Some(rhs)) => lhs.eq_ignore_ascii_case(rhs),
         _ => false,
     }
-}
-
-pub(super) fn named_effort<'a>(provider: &ProviderKind, model: &'a str) -> Option<&'a str> {
-    let named = provider.session_feature(|f| f.effort) == Ok(SettingMethod::AcpOption);
-    named
-        .then(|| crate::services::agy_acp::effort_suffix(model))
-        .flatten()
 }
 
 pub fn replaces_own_effort(

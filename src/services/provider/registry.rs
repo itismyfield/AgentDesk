@@ -128,7 +128,8 @@ pub mod fixture {
             shared_knowledge_placement:
                 crate::domain::provider::SharedKnowledgePlacement::InitialTurnContext,
             model_tiers: crate::domain::provider::ModelTiers {
-                lowest: &[],
+                id_prefix: "",
+                highest_requires_work: false,
                 middle: &[],
                 highest: &[],
             },

@@ -762,6 +762,7 @@ async fn sync_cycle(pool: &sqlx::PgPool, repo: &str, github: &OpenIssueList, ope
         .map(|&number| GhIssue {
             number,
             state: "OPEN".into(),
+            state_reason: None,
             title: format!("issue {number}"),
             labels: Vec::new(),
             body: None,

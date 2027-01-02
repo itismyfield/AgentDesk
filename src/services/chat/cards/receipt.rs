@@ -12,7 +12,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::{
     binding_provider, channel_has_agent_binding, find_channel_binding, known_thread_parent,
 };
-use crate::services::chat::a2ui::{CATALOG, Control, Surface, SurfaceError};
+use crate::services::chat::a2ui::{CATALOG, Control, ModalForm, Surface, SurfaceError};
 use crate::services::chat::models::canonical_known_model;
 use crate::services::chat::questions::Input;
 use crate::services::chat::shared_state::{ClaudeTurn, Messenger, RuntimeHttpCache};
@@ -602,58 +602,43 @@ pub fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) {
 }
 
 pub(in crate::services::chat) struct Form {
-    pub data: Value,
+    pub form: ModalForm,
     close: bool,
-    numbers: Vec<String>,
     selections: serde_json::Map<String, Value>,
 }
 
 impl Opened<'_> {
     pub(in crate::services::chat) fn form(&self) -> Result<Option<Form>, SurfaceError> {
-        let At {
-            token,
-            revision,
-            index,
-            ..
-        } = self.at;
-        let id = format!("a2m:{token}:{revision}:{index}");
-        let mut rendered = self.surface.unbounded(token, revision)?;
         let Some(Control::Modal {
-            mut data,
+            form,
             close,
-            numbers,
             selections,
             ready: true,
-        }) = rendered.controls.remove(&id)
+        }) = self.surface.controls()?.into_iter().nth(self.at.index)
         else {
             return Ok(None);
         };
-        data["custom_id"] = json!(id);
         Ok(Some(Form {
-            data,
+            form,
             close,
-            numbers,
             selections,
         }))
     }
 }
 
 fn fill(form: Form, mut values: serde_json::Map<String, Value>) -> Option<(Option<Value>, bool)> {
-    let fields = form.data["components"].as_array()?;
+    let fields = &form.form.fields;
     if fields.len() != values.len() || values.values().any(|value| !value.is_string()) {
         return None;
     }
-    for row in fields {
-        let field = &row["components"][0];
-        let id = field["custom_id"].as_str()?;
-        let value = values.get_mut(id)?;
-        if value.as_str()?.encode_utf16().count() > 4000 || field["required"] == true && value == ""
-        {
+    for field in fields {
+        let value = values.get_mut(&field.id)?;
+        if value.as_str()?.encode_utf16().count() > 4000 || field.required && value == "" {
             return None;
         }
-        if form.numbers.iter().any(|n| n == id) {
+        if field.number {
             let raw = value.as_str().unwrap_or_default().trim();
-            *value = if raw.is_empty() && field["required"] != true {
+            *value = if raw.is_empty() && !field.required {
                 Value::Null
             } else {
                 modal_number(raw)?

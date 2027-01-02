@@ -296,9 +296,13 @@ async fn mobile_card_answer_is_taken_once_and_only_while_cards_are_open_pg() {
     for card in [&text_card, &component_card, &six_fields()] {
         let parsed = crate::services::chat::a2ui::Surface::posted(card).unwrap();
         assert!(
-            parsed
-                .card("example", 0, crate::services::chat::a2ui::Phase::Live)
-                .is_err()
+            crate::services::chat::discord_a2ui::card(
+                &parsed,
+                "example",
+                0,
+                crate::services::chat::a2ui::Phase::Live
+            )
+            .is_err()
         );
     }
     let large = rig.card(3, Some("card"), None, text_card.clone()).await;
