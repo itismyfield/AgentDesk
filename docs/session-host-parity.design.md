@@ -922,7 +922,7 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 
 | 경로 | 운영 진입점 | hc·rex | Herdr | 지울 때 / 남길 것 |
 |---|---|---|---|---|
-| S1 진행 중인 턴 | `/stop` `src/services/chat/actions/stop.rs:97`, 글·반응 `src/services/discord/commands/text_commands/native_stop.rs:5`, HTTP `src/services/queue.rs:527` → `src/services/chat/stop/codex_stop_delivery.rs:634` | `src/services/session_host/hosted_run.rs:186` → `src/services/session_host/registry.rs:594` | `src/services/session_host/hosted_run.rs:69` | Herdr 실행 행이 없어진 뒤 / 한 번만 보내는 `ClaudeStopDeliveryReservation`, 턴 신원 재확인 `src/services/chat/stop/codex_stop_delivery.rs:755` |
+| S1 진행 중인 턴 | `/stop` `src/services/chat/actions/stop.rs:97`, 글·반응 `src/services/chat/actions/stop.rs:388`, HTTP `src/services/queue.rs:527` → `src/services/chat/stop/codex_stop_delivery.rs:634` | `src/services/session_host/hosted_run.rs:186` → `src/services/session_host/registry.rs:594` | `src/services/session_host/hosted_run.rs:69` | Herdr 실행 행이 없어진 뒤 / 한 번만 보내는 `ClaudeStopDeliveryReservation`, 턴 신원 재확인 `src/services/chat/stop/codex_stop_delivery.rs:755` |
 | S2 서버가 다시 뜬 뒤 남은 턴 | `src/services/chat/stop/judged_stop.rs:302` → `src/services/chat/stop/codex_stop_delivery.rs:187` | 〃 | 〃 | 〃 / `stop_restarted` |
 
 agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
@@ -936,7 +936,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | 경로 | 운영 진입점 | hc·rex | Herdr에서 다른 점 | 지울 때 / 남길 것 |
 |---|---|---|---|---|
 | T1 `/clear` | `src/services/chat/actions/control/clear_teardown.rs:271`, `src/services/chat/actions/control/native/settlement.rs:619`, 남은 실행 `src/services/chat/actions/control/clear_teardown/execution_cleanup.rs:7` | 위 길 | 자식 판 확인 `src/services/chat/herdr_terminate/authority.rs:78` | Herdr 실행 행이 없어진 뒤 / 턴 정산과 행 은퇴 `src/services/chat/herdr_terminate.rs:362` |
-| T2 `/restart`·`/effort` 재시작·`/terminal`·전체 정지 | `src/services/chat/actions/restart_hosted.rs`, `src/services/chat/actions/effort_restart/hosted.rs`, `src/services/discord/commands/restart/channel.rs`, `src/services/chat/stop/everything.rs` | 위 길 | 이미 끝난 실행은 `src/services/chat/session/terminate/restart_recovery.rs`에서 처리한다. 남은 빈 셸은 끝내지 않는다 | 〃 |
+| T2 `/restart`·`/effort` 재시작·`/terminal`·전체 정지 | `src/services/chat/actions/restart_hosted.rs`, `src/services/chat/actions/effort_restart/hosted.rs`, `src/services/chat/actions/channel_restart.rs`, `src/services/chat/stop/everything.rs` | 위 길 | 이미 끝난 실행은 `src/services/chat/session/terminate/restart_recovery.rs`에서 처리한다. 남은 빈 셸은 끝내지 않는다 | 〃 |
 | T3 HTTP·CLI 종료 요청 | `src/server/routes/herdr_terminate.rs:42` | 위 길 | 판만 확인하는 `verified_by_pane` | 〃 / `src/services/chat/herdr_terminate.rs:1364` |
 | T4 강제 취소(`http_force`) | `src/services/queue/http_force.rs:61`, `src/services/dispatched_sessions/herdr_kill.rs:36` → `src/services/chat/herdr_terminate/http_force.rs:13` | 위 길 | 없음 | 〃 / `terminate_for_http` |
 | T5 오래 쉰 실행 정리 | `src/services/dispatched_sessions/idle_candidates.rs:303` → `src/services/chat/herdr_terminate.rs:1426` | hc는 실행 키로 찾은 주소를 대조한다(`src/services/session_host/traits.rs:102`). rex는 기록한 세션에서 블록 번호로만 대상을 찾아 닫고, 빈 세션만 지운다(`src/services/session_host/rex/host.rs:239`). | 판의 실행 정보를 다시 확인한다 `src/services/chat/herdr_terminate.rs:1130` | 종료를 확인한 뒤 실행을 정산한다 `src/services/chat/herdr_terminate.rs:1167` |
