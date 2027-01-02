@@ -55,8 +55,8 @@
 python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex --timeout 180
 ```
 
-- **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
 - **Antigravity 화면 모드 강제 종료·중지 정산 확인**: 화면 방식(`!tuimode on`)에서 합류한 글 중 일부가 이미 답변된 뒤 추가 미응답 글이 남은 상태에서 `!stop` 또는 작업 창 강제 종료(서버 재시작 복구 포함)가 일어나면, 기응답 글(중지 중 실제 게시된 마지막 완료 응답에 포함된 글 포함)에는 미완료 안내가 0건이고 실제 미응답 글에만 실패 카드(`이 글에 대한 답을 마치지 못했어요.`)가 1회씩 게시되는지, 정산 뒤 후속 입력이 정상 처리되는지 확인한다.
+- **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
 - **자주 틀리는 점**: `prepare`에 `--codex-login --codex-slot 1`을 빠뜨리면 Codex 드라이버가 전송 전에 `UNEVALUABLE(codex_login)`으로 거절한다. 기본값이 공식 통신 방식(ACP)이라 `prepare`에 `--acp-agents`를 빼고 실행하면 `BeforeKey(AcpSetup)`에서 입력이 멈춘다. 화면 방식을 시험할 때는 먼저 해당 채널에 `!tuimode on`을 보내 전환해야 한다. Claude 경로까지 같이 돌릴 때는 `prepare`에 `--acp-agents`와 유효한 `--claude-login` 슬롯을 함께 넘긴다. macOS에서 `~/.adk/release/` 하위 작업 나무나 `/tmp` 심볼릭 링크 경로를 넘기면 `prepare`가 거절한다.
 
 ### 2. `session-switch` — Discord AI 전환·세션 제어 (`/switch`·`/clear`·`!tuimode`·`!terminal`)
