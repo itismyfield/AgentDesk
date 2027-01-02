@@ -48,7 +48,7 @@ pub(super) async fn admitted_owner_uploads(
         HostedRefusal::HostedUnconfigured { state: Some(_) }
     ) {
         crate::services::chat::queue::retained_notice::HOST_CHANGE
-    } else if *provider == ProviderKind::Antigravity
+    } else if provider.stream_only()
         && matches!(refusal, HostedRefusal::ProviderUnsupported { .. })
     {
         "관리자에게 이 채널에서 대화를 시작할 수 있도록 설정해 달라고 알려 주세요."
