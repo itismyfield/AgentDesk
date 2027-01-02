@@ -3,12 +3,61 @@ pub use self::access::{
     settings_store_channel,
 };
 use super::config_channel::session_reset_required_for_model_change;
-use crate::domain::ids::ChannelId;
+use crate::domain::ids::{ChannelId, UserId};
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::SharedData;
 use crate::services::chat::models::launch::{replaces_own_effort, same_model_override};
+use crate::services::chat::settings::check_owner;
+use crate::services::chat::{Data, SharedData, runtime_store};
 use std::io;
 use std::sync::Arc;
+
+pub async fn public_access(
+    data: &Data,
+    (request, channel, user): (u64, ChannelId, UserId),
+    wanted: Option<bool>,
+) -> String {
+    if !check_owner(user, &data.shared).await {
+        return "공개 접근 권한은 소유자만 바꿀 수 있어요.".into();
+    }
+    let mut settings = data.shared.settings.write().await;
+    if let Some(enabled) = wanted {
+        if let Err(error) = settings.set_allow_all_users(&data.token, enabled) {
+            tracing::warn!(request, %error, "public access save failed");
+            return "공개 접근 설정을 저장하지 못했어요. 이전 설정을 유지해요.".into();
+        }
+        crate::log_info_event!(
+            "discord_public_access_changed",
+            request,
+            channel_id = channel.get(),
+            status = if enabled { "enabled" } else { "disabled" },
+        );
+    }
+    let state = if settings.allow_all_users {
+        "공개 접근이 켜져 있어요. 허용된 채널에서는 누구나 이 봇과 대화할 수 있어요."
+    } else {
+        "공개 접근이 꺼져 있어요. 소유자와 허용된 사용자만 이 봇과 대화할 수 있어요."
+    };
+    format!(
+        "{state}\n\n**주의** 이 설정은 이 컴퓨터의 이 봇에만 적용돼요. 에이전트가 권한을 다시 묻지 않아 대화할 수 있는 사람은 누구나 이 컴퓨터에서 명령을 실행시킬 수 있어요. `/allowall`은 소유자만 쓸 수 있어요."
+    )
+}
+
+pub async fn usage_footer(
+    pool: Option<&sqlx::PgPool>,
+    (request, channel): (u64, ChannelId),
+    wanted: Option<bool>,
+) -> &'static str {
+    let channel = channel.get();
+    let saved = runtime_store::usage_footer::update(pool, channel, wanted).await;
+    match saved {
+        Ok(true) => "이 채널의 턴 끝 한도 표시를 켰어요.",
+        Ok(false) => "이 채널의 턴 끝 한도 표시를 껐어요.",
+        Err(error) => {
+            tracing::warn!(request, channel, %error, "usage footer preference write failed");
+            "공유 저장소에 설정을 저장하지 못했어요. 턴 끝 한도 표시 적용 여부를 확인하지 못했어요."
+        }
+    }
+}
 #[path = "provider_settings/access"]
 mod access {
     use super::super::config_channel::channel_target;

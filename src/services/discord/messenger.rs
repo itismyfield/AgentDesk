@@ -1,7 +1,8 @@
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::{
     self,
     outbound::ports,
-    shared_state::{Inbound, Messenger, RuntimePorts},
+    shared_state::{BotPort, Messenger, OriginalInput, RuntimePorts},
 };
 use std::sync::Arc;
 
@@ -9,9 +10,14 @@ use std::sync::Arc;
 #[path = "inbound.rs"]
 mod inbound;
 #[cfg(any(test, feature = "test-support"))]
-pub const DISCORD_MESSENGER: Messenger = discord(inbound::INBOUND);
+pub use inbound::READER;
+#[cfg(any(test, feature = "test-support"))]
+pub const DISCORD_MESSENGER: Messenger = discord(inbound::thread_starter, inbound::original);
 
-pub const fn discord(inbound: Inbound) -> Messenger {
+pub const fn discord(
+    thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
+    original: BotPort<(ChannelId, MessageId), Result<OriginalInput, &'static str>>,
+) -> Messenger {
     Messenger {
         fallback_notice: chat::terminal::notice_gateway::fallback_notice_sender,
         deliver_card: |s, p, c, e| {
@@ -27,7 +33,8 @@ pub const fn discord(inbound: Inbound) -> Messenger {
         channel: ports::channel,
         message: ports::message,
         marked_message: ports::marked_message,
-        inbound,
+        thread_starter,
+        original,
         user_name: ports::user_name,
         safety_refused: ports::safety_refused,
         archive_threads: ports::archive_threads,

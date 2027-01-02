@@ -75,7 +75,7 @@ impl Scan {
     async fn expire<A: CatchUpDiscordApi + ?Sized>(
         &mut self,
         context: &SweepContext<'_, A>,
-        msg: &serenity::Message,
+        (msg, text): (&serenity::Message, &str),
         channel_id: ChannelId,
         age: (i64, i64),
         notify_if_unrecorded: bool,
@@ -117,7 +117,8 @@ impl Scan {
                 self.frontier.seal(mid);
                 return false;
             }
-            let Some(recorded) = record_exhausted_hold_expiry(api, shared, retry, msg).await else {
+            let Some(recorded) = record_exhausted_hold_expiry(api, shared, retry, msg, text).await
+            else {
                 self.frontier.seal(mid);
                 return false;
             };
@@ -130,7 +131,7 @@ impl Scan {
                 channel_id: channel_id.to_string(),
                 author_id: Some(msg.author.id.get().to_string()),
                 message_id: Some(mid.to_string()),
-                content: msg.content.trim().to_owned(),
+                content: text.to_owned(),
                 reason: format!("age_secs={age_secs} > max_age_secs={max_age_secs}"),
             };
             #[cfg(any(test, feature = "test-support"))]
@@ -298,8 +299,9 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         };
+        let received = (api.reader().receive)(msg);
         let (rejection, deferred_human_rejection) = classification::catch_up_turn_rejection(
-            &(shared.messenger(channel_id).inbound.turn_message)(msg),
+            &received.turn,
             current_bot,
             shared.known_slash_commands.get(),
             &bots.allowed,
@@ -334,8 +336,6 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(CatchUpClassification::NotAllowed);
             continue;
         }
-        let forwarded = (shared.messenger(channel_id).inbound.forwarded)(msg);
-        let msg = forwarded.as_deref().unwrap_or(msg);
         let age_reference =
             tenure_gate::credited_reference(shared, reference, *msg.id.created_at());
         let (age_secs, max_age_secs, notify_if_unrecorded) = match unanswered {
@@ -362,7 +362,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 )
             }
             Some(Unanswered { checkpoint }) => {
-                let age = match phase2_pre_gate(msg, &known, checkpoint, age_reference) {
+                let age = match phase2_pre_gate(&received, &known, checkpoint, age_reference) {
                     Phase2PreGate::Skip => continue,
                     Phase2PreGate::Duplicate => {
                         let duplicate = CatchUpClassification::Duplicate;
@@ -388,14 +388,14 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 (age, phase2::MAX_AGE_SECS, false)
             }
         };
-        let text = msg.content.trim();
+        let text = received.text.trim();
         let view = CatchUpMessageView {
             message_id: mid,
             author_id: msg.author.id.get(),
             author_is_bot: msg.author.bot,
             deferred_human_rejection,
             age_secs,
-            trimmed_text: o_threads::classification_text(text, msg),
+            trimmed_text: o_threads::classification_text(text, &received),
         };
         let expired = hold_expired && age_secs > max_age_secs;
         let decision = classify_catch_up_message_with_utility_resolution(
@@ -441,7 +441,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 pass.stats.record(outcome);
                 if too_old {
                     if pass.frontier.can_settle(mid)
-                        && record_exhausted_hold_expiry(api, shared, retry, msg)
+                        && record_exhausted_hold_expiry(api, shared, retry, msg, text)
                             .await
                             .is_some()
                     {
@@ -464,7 +464,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 && !pass
                     .expire(
                         context,
-                        msg,
+                        (msg, text),
                         channel_id,
                         (age_secs, max_age_secs),
                         notify_if_unrecorded && command != TextCommandEvidence::ReplierUnknown,
@@ -505,6 +505,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             context,
             (channel_id, observed?, target.as_ref()),
             msg,
+            &received,
             &intervention,
             noticed.contains(&mid),
             &consumed,

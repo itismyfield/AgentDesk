@@ -350,7 +350,7 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
             report(true);
             std::fs::write(&config, "[").unwrap();
         }));
-        let live = fast_save_notice(shared, token, channel, &provider, async { channel });
+        let live = fast_save_notice(shared, token, (42, channel), &provider, async { channel });
         let error = await_within(live, WAIT_CAP).await.unwrap_err();
         assert_eq!(core.world().sessions[0].typed, ["/fast on"]);
         assert!(
@@ -614,9 +614,10 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
                 "{kind:?}: {back}"
             );
             let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
-            let fast = fast_save_notice(&fx.shared, "test-token", channel, &provider, async {
-                channel
-            });
+            let fast =
+                fast_save_notice(&fx.shared, "test-token", (42, channel), &provider, async {
+                    channel
+                });
             let notice = await_within(fast, WAIT_CAP).await.unwrap();
             assert!(
                 notice.contains("`opus`") && notice.contains("바뀌었어요"),

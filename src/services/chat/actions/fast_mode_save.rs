@@ -18,7 +18,7 @@ fn saved_for_next(enabled: bool) -> String {
 pub async fn fast_save_notice(
     shared: &std::sync::Arc<super::super::SharedData>,
     token: &str,
-    channel_id: ChannelId,
+    (request, channel_id): (u64, ChannelId),
     effective_provider: &ProviderKind,
     settings_channel: impl std::future::Future<Output = ChannelId>,
 ) -> std::io::Result<String> {
@@ -68,7 +68,7 @@ pub async fn fast_save_notice(
             #[cfg(unix)]
             if let Some(model) = applied.relaunch {
                 let (runtime, provider) = (shared.clone(), effective_provider);
-                let (id, said) = (uuid::Uuid::new_v4().to_string(), std::sync::OnceLock::new());
+                let (id, said) = (request.to_string(), std::sync::OnceLock::new());
                 let (by, warn) = ((&*id, "/fast", "/fast"), async || Ok(()));
                 let say = async |text| said.set(text).map_err(Error::from);
                 let run = crate::services::chat::actions::restart_hosted::run;

@@ -12,7 +12,7 @@ use crate::db::{
 use crate::services::chat::{
     actions::ClearCommand,
     mailbox_finish_turn, mailbox_try_start_turn_kinded,
-    messenger::DISCORD_MESSENGER,
+    messenger::READER,
     prompt::{
         ChannelRecentContextManifestInput as History, DispatchProfile, load_channel_recent_context,
     },
@@ -296,7 +296,7 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
                 msg["message_reference"] = reference(first - 2);
                 msg["referenced_message"] = notice;
                 let reply = serde_json::from_value(msg)?;
-                let quote = (DISCORD_MESSENGER.inbound.reply_context)(&ctx.http, channel, &reply)
+                let quote = (READER.reply_context)(&ctx.http, channel, &reply)
                     .await
                     .unwrap();
                 assert!(quote.contains("notice-card"), "{quote}");

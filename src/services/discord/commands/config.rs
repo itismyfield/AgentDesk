@@ -12,11 +12,12 @@ pub(crate) use super::super::models::launch::{
     EffectiveModelSnapshot, effective_model_snapshot, model_picker_pending_to_override,
 };
 use super::super::models::{SOURCE_PROVIDER_DEFAULT, is_default_picker_value};
-use super::super::{Error, SharedData, check_auth, check_owner, formatting::Context};
+use super::super::{Error, SharedData, check_auth, formatting::Context};
 use super::model_options::build_model_picker_option_specs;
 use super::model_ui::{
     build_model_picker_options, build_model_picker_summary_lines, provider_card_color,
 };
+use super::provider_settings::public_access;
 use crate::domain::provider::ProviderKind;
 
 const MODEL_PICKER_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
@@ -354,73 +355,19 @@ pub(crate) async fn cmd_allowall(
     ctx: Context<'_>,
     #[description = "공개 접근 허용(on), 차단(off), 현재 설정 확인(status)"] action: AllowAllAction,
 ) -> Result<(), Error> {
-    let author_id = ids::user_id(ctx.author().id);
-    let author_name = &ctx.author().name;
-    if !check_auth(
-        author_id,
-        author_name,
-        &ctx.data().shared,
-        &ctx.data().token,
-    )
-    .await
-    {
-        return Ok(());
-    }
-    if !check_owner(author_id, &ctx.data().shared).await {
-        text_reply::say(ctx, "공개 접근 권한은 소유자만 바꿀 수 있어요.").await?;
-        return Ok(());
-    }
-
-    log_command_received!(
-        ctx.channel_id().get(),
-        author_name,
-        "/allowall",
-        action = ?action
-    );
-
-    let response = {
-        let mut settings = ctx.data().shared.settings.write().await;
-        if action != AllowAllAction::Status
-            && settings
-                .set_allow_all_users(&ctx.data().token, action == AllowAllAction::On)
-                .is_err()
-        {
-            drop(settings);
-            text_reply::say(
-                ctx,
-                "공개 접근 설정을 저장하지 못했어요. 이전 설정을 유지해요.",
-            )
-            .await?;
-            return Ok(());
-        }
-        if settings.allow_all_users {
-            "공개 접근이 켜져 있어요. 허용된 채널에서는 누구나 이 봇과 대화할 수 있어요."
-        } else {
-            "공개 접근이 꺼져 있어요. 소유자와 허용된 사용자만 이 봇과 대화할 수 있어요."
-        }
+    authorize_command!(ctx, "/allowall");
+    let wanted = match action {
+        AllowAllAction::On => Some(true),
+        AllowAllAction::Off => Some(false),
+        AllowAllAction::Status => None,
     };
-
-    text_reply::say(
-        ctx,
-        format!("{response}\n\n{}", build_allowall_policy_note()),
-    )
-    .await?;
-    if action != AllowAllAction::Status {
-        log_info_event!(
-            "discord_public_access_changed",
-            channel_id = ctx.channel_id().get(),
-            status = if action == AllowAllAction::On {
-                "enabled"
-            } else {
-                "disabled"
-            },
-        );
-    }
+    let by = (
+        ctx.id(),
+        ids::channel_id(ctx.channel_id()),
+        ids::user_id(ctx.author().id),
+    );
+    text_reply::say(ctx, public_access(ctx.data(), by, wanted).await).await?;
     Ok(())
-}
-
-fn build_allowall_policy_note() -> &'static str {
-    "**주의** 이 설정은 이 컴퓨터의 이 봇에만 적용돼요. 에이전트가 권한을 다시 묻지 않아 대화할 수 있는 사람은 누구나 이 컴퓨터에서 명령을 실행시킬 수 있어요. `/allowall`은 소유자만 쓸 수 있어요."
 }
 
 #[cfg(all(test, unix))]

@@ -96,14 +96,6 @@ pub fn prompt_origin(message: &Message) -> IntakePromptOrigin {
     }
 }
 
-pub fn is_forwarded(message: &serenity::Message) -> bool {
-    !message.message_snapshots.is_empty()
-        || message
-            .message_reference
-            .as_ref()
-            .is_some_and(|reference| reference.kind == serenity::MessageReferenceKind::Forward)
-}
-
 pub fn content_has_explicit_user_mention(content: &str, user_id: serenity::UserId) -> bool {
     let raw_id = user_id.get();
     content.contains(&format!("<@{raw_id}>")) || content.contains(&format!("<@!{raw_id}>"))

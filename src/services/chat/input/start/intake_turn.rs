@@ -1074,7 +1074,7 @@ impl TurnStart<'_> {
                     && session.session_id.is_none()
                     && agy_resume.is_none() =>
             {
-                (shared.messenger(*parent).inbound.thread_starter)(
+                (shared.messenger(*parent).thread_starter)(
                     &shared.http,
                     (*parent, channel, message),
                 )

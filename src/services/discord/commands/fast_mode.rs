@@ -22,7 +22,7 @@ pub(crate) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
     let notice = fast_save_notice(
         &ctx.data().shared,
         &ctx.data().token,
-        channel_id,
+        (ctx.id(), channel_id),
         &effective_provider,
         ctx.data().shared.feature_command_channel_id(
             &turn_io(&provider_http(

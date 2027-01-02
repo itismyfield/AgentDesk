@@ -204,7 +204,8 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
         .unwrap();
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
-            let toggle = || fast_save_notice(shared, TOKEN, channel, &provider, async { channel });
+            let toggle =
+                || fast_save_notice(shared, TOKEN, (42, channel), &provider, async { channel });
             for (model, notice) in [
                 (ASTRA, "이 모델에서는 빠른 모드를 켤 수 없어요."),
                 (SOL, "현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요."),
@@ -929,7 +930,8 @@ fn setting_notices_across_providers_pg() {
                     mismatches.push((provider.clone(), effort, selected));
                 }
                 let fast =
-                    fast_save_notice(shared, TOKEN, channel, &provider, async { channel }).await;
+                    fast_save_notice(shared, TOKEN, (42, channel), &provider, async { channel })
+                        .await;
                 if provider == ProviderKind::Antigravity {
                     let reason = fast.unwrap_err().to_string();
                     if !reason.contains("빠른 모드")

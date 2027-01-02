@@ -1,22 +1,30 @@
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::logging::intake_stage::Span;
-use crate::services::chat::http::{message_text, visible_text};
+use crate::services::chat::MessageReader;
+use crate::services::chat::http::{MISSING_ORIGINAL, human_original, message_text, visible_text};
 use crate::services::chat::ids;
+use crate::services::chat::input::start::attachments::AttachmentDescriptor;
 use crate::services::chat::outbound::bot_http::{self, RuntimeHttpCache};
 use crate::services::chat::prompt::reply_context::{AttachmentReplyItem, format_reply_context};
-use crate::services::chat::shared_state::{Inbound, PortFuture};
+use crate::services::chat::shared_state::{OriginalInput, PortFuture, ReceivedMessage};
 use crate::services::chat::turn_admission::TurnMessage;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use poise::serenity_prelude::http::{LightMethod, Request, Route};
-use std::{sync::Arc, time::Duration};
+use std::{borrow::Cow, sync::Arc, time::Duration};
 
-pub const INBOUND: Inbound = Inbound {
-    turn_message,
-    forwarded: forwarded_message,
+pub const READER: MessageReader = MessageReader {
+    receive,
     reply_context: |http, channel, message| Box::pin(build_reply_context(http, channel, message)),
-    thread_starter,
 };
+
+pub fn is_forwarded(message: &serenity::Message) -> bool {
+    !message.message_snapshots.is_empty()
+        || message
+            .message_reference
+            .as_ref()
+            .is_some_and(|reference| reference.kind == serenity::MessageReferenceKind::Forward)
+}
 
 pub fn turn_message(message: &serenity::Message) -> TurnMessage<'_> {
     use serenity::model::channel::MessageType::{InlineReply, Regular};
@@ -29,7 +37,7 @@ pub fn turn_message(message: &serenity::Message) -> TurnMessage<'_> {
         ordinary_or_reply: matches!(message.kind, Regular | InlineReply),
         interaction_response: message.interaction_metadata.is_some(),
         human_origin: ids::prompt_origin(message).verified_human(),
-        forwarded: ids::is_forwarded(message),
+        forwarded: is_forwarded(message),
         has_attachments: !message.attachments.is_empty(),
         content: &message.content,
         people: message
@@ -41,31 +49,64 @@ pub fn turn_message(message: &serenity::Message) -> TurnMessage<'_> {
     }
 }
 
-pub fn forwarded_message(message: &serenity::Message) -> Option<Box<serenity::Message>> {
-    if !ids::is_forwarded(message) {
-        return None;
+pub fn receive(message: &serenity::Message) -> ReceivedMessage<'_> {
+    let mut received = ReceivedMessage {
+        turn: turn_message(message),
+        text: Cow::Borrowed(&message.content),
+        attachments: describe(&message.attachments).collect(),
+    };
+    if !received.turn.forwarded {
+        return received;
     }
-    let mut input = Box::new(message.clone());
-    if !input.content.trim().is_empty() {
-        input.content.push_str("\n\n");
+    let text = received.text.to_mut();
+    if !text.trim().is_empty() {
+        text.push_str("\n\n");
     }
-    input.content.push_str("[전달한 글]");
+    text.push_str("[전달한 글]");
     let mut readable = false;
-    for snapshot in &mut input.message_snapshots {
-        let text = visible_text(&snapshot.content, &snapshot.embeds).trim();
-        readable |= !text.is_empty() || !snapshot.attachments.is_empty();
-        for line in text.lines() {
-            input.content.push_str("\n> ");
-            input.content.push_str(line);
+    for snapshot in &message.message_snapshots {
+        let quoted = visible_text(&snapshot.content, &snapshot.embeds).trim();
+        readable |= !quoted.is_empty() || !snapshot.attachments.is_empty();
+        for line in quoted.lines() {
+            text.push_str("\n> ");
+            text.push_str(line);
         }
-        input.attachments.append(&mut snapshot.attachments);
+        received.attachments.extend(describe(&snapshot.attachments));
     }
     if !readable {
-        input.content.push_str(
+        text.push_str(
             " Discord가 본문이나 첨부를 제공하지 않아 읽을 수 없다고 한 줄로 알려 주세요.",
         );
     }
-    Some(input)
+    received
+}
+
+fn describe(files: &[serenity::Attachment]) -> impl Iterator<Item = AttachmentDescriptor> + '_ {
+    files.iter().map(|file| AttachmentDescriptor {
+        filename: file.filename.clone(),
+        url: file.url.clone(),
+    })
+}
+
+pub async fn original_input(http: &serenity::Http, message: &serenity::Message) -> OriginalInput {
+    let received = receive(message);
+    OriginalInput {
+        quote: build_reply_context(http, received.turn.channel, message).await,
+        author: received.turn.author,
+        text: received.text.into_owned(),
+        attachments: received.attachments,
+    }
+}
+
+pub fn original(
+    cache: &RuntimeHttpCache,
+    (channel, message): (ChannelId, MessageId),
+) -> PortFuture<'_, Result<OriginalInput, &'static str>> {
+    Box::pin(async move {
+        let http = bot_http::bot(cache).ok_or(MISSING_ORIGINAL)?;
+        let message = human_original(&http, channel, message.get()).await?;
+        Ok(original_input(&http, &message).await)
+    })
 }
 
 pub async fn build_reply_context(

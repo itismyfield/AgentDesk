@@ -1,20 +1,14 @@
 use super::super::{Error, check_auth, formatting::Context};
 use super::autocomplete;
-use super::stop::{FORWARD_FAILED, OFFLINE, UPGRADE};
-use super::waiting_owner::{WaitingCall, ask_owner};
+use super::stop::FORWARD_FAILED;
+use super::waiting_owner::{WaitingCall, ask, cancel_waiting, owner_inputs, unreachable_reply};
 use crate::domain::ids::MessageId;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
-use crate::services::chat::queue::waiting_inputs::{WaitingInput, list_waiting_inputs};
-use crate::services::chat::queue::{
-    CancelAllReport, CancelledInput, mailbox_cancel_all_waiting,
-    mailbox_cancel_queued_primary_message,
-};
+use crate::services::chat::queue::waiting_inputs::list_waiting_inputs;
 use crate::services::chat::session_notice::public_input;
-use crate::services::session_forwarding::ForwardCallerContext;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use poise::serenity_prelude::{CreateAutocompleteResponse, UserId};
-use serde_json::Value;
 
 pub(crate) fn parse_queued_message_id(raw: &str) -> Option<MessageId> {
     let raw = raw.trim();
@@ -54,125 +48,18 @@ pub(crate) async fn cmd_cancel_queued(
         return Ok(());
     }
     ctx.defer().await?;
-    let Some(raw) = message_id else {
-        let owner = ask(ctx, WaitingCall::Cancel(None)).await;
-        if let Ok(Some((_, body))) = &owner {
-            let reply = match body["outcome"].as_str() {
-                Some(_) => clear_reply(&owner_report(body)),
-                None => unreachable_reply(body).to_owned(),
-            };
-            return crate::services::chat::formatting::send_long_message_ctx(ctx, &reply).await;
-        }
-        let report = mailbox_cancel_all_waiting(
-            &ctx.data().shared,
-            &ctx.data().provider,
-            ids::channel_id(ctx.channel_id()),
-        )
-        .await;
-        let nothing = report.error.is_none()
-            && report.queued.is_empty()
-            && report.retained.is_empty()
-            && !report.continuation_cancelled;
-        let reply = if owner.is_err() && nothing {
-            FORWARD_FAILED.to_owned()
-        } else {
-            clear_reply(&report)
-        };
-        return crate::services::chat::formatting::send_long_message_ctx(ctx, &reply).await;
-    };
-    let Some(message_id) = parse_queued_message_id(&raw) else {
+    let target = message_id.as_deref().map(parse_queued_message_id);
+    if matches!(target, Some(None)) {
         text_reply::say(ctx, "목록에서 글을 고르거나 원문 링크를 붙여 넣어 주세요.").await?;
         return Ok(());
-    };
-    let owner = ask(ctx, WaitingCall::Cancel(Some(message_id))).await;
-    if let Ok(Some((_, body))) = &owner {
-        let reply = match (body["outcome"].as_str(), body["error"].as_str()) {
-            (None, _) => unreachable_reply(body).to_owned(),
-            (_, Some(error)) => unconfirmed_reply(error),
-            (Some("cancelled"), _) => CANCELLED.to_owned(),
-            _ => NOT_WAITING.to_owned(),
-        };
-        text_reply::say(ctx, reply).await?;
-        return Ok(());
     }
-    let result = mailbox_cancel_queued_primary_message(
-        &ctx.data().shared,
-        &ctx.data().provider,
-        ids::channel_id(ctx.channel_id()),
-        message_id,
-    )
-    .await;
-    if let Some(refused) = result.refused {
-        text_reply::say(ctx, refused).await?;
-    } else if let Some(error) = result.persistence_error {
-        text_reply::say(ctx, unconfirmed_reply(&error)).await?;
-    } else if result.removed.is_some() {
-        text_reply::say(ctx, CANCELLED).await?;
-    } else if owner.is_err() {
-        text_reply::say(ctx, FORWARD_FAILED).await?;
-    } else {
-        text_reply::say(ctx, NOT_WAITING).await?;
-    }
-    Ok(())
+    let at = (ctx.id(), ids::channel_id(ctx.channel_id()));
+    let reply = cancel_waiting(ctx.data(), at, target.flatten()).await;
+    crate::services::chat::formatting::send_long_message_ctx(ctx, &reply).await
 }
 
 const OWNER_UNREACHABLE: &str = "owner-unreachable";
 const ANSWER_MARGIN: std::time::Duration = std::time::Duration::from_millis(300);
-const CANCELLED: &str = "대기 중인 글을 취소했어요.";
-const NOT_WAITING: &str = "이미 처리했거나 현재 채널의 대기열에 없는 글이에요.";
-
-async fn ask(ctx: Context<'_>, call: WaitingCall) -> Result<Option<(StatusCode, Value)>, String> {
-    let forward = ForwardCallerContext::from_live_globals(ctx.data().shared.pg_pool.clone());
-    let channel = ids::channel_id(ctx.channel_id());
-    let provider = ctx.data().provider.as_str();
-    ask_owner(&forward, &HeaderMap::new(), channel, provider, call)
-        .await
-        .inspect_err(|error| tracing::warn!(%channel, %error, "waiting input owner lookup failed"))
-}
-
-fn unreachable_reply(body: &Value) -> &'static str {
-    match body["code"].as_str() {
-        Some("worker_node_stale" | "worker_node_missing") => OFFLINE,
-        Some(
-            "worker_api_base_url_missing"
-            | "trusted_forward_origin_missing"
-            | "session_forwarding_capability_missing",
-        ) => UPGRADE,
-        _ => FORWARD_FAILED,
-    }
-}
-
-fn unconfirmed_reply(error: &str) -> String {
-    format!(
-        "취소 결과를 저장했는지 확인하지 못했어요. {}",
-        text_reply::command_reason(error)
-    )
-}
-
-fn owner_inputs(list: &Value) -> Vec<WaitingInput> {
-    let items = list.as_array().into_iter().flatten();
-    items.filter_map(WaitingInput::from_wire).collect()
-}
-
-fn owner_report(body: &Value) -> CancelAllReport {
-    let count = |key: &str| body[key].as_u64().unwrap_or_default() as usize;
-    let (retained, queued): (Vec<_>, Vec<_>) = owner_inputs(&body["removed"])
-        .into_iter()
-        .partition(WaitingInput::retained);
-    let input = |item: WaitingInput| CancelledInput {
-        author: item.author_id,
-        id: item.message_id,
-        text: item.text,
-    };
-    CancelAllReport {
-        queued: queued.into_iter().map(input).collect(),
-        retained: retained.into_iter().map(input).collect(),
-        uncertain: count("uncertain"),
-        kept: count("kept"),
-        error: body["error"].as_str().map(str::to_owned),
-        ..Default::default()
-    }
-}
 
 pub(super) async fn autocomplete_cancel_queued(
     ctx: Context<'_>,
@@ -183,8 +70,9 @@ pub(super) async fn autocomplete_cancel_queued(
     }
     autocomplete::complete(ctx, partial, async {
         let unknown = |text: &str| vec![(text.to_owned(), OWNER_UNREACHABLE.to_owned())];
+        let at = (ctx.id(), ids::channel_id(ctx.channel_id()));
         let deadline = autocomplete::query_deadline(ctx).await - ANSWER_MARGIN;
-        let asked = tokio::time::timeout_at(deadline.into(), ask(ctx, WaitingCall::List)).await;
+        let asked = tokio::time::timeout_at(deadline.into(), ask(ctx.data(), at, WaitingCall::List)).await;
         let inputs = match asked {
             Err(_) => return unknown(FORWARD_FAILED),
             Ok(Ok(Some((StatusCode::OK, body)))) => owner_inputs(&body["inputs"]),
@@ -193,8 +81,7 @@ pub(super) async fn autocomplete_cancel_queued(
                 return unknown(unreachable_reply(&body));
             }
             Ok(owner) => {
-                let channel = ids::channel_id(ctx.channel_id());
-                let inputs = match ctx.data().shared.mailbox_peek(channel) {
+                let inputs = match ctx.data().shared.mailbox_peek(at.1) {
                     Some(mailbox) => list_waiting_inputs(&mailbox).await,
                     None => Ok(Vec::new()),
                 };
@@ -251,48 +138,6 @@ fn label(
         "{author} · {time} · {}{text}",
         if retained { "(보관) " } else { "" }
     )
-}
-
-pub(super) fn clear_reply(report: &CancelAllReport) -> String {
-    if report.error.is_some() || report.count_unknown {
-        let reason = report
-            .error
-            .as_deref()
-            .unwrap_or("대기 중인 글 수를 확인하지 못했어요.");
-        let reason = text_reply::command_reason(reason);
-        return format!(
-            "대기열 비우기 저장을 확인하지 못했어요. 재시작 후 글이 복원될 수 있어요. {reason}"
-        );
-    }
-    let queued = report.queued.len();
-    let retained = report.retained.len();
-    let total = queued + retained;
-    let mut lines = vec![format!(
-        "대기 중인 글 {queued}개와 보관 {retained}개, 총 {total}개를 비웠어요(전달 직전 포함)."
-    )];
-    lines.extend(report.queued.iter().chain(&report.retained).map(excerpt));
-    let uncertain = report.uncertain;
-    if uncertain > 0 {
-        lines.push(format!(
-            "보관 {uncertain}개는 전송 여부가 불확정이어서 기록과 늦은 전달 확인을 보존했어요."
-        ));
-    }
-    let kept = report.kept;
-    if kept > 0 {
-        lines.push(format!(
-            "유지 {kept}개 · 진행 중인 글은 계속 처리해요. 평소처럼 결과를 알릴 수 있어요."
-        ));
-    }
-    lines.join("\n")
-}
-
-fn excerpt(item: &CancelledInput) -> String {
-    let text: String = public_input(&item.text)
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(100)
-        .collect();
-    format!("• {text}")
 }
 
 #[cfg(test)]

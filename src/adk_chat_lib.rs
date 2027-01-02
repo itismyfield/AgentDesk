@@ -168,7 +168,7 @@ pub mod services {
             history_sweep_for_tests, live_intervention_for_tests,
         };
         pub use catch_up::record_consumed_command;
-        pub use catch_up::{boot_catch_up, catch_up_missed_messages};
+        pub use catch_up::{MessageReader, boot_catch_up, catch_up_missed_messages};
         #[path = "../discord/decision_forums.rs"]
         pub mod decision_forums;
         #[path = "../discord/delegation_card.rs"]

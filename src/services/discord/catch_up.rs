@@ -73,6 +73,7 @@ pub(in crate::services::chat) mod tenure_gate;
 #[path = "catch_up/classification_order_tests.rs"]
 pub mod classification_order_tests;
 
+pub use api::MessageReader;
 use api::{CatchUpDiscordApi, CatchUpFetchRequest, SerenityCatchUpDiscordApi};
 use classification::{
     CatchUpClassification, CatchUpClassificationDecision, CatchUpMessageView, CatchUpScanStats,
@@ -312,10 +313,11 @@ fn catch_up_intervention_created_at(
 
 pub async fn catch_up_missed_messages(
     http: &Arc<serenity::Http>,
+    reader: MessageReader,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    let api = SerenityCatchUpDiscordApi { http };
+    let api = SerenityCatchUpDiscordApi { http, reader };
     catch_up_missed_messages_with_api(&api, shared, provider).await;
 }
 
@@ -367,13 +369,14 @@ async fn register_boot_catch_up_candidates(
 
 pub async fn boot_catch_up<R: Future>(
     http: &Arc<serenity::Http>,
+    reader: MessageReader,
     gateway: &serenity::Cache,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     register_candidates: RegisterCandidates,
     restore: R,
 ) -> R::Output {
-    let api = SerenityCatchUpDiscordApi { http };
+    let api = SerenityCatchUpDiscordApi { http, reader };
     boot_catch_up_with_api(
         http,
         gateway,
@@ -413,6 +416,7 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
         Err(Some(wait)) => {
             if let Some(seq) = tenure_sequence(shared) {
                 let (http, shared, provider) = (http.clone(), shared.clone(), provider.clone());
+                let reader = api.reader();
                 crate::services::chat::task_supervisor::spawn_observed(
                     "catch_up_after_provisional_tenure",
                     async move {
@@ -423,7 +427,10 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
                             .shutting_down
                             .load(std::sync::atomic::Ordering::Acquire);
                         if current == Some(seq) && !stopping {
-                            let api = SerenityCatchUpDiscordApi { http: &http };
+                            let api = SerenityCatchUpDiscordApi {
+                                http: &http,
+                                reader,
+                            };
                             let pending = collect_catch_up_retry_pending_channels(&shared);
                             let mut deps = CatchUpDeps::new(&api, &shared, &provider)
                                 .with_pending_retry_channels(&pending);

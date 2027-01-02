@@ -1,7 +1,9 @@
 use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
 use poise::CreateReply;
 
-use super::super::{Error, formatting::Context, runtime_store::usage_footer};
+use super::super::{Error, formatting::Context};
+use super::provider_settings::usage_footer;
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
 pub(crate) enum UsageFooterAction {
@@ -18,18 +20,10 @@ pub(crate) async fn cmd_usage_footer(
     #[description = "on / off (생략하면 토글)"] action: Option<UsageFooterAction>,
 ) -> Result<(), Error> {
     authorize_command!(ctx, "/usage-footer");
-    let channel = ctx.channel_id().get();
+    let by = (ctx.id(), ids::channel_id(ctx.channel_id()));
     ctx.defer_ephemeral().await?;
     let requested = action.map(|action| matches!(action, UsageFooterAction::On));
-    let saved = usage_footer::update(ctx.data().shared.pg_pool.as_ref(), channel, requested).await;
-    let notice = match saved {
-        Ok(true) => "이 채널의 턴 끝 한도 표시를 켰어요.",
-        Ok(false) => "이 채널의 턴 끝 한도 표시를 껐어요.",
-        Err(error) => {
-            tracing::warn!(channel, %error, "usage footer preference write failed");
-            "공유 저장소에 설정을 저장하지 못했어요. 턴 끝 한도 표시 적용 여부를 확인하지 못했어요."
-        }
-    };
+    let notice = usage_footer(ctx.data().shared.pg_pool.as_ref(), by, requested).await;
     text_reply::send(ctx, CreateReply::default().content(notice).ephemeral(true)).await?;
     Ok(())
 }

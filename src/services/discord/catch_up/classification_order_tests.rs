@@ -399,9 +399,12 @@ impl CatchUpDiscordApi for TestCatchUpApi {
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             if let Some(http) = &self.fetch_http {
-                return super::api::SerenityCatchUpDiscordApi { http }
-                    .fetch_messages(channel_id, request)
-                    .await;
+                return super::api::SerenityCatchUpDiscordApi {
+                    http,
+                    reader: self.reader(),
+                }
+                .fetch_messages(channel_id, request)
+                .await;
             }
             if self.http.is_some() {
                 let history = self

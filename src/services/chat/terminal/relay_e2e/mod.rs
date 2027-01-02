@@ -533,8 +533,13 @@ impl RelayE2eHarness {
         let (http, shared) = (self.ctx.http.clone(), self.shared.clone());
         let provider = self.data.provider.clone();
         tokio::spawn(async move {
-            crate::services::chat::catch_up::catch_up_missed_messages(&http, &shared, &provider)
-                .await
+            crate::services::chat::catch_up::catch_up_missed_messages(
+                &http,
+                crate::services::chat::messenger::READER,
+                &shared,
+                &provider,
+            )
+            .await
         })
     }
 
@@ -651,6 +656,7 @@ impl RelayE2eHarness {
     pub async fn run_catch_up(&self) {
         crate::services::chat::catch_up::catch_up_missed_messages(
             &self.ctx.http,
+            crate::services::chat::messenger::READER,
             &self.shared,
             &self.data.provider,
         )

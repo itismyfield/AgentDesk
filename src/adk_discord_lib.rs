@@ -89,7 +89,7 @@ const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     start_observing: chat::subagent_card::start_observing,
     #[cfg(unix)]
     observe: chat::subagent_card::observe,
-    messenger: |_| chat::messenger::discord(inbound::INBOUND),
+    messenger: |_| chat::messenger::discord(inbound::thread_starter, inbound::original),
 };
 
 pub fn new_registry() -> status::HealthRegistry {

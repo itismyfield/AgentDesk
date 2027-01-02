@@ -386,10 +386,10 @@ pub async fn channel_message_value(
     discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
 
-pub(super) const MISSING_ORIGINAL: &str = "원래 글이 삭제됐거나 읽을 수 없어요.";
+pub const MISSING_ORIGINAL: &str = "원래 글이 삭제됐거나 읽을 수 없어요.";
 pub(super) const UNAUTHORIZED_ORIGINAL: &str = "원래 글을 다시 보낼 권한이 없어요.";
 
-pub(super) async fn human_original(
+pub async fn human_original(
     http: &serenity::Http,
     channel: ChannelId,
     message: u64,

@@ -1,12 +1,11 @@
 use super::*;
-use crate::inbound::turn_message;
+use crate::inbound::{is_forwarded, turn_message};
 use crate::services::chat::input::queue_effects as execution;
 use crate::services::chat::turn_admission as policy;
-use chat::ids::is_forwarded;
 use ids::content_has_explicit_user_mention;
 
 pub(super) use execution::{IntakePosition, LiveBotRoles, left_for_remote_writer};
-use policy::{TurnBotIds, TurnMessageRejection};
+use policy::TurnBotIds;
 
 pub(super) fn enter<'a>(data: &'a Data, event: &serenity::FullEvent) -> Option<IntakePosition<'a>> {
     let serenity::FullEvent::Message {
@@ -28,20 +27,6 @@ pub(super) fn enter<'a>(data: &'a Data, event: &serenity::FullEvent) -> Option<I
     let channel = ids::channel_id(message.channel_id);
     let message = ids::message_id(message.id);
     Some(IntakePosition::enter(order, channel, message))
-}
-
-pub fn turn_message_rejection(
-    message: &serenity::Message,
-    current_bot_id: Option<u64>,
-    known_slash_commands: Option<&std::collections::HashSet<String>>,
-    bot_ids: TurnBotIds<'_>,
-) -> Option<TurnMessageRejection> {
-    policy::turn_message_rejection(
-        &turn_message(message),
-        current_bot_id,
-        known_slash_commands,
-        bot_ids,
-    )
 }
 
 pub fn should_skip_for_missing_required_mention(
@@ -68,13 +53,6 @@ pub(super) fn strip_leading_bot_mention(text: &str) -> String {
 
 pub(super) fn should_start_attachment_only_turn(text: &str, saved_attachment_count: usize) -> bool {
     saved_attachment_count > 0 && strip_leading_bot_mention(text).trim().is_empty()
-}
-
-pub(super) fn should_admit_turn_message(
-    bot_ids: TurnBotIds<'_>,
-    message: &serenity::Message,
-) -> bool {
-    policy::should_admit_turn_message(bot_ids, &turn_message(message))
 }
 
 pub(super) async fn resolve_automatic_input(
@@ -113,6 +91,21 @@ pub(super) async fn resolve_automatic_input(
 #[path = "gate/tests"]
 mod tests {
     use super::*;
+    use policy::TurnMessageRejection;
+
+    fn turn_message_rejection(
+        message: &serenity::Message,
+        current_bot_id: Option<u64>,
+        known_slash_commands: Option<&std::collections::HashSet<String>>,
+        bot_ids: TurnBotIds<'_>,
+    ) -> Option<TurnMessageRejection> {
+        policy::turn_message_rejection(
+            &turn_message(message),
+            current_bot_id,
+            known_slash_commands,
+            bot_ids,
+        )
+    }
 
     #[test]
     fn registered_slash_and_human_mentions_apply_to_every_sender() {

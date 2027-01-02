@@ -22,10 +22,13 @@ mod live_entry_tests;
 #[path = "receive/remote_agent.rs"]
 pub mod remote_agent;
 
-use crate::inbound::{build_reply_context, forwarded_message, turn_message};
+use crate::inbound::{build_reply_context, receive, turn_message};
+use crate::services::chat::turn_admission::{
+    TurnMessage, should_admit_turn_message, turn_message_rejection,
+};
 use gate::{
-    should_admit_turn_message, should_skip_for_missing_required_mention,
-    should_start_attachment_only_turn, strip_leading_bot_mention, turn_message_rejection,
+    should_skip_for_missing_required_mention, should_start_attachment_only_turn,
+    strip_leading_bot_mention,
 };
 
 async fn append_pending_uploads(
@@ -291,7 +294,8 @@ pub async fn handle_event(
                     (&dispatch_ctx,id)
                 }
             }else{(ctx,ctx.cache.current_user().id)};
-            let turn_message = turn_message(new_message);
+            let received = receive(new_message);
+            let turn_message = received.turn;
             let original = turn_message.message;
             if !queue_effects::try_begin_arrival(
                 data,
@@ -344,13 +348,12 @@ pub async fn handle_event(
                 return Ok(());
             }
             if !queue_effects::available_source(data, channel_id, effective_channel_id, original, message, stop).await? {return Ok(());}
-            let forwarded = forwarded_message(new_message);
-            let new_message = forwarded.as_deref().unwrap_or(new_message);
+            let attachments = received.attachments;
             let Some(deferred_attachment_unbound_check) = queue_effects::requires_attachment_binding_check(
-                data, &turn_io(&ctx.http), receiver, &observation, channel_id, original, !new_message.attachments.is_empty(),
+                data, &turn_io(&ctx.http), receiver, &observation, channel_id, original, !attachments.is_empty(),
             ).await else { return Ok(()); };
 
-            let raw_text = new_message.content.trim();
+            let raw_text = received.text.trim();
             let (without_operational_alert_origin, _has_operational_alert_origin) =
                 crate::domain::outbound::alert_origin::strip_operational_alert_origin(raw_text);
             let (sanitized_text, has_monitor_auto_turn_origin) =
@@ -362,7 +365,9 @@ pub async fn handle_event(
                 drop(position.take());
             }
 
-            if is_allowed_bot_sender && !should_admit_turn_message(bot_ids, new_message) {
+            if is_allowed_bot_sender && !should_admit_turn_message(
+                bot_ids, &TurnMessage { content: &received.text, ..turn_message },
+            ) {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ⏭ BOT-INTAKE: skipping non-turn bot message {} in channel {}",
@@ -390,7 +395,7 @@ pub async fn handle_event(
                 shared: &data.shared,
                 token: &data.token,
             };
-            let attachments = input::start::attachments::describe_attachments(new_message);
+            let attachment_count = attachments.len();
             let has_reply_boundary = new_message.message_reference.is_some();
             let merge_consecutive = false;
             let new_submission = |origin, text: &str, reply_context, attachments, preloaded_uploads| {
@@ -476,7 +481,7 @@ pub async fn handle_event(
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ◀ [{user_name}] Upload: {} file(s)",
-                    new_message.attachments.len()
+                    attachment_count
                 );
                 crate::logging::intake_stage::mark(new_message.id.get(), "recv", None);
                 let attachments = Span::start(message, "attachments");
@@ -560,7 +565,7 @@ pub async fn handle_event(
                     author.global_name.as_deref(),
                     &author.name,
                 ),
-                attachments: new_message.attachments.len(),
+                attachments: attachment_count,
                 verified_human_origin: prompt_origin.verified_human(),
                 text,
                 reply_context: reply_context.as_deref(),
