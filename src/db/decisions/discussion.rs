@@ -43,7 +43,7 @@ pub async fn result_ready(
 macro_rules! result_due {
     () => {
         concat!(
-            "r.closed_at IS NULL AND r.scope <> 'dm' AND r.forum_deleted_at IS NULL AND p.deleted_at IS NULL AND p.place='forum' AND p.state = 'disabled' AND ",
+            "r.closed_at IS NULL AND r.scope <> 'dm' AND r.forum_deleted_at IS NULL AND p.deleted_at IS NULL AND p.place='forum' AND p.state = 'disabled' AND NOT EXISTS (SELECT 1 FROM remote_agent_requests w WHERE w.work_decision = r.request_id) AND ",
             settled_selection!(
                 "AND e.created_at <= NOW() - INTERVAL '24 hours'
                   AND e.created_at > (SELECT value::timestamptz FROM kv_meta
