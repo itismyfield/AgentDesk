@@ -3246,6 +3246,7 @@ async fn project_login_wait_tells_each_project_per_outage_once_without_account_d
     };
     let posts = notices().await.unwrap();
     assert_eq!(posts.len(), 1);
+    assert!(posts[0].contains("초안"));
     assert!(posts[0].to_lowercase().contains("claude") && posts[0].contains("컴퓨터"));
     for id in &ids {
         assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
@@ -4606,6 +4607,7 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
         }
         plan_with(&world, &config, &both).await;
         world.waits("code", "two", "provider_login").await;
+        assert_eq!(told(&world).await, 1, "{provider}");
         login(&world, "left", true).await;
         plan_with(&world, &config, &both).await;
         assert_eq!(placed(&world, &["two"]).await, [at("left")]);
@@ -4620,18 +4622,18 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
             assert!(world.setup_failure.lock().unwrap().is_none());
         };
         world.write(&first).await;
-        let before = told(&world).await;
+        assert_eq!(told(&world).await, 1, "{provider}");
         refuse(&mut world, "left").await;
         plan_with(&world, &config, &both).await;
         assert_eq!(placed(&world, &["two"]).await, [at("right")], "{provider}");
-        assert_eq!(told(&world).await, before);
+        assert_eq!(told(&world).await, 1, "{provider}");
         let tries = item_runs(&world, "code", "two").await.len();
         refuse(&mut world, "right").await;
         for _ in 0..2 {
             plan_with(&world, &config, &both).await;
             world.waits("code", "two", "provider_login").await;
             assert_eq!(item_runs(&world, "code", "two").await.len(), tries);
-            assert_eq!(told(&world).await, before + 1);
+            assert_eq!(told(&world).await, 2, "{provider}");
         }
         recheck(&world).await;
         plan_with(&world, &config, &both).await;
@@ -4666,6 +4668,10 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
         .unwrap();
         plan_with(&world, &config, &both).await;
         assert_eq!(placed(&world, &["four"]).await, [at(other)]);
+        refuse(&mut world, node).await;
+        refuse(&mut world, other).await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(told(&world).await, 3, "{provider}");
         world.site.close().await;
     }
     for provider in ["claude", "codex"] {
