@@ -474,4 +474,60 @@ mod tests {
         assert_eq!(fs::read(marker.path()).unwrap(), before);
         assert_eq!(*recorder.sleeps.borrow(), vec![POLL_INTERVAL]);
     }
+
+    #[test]
+    fn production_liveness_probe_does_not_treat_unreadable_or_eperm_pid_as_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        let pid_path = runtime.join("dcserver.pid");
+        let effects = ProductionEffects(Instant::now());
+
+        fs::write(&pid_path, format!("{}\n", u32::MAX)).unwrap();
+        assert!(
+            !process_is_gone(root.path(), &effects),
+            "out-of-range unreadable PID must not be reported as gone"
+        );
+
+        #[cfg(unix)]
+        {
+            // SAFETY: signal 0 performs only a kernel existence/permission check on PID 1.
+            let rc = unsafe { libc::kill(1, 0) };
+            if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+                fs::write(&pid_path, "1\n").unwrap();
+                assert!(
+                    !process_is_gone(root.path(), &effects),
+                    "EPERM on live PID must not be reported as gone"
+                );
+            }
+        }
+
+        fs::write(&pid_path, "0\n").unwrap();
+        assert!(
+            !process_is_gone(root.path(), &effects),
+            "zero PID probe error must not be reported as gone"
+        );
+
+        fs::write(&pid_path, format!("{}\n", std::process::id())).unwrap();
+        assert!(
+            !process_is_gone(root.path(), &effects),
+            "current live process must not be reported as gone"
+        );
+
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit 0"])
+                .spawn()
+                .unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let dead_pid = child.id();
+        let _ = child.wait();
+        fs::write(&pid_path, format!("{dead_pid}\n")).unwrap();
+        assert!(
+            process_is_gone(root.path(), &effects),
+            "reaped child PID must be reported as gone"
+        );
+    }
 }

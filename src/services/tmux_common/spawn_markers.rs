@@ -189,3 +189,51 @@ fn write_spawn_nonce_value(
     }
     Ok(nonce)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn spawn_markers_use_common_atomic_write_and_fail_closed_on_rename_fault() {
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let session = format!("AgentDesk-spawn-marker-{}", uuid::Uuid::new_v4().simple());
+        let nonce_path = PathBuf::from(session_temp_path(&session, SPAWN_NONCE_SUFFIX));
+        let gen_path = PathBuf::from(session_temp_path(&session, "generation"));
+
+        let first = stamp_spawn_markers(&session, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&nonce_path).unwrap(), first);
+        let first_mtime = read_generation_file_mtime_ns(&session);
+        assert_ne!(first_mtime, 0);
+
+        let second = stamp_spawn_markers(&session, None).unwrap();
+        assert_ne!(second, first);
+        assert!(read_generation_file_mtime_ns(&session) > first_mtime);
+
+        let fault = crate::domain::atomic_write::rename_fault::Armed::new(&nonce_path);
+        let err = write_spawn_nonce(&session);
+        assert!(err.is_err(), "rename fault must fail spawn nonce write");
+        assert_eq!(fault.evidence().0, 1);
+        drop(fault);
+
+        assert!(
+            !nonce_path.exists(),
+            "failed spawn nonce write must fail closed by removing stale nonce"
+        );
+        let parent = nonce_path.parent().unwrap();
+        let leftover_tmp = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().contains(".tmp"));
+        assert!(
+            !leftover_tmp,
+            "no temp files should remain after rename fault"
+        );
+
+        let gen_fault = crate::domain::atomic_write::rename_fault::Armed::new(&gen_path);
+        let _ = stamp_spawn_markers(&session, None).unwrap();
+        assert_eq!(gen_fault.evidence().0, 1);
+        drop(gen_fault);
+    }
+}

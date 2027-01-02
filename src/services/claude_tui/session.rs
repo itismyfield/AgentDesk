@@ -555,6 +555,40 @@ mod tests {
                 .contains(&later_session_id)
         );
     }
+
+    #[test]
+    fn atomic_replace_preserving_permissions_uses_common_atomic_write_and_keeps_original_on_rename_fault()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launch.sh");
+        fs::write(&path, "original\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
+        }
+
+        let fault = crate::domain::atomic_write::rename_fault::Armed::new(&path);
+        let err = atomic_replace_preserving_permissions(&path, "updated\n");
+        assert!(err.is_err(), "rename fault must fail atomic replacement");
+        assert_eq!(fault.evidence().0, 1);
+        drop(fault);
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        atomic_replace_preserving_permissions(&path, "updated\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "updated\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o751
+            );
+        }
+    }
 }
 
 pub(crate) fn launch_script_command(path: &Path) -> String {
