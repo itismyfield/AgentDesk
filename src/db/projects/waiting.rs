@@ -93,78 +93,7 @@ pub(super) async fn join_device(
     Ok(())
 }
 
-pub async fn follow_device(
-    pool: &sqlx::PgPool,
-    spaces: &super::Workspaces,
-    item: &Item,
-    run: &Run,
-    actor: &str,
-) -> Result<()> {
-    let mut choice = None;
-    let mut outcome = Outcome::Stopped;
-    if let Some(id) = run.evidence["device_lead"].as_str() {
-        let id = id
-            .parse()
-            .map_err(|_| invalid("device_wait", "기기 대상을 확인하세요."))?;
-        let lead = super::runs::get(pool, id).await?;
-        if lead.open() && lead.revoked_at.is_none() {
-            return Ok(());
-        }
-        if lead.ended(Outcome::Granted) && lead.revoked_at.is_none() {
-            choice = lead.verdict.and_then(|v| v.choice);
-        } else if !lead.ended(Outcome::Stopped) {
-            outcome = Outcome::Errored;
-        }
-    } else {
-        let condition = serde_json::from_value(run.evidence["device_hold"].clone())
-            .map_err(|_| invalid("device_wait", "기기 조건을 확인하세요."))?;
-        let mut conn = pool.acquire().await?;
-        match progress(&mut conn, &item.project_id, item.uid, &condition).await? {
-            Progress::Pending => return Ok(()),
-            Progress::Satisfied => choice = Some("go".to_owned()),
-            Progress::Impossible(_) => {}
-        }
-    }
-    let options = run.input.ask.iter().flat_map(|ask| &ask.options);
-    let keys = options.map(|by| by.key.as_ref().unwrap_or(&by.label).as_str());
-    let resume = |key: &str| {
-        matches!(
-            key,
-            "go" | "unlock"
-                | "unlocked"
-                | "continue"
-                | "resume"
-                | "retry"
-                | "ready"
-                | "yes"
-                | "풀었어요"
-                | "계속"
-        )
-    };
-    let answer = choice.as_deref().and_then(|key| {
-        keys.clone()
-            .find(|k| *k == key)
-            .or_else(|| keys.clone().find(|k| resume(key) && resume(k)))
-    });
-    super::runs::change(pool, spaces, item.uid, true, actor, |fresh| {
-        if fresh.admits(run) && fresh.case.runs.contains(run) {
-            if let Some(key) = answer {
-                fresh
-                    .case
-                    .choose(run.id, key, Some("같은 기기에 대한 답을 반영했어요."))?;
-            } else {
-                fresh
-                    .case
-                    .end(run.id, outcome, "기기 잠금 해제를 확인하지 못했어요.")?;
-            }
-        }
-        Ok(())
-    })
-    .await?;
-    Ok(())
-}
-
-async fn progress(
+pub(super) async fn progress(
     conn: &mut PgConnection,
     project: &str,
     uid: Uuid,

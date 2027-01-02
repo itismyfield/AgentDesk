@@ -426,14 +426,7 @@ impl Engine {
     ) -> Result<()> {
         if run.evidence["device_lead"].is_string() || run.evidence["device_hold"].is_object() {
             if open.admits(run) {
-                projects::waiting::follow_device(
-                    &self.pool,
-                    &config.workspaces,
-                    &open.item,
-                    run,
-                    ACTOR,
-                )
-                .await?;
+                runs::follow_device(&self.pool, &config.workspaces, &open.item, run, ACTOR).await?;
             }
             return Ok(());
         }

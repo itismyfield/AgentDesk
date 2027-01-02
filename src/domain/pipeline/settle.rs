@@ -191,6 +191,39 @@ impl Case {
         !stale
     }
 
+    pub fn answer_device(
+        &mut self,
+        run: &Run,
+        choice: Option<&str>,
+        outcome: Outcome,
+    ) -> Result<bool, Refusal> {
+        let options = run.input.ask.iter().flat_map(|ask| &ask.options);
+        let keys = options.map(|by| by.key.as_ref().unwrap_or(&by.label).as_str());
+        let resume = |key: &str| {
+            matches!(
+                key,
+                "go" | "unlock"
+                    | "unlocked"
+                    | "continue"
+                    | "resume"
+                    | "retry"
+                    | "ready"
+                    | "yes"
+                    | "풀었어요"
+                    | "계속"
+            )
+        };
+        let answer = choice.and_then(|key| {
+            keys.clone()
+                .find(|k| *k == key)
+                .or_else(|| keys.clone().find(|k| resume(key) && resume(k)))
+        });
+        match answer {
+            Some(key) => self.choose(run.id, key, Some("같은 기기에 대한 답을 반영했어요.")),
+            None => self.end(run.id, outcome, "기기 잠금 해제를 확인하지 못했어요."),
+        }
+    }
+
     pub fn choose(&mut self, id: Uuid, choice: &str, note: Option<&str>) -> Result<bool, Refusal> {
         let index = self.index(id)?;
         let mut run = self.runs[index].clone();
