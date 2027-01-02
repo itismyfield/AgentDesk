@@ -480,6 +480,41 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             self.write(root, files)
             self.assertEqual(set(sdk_declarations(root)), expected)
 
+    def test_common_outbound_rejects_discord_payload_and_links(self) -> None:
+        with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
+            from audit_maintainability.checks.module_layers import sdk_declarations
+
+        intent = "src/domain/outbound/intent.rs"
+        policy = "src/domain/outbound/policy.rs"
+        port = "src/domain/outbound/port.rs"
+        assembly = "src/domain/outbound.rs"
+        queue = "src/services/chat/queue/retained.rs"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write(root, {
+                intent: "pub struct Intent { pub embed: Option<serde_json::Value> }",
+                policy: "pub struct DiscordOutboundPolicy;",
+                port: "fn discord_error_code() {}",
+                assembly: "pub use policy::DiscordOutboundPolicy;",
+                queue: 'fn url() { format!("https://discord.com/channels/{guild}/{channel}"); }',
+                "src/services/discord/http.rs": 'fn url() { format!("https://discord.com/channels/{guild}/{channel}"); }',
+                "src/services/chat/queue/retained_tests.rs": 'const URL: &str = "https://discord.com/channels/1/2";',
+                "src/services/chat/queue/neutral.rs": '#[cfg(test)] mod tests { const URL: &str = "https://discord.com/channels/1/2"; }',
+            })
+            self.assertEqual(set(sdk_declarations(root)), {
+                *((file, "common outbound uses Discord payload or names")
+                  for file in (intent, policy, port, assembly)),
+                (queue, "common chat constructs Discord post URL"),
+            })
+            self.write(root, {
+                intent: "pub struct Intent { pub notice: Option<NoticeCard>, pub policy: OutboundPolicy }",
+                policy: "pub struct OutboundPolicy;",
+                port: "fn platform_error_code() {}",
+                assembly: "pub use policy::OutboundPolicy;",
+                queue: "fn url() { post_url(guild, channel, None); }",
+            })
+            self.assertEqual(set(sdk_declarations(root)), set())
+
     def test_common_card_parser_reaching_discord_is_rejected(self) -> None:
         with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
             from audit_maintainability.checks.module_layers import sdk_declarations

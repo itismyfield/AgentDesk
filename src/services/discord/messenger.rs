@@ -14,11 +14,21 @@ pub use inbound::READER;
 #[cfg(any(test, feature = "test-support"))]
 pub const DISCORD_MESSENGER: Messenger = discord(inbound::thread_starter, inbound::original);
 
+pub fn post_url(guild: Option<u64>, channel: ChannelId, message: Option<MessageId>) -> String {
+    let guild = guild.map_or_else(|| "@me".to_owned(), |guild| guild.to_string());
+    let mut url = format!("https://discord.com/channels/{guild}/{channel}");
+    if let Some(message) = message {
+        url.push_str(&format!("/{message}"));
+    }
+    url
+}
+
 pub const fn discord(
     thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
     original: BotPort<(ChannelId, MessageId), Result<OriginalInput, &'static str>>,
 ) -> Messenger {
     Messenger {
+        post_url,
         fallback_notice: chat::terminal::notice_gateway::fallback_notice_sender,
         deliver_card: |s, p, c, e| {
             Box::pin(chat::terminal::notice_gateway::deliver_card(s, p, c, e))

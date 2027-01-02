@@ -51,8 +51,24 @@ mod report_tests {
             items[1].text = "루틴의 고정 지시\n[감지 내용]\n새 글 두 건".into();
             items[2].text = "사용자가 쓴 말".into();
             items[3].text = "요청 본문\n\n──────────\n📨 **회신 필수 계약**: 숨길 내용".into();
-            assert!(queue_report(&queues, true, "42", false).0.contains("<#7>"));
-            let (front, full) = queue_report(&queues, false, "42", false);
+            assert!(
+                queue_report(
+                    &queues,
+                    true,
+                    Some(42),
+                    crate::services::chat::messenger::post_url,
+                    false
+                )
+                .0
+                .contains("<#7>")
+            );
+            let (front, full) = queue_report(
+                &queues,
+                false,
+                Some(42),
+                crate::services::chat::messenger::post_url,
+                false,
+            );
             assert!(!front.contains("<#7>"));
             let full = full.unwrap();
             for view in [&front, &full] {
@@ -93,7 +109,15 @@ mod report_tests {
             )
             .unwrap();
 
-            let (empty, _) = build_queue_report(&shared, &provider, channel, None, "42").await;
+            let (empty, _) = build_queue_report(
+                &shared,
+                &provider,
+                channel,
+                None,
+                Some(42),
+                crate::services::chat::messenger::post_url,
+            )
+            .await;
             assert!(empty.contains("대기 중인 글 없음"), "{empty}");
 
             let item: crate::services::turn_orchestrator::PendingQueueItem =
@@ -122,7 +146,15 @@ mod report_tests {
                 "{health}"
             );
             assert!(status.contains("interventions `1`"), "{status}");
-            let (report, _) = build_queue_report(&shared, &provider, channel, None, "42").await;
+            let (report, _) = build_queue_report(
+                &shared,
+                &provider,
+                channel,
+                None,
+                Some(42),
+                crate::services::chat::messenger::post_url,
+            )
+            .await;
             assert!(
                 report.contains("<@2>")
                     && report.contains("<t:")
@@ -141,8 +173,15 @@ mod report_tests {
             fs::write(file, "[").unwrap();
             for ids in [vec![channel], vec![unreadable], vec![channel, unreadable]] {
                 let visible = ids.iter().map(ToString::to_string).collect();
-                let (all, _) =
-                    build_queue_report(&shared, &provider, channel, Some(&visible), "42").await;
+                let (all, _) = build_queue_report(
+                    &shared,
+                    &provider,
+                    channel,
+                    Some(&visible),
+                    Some(42),
+                    crate::services::chat::messenger::post_url,
+                )
+                .await;
                 assert_eq!(all.contains("읽지 못"), ids.contains(&unreadable), "{all}");
                 assert_eq!(
                     all.contains("waiting V2 prompt"),
@@ -259,15 +298,14 @@ pub(crate) async fn cmd_queue(
         ctx.defer().await?;
         None
     };
-    let guild = ctx
-        .guild_id()
-        .map_or_else(|| "@me".into(), |g| g.to_string());
+    let guild = ctx.guild_id().map(|g| g.get());
     let (text, details) = build_queue_report(
         &ctx.data().shared,
         &ctx.data().provider,
         ids::channel_id(ctx.channel_id()),
         visible.as_ref(),
-        &guild,
+        guild,
+        crate::services::chat::messenger::post_url,
     )
     .await;
     reply(ctx, &text, details, vec![]).await?;
