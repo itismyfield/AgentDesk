@@ -29,6 +29,7 @@ use serde_json::json;
 
 const BODY_UNITS: usize = CARD_TEXT_LIMIT - 24;
 const FOLD_RESERVE: usize = 256;
+const ROUTINE_HEADER_UNITS: usize = 1100;
 
 fn fit(text: &str, limit: usize, url: &str) -> String {
     if units(text) <= limit {
@@ -37,6 +38,16 @@ fn fit(text: &str, limit: usize, url: &str) -> String {
     let link = format!("…\n[작업 보기]({url})");
     let end = unit_end(text, limit.saturating_sub(units(&link)));
     format!("{}{link}", &text[..end])
+}
+
+fn clip_units(text: &str, limit: usize) -> String {
+    if units(text) <= limit {
+        text.to_owned()
+    } else if limit == 0 {
+        String::new()
+    } else {
+        format!("{}…", &text[..unit_end(text, limit - 1)])
+    }
 }
 
 fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value {
@@ -70,20 +81,41 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
         if let Some(reason) = state["failure_reason"].as_str() {
             text.push_str(&format!("\n{reason}"));
         }
-        let mut parts = Vec::new();
-        if let Some(detection) = state["detection"].as_str().filter(|s| !s.is_empty()) {
-            if units(detection) <= 160 && !detection.contains('\n') {
-                text.push_str(&format!("\n감지 내용: {detection}"));
-            } else {
-                let body = if units(detection) > 2400 {
-                    format!("{}…", &detection[..unit_end(detection, 2399)])
-                } else {
-                    detection.to_owned()
-                };
-                parts.push(json!({"type":24,"items":[folded_item("감지 내용", json!({"type":10,"content":body}))]}));
-            }
+        let task = state["task_detail"].as_str().unwrap_or_default().trim();
+        let mut detection = state["detection"].as_str().unwrap_or_default();
+        if !detection.is_empty() && units(detection) <= 160 && !detection.contains('\n') {
+            text.push_str(&format!("\n감지 내용: {detection}"));
+            detection = "";
         }
-        let text = mailbox_content(&text, state["nonce"].as_str().unwrap_or_default());
+        let nonce = state["nonce"].as_str().unwrap_or_default();
+        let reserve = units(task).min(FOLD_RESERVE) + units(detection).min(FOLD_RESERVE);
+        let marker_units = units(&mailbox_content("", nonce));
+        let header_room = BODY_UNITS.saturating_sub(marker_units + reserve);
+        let header_room = if task.is_empty() {
+            header_room
+        } else {
+            header_room.min(ROUTINE_HEADER_UNITS)
+        };
+        let text = mailbox_content(&clip_units(&text, header_room), nonce);
+        let used_header = if task.is_empty() {
+            units(&text)
+        } else {
+            marker_units + header_room
+        };
+        let room = BODY_UNITS.saturating_sub(used_header);
+        let detection_share = units(detection).min(room / 2).min(2400);
+        let task = clip_units(task, room.saturating_sub(detection_share).min(2400));
+        let detection = clip_units(detection, room.saturating_sub(units(&task)).min(2400));
+        let items: Vec<_> = [("무엇을 하기로 했나요", task), ("감지 내용", detection)]
+            .into_iter()
+            .filter(|(_, body)| !body.is_empty())
+            .map(|(label, body)| folded_item(label, json!({"type":10,"content":body})))
+            .collect();
+        let parts = if items.is_empty() {
+            Vec::new()
+        } else {
+            vec![json!({"type":24,"items":items})]
+        };
         return json!(super::status_panel_orphan_store::subagent_message(
             &text, color, parts
         ));
@@ -656,7 +688,8 @@ pub async fn post_routine_card(
     let mut state = json!({
         "run_id":notice.run_id,"origin_id":notice.origin_id,"agent_id":notice.agent_id,
         "provider":notice.provider,"channel":channel,"parent":parent,"guild":verified.guild_id.get(),"bot":bot,
-        "title":notice.name,"description":notice.description,"detection":notice.detection,"start":notice.started,
+        "title":notice.name,"description":notice.description,"task_detail":notice.task_detail,
+        "detection":notice.detection,"start":notice.started,
         "nonce":&nonce[..24],"post":"prepared"
     });
     if let Some(due) = notice.scheduled_for {
@@ -679,6 +712,9 @@ pub async fn post_routine_card(
                 && saved["phase"] != "success"
             {
                 let mut updated = state.clone();
+                if let Some(task) = saved.get("task_detail") {
+                    updated["task_detail"] = task.clone();
+                }
                 updated["post"] = json!("posted");
                 updated["message_id"] = saved["message_id"].clone();
                 updated["start"] = saved["start"].clone();

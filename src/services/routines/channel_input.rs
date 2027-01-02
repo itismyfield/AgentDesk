@@ -133,7 +133,7 @@ pub(super) async fn deliver(
             store,
             bot_http,
             &target,
-            claimed,
+            (claimed, &state),
             (agent_id, provider, parent, channel),
             &origin_id,
             (name, detection.filter(|_| post_prompt), late.map(|due| due.timestamp())),
@@ -256,7 +256,7 @@ async fn post_routine_card(
     store: &RoutineStore,
     bot_http: &dyn RoutineBotHttpPort,
     target: &RoutineInputTarget,
-    claimed: &ClaimedRoutineRun,
+    (claimed, state): (&ClaimedRoutineRun, &Value),
     (agent_id, provider, parent, channel): (&str, &str, u64, u64),
     origin_id: &str,
     (name, detection, scheduled_for): (&str, Option<&str>, Option<i64>),
@@ -264,6 +264,15 @@ async fn post_routine_card(
     let result = async {
         let (description, started) = store.run_card_details(claimed).await?;
         let redact = |text: &str| crate::utils::redact::redact_known_secrets(text);
+        let registered = state["check_input"]["prompt"]
+            .as_str()
+            .filter(|_| claimed.script_ref == PROMPT);
+        let task_detail = [registered, description.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|text| !text.is_empty())
+            .map(redact);
         let card = RoutineNotice::Card(RoutineCardNotice {
             pool: store.pool().clone(),
             run_id: claimed.run_id.clone(),
@@ -276,6 +285,7 @@ async fn post_routine_card(
                 .as_deref()
                 .map(|text| compact_multiline(&redact(text), 180))
                 .filter(|text| !text.is_empty()),
+            task_detail,
             detection: detection.map(|text| compact(&redact(text), 1200)),
             started: started.timestamp(),
             scheduled_for,

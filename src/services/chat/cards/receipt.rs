@@ -163,6 +163,18 @@ pub(in crate::services::chat) struct Opened<'a> {
     late: Option<String>,
 }
 
+impl Opened<'_> {
+    pub(in crate::services::chat) fn copy_text(
+        &self,
+        index: usize,
+    ) -> Result<Option<String>, SurfaceError> {
+        match self.surface.controls()?.into_iter().nth(index) {
+            Some(Control::Copy { text }) => Ok(Some(text)),
+            _ => Ok(None),
+        }
+    }
+}
+
 pub(in crate::services::chat) enum Receipt {
     Recorded(String),
     Lost,
@@ -194,11 +206,33 @@ pub(in crate::services::chat) async fn open<'a>(
         let place = (channel, message);
         cards::renew_notice(pool, at.token, at.revision, place, provider, NOTICE).await?;
     }
+    open_current(pool, at, provider, true, enabled).await
+}
+
+pub(in crate::services::chat) async fn open_copy<'a>(
+    pool: &PgPool,
+    at: At<'a>,
+    provider: &'a str,
+    enabled: impl FnOnce(u64, &str) -> bool,
+) -> Result<Option<Opened<'a>>, Error> {
+    open_current(pool, at, provider, false, enabled).await
+}
+
+async fn open_current<'a>(
+    pool: &PgPool,
+    at: At<'a>,
+    provider: &'a str,
+    answer: bool,
+    enabled: impl FnOnce(u64, &str) -> bool,
+) -> Result<Option<Opened<'a>>, Error> {
+    let channel = i64::try_from(at.channel.get())?;
+    let message = i64::try_from(at.message.get())?;
     let row = sqlx::query_as::<_, (String, i64, Value, DateTime<Utc>, Option<String>)>(
         "SELECT agent_id,COALESCE(parent_channel_id,channel_id),snapshot,created_at,question
         FROM discord_chat_cards WHERE card_token=$1 AND revision=$2 AND status='active'
         AND channel_id=$3 AND card_message_id=$4 AND provider=$5
-        AND (answerable_until IS NULL OR answerable_until>now())
+        AND (NOT $6 OR answerable_until IS NULL OR answerable_until>now())
+        AND ($6 OR (discord_view='card' AND created_at>now()-interval '24 hours'))
         AND expires_at>now() AND delivery_state IN ('idle','confirmed')",
     )
     .bind(at.token)
@@ -206,6 +240,7 @@ pub(in crate::services::chat) async fn open<'a>(
     .bind(channel)
     .bind(message)
     .bind(provider)
+    .bind(answer)
     .fetch_optional(pool)
     .await?;
     let Some((_, parent, snapshot, asked_at, text)) =

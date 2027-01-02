@@ -126,6 +126,9 @@ pub async fn press(
     }
     let surface = Surface::publication(&row.snapshot)?;
     let index = surface.index_of(press.component).ok_or(Refused::Invalid)?;
+    if matches!(surface.controls()?.get(index), Some(Control::Copy { .. })) {
+        return Err(Refused::Invalid);
+    }
     let size = match &press.input {
         Input::Button => Ok(0),
         Input::Choice { values } => serde_json::to_vec(values).map(|bytes| bytes.len()),

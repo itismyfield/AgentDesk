@@ -125,7 +125,16 @@ async fn record_previous_turn(
         assert!(saved.await?);
     }
     let session = Some("first");
-    History::unread(pg, "claude", None, channel, session, (id, &[]), |_| false).await?;
+    History::unread(
+        pg,
+        "claude",
+        None,
+        channel,
+        session,
+        (id, &[]),
+        (|_| false, crate::services::chat::messenger::post_url),
+    )
+    .await?;
     visible(pool, id, "claude", &[id], None).await?;
     let read = channel_snapshot(pool, id).await?;
     assert_eq!(read["read"]["claude"]["session"], "first");
@@ -287,7 +296,17 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         let (proxy, gateway, server) = discord_mock::start(state).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         let http = Some(ctx.http.as_ref());
-        let read = |p, n| History::unread(pg, p, http, channel, None, (n, &[]), |_| false);
+        let read = |p, n| {
+            History::unread(
+                pg,
+                p,
+                http,
+                channel,
+                None,
+                (n, &[]),
+                (|_| false, crate::services::chat::messenger::post_url),
+            )
+        };
         post(first - 2).await?;
         let synthetic = crate::domain::human_input::SYNTHETIC_KEY_BASE + 42;
         let prepared = match path {

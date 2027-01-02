@@ -24,7 +24,17 @@ impl Surface {
     }
 
     pub fn publication(envelope: &Value) -> Result<Self, SurfaceError> {
-        Self::parse(envelope, true)
+        let surface = Self::parse(envelope, true)?;
+        if surface.has_copy_button() && envelope.to_string().len() > CARD_BYTES {
+            return Err(SurfaceError("card larger than 256 KB"));
+        }
+        Ok(surface)
+    }
+
+    fn has_copy_button(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node["component"] == "CopyButton")
     }
 
     pub fn posted(envelope: &Value) -> Result<Self, SurfaceError> {
@@ -78,6 +88,7 @@ impl Surface {
             (button @ Control::Button { .. }, None) => {
                 Ok((button.button_action_at(chrono::Utc::now()), close))
             }
+            (Control::Copy { .. }, _) => Err(SurfaceError("copy is not an action")),
             (Control::ChoicePicker { path }, Some(values)) => {
                 let submit = node["submitOnSelect"].as_bool().unwrap_or(true);
                 let selected: Vec<_> = values.iter().cloned().map(Value::String).collect();
@@ -174,6 +185,9 @@ impl Surface {
     }
 
     fn replace(&mut self, next: Self) -> Result<(), SurfaceError> {
+        if next.has_copy_button() && next.snapshot().to_string().len() > CARD_BYTES {
+            return Err(SurfaceError("card larger than 256 KB"));
+        }
         next.layout(!next.publication)?;
         *self = next;
         Ok(())
