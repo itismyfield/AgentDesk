@@ -3364,13 +3364,15 @@ async fn held_alert_prompt(world: &mut World) -> String {
 #[tokio::test]
 async fn workspace_ops_alerts_count_time_across_retries_pg() {
     use crate::domain::ids::ChannelId;
+    use crate::server::maintenance::check_ops_alerts;
     use crate::services::channel_roles::config_projection::remember_channel_name;
     use crate::services::chat::queue::input_owner::{
         drive::{Drive, test_clock, wake},
-        refusal::{Cause, Failure, NoKey},
+        refusal::{Cause, Failure, NoKey, Refusal},
     };
+    use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::turn_orchestrator::{
-        ChannelMailboxRegistry, RetryWaitCause,
+        ChannelMailboxHandle, ChannelMailboxRegistry, RetryWaitCause,
         queued_head::root_test_support::{ctx, human},
         test_support::admit_v2_fixture,
     };
@@ -3394,32 +3396,35 @@ async fn workspace_ops_alerts_count_time_across_retries_pg() {
     let start = time::Instant::now();
     let epoch = Utc::now().timestamp_millis() as u64;
     test_clock::pin(channel.get(), epoch);
-    let drive = Arc::new(Drive {
-        shutdown: None,
-        notice: None,
-        settled: None,
-        mailbox: mailbox.clone(),
-        channel: channel.get(),
-        handoff: Arc::new(move |front| {
-            let (actor, attempt) = (mailbox.clone(), attempt.clone());
-            Box::pin(async move {
-                let now = epoch + start.elapsed().as_millis() as u64;
-                actor
-                    .v2_request(move |slot| {
-                        let owner = slot.as_mut().ok_or("no owner")?;
-                        owner
-                            .claim_turn(front.1.message_id, &front)
-                            .ok_or("no grant")?;
-                        let claim = (&front, owner.claim_number());
-                        owner.enter_retry_wait_claimed(claim, RetryWaitCause::AcpSetup, now)
-                    })
-                    .await?;
-                let _ = attempt.send(());
-                Err(Failure::veto(NoKey::new(Cause::AcpSetup, "setup")))
-            })
-        }),
-    });
-    wake(drive);
+    let drive = |mailbox: ChannelMailboxHandle| {
+        let attempt = attempt.clone();
+        Arc::new(Drive {
+            shutdown: None,
+            notice: None,
+            settled: None,
+            mailbox: mailbox.clone(),
+            channel: channel.get(),
+            handoff: Arc::new(move |front| {
+                let (actor, attempt) = (mailbox.clone(), attempt.clone());
+                Box::pin(async move {
+                    let now = epoch + start.elapsed().as_millis() as u64;
+                    actor
+                        .v2_request(move |slot| {
+                            let owner = slot.as_mut().ok_or("no owner")?;
+                            owner
+                                .claim_turn(front.1.message_id, &front)
+                                .ok_or("no grant")?;
+                            let claim = (&front, owner.claim_number());
+                            owner.enter_retry_wait_claimed(claim, RetryWaitCause::AcpSetup, now)
+                        })
+                        .await?;
+                    let _ = attempt.send(());
+                    Err(Failure::veto(NoKey::new(Cause::AcpSetup, "setup")))
+                })
+            }),
+        })
+    };
+    wake(drive(mailbox));
     for _ in 0..3 {
         await_within(attempts.recv(), Duration::from_secs(65))
             .await
@@ -3429,8 +3434,40 @@ async fn workspace_ops_alerts_count_time_across_retries_pg() {
         .await
         .unwrap();
     time::resume();
+    let worker = ClusterRuntime::test_node("worker", false);
+    let pool = world.site.pool.clone();
+    let check = async || {
+        check_ops_alerts(&pool, None, &worker, Utc::now)
+            .await
+            .unwrap();
+    };
+    check().await;
+    for _ in 0..2 {
+        let _scope = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(ops_alerts::error_layer()),
+        );
+        let mailbox = ChannelMailboxRegistry::default().handle(channel);
+        mailbox.v2_ensure_channel(&ctx(), channel).await.unwrap();
+        time::pause();
+        wake(drive(mailbox));
+        time::sleep(Duration::from_secs(300)).await;
+        time::resume();
+        check().await;
+    }
+    let _scope = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(ops_alerts::error_layer()),
+    );
+    ops_alerts::released_input(channel.get(), true);
+    check().await;
+    ops_alerts::held_input(
+        channel.get(),
+        810000000005,
+        120,
+        &Refusal::BeforeKey(Cause::AcpSetup),
+    );
+    check().await;
     let prompt = held_alert_prompt(&mut world).await;
-    assert_eq!(prompt.matches("810000000005").count(), 1, "{prompt}");
+    assert_eq!(prompt.matches("810000000005").count(), 2, "{prompt}");
     world.site.close().await;
 }
 
@@ -3468,7 +3505,9 @@ async fn held_thread_alerts(continuous: bool) {
     for (id, cause, node, reopen, release) in [
         (810000000001, Cause::TurnRunning, "worker", false, true),
         (810000000002, Cause::Modal, "worker", false, false),
-        (810000000002, Cause::Modal, "gateway", true, !continuous),
+        (810000000002, Cause::Modal, "gateway", true, false),
+        (810000000002, Cause::Modal, "gateway", true, false),
+        (810000000002, Cause::AcpSetup, "gateway", true, !continuous),
         (810000000003, Cause::Modal, "gateway", false, true),
     ] {
         let _scope = tracing::subscriber::set_default(
@@ -3536,8 +3575,14 @@ async fn held_thread_alerts(continuous: bool) {
             assert!(!prompt.contains(id), "{prompt}");
             continue;
         }
-        assert_eq!(prompt.matches(id).count(), 1, "{prompt}");
-        let line = prompt.lines().find(|line| line.contains(id)).unwrap();
+        let lines: Vec<_> = prompt.lines().filter(|line| line.contains(id)).collect();
+        let line = lines[0];
+        if id == "810000000002" {
+            assert_eq!(lines.len(), 2, "{prompt}");
+            assert!(lines[1].contains("AcpSetup"), "{prompt}");
+        } else {
+            assert_eq!(lines.len(), 1, "{prompt}");
+        }
         assert!(
             [node, "4343", "초", "Modal"]
                 .iter()

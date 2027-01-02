@@ -59,7 +59,7 @@ fn lane_pending<'a>(e: &'a Value, consumed: &[String]) -> Vec<&'a str> {
         .collect()
 }
 
-fn thread_of(run: &Run) -> Option<u64> {
+pub(super) fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
 }
 
@@ -810,6 +810,9 @@ impl Engine {
     }
 
     async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {
+        if let Some(bots) = &self.bots {
+            bots.drop_ended_runs(&self.pool).await;
+        }
         if let Some(thread) = thread_of(run)
             && self.over(run, by).await?.is_none()
         {
