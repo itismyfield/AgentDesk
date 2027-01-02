@@ -15,13 +15,17 @@ use crate::services::cluster::node_registry::{
 const CLEAR_INSTRUCTION: &str = "대화 세션을 초기화해 주세요";
 pub(super) const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-const LEDGER: &str = "
+macro_rules! ledger_sql {
+    () => {
+        "
     SELECT COALESCE(jsonb_agg(jsonb_build_array(owner_instance_id, generation = latest))
                     FILTER (WHERE status = 'active'), '[]'::jsonb) AS owners
     FROM (
         SELECT owner_instance_id, generation, status, MAX(generation) OVER () AS latest
         FROM intake_session_owners WHERE raw_channel_id = $1 AND provider = $2
-    ) history";
+    ) history"
+    };
+}
 
 pub async fn remote_clear_owner(
     shared: &SharedData,
@@ -71,8 +75,10 @@ async fn clear_owner_row(
     channel: crate::domain::ids::ChannelId,
     token_hash: &str,
 ) -> io::Result<PgRow> {
-    let query = format!(
-        "WITH ledger AS ({LEDGER})
+    const QUERY: &str = concat!(
+        "WITH ledger AS (",
+        ledger_sql!(),
+        ")
          SELECT ledger.owners, COUNT(*) OVER () > 1 AS ambiguous, s.id, s.session_key, s.provider, s.identity_kind,
                 s.discord_token_hash, s.channel_id, s.hosted_execution, s.status,
                 EXISTS (SELECT FROM session_key_aliases a
@@ -92,7 +98,7 @@ async fn clear_owner_row(
               AND s.discord_token_hash = $3 AND s.identity_kind = 'discord_channel'
          LIMIT 1"
     );
-    sqlx::query(&query)
+    sqlx::query(QUERY)
         .bind(channel.get().to_string())
         .bind(provider.as_str())
         .bind(token_hash)
@@ -297,7 +303,7 @@ async fn ledger_owner(
     local: &str,
     instruction: &str,
 ) -> io::Result<Option<String>> {
-    let rows = sqlx::query_scalar(LEDGER)
+    let rows = sqlx::query_scalar(ledger_sql!())
         .bind(channel.get().to_string())
         .bind(provider.as_str())
         .fetch_one(pool)
