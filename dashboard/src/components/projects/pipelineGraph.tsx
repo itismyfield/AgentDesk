@@ -5,7 +5,7 @@ import type { WorkflowNode } from "../../kit/pro/workflow-canvas";
 import type { Agent } from "../../types";
 import { avatarRoster } from "../agent-avatar/botAvatar";
 import { resolveRoutineAgent } from "../dashboard/routineBoard";
-import { candidatesOf, dependencies, findChoice, modelKey, routes, workOf, type Definition, type Gate, type Stage } from "./pipelineDefinition";
+import { candidatesOf, dependencies, findChoice, modelKey, routes, workOf, sharedByStage, sharedId, boundStageIds, type Definition, type Gate, type Stage, type SharedUse } from "./pipelineDefinition";
 
 function condition(g: Gate, s: Stage, options: PipelineOptions) {
   const metric = findChoice(workOf(s, options)?.measures, g.measure);
@@ -42,8 +42,9 @@ function assignees(def: Definition, s: Stage, agents: Agent[], language: UiLangu
     .map(({ id, name, face }) => <span key={id} className="inline-flex items-center gap-1">{face}{name}</span>)}</span>;
 }
 
-export function graph(def: Definition, options: PipelineOptions, counts: Project["stage_counts"], errors: Map<string, string>, agents: Agent[], language: UiLanguage) {
+export function graph(def: Definition, options: PipelineOptions, counts: Project["stage_counts"], errors: Map<string, string>, agents: Agent[], language: UiLanguage, uses: SharedUse[] = [], expanded: ReadonlySet<string> = new Set()) {
   const { rows, parents, before } = dependencies(def.stages);
+  const linked = sharedByStage(uses);
   const node = (s: Stage): WorkflowNode => {
     const count = counts.find(c => c.board_stage === s.id)?.count ?? 0;
     const agent = s.run?.agent;
@@ -56,7 +57,7 @@ export function graph(def: Definition, options: PipelineOptions, counts: Project
       : s.run?.decision ? "사람이 결정해요" : action?.label ?? s.run?.tool;
     return {
       id: s.id, title, parents: parents(s.id), kind: agent ? "agent" : "tool",
-      tag: agent ? assignees(def, s, agents, language) : "서버가 자동으로 해요",
+      tag: linked.has(s.id) ? linked.get(s.id)!.name : agent ? assignees(def, s, agents, language) : "서버가 자동으로 해요",
       status: `일감 ${count}개`, active: count > 0, error: errors.get(s.id),
       icon: agent ? (s.judges ? <ScanSearch /> : <Bot />) : s.judges ? <ListChecks /> : s.run?.decision ? <FileCheck2 /> : <GitBranch />,
       description: [who, s.timeout_min != null && `${s.timeout_min}분`].filter(Boolean).join(" · "),
@@ -71,5 +72,59 @@ export function graph(def: Definition, options: PipelineOptions, counts: Project
   const palette = options.actions.filter(a => a.value).map(a => ({
     id: a.value, name: a.label, description: a.description, icon: a.measures?.length ? <ListChecks /> : <CircleCheck />,
   }));
-  return { rows: rows.map(row => row.map(node)), before, palette };
+  const stageNodes = rows.flat().map(node);
+  const groups = new Map<string, SharedUse>();
+  const mapped = new Map<string, string>();
+  const layout = () => {
+    const ids = [...new Set(stageNodes.map(n => mapped.get(n.id) ?? n.id))];
+    const assigned = new Map(ids.map(id => [id, new Set<string>()]));
+    for (const n of stageNodes) {
+      const id = mapped.get(n.id) ?? n.id;
+      for (const p of n.parents) {
+        const parent = mapped.get(p) ?? p;
+        if (parent !== id) assigned.get(id)!.add(parent);
+      }
+    }
+    const remaining = new Set(ids);
+    const layers: string[][] = [];
+    while (remaining.size) {
+      const layer = [...remaining].filter(id => [...assigned.get(id)!].every(p => !remaining.has(p)));
+      if (!layer.length) return null;
+      layers.push(layer);
+      layer.forEach(id => remaining.delete(id));
+    }
+    return { layers, assigned };
+  };
+  for (const use of uses) {
+    if (expanded.has(use.name)) continue;
+    const ids = boundStageIds(use);
+    const positions = ids.map(id => def.stages.findIndex(s => s.id === id));
+    if (!ids.length || positions.includes(-1) || Math.max(...positions) - Math.min(...positions) + 1 !== ids.length) continue;
+    const group = sharedId(use.name);
+    ids.forEach(id => mapped.set(id, group));
+    if (layout()) groups.set(group, use);
+    else ids.forEach(id => mapped.delete(id));
+  }
+  const placed = layout();
+  if (!groups.size || !placed) return { rows: rows.map(row => row.map(node)), before, palette, groups };
+  const display = new Map(stageNodes.map(n => [n.id, {
+    ...n,
+    returns: n.returns.map(r => ({ ...r, to: mapped.get(r.to) ?? r.to })),
+  }]));
+  for (const [id, use] of groups) {
+    const own = boundStageIds(use);
+    const count = counts.filter(c => own.includes(c.board_stage)).reduce((total, c) => total + c.count, 0);
+    display.set(id, {
+      id, title: use.name, kind: "tool", icon: <GitBranch />, tag: "가져온 묶음",
+      description: language === "en" ? `${use.project ?? "Private source"} · Revision ${use.revision} · ${own.length} stages`
+        : `${use.project ?? "비공개 원본"} ${use.revision}번째 정의 · 단계 ${own.length}개`,
+      detail: language === "en" ? "Open to read stages" : "눌러 안쪽 단계 보기", status: `일감 ${count}개`, active: count > 0,
+      parents: [], returns: [],
+      error: own.map(stage => errors.get(stage)).filter(Boolean).join(" · ") || undefined,
+    });
+  }
+  return {
+    rows: placed.layers.map(row => row.map(id => ({ ...display.get(id)!, parents: [...placed.assigned.get(id)!] }))),
+    before, palette, groups,
+  };
 }

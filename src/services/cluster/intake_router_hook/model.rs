@@ -137,6 +137,7 @@ pub struct IntakeRouterContext<'a> {
     pub node_override_instance_id: Option<&'a str>,
     pub has_nonportable_uploads: bool,
     pub attachment_refs: &'a [crate::services::cluster::attachment_transfer::uploads::BundleRef],
+    pub attempt_no: i32,
 }
 
 pub(super) type OpenRouteLookupRow = (i64, String, String, IntakeOutboxStatus, Option<i64>);
