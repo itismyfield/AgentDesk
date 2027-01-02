@@ -227,7 +227,7 @@ async fn assert_no_custody(f: &Fixture) {
 }
 
 async fn check_skill_custody(f: &Fixture, owner: Option<&str>, registered: bool) {
-    use crate::services::chat::actions::slash_skill_for_test;
+    use adk_discord::commands::cancel_backstop_tests::slash_skill_for_test;
     change_owner(f, owner).await;
     let request = f.request();
     let before = f.checkpoint();

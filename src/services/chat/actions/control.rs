@@ -6,8 +6,6 @@ use crate::domain::provider::ProviderKind;
 use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::shared_state::catch_up_retry::scan::clear_channel_discarding_catch_up_backlog;
-#[path = "../../discord/commands/control/cancel_queued.rs"]
-pub(super) mod cancel_queued;
 use super::super::{SharedData, saturating_decrement_global_active};
 use clear_teardown::stop_released_turn;
 pub mod clear_audit;
@@ -40,10 +38,7 @@ pub(in crate::services::chat) enum InputReadiness {
 }
 
 impl SharedData {
-    pub(in crate::services::chat) async fn reset_pending(
-        &self,
-        channel: ChannelId,
-    ) -> anyhow::Result<bool> {
+    pub async fn reset_pending(&self, channel: ChannelId) -> anyhow::Result<bool> {
         let Some(pool) = &self.pg_pool else {
             return Ok(false);
         };
@@ -397,23 +392,10 @@ async fn clear_with_audit(
 }
 
 #[cfg(test)]
-mod soft_clear_notify_tests {
-    use super::cancel_queued::parse_queued_message_id;
-    use crate::domain::ids::MessageId;
-
-    #[test]
-    fn queued_cancel_parser_accepts_exact_nonzero_ids_only() {
-        assert_eq!(parse_queued_message_id(" 42 "), Some(MessageId::new(42)));
-        assert_eq!(parse_queued_message_id("0"), None);
-        assert_eq!(parse_queued_message_id("stale"), None);
-    }
-}
-
-#[cfg(test)]
 mod clear_end_tests;
-#[cfg(test)]
-mod clear_entry_tests;
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
+pub mod clear_entry_tests;
+#[cfg(any(test, all(unix, feature = "test-support")))]
 mod clear_persist_failure_tests;
 #[cfg(all(test, unix))]
 mod relaunch_tests;

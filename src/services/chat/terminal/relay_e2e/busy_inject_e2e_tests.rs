@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::domain::ids::{ChannelId, MessageId};
 
-use super::RelayE2eHarness;
 use super::discord_mock::{CHANNEL_ID, USER_ID};
+use super::{GatewayEvent, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::input::busy_inject_support as hook;
@@ -82,8 +82,7 @@ impl Runtime {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
+pub async fn a_redelivered_injected_message_ends_at_the_lookup_pg(receive: GatewayEvent) {
     let rt = runtime().await;
     let _gate = hook::open_gate(CHANNEL_ID);
     let channel = ChannelId::new(CHANNEL_ID);
@@ -94,7 +93,7 @@ async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
         }
         let message = MessageId::new(fresh_id());
         dispatched::record_joined(&ProviderKind::Claude, channel, message).unwrap();
-        rt.h.deliver_user_message(message.get(), "status?")
+        rt.h.deliver_user_message(message.get(), "status?", receive)
             .await
             .unwrap();
         observed.push((case, rt.posts()));

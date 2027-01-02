@@ -386,10 +386,10 @@ pub async fn channel_message_value(
     discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
 
-pub(super) const MISSING_ORIGINAL: &str = "원래 글이 삭제됐거나 읽을 수 없어요.";
+pub const MISSING_ORIGINAL: &str = "원래 글이 삭제됐거나 읽을 수 없어요.";
 pub(super) const UNAUTHORIZED_ORIGINAL: &str = "원래 글을 다시 보낼 권한이 없어요.";
 
-pub(super) async fn human_original(
+pub async fn human_original(
     http: &serenity::Http,
     channel: ChannelId,
     message: u64,
@@ -407,7 +407,7 @@ pub(super) async fn human_original(
     Ok(original)
 }
 
-pub(super) enum Handoff {
+pub enum Handoff {
     Ordinary,
     Received(Box<Message>),
     Duplicate,
@@ -460,7 +460,7 @@ pub(super) fn handoff_token(message: &Message) -> Option<&str> {
     custom_id.strip_prefix(HANDOFF_TAG)
 }
 
-pub(super) async fn original_handoff(
+pub async fn original_handoff(
     pool: Option<&sqlx::PgPool>,
     message: &Message,
     command: Option<u64>,
@@ -608,11 +608,11 @@ pub(super) fn notice_card(embeds: &[serenity::Embed]) -> Option<&serenity::Embed
     .then_some(card)
 }
 
-pub(super) fn message_text(message: &Message) -> &str {
+pub fn message_text(message: &Message) -> &str {
     visible_text(&message.content, &message.embeds)
 }
 
-pub(super) fn visible_text<'a>(text: &'a str, embeds: &'a [serenity::Embed]) -> &'a str {
+pub fn visible_text<'a>(text: &'a str, embeds: &'a [serenity::Embed]) -> &'a str {
     if text.is_empty()
         && let Some(card) = notice_card(embeds)
     {

@@ -2,23 +2,16 @@ use crate::domain::ids::ChannelId;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 use poise::serenity_prelude as serenity;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-use std::sync::Arc;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-use crate::services::session_host::terminal_switch::Switch;
 
 use super::super::{Data, Error, check_auth, formatting::Context};
 
-#[path = "restart/channel.rs"]
-mod channel;
-use channel::*;
+use super::channel_restart::restart_channel;
 #[cfg(unix)]
-pub(super) use channel::{keeps_old, known_conversation, run_switch};
+use super::channel_restart::switch_terminal;
 
 #[doc = "현재 대화 세션을 다시 시작합니다"]
 #[poise::command(slash_command, rename = "restart")]
-pub(in crate::services::chat) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
     let command_name = "/restart";
     let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
@@ -58,7 +51,7 @@ pub(super) async fn run_text_restart(
 
 use crate::domain::host_observation::hosted_kinds;
 
-pub(in crate::services::chat) fn cmd_terminal() -> poise::Command<Data, Error> {
+pub(crate) fn cmd_terminal() -> poise::Command<Data, Error> {
     let mut command = terminal();
     let labels: Vec<_> = hosted_kinds().map(|kind| kind.label()).collect();
     let names = labels.join(" / ");
@@ -126,137 +119,4 @@ async fn choose_terminal<SayFut: Future<Output = Result<(), Error>>>(
         let _ = (data, channel_id, by);
         say(format!("이 플랫폼에는 {engine}이(가) 없어요.")).await
     }
-}
-
-#[cfg(test)]
-#[cfg(unix)]
-#[path = "restart/host_guard_tests"]
-mod host_guard_tests {
-    use super::*;
-    use crate::domain::provider::ProviderKind;
-    use crate::services::chat::admin_host_guard::tests::live_core;
-    use crate::services::chat::host_defer_gate::tests::{Case, map_channel, postgres};
-    use crate::services::chat::host_teardown_fixture_test_host::shared_on;
-    use crate::services::chat::host_teardown_gate::test_support::{
-        busy_turn, channel_key, turn_kept,
-    };
-
-    #[tokio::test]
-    async fn restart_keeps_the_turn_and_process_of_a_refused_session_pg() {
-        let (db, pool) = postgres().await;
-        let shared = shared_on(&pool).await;
-        let provider = ProviderKind::Claude;
-        use crate::services::chat::host_teardown_gate::test_support::Stored;
-        use crate::services::hosted_admission::{Admission, force_for_test};
-        let channel = ChannelId::new(1_479_671_303_173_000_000);
-        let name = provider.build_tmux_session_name("p9b1-restart");
-        map_channel(&shared, channel, "p9b1-restart").await;
-        Case::Stored(Stored::Hosted)
-            .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
-            .await;
-        let token = busy_turn(&shared, channel, &name).await;
-        let core = live_core(&pool, channel).await;
-        let configured = [(channel.get(), "test-node")];
-        let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &configured);
-        let _off = force_for_test(Admission::new(false, None));
-        let reason = restart_refusal(&shared, &provider, channel)
-            .await
-            .expect("a configured channel refuses the restart");
-        assert!(
-            turn_kept(&shared, channel, &token).await,
-            "configured: turn kept"
-        );
-        assert!(core.untouched(), "configured: execution kept");
-        assert!(
-            reason.contains("이름이 지정된 세션은 초기화할 수 없어요"),
-            "{reason}"
-        );
-        db.drop().await;
-    }
-}
-
-#[cfg(all(test, unix))]
-#[path = "restart/host_hold_tests.rs"]
-mod host_hold_tests;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use channel::TERMINAL_SWITCH_REFUSED;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub async fn restart_channel_for_tests(
-    http: &Arc<serenity::Http>,
-    data: &Data,
-    channel: ChannelId,
-    identity: (&str, &'static str, u64),
-) -> Result<Vec<String>, Error> {
-    let quiet: SayProbe = Arc::new(|_| Box::pin(async {}));
-    restart_channel_probed_for_tests(http, data, channel, identity, quiet).await
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub async fn switch_terminal_for_tests(
-    data: &Data,
-    channel: ChannelId,
-    engine: &str,
-    id: &str,
-) -> Result<Vec<String>, Error> {
-    let replies = std::sync::Mutex::new(Vec::new());
-    let say = |text: String| {
-        replies.lock().unwrap().push(text);
-        async { Ok(()) }
-    };
-    switch_terminal(data, channel, engine, (id, "terminal-fixture"), say).await?;
-    Ok(replies.into_inner().unwrap())
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub async fn switch_mode_for_tests(
-    data: &Data,
-    channel: ChannelId,
-    id: &str,
-    open: crate::services::session_host::terminal_switch::Opener,
-) -> Result<Vec<String>, Error> {
-    use crate::services::session_host::terminal_choice::Mode;
-    let shared = &data.shared;
-    let gate = match shared.begin_mode_switch(channel, id, None).await {
-        Ok((gate, _)) => gate,
-        Err(reply) => return Ok(vec![reply]),
-    };
-    let conversation = known_conversation(data, channel).await;
-    let at = (shared.pg_pool.as_ref(), &data.provider, channel.get());
-    let switch = Switch::admit_mode(at, (Mode::Stream, false), conversation, open).await?;
-    let replies = std::sync::Mutex::new(Vec::new());
-    let say = |text: String| {
-        replies.lock().unwrap().push(text);
-        async { Ok(()) }
-    };
-    let by = (id, "/tuimode", "mode-fixture");
-    run_switch(data, channel, (switch, Ok(gate)), by, say).await?;
-    Ok(replies.into_inner().unwrap())
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub type SayProbe = Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub async fn restart_channel_probed_for_tests(
-    _http: &Arc<serenity::Http>,
-    data: &Data,
-    channel: ChannelId,
-    identity: (&str, &'static str, u64),
-    probe: SayProbe,
-) -> Result<Vec<String>, Error> {
-    let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let written = replies.clone();
-    let say = move |text: String| {
-        let (written, probe) = (written.clone(), probe.clone());
-        async move {
-            probe(text.clone()).await;
-            written.lock().unwrap().push(text);
-            Ok::<(), Error>(())
-        }
-    };
-    restart_channel(data, channel, identity, say).await?;
-    let replies = replies.lock().unwrap().clone();
-    Ok(replies)
 }

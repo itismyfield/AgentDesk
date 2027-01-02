@@ -1,27 +1,23 @@
 use crate::services::chat::outbound::bot_http;
 #[cfg(unix)]
-#[cfg(test)]
 #[path = "agent_text_command_e2e_tests.rs"]
-mod agent_text_command_e2e;
+pub mod agent_text_command_e2e;
 #[cfg(unix)]
-#[cfg(test)]
 #[path = "busy_inject_e2e_tests.rs"]
-mod busy_inject_e2e;
+pub mod busy_inject_e2e;
 #[cfg(unix)]
-#[cfg(test)]
 #[path = "cancel_backstop_e2e_tests.rs"]
-mod cancel_backstop_e2e;
+pub mod cancel_backstop_e2e;
 #[cfg(test)]
 #[path = "catch_up_pagination_e2e_tests.rs"]
 mod catch_up_pagination_e2e;
-#[cfg(test)]
 #[path = "consumed_command_guard_e2e_tests.rs"]
-mod consumed_command_guard_e2e;
+pub mod consumed_command_guard_e2e;
 pub mod mock_support {
     use super::discord_mock::{
         CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID, thread_channel_json,
     };
-    use super::{Data, SharedData, boxed_intake};
+    use super::{Data, GatewayEvent, SharedData};
     use crate::services::chat::outbound::bot_http;
     use poise::serenity_prelude as serenity;
     use std::collections::HashMap;
@@ -110,7 +106,13 @@ pub mod mock_support {
     }
 
     impl DiscordMockState {
-        pub async fn delete_thread(&self, shared: &Arc<SharedData>, thread: u64, parent: u64) {
+        pub async fn delete_thread(
+            &self,
+            shared: &Arc<SharedData>,
+            thread: u64,
+            parent: u64,
+            receive: GatewayEvent,
+        ) {
             self.extra_channels.lock().unwrap().remove(&thread);
             self.threads.lock().unwrap().remove(&thread);
             let event = serenity::FullEvent::ThreadDelete {
@@ -124,7 +126,7 @@ pub mod mock_support {
                 token: "test-token".into(),
                 provider: shared.provider.clone(),
             };
-            boxed_intake(ctx, &event, &data).await.unwrap();
+            receive(ctx, &event, &data).await.unwrap();
         }
 
         pub fn written_texts(&self) -> Vec<String> {
@@ -236,18 +238,14 @@ mod pending_admission_e2e;
 #[cfg(test)]
 #[path = "prompt_identity_e2e_tests.rs"]
 mod prompt_identity_e2e;
-#[cfg(test)]
 #[path = "queue_recovery_e2e_tests.rs"]
-mod queue_recovery_e2e;
-#[cfg(test)]
+pub mod queue_recovery_e2e;
 #[path = "registered_bootstrap_e2e_tests.rs"]
-mod registered_bootstrap_e2e;
-#[cfg(test)]
+pub mod registered_bootstrap_e2e;
 #[path = "replay_defer_intake_e2e_tests.rs"]
-mod replay_defer_intake_e2e;
-#[cfg(test)]
+pub mod replay_defer_intake_e2e;
 #[path = "stop_command_catch_up_e2e_tests.rs"]
-mod stop_command_catch_up_e2e;
+pub mod stop_command_catch_up_e2e;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -264,7 +262,7 @@ use crate::services::chat::turn_completion_events::{
     TurnCompletionEvent, subscribe_turn_completion_events,
 };
 use crate::services::chat::{
-    ChannelMailboxSnapshot, Data, Error, ProviderKind, SharedData, input, mailbox_snapshot,
+    ChannelMailboxSnapshot, Data, Error, ProviderKind, SharedData, mailbox_snapshot,
     mailbox_try_start_turn, runtime_store,
 };
 use crate::services::provider::CancelToken;
@@ -304,14 +302,7 @@ pub async fn wait_until(
     .is_ok()
 }
 
-#[inline(never)]
-pub fn boxed_intake<'a>(
-    ctx: &'a serenity::Context,
-    event: &'a serenity::FullEvent,
-    data: &'a Data,
-) -> impl std::future::Future<Output = Result<(), Error>> + 'a {
-    Box::pin(input::handle_event(ctx, event, data))
-}
+pub use crate::services::chat::test_fixtures::GatewayEvent;
 
 fn write_provider_stub(root: &std::path::Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -501,8 +492,13 @@ impl RelayE2eHarness {
         }
     }
 
-    pub async fn deliver_user_message(&self, id: u64, text: &str) -> Result<(), Error> {
-        let mut intake = AbortOnDrop(Some(self.spawn_user_message(id, text)));
+    pub async fn deliver_user_message(
+        &self,
+        id: u64,
+        text: &str,
+        receive: GatewayEvent,
+    ) -> Result<(), Error> {
+        let mut intake = AbortOnDrop(Some(self.spawn_user_message(id, text, receive)));
         match intake.0.as_mut().expect("intake task").await {
             Ok(result) => result,
             Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
@@ -513,30 +509,37 @@ impl RelayE2eHarness {
     pub fn spawn_message(
         &self,
         new_message: serenity::Message,
+        receive: GatewayEvent,
     ) -> tokio::task::JoinHandle<Result<(), Error>> {
         let event = serenity::FullEvent::Message { new_message };
         let (ctx, data) = (self.ctx.clone(), self.clone_data());
-        tokio::spawn(async move { boxed_intake(&ctx, &event, &data).await })
+        tokio::spawn(async move { receive(&ctx, &event, &data).await })
     }
 
     pub fn spawn_user_message(
         &self,
         id: u64,
         text: &str,
+        receive: GatewayEvent,
     ) -> tokio::task::JoinHandle<Result<(), Error>> {
         let event = serenity::FullEvent::Message {
             new_message: user_message(id, text),
         };
         let (ctx, data) = (self.ctx.clone(), self.clone_data());
-        tokio::spawn(async move { boxed_intake(&ctx, &event, &data).await })
+        tokio::spawn(async move { receive(&ctx, &event, &data).await })
     }
 
     pub fn spawn_catch_up(&self) -> tokio::task::JoinHandle<()> {
         let (http, shared) = (self.ctx.http.clone(), self.shared.clone());
         let provider = self.data.provider.clone();
         tokio::spawn(async move {
-            crate::services::chat::catch_up::catch_up_missed_messages(&http, &shared, &provider)
-                .await
+            crate::services::chat::catch_up::catch_up_missed_messages(
+                &http,
+                crate::services::chat::messenger::READER,
+                &shared,
+                &provider,
+            )
+            .await
         })
     }
 
@@ -653,6 +656,7 @@ impl RelayE2eHarness {
     pub async fn run_catch_up(&self) {
         crate::services::chat::catch_up::catch_up_missed_messages(
             &self.ctx.http,
+            crate::services::chat::messenger::READER,
             &self.shared,
             &self.data.provider,
         )
@@ -796,7 +800,10 @@ mod headless_turn_provider_tests {
         .await
         .unwrap();
         assert!(
-            matches!(result, Err(input::HeadlessTurnStartError::InvalidTarget(_))),
+            matches!(
+                result,
+                Err(crate::services::chat::input::HeadlessTurnStartError::InvalidTarget(_))
+            ),
             "{result:?}"
         );
         assert!(

@@ -7,6 +7,8 @@ use crate::services::chat::a2ui::OPENUI;
 use crate::services::chat::cards::receipt::{ResendAttachments, app, recover};
 #[cfg(unix)]
 use crate::services::chat::shared_state::ClaudeTurn;
+#[cfg(unix)]
+use crate::services::chat::test_fixtures::GatewayEvent;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 use axum::{
@@ -2213,33 +2215,31 @@ async fn a2ui_chart_png_multipart_publication() {
 }
 
 #[cfg(unix)]
-#[test]
-fn a2ui_modal_submit_routes_through_intake_gate() {
+pub fn a2ui_modal_submit_routes_through_intake_gate(handle: GatewayEvent) {
     crate::config::snapshot_reader_support::isolated(|| {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(modal_roundtrip(false));
+            .block_on(modal_roundtrip(false, handle));
     });
 }
 
 #[cfg(unix)]
-#[test]
-fn a2ui_modal_select_is_picked_on_card_and_submitted_with_form() {
+pub fn a2ui_modal_select_is_picked_on_card_and_submitted_with_form(handle: GatewayEvent) {
     crate::config::snapshot_reader_support::isolated(|| {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(modal_roundtrip(true));
+            .block_on(modal_roundtrip(true, handle));
     });
 }
 
 #[cfg(unix)]
-async fn modal_roundtrip(select: bool) {
+async fn modal_roundtrip(select: bool, handle: GatewayEvent) {
     use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
-    use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
     use poise::serenity_prelude::{FullEvent, Interaction};
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(
@@ -2299,9 +2299,7 @@ async fn modal_roundtrip(select: bool) {
     };
     let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
     let edits_before = f.mock.lock().unwrap().edits.len();
-    Box::pin(input::handle_event(&ctx, &event, &data))
-        .await
-        .unwrap();
+    handle(&ctx, &event, &data).await.unwrap();
     let callback = f.mock.lock().unwrap().callbacks[0].clone();
     assert_eq!(callback["type"], 9);
     assert_eq!(callback["data"]["components"][0]["type"], 1);
@@ -2329,25 +2327,19 @@ async fn modal_roundtrip(select: bool) {
         }
     };
     super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
-        Box::pin(input::handle_event(&ctx, &submission(10, 9002, "1"), &data))
+        handle(&ctx, &submission(10, 9002, "1"), &data)
             .await
             .unwrap();
         assert!(f.mock.lock().unwrap().inputs.is_empty());
         for (id, bad) in [(9005, "1,2"), (9006, "")] {
-            Box::pin(input::handle_event(&ctx, &submission(9, id, bad), &data))
-                .await
-                .unwrap();
+            handle(&ctx, &submission(9, id, bad), &data).await.unwrap();
             assert!(f.mock.lock().unwrap().inputs.is_empty());
         }
         let (a, b) = (
             submission(9, 9003, "-1,245.25"),
             submission(9, 9004, "-1,245.25"),
         );
-        tokio::try_join!(
-            Box::pin(input::handle_event(&ctx, &a, &data)),
-            Box::pin(input::handle_event(&ctx, &b, &data))
-        )
-        .unwrap();
+        tokio::try_join!(handle(&ctx, &a, &data), handle(&ctx, &b, &data)).unwrap();
     })
     .await;
     {
@@ -2385,16 +2377,18 @@ fn on_desk(
 }
 
 #[cfg(unix)]
-#[test]
-fn only_authorized_discord_humans_can_pick_pg() {
+pub fn only_authorized_discord_humans_can_pick_pg(handle: GatewayEvent) {
     crate::config::snapshot_reader_support::isolated(|| {
-        crate::test_support::wait::join_within(std::thread::spawn(check_discord_pick), WAIT_CAP);
+        crate::test_support::wait::join_within(
+            std::thread::spawn(move || check_discord_pick(handle)),
+            WAIT_CAP,
+        );
     });
 }
 
 #[cfg(unix)]
-fn check_discord_pick() {
-    use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
+fn check_discord_pick(handle: GatewayEvent) {
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
     use crate::services::session_host::HostKind;
     use poise::serenity_prelude::{FullEvent, Interaction};
     with_registered_desk(HostKind::HerdrCore, 86_030_061, async |desk| {
@@ -2436,9 +2430,7 @@ fn check_discord_pick() {
             new_message.author.bot = true;
             new_message.content = "허용".into();
             let event = FullEvent::Message { new_message };
-            Box::pin(input::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            handle(&ctx, &event, &data).await.unwrap();
             assert!(!hook.is_finished() && desk.keys().is_empty());
             assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
             assert!(desk.core.world().sessions[0].typed.is_empty());
@@ -2463,9 +2455,7 @@ fn check_discord_pick() {
             let event = FullEvent::InteractionCreate {
                 interaction: Interaction::Component(button),
             };
-            Box::pin(input::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            handle(&ctx, &event, &data).await.unwrap();
             if !accepted {
                 assert!(!hook.is_finished() && desk.keys().is_empty());
                 assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
@@ -6029,9 +6019,8 @@ async fn retire_question(desk: &Desk<'_>) {
 }
 
 #[cfg(unix)]
-#[test]
-fn an_archived_choice_waits_for_its_thread_to_reopen_pg() {
-    use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
+pub fn an_archived_choice_waits_for_its_thread_to_reopen_pg(handle: GatewayEvent) {
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
     use crate::services::session_host::HostKind;
     use poise::serenity_prelude::FullEvent;
 
@@ -6056,9 +6045,7 @@ fn an_archived_choice_waits_for_its_thread_to_reopen_pg() {
                 "type":11,"name":"desk","thread_metadata":{"archived":false,"auto_archive_duration":60}
             })).unwrap();
             let event = FullEvent::ThreadUpdate { old: None, new };
-            Box::pin(input::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            handle(&ctx, &event, &data).await.unwrap();
             let card = desk.shown(1).await;
             let checked = Arc::new(Notify::new());
             desk.discord.lock().unwrap().archive_after_read = Some(checked.clone());
@@ -6070,9 +6057,7 @@ fn an_archived_choice_waits_for_its_thread_to_reopen_pg() {
                 discord.archive_after_read = None;
                 discord.archived = false;
             }
-            Box::pin(input::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            handle(&ctx, &event, &data).await.unwrap();
             await_within(desk.keyed.notified(), WAIT_CAP).await;
             desk.closed_with(1, "거절").await;
             assert_eq!(desk.keys(), ["esc"]);
