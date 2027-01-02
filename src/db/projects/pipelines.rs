@@ -56,6 +56,7 @@ impl Revision {
             let replaced = by.ids().find(|id| !plain(id));
             if let Some(stage) = replaced.or_else(|| self.altered(by, &draft.definition)) {
                 let (from, n) = (&by.project, by.revision);
+                let from = if from.is_empty() { "원본" } else { from };
                 let rule = format!(
                     "{stage} 단계는 {from} 프로젝트의 {n}번째 정의에서 가져왔어요. \
                     원본에서 고치거나 묶음({})을 떼어 낸 뒤 고쳐 주세요.",
@@ -83,10 +84,13 @@ impl From<Revision> for Draft {
 }
 
 fn refused_use(reason: &str, by: &Use, rule: String) -> ProjectError {
-    invalid(reason, rule)
+    let refused = invalid(reason, rule)
         .with_context("name", &by.name)
-        .with_context("project", &by.project)
-        .with_context("revision", by.revision)
+        .with_context("revision", by.revision);
+    match &*by.project {
+        "" => refused,
+        project => refused.with_context("project", project),
+    }
 }
 
 fn distinct(uses: &[Use]) -> Result<()> {
@@ -98,32 +102,44 @@ fn distinct(uses: &[Use]) -> Result<()> {
     Err(refused_use("shared_stage_name_repeated", by, rule))
 }
 
-struct Origin {
-    visible: bool,
-    revision: Option<Revision>,
-}
-
 async fn origin(
     conn: &mut PgConnection,
     project: &str,
     revision: Option<i64>,
     owner: &str,
-) -> Result<Option<Origin>> {
-    let row: Option<(bool, Option<Json<Revision>>)> = sqlx::query_as(
-        "SELECT NOT p.private OR p.owner_user_id = $3, to_jsonb(r) FROM projects p
+) -> Result<Option<Option<Revision>>> {
+    let row: Option<Option<Json<Revision>>> = sqlx::query_scalar(
+        "SELECT to_jsonb(r) FROM projects p
          LEFT JOIN project_pipeline_revisions r
              ON r.project_id = p.id AND r.revision = COALESCE($2, p.pipeline_revision)
-         WHERE p.id = $1",
+         WHERE p.id = $1 AND (NOT p.private OR p.owner_user_id = $3)",
     )
     .bind(project)
     .bind(revision)
     .bind(owner)
     .fetch_optional(conn)
     .await?;
-    Ok(row.map(|(visible, revision)| Origin {
-        visible,
-        revision: revision.map(|row| row.0),
-    }))
+    Ok(row.map(|revision| revision.map(|row| row.0)))
+}
+
+pub async fn veil(conn: &mut PgConnection, revisions: &mut [Revision]) -> Result<()> {
+    let listed = revisions.iter().flat_map(Revision::uses);
+    let listed: Vec<&str> = listed.map(|by| &*by.project).collect();
+    let visible: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT o.id FROM projects o JOIN projects p ON p.id = $2
+         WHERE o.id = ANY($1) AND (NOT o.private OR o.owner_user_id = p.owner_user_id)",
+    )
+    .bind(&listed)
+    .bind(revisions.first().map(|by| &*by.project_id))
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect();
+    let uses = revisions.iter_mut().flat_map(|by| by.uses.iter_mut());
+    for by in uses.flatten().filter(|by| !visible.contains(&by.project)) {
+        by.project.clear();
+    }
+    Ok(())
 }
 
 async fn fetch(conn: &mut PgConnection, (id, owner): (&str, &str), by: &Use) -> Result<Vec<Value>> {
@@ -134,31 +150,33 @@ async fn fetch(conn: &mut PgConnection, (id, owner): (&str, &str), by: &Use) -> 
     }
     let gone = |what: String| refused_use("shared_stage_missing", by, what);
     let found = origin(conn, from, Some(n), owner).await?;
-    let found = found.ok_or_else(|| gone(format!("원본 프로젝트({from})를 찾지 못했어요.")))?;
-    if !found.visible {
-        let rule = format!("비공개 프로젝트({from})의 단계는 주인이 같을 때만 가져올 수 있어요.");
-        return Err(refused_use("shared_stage_private", by, rule));
-    }
-    let source = found.revision;
+    let source = found.ok_or_else(|| gone(format!("원본 프로젝트({from})를 찾지 못했어요.")))?;
     let source = source.ok_or_else(|| gone(format!("{from} 프로젝트에 {n}번째 정의가 없어요.")))?;
     let first = source.uses().iter().find_map(|first| {
         let stage = first.ids().find(|id| by.stages.iter().any(|s| s == id))?;
-        Some((first, stage))
+        Some((first.clone(), stage))
     });
-    if let Some((first, stage)) = first {
-        let rule = format!(
-            "{from}의 {stage} 단계도 가져온 단계예요. 첫 원본인 {} 프로젝트의 {}번째 정의에서 \
-            바로 가져와 주세요.",
-            first.project, first.revision
-        );
+    if let Some((mut first, stage)) = first {
+        let mut rule = format!("{from}의 {stage} 단계도 가져온 단계예요.");
+        if origin(conn, &first.project, None, owner).await?.is_some() {
+            rule += &format!(
+                " 첫 원본인 {} 프로젝트의 {}번째 정의에서 바로 가져와 주세요.",
+                first.project, first.revision
+            );
+        } else {
+            first.project.clear();
+        }
         return Err(refused_use("shared_stage_nested", by, rule)
             .with_context("stage", stage)
             .with_context("origin", first));
     }
+    let lost = |id: &&String| stage_of(&source.definition, id).is_none();
+    if let Some(stage) = by.stages.iter().find(lost) {
+        let rule = format!("{from}의 {n}번째 정의에 {stage} 단계가 없어요.");
+        return Err(gone(rule).with_context("stage", stage));
+    }
     let stages = by.expand(&source.definition);
-    stages.map_err(|stage| {
-        gone(format!("{from}의 {n}번째 정의에 {stage} 단계가 없어요.")).with_context("stage", stage)
-    })
+    stages.map_err(|problem| refused(vec![problem]))
 }
 
 pub async fn expand(
@@ -206,9 +224,8 @@ pub async fn updates(
     let mut updates = Vec::new();
     for by in current.uses() {
         let found = origin(conn, &by.project, None, owner).await?;
-        let latest = found.filter(|found| found.visible);
-        let latest = latest.and_then(|found| found.revision);
-        let Some(latest) = latest.filter(|latest| latest.revision > by.revision) else {
+        let newer = |latest: &Revision| latest.revision > by.revision;
+        let Some(latest) = found.flatten().filter(newer) else {
             continue;
         };
         let own: Option<Vec<_>> = by
@@ -260,7 +277,9 @@ pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
             .reason
             .insert_str(0, &format!("구현 설명 시험 중 {done}/{TRIAL_ITEMS} · "));
     }
-    Ok(rows.into_iter().map(|row| row.0).collect())
+    let mut rows: Vec<Revision> = rows.into_iter().map(|row| row.0).collect();
+    veil(&mut *pool.acquire().await?, &mut rows).await?;
+    Ok(rows)
 }
 
 pub async fn candidates(pool: &PgPool, project: &str) -> Result<Vec<Value>> {
@@ -282,6 +301,12 @@ pub struct Saved {
     revision: i64,
     new_definition_items: i64,
     old_definition_items: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    definition: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    uses: Option<Vec<Use>>,
 }
 
 pub async fn save(
@@ -337,6 +362,9 @@ pub async fn save_locked(
             .with_context("current_revision", current.revision)
             .with_context("current_actor", current.actor));
     }
+    let mut shown = current.clone();
+    veil(tx, std::slice::from_mut(&mut shown)).await?;
+    let told = shown.carry(draft)?;
     let uses = current.carry(draft)?;
     if !project.goals.is_empty() {
         project.check_goals(workspaces, &parse(&draft.definition)?)?;
@@ -372,11 +400,14 @@ pub async fn save_locked(
         let saved = json!({"revision": project.pipeline_revision, "reason": reason});
         record(tx, project.at(), "pipeline_saved", actor, saved).await?;
     }
+    let shared = !draft.uses.is_empty() || !draft.detach.is_empty();
     Ok(Saved {
         dry_run,
         revision: project.pipeline_revision,
         new_definition_items,
         old_definition_items,
+        definition: shared.then(|| draft.definition.clone()),
+        uses: shared.then_some(told),
     })
 }
 

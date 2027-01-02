@@ -355,6 +355,8 @@ pub struct Problem {
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineUse"))]
 pub struct Use {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<String>", optional))]
     pub project: String,
     pub revision: i64,
     pub name: String,
@@ -400,37 +402,65 @@ impl Use {
         self.stages.iter().map(|id| self.bound(id))
     }
 
-    pub fn expand(&self, source: &Value) -> Result<Vec<Value>, &str> {
-        let stages = self.stages.iter().map(|id| {
-            let mut stage = stage_of(source, id).ok_or(id.as_str())?.clone();
-            self.rename(&mut stage);
-            Ok(stage)
-        });
-        stages.collect()
+    pub fn expand(&self, source: &Value) -> Result<Vec<Value>, Problem> {
+        let mut unused: BTreeSet<&str> = self.bind.keys().map(String::as_str).collect();
+        let mut stages = Vec::new();
+        for id in &self.stages {
+            let mut stage = stage_of(source, id).cloned().ok_or_else(|| {
+                let detail = format!("원본에 {id} 단계가 없으니 있는 단계로 바꿔 주세요.");
+                unknown(format!("stages.{id}"), detail)
+            })?;
+            self.rename(id, &mut stage, &mut unused)?;
+            stages.push(stage);
+        }
+        if let Some(id) = unused.first() {
+            let detail = format!("묶음에서 쓰지 않는 {id} 이름이 bind에 있으니 빼 주세요.");
+            return Err(unknown(format!("bind.{id}"), detail));
+        }
+        Ok(stages)
     }
 
-    fn rename(&self, stage: &mut Value) {
-        let rename = |place: &mut Value| {
-            if let Value::String(id) = place {
-                *id = self.bound(id).to_owned();
+    fn rename(
+        &self,
+        stage_id: &str,
+        stage: &mut Value,
+        unused: &mut BTreeSet<&str>,
+    ) -> Result<(), Problem> {
+        let mut rename = |field: &str, id: &str| {
+            unused.remove(id);
+            if self.bind.contains_key(id) || self.stages.iter().any(|own| own == id) {
+                return Ok(self.bound(id).to_owned());
             }
+            let detail = format!(
+                "가져오지 않는 {id} 단계를 가리키니 bind에 이 프로젝트의 단계를 적어 주세요."
+            );
+            Err(unknown(format!("stages.{stage_id}.{field}"), detail))
         };
-        for field in ["id", "judges"] {
-            stage.get_mut(field).into_iter().for_each(rename);
-        }
-        let needs = stage.get_mut("needs").and_then(Value::as_array_mut);
-        needs.into_iter().flatten().for_each(rename);
-        match stage.get_mut("on_fail") {
-            Some(Value::Object(targets)) => targets.values_mut().for_each(rename),
-            Some(target) => rename(target),
-            None => (),
+        for field in ["id", "judges", "needs", "on_fail"] {
+            let places: Vec<&mut Value> = match stage.get_mut(field) {
+                Some(Value::Array(ids)) => ids.iter_mut().collect(),
+                Some(Value::Object(targets)) => targets.values_mut().collect(),
+                Some(id) => vec![id],
+                None => Vec::new(),
+            };
+            for place in places {
+                if let Value::String(id) = place {
+                    *id = rename(field, id)?;
+                }
+            }
         }
         if let Some(Value::String(each)) = stage.get_mut("each")
             && let Some((from, output)) = each.split_once('.')
         {
-            *each = format!("{}.{output}", self.bound(from));
+            *each = format!("{}.{output}", rename("each", from)?);
         }
+        Ok(())
     }
+}
+
+fn unknown(at: String, detail: String) -> Problem {
+    let code = UNKNOWN;
+    Problem { at, code, detail }
 }
 
 pub fn digest(value: &impl Serialize) -> String {

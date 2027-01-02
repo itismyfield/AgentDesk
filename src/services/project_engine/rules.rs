@@ -369,9 +369,8 @@ pub async fn prepare(
         let mut uses = base.uses().iter();
         if let Some(by) = uses.find(|by| base.altered(by, &def).is_some()) {
             let reason = format!(
-                "묶음 ‘{}’의 단계라 원본인 {} 프로젝트에서 고쳐야 해요 · {}",
+                "묶음 ‘{}’의 단계라 원본 프로젝트에서 고쳐야 해요 · {}",
                 by.name,
-                by.project,
                 edit["reason"].as_str().ok_or_else(bad)?
             );
             let note =

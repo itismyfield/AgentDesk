@@ -582,10 +582,14 @@ pub struct PipelineRevisionsResponse {
 }
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
-    let (pipeline, project) = current(&scope, &id).await?;
+    let (mut pipeline, project) = current(&scope, &id).await?;
     let owner = &project.owner_user_id;
-    let updates = pipelines::updates(&mut *scope.conn().await?, &pipeline, owner).await;
+    let mut conn = scope.conn().await?;
+    let updates = pipelines::updates(&mut conn, &pipeline, owner).await;
     let updates = Some(updates.map_err(error)?).filter(|updates| !updates.is_empty());
+    let veiled = pipelines::veil(&mut conn, std::slice::from_mut(&mut pipeline)).await;
+    veiled.map_err(error)?;
+    drop(conn);
     let saved = pipelines::candidates(&scope.pool, &id).await;
     let saved = saved.map_err(error)?;
     let Some(ws) = scope.config.workspaces.get(&project.workspace_id) else {
@@ -784,8 +788,10 @@ pub async fn revision(
     scope: Scope,
     Path((id, n)): Path<(String, i64)>,
 ) -> AppResult<Json<PipelineResponse>> {
-    let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
-    json_result(found.map(|pipeline| PipelineResponse {
+    let mut conn = scope.conn().await?;
+    let mut pipeline = pipelines::get(&mut conn, &id, n).await.map_err(error)?;
+    let veiled = pipelines::veil(&mut conn, std::slice::from_mut(&mut pipeline)).await;
+    json_result(veiled.map(|()| PipelineResponse {
         pipeline,
         options: None,
         updates: None,
