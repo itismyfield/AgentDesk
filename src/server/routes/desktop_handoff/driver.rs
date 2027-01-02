@@ -241,6 +241,44 @@ fn is_security_prompt_window(row: &Value) -> bool {
         .any(matches_security_prompt_identity)
 }
 
+fn normalized_window_field(row: &Value, key: &str) -> Option<String> {
+    row[key]
+        .as_str()
+        .map(normalize_identity)
+        .filter(|value| !value.is_empty())
+}
+
+fn is_verified_target_app_window(
+    row: &Value,
+    target_pid: i64,
+    target_row: &Value,
+    layout: &Value,
+) -> bool {
+    let Some(wid) = row["window_id"].as_u64() else {
+        return false;
+    };
+    let Some(pid) = row["pid"].as_i64() else {
+        return false;
+    };
+    if wid == 0 || target_pid <= 0 || i32::try_from(target_pid).is_err() || pid != target_pid {
+        return false;
+    }
+    let layout_pid = &layout[wid.to_string()]["pid"];
+    if !layout_pid.is_null() && layout_pid.as_i64() != Some(target_pid) {
+        return false;
+    }
+    for key in ["bundle_id", "app", "app_name", "process_name", "owner_name"] {
+        if let (Some(expected), Some(actual)) = (
+            normalized_window_field(target_row, key),
+            normalized_window_field(row, key),
+        ) && expected != actual
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn bounds_state(rect: &Value) -> BoundsState {
     let [x, y, w, h] = ["x", "y", "width", "height"].map(|k| rect[k].as_f64());
     match (x, y, w, h) {
@@ -1081,14 +1119,18 @@ impl Desktop {
             .ok_or(Unavailable)
     }
 
-    async fn window(&self, args: &Value, front: bool) -> Result<Value, HandoffError> {
-        let filter = json!({"session":args["session"],"pid":args["pid"]});
+    async fn app_windows(&self, args: &Value) -> Result<Vec<Value>, HandoffError> {
+        let filter = json!({"session": args["session"], "pid": args["pid"]});
         let list = call(&self.driver_bin, "list_windows", filter).await?;
-        let rows = list
-            .get("windows")
+        list.get("windows")
             .unwrap_or(&list)
             .as_array()
-            .ok_or(Unavailable)?;
+            .cloned()
+            .ok_or(Unavailable)
+    }
+
+    async fn window(&self, args: &Value, front: bool) -> Result<Value, HandoffError> {
+        let rows = self.app_windows(args).await?;
         let mut app = rows.iter().filter(|w| w["pid"] == args["pid"]);
         if !front {
             return app
@@ -1208,18 +1250,30 @@ impl Isolated {
         layout: &Value,
         resized: bool,
     ) {
-        let Ok(rows) = desktop.all_windows(args).await else {
+        let Some(target_window) = args["window_id"].as_u64().filter(|&wid| wid > 0) else {
+            return;
+        };
+        let Some(target_pid) = args["pid"]
+            .as_i64()
+            .filter(|&pid| pid > 0 && i32::try_from(pid).is_ok())
+        else {
+            return;
+        };
+        let Ok(rows) = desktop.app_windows(args).await else {
             return;
         };
         let display_bounds = &layout["display"];
-        let target_window = args["window_id"].as_u64().unwrap_or_default();
+        let target_row = rows.iter().find(|w| {
+            w["pid"].as_i64() == Some(target_pid) && w["window_id"].as_u64() == Some(target_window)
+        });
         let live_ids: HashSet<u64> = rows
             .iter()
+            .filter(|row| row["pid"].as_i64() == Some(target_pid))
             .filter_map(|row| row["window_id"].as_u64())
             .collect();
         let visible_ids: HashSet<u64> = rows
             .iter()
-            .filter(|row| row["is_on_screen"] == true)
+            .filter(|row| row["pid"].as_i64() == Some(target_pid) && row["is_on_screen"] == true)
             .filter_map(|row| row["window_id"].as_u64())
             .collect();
         let active_gone = self
@@ -1232,13 +1286,17 @@ impl Isolated {
         self.followed.retain(|wid| live_ids.contains(wid));
         if let Some(map) = info.get_mut("followed").and_then(Value::as_object_mut) {
             let before_len = map.len();
-            map.retain(|k, _| k.parse::<u64>().is_ok_and(|wid| live_ids.contains(&wid)));
+            map.retain(|k, frame| {
+                frame["pid"].as_i64() == Some(target_pid)
+                    && k.parse::<u64>().is_ok_and(|wid| live_ids.contains(&wid))
+            });
             if map.len() != before_len {
                 ledger_changed = true;
             }
         }
         for row in &rows {
-            if let Some(wid) = row["window_id"].as_u64()
+            if row["pid"].as_i64() == Some(target_pid)
+                && let Some(wid) = row["window_id"].as_u64()
                 && wid != target_window
                 && !self.baseline.contains(&wid)
                 && is_security_prompt_window(row)
@@ -1246,41 +1304,34 @@ impl Isolated {
                 self.ignored.insert(wid);
             }
         }
-        let target_row = rows
-            .iter()
-            .find(|w| w["pid"] == args["pid"] && w["window_id"] == args["window_id"]);
-        let top = rows
-            .iter()
-            .filter(|w| {
-                let Some(wid) = w["window_id"].as_u64() else {
-                    return false;
-                };
-                let Some(pid) = w["pid"].as_i64() else {
-                    return false;
-                };
-                wid > 0
-                    && pid > 0
-                    && i32::try_from(pid).is_ok()
-                    && wid != target_window
-                    && !self.baseline.contains(&wid)
-                    && !self.ignored.contains(&wid)
-                    && w["is_on_screen"] == true
-                    && !is_non_occluding_kind(w)
-                    && matches!(w["layer"].as_i64(), None | Some(0 | 8))
-            })
-            .max_by_key(|w| {
-                (
-                    w["layer"].as_i64().unwrap_or(0),
-                    w["z_index"].as_i64().unwrap_or(i64::MIN),
-                )
-            });
-        if let Some(row) = top {
+        let top = target_row.and_then(|target_row| {
+            rows.iter()
+                .filter(|w| {
+                    let Some(wid) = w["window_id"].as_u64() else {
+                        return false;
+                    };
+                    wid != target_window
+                        && !self.baseline.contains(&wid)
+                        && !self.ignored.contains(&wid)
+                        && w["is_on_screen"] == true
+                        && !is_non_occluding_kind(w)
+                        && !is_security_prompt_window(w)
+                        && matches!(w["layer"].as_i64(), None | Some(0 | 8))
+                        && is_verified_target_app_window(w, target_pid, target_row, layout)
+                })
+                .max_by_key(|w| {
+                    (
+                        w["layer"].as_i64().unwrap_or(0),
+                        w["z_index"].as_i64().unwrap_or(i64::MIN),
+                    )
+                })
+        });
+        if let (Some(target_row), Some(row)) = (target_row, top) {
             let wid = row["window_id"].as_u64().unwrap_or_default();
-            let pid = row["pid"].as_i64().unwrap_or_default();
             let wid_key = wid.to_string();
             let win_args = json!({
                 "session": args["session"],
-                "pid": pid,
+                "pid": target_pid,
                 "window_id": wid,
             });
             let on_virtual = if bounds_state(&row["bounds"]) == BoundsState::Rect {
@@ -1340,7 +1391,7 @@ impl Isolated {
                     .await;
             }
             self.followed.insert(wid);
-            let ahead_of_target = target_row.is_none_or(|target| !is_in_front_of(target, row));
+            let ahead_of_target = !is_in_front_of(target_row, row);
             if self.active_follow != Some(wid) && (active_gone || ahead_of_target) {
                 match call(&desktop.driver_bin, "bring_to_front", win_args).await {
                     Ok(_) => {
@@ -1362,7 +1413,7 @@ impl Isolated {
         if ledger_changed {
             let _ = desktop.record(info);
         }
-        if active_gone {
+        if active_gone && target_row.is_some() {
             let _ = call(&desktop.driver_bin, "bring_to_front", args.clone()).await;
         }
     }
@@ -1465,7 +1516,11 @@ impl Desktop {
         let mut baseline = HashSet::new();
         if same_owner {
             if let Some(map) = info["followed"].as_object() {
-                followed.extend(map.keys().filter_map(|k| k.parse::<u64>().ok()));
+                followed.extend(
+                    map.iter()
+                        .filter(|(_, frame)| frame["pid"] == args["pid"])
+                        .filter_map(|(k, _)| k.parse::<u64>().ok()),
+                );
             }
             if let Some(ids) = info["baseline"].as_array() {
                 baseline.extend(ids.iter().filter_map(Value::as_u64));

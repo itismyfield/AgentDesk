@@ -686,11 +686,13 @@ case "$1 $2" in
 esac
 "#;
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn virtual_display_follows_new_windows_without_exposing_baseline_or_clicking_security_prompts()
-     {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+    fn write_json_atomic(path: &FsPath, tmp_name: &str, value: &Value) {
+        let tmp = path.with_file_name(tmp_name);
+        std::fs::write(&tmp, value.to_string()).unwrap();
+        std::fs::rename(tmp, path).unwrap();
+    }
+
+    fn setup_follow_desktop(root: &FsPath, hash: &str) -> Arc<driver::Desktop> {
         for (name, script) in [("driver", FOLLOW_DRIVER), ("tailremote", FOLLOW_TAILREMOTE)] {
             let path = root.join(name);
             std::fs::write(&path, script).unwrap();
@@ -698,15 +700,48 @@ esac
         }
         let cards_dir = root.join(driver::CARDS);
         std::fs::create_dir_all(&cards_dir).unwrap();
-        let hash = "42".repeat(32);
         let target_doc = json!({"pid": 41, "window_id": 93, "title": "Checkout"});
-        std::fs::write(cards_dir.join(&hash), format!("card\n{target_doc}")).unwrap();
+        std::fs::write(cards_dir.join(hash), format!("card\n{target_doc}")).unwrap();
+        Arc::new(driver::Desktop {
+            driver_bin: Arc::new(root.join("driver")),
+            tailremote: root.join("tailremote"),
+            creation_root: Some(root.to_owned()),
+            backend: Arc::new(fixture::Fake::mac(root)),
+            cards: Default::default(),
+            opening: Default::default(),
+        })
+    }
+
+    fn read_driver_calls(root: &FsPath) -> Vec<Value> {
+        std::fs::read_to_string(root.join("driver.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn virtual_display_follows_new_windows_without_exposing_baseline_or_clicking_security_prompts()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let hash = "42".repeat(32);
+        let desktop = setup_follow_desktop(root, &hash);
 
         let target_row = || {
             json!({
                 "pid": 41, "window_id": 93, "title": "Checkout",
+                "bundle_id": "com.apple.Safari", "app": "Safari",
                 "bounds": {"x": 4, "y": 8, "width": 500, "height": 300},
                 "is_on_screen": true, "layer": 0, "z_index": 10
+            })
+        };
+        let baseline_same_app = |z: i64| {
+            json!({
+                "pid": 41, "window_id": 199, "title": "Existing Personal Tab",
+                "bundle_id": "com.apple.Safari", "app": "Safari",
+                "bounds": {"x": 40, "y": 60, "width": 480, "height": 340},
+                "is_on_screen": true, "layer": 0, "z_index": z
             })
         };
         let baseline_row = |z: i64| {
@@ -727,15 +762,23 @@ esac
         };
         let protected_row = || {
             json!({
-                "pid": 98, "window_id": 206, "title": "Permission",
+                "pid": 41, "window_id": 206, "title": "Permission",
+                "bundle_id": "com.apple.Safari", "app": "Safari",
                 "bounds": {"x": 280, "y": 180, "width": 340, "height": 200},
                 "is_on_screen": true, "layer": 0, "z_index": 110
             })
         };
+        let same_app_security_prompt = || {
+            json!({
+                "pid": 41, "window_id": 211, "title": "System Alert",
+                "kind": "security_prompt",
+                "bundle_id": "com.apple.Safari", "app": "Safari",
+                "bounds": {"x": 260, "y": 160, "width": 320, "height": 180},
+                "is_on_screen": true, "layer": 8, "z_index": 115
+            })
+        };
         let set_windows = |rows: Value| {
-            let tmp = root.join("windows.json.tmp");
-            std::fs::write(&tmp, rows.to_string()).unwrap();
-            std::fs::rename(tmp, root.join("windows.json")).unwrap();
+            write_json_atomic(&root.join("windows.json"), "windows.json.tmp", &rows);
         };
         let extra_frames = || -> Value {
             std::fs::read(root.join("extra-frames"))
@@ -750,20 +793,15 @@ esac
 
         std::fs::write(
             root.join("extra-frames"),
-            json!({"200": {"pid": 55, "window_id": 200, "x": 600, "y": 40, "width": 500, "height": 400}})
-                .to_string(),
+            json!({
+                "199": {"pid": 41, "window_id": 199, "x": 40, "y": 60, "width": 480, "height": 340},
+                "200": {"pid": 55, "window_id": 200, "x": 600, "y": 40, "width": 500, "height": 400}
+            })
+            .to_string(),
         )
         .unwrap();
-        set_windows(json!([target_row(), baseline_row(5)]));
+        set_windows(json!([target_row(), baseline_same_app(4), baseline_row(5)]));
 
-        let desktop = Arc::new(driver::Desktop {
-            driver_bin: Arc::new(root.join("driver")),
-            tailremote: root.join("tailremote"),
-            creation_root: Some(root.to_owned()),
-            backend: Arc::new(fixture::Fake::mac(root)),
-            cards: Default::default(),
-            opening: Default::default(),
-        });
         let opened = {
             let mut cards = desktop.cards.lock().await;
             desktop
@@ -776,22 +814,22 @@ esac
                 .unwrap()
         };
         assert_eq!(opened["shared"], false);
-        assert!(
-            ledger()["baseline"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(200))
-        );
+        let baseline = ledger()["baseline"].as_array().unwrap().clone();
+        assert!(baseline.contains(&json!(199)));
+        assert!(baseline.contains(&json!(200)));
 
         let popup_201 = json!({
             "pid": 41, "window_id": 201, "title": "OAuth Login",
+            "bundle_id": "com.apple.Safari", "app": "Safari",
             "bounds": {"x": 100, "y": 80, "width": 420, "height": 360},
             "is_on_screen": true, "layer": 0, "z_index": 80
         });
         set_windows(json!([
             target_row(),
+            baseline_same_app(98),
             baseline_row(99),
             auth_prompt_row(),
+            same_app_security_prompt(),
             protected_row(),
             popup_201
         ]));
@@ -810,40 +848,15 @@ esac
             ledger()["followed"]["201"],
             json!({"pid": 41, "window_id": 201, "x": 100, "y": 80, "width": 420, "height": 360})
         );
-
-        let app_202 = json!({
-            "pid": 77, "window_id": 202, "title": "Authenticator", "app": "1Password",
-            "bounds": {"x": 120, "y": 90, "width": 380, "height": 320},
-            "is_on_screen": true, "layer": 0, "z_index": 90
-        });
-        set_windows(json!([
-            target_row(),
-            baseline_row(99),
-            auth_prompt_row(),
-            protected_row(),
-            app_202
-        ]));
-        poll_within(
-            async || {
-                (extra_frames()["202"]["x"] == 1200 && foreground() == "202")
-                    .then_some(())
-                    .ok_or_else(|| "waiting for other-app window 202".into())
-            },
-            WAIT_CAP,
-            "follow other-app window 202",
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            ledger()["followed"]["202"],
-            json!({"pid": 77, "window_id": 202, "x": 120, "y": 90, "width": 380, "height": 320})
-        );
-        assert!(ledger()["followed"]["201"].is_null());
+        assert!(ledger()["followed"]["206"].is_null());
+        assert!(ledger()["followed"]["211"].is_null());
 
         set_windows(json!([
             target_row(),
+            baseline_same_app(98),
             baseline_row(99),
             auth_prompt_row(),
+            same_app_security_prompt(),
             protected_row()
         ]));
         poll_within(
@@ -857,27 +870,31 @@ esac
         )
         .await
         .unwrap();
+        assert!(ledger()["followed"]["201"].is_null());
 
-        let app_203 = json!({
-            "pid": 77, "window_id": 203, "title": "Bank App", "app": "Bank",
+        let popup_203 = json!({
+            "pid": 41, "window_id": 203, "title": "Payment Confirm",
+            "bundle_id": "com.apple.Safari", "app": "Safari",
             "bounds": {"x": 140, "y": 100, "width": 400, "height": 300},
             "is_on_screen": true, "layer": 0, "z_index": 95
         });
         set_windows(json!([
             target_row(),
+            baseline_same_app(98),
             baseline_row(99),
             auth_prompt_row(),
+            same_app_security_prompt(),
             protected_row(),
-            app_203
+            popup_203
         ]));
         poll_within(
             async || {
                 (extra_frames()["203"]["x"] == 1200 && foreground() == "203")
                     .then_some(())
-                    .ok_or_else(|| "waiting for window 203".into())
+                    .ok_or_else(|| "waiting for same-app window 203".into())
             },
             WAIT_CAP,
-            "follow window 203 before restore",
+            "follow same-app window 203 before restore",
         )
         .await
         .unwrap();
@@ -910,7 +927,11 @@ esac
         );
         assert_eq!(
             extra_frames()["203"],
-            json!({"pid": 77, "window_id": 203, "x": 140, "y": 100, "width": 400, "height": 300})
+            json!({"pid": 41, "window_id": 203, "x": 140, "y": 100, "width": 400, "height": 300})
+        );
+        assert_eq!(
+            extra_frames()["199"],
+            json!({"pid": 41, "window_id": 199, "x": 40, "y": 60, "width": 480, "height": 340})
         );
         assert_eq!(
             extra_frames()["200"],
@@ -932,9 +953,12 @@ esac
                 "unexpected interactive/inspection call: {call}"
             );
             if matches!(tool, "set_window_frame" | "bring_to_front") {
+                assert_eq!(call[1]["pid"].as_i64(), Some(41), "foreign pid: {call}");
                 let wid = call[1]["window_id"].as_u64();
+                assert_ne!(wid, Some(199), "same-app baseline must never move: {call}");
                 assert_ne!(wid, Some(200), "baseline window must never move: {call}");
                 assert_ne!(wid, Some(205), "CoreAuthA window must never move: {call}");
+                assert_ne!(wid, Some(211), "security prompt must never move: {call}");
             }
         }
         let protected_moves = calls
@@ -947,5 +971,266 @@ esac
                 .iter()
                 .any(|call| call[0] == "bring_to_front" && call[1]["window_id"] == 206)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn virtual_display_never_shares_other_app_or_unverified_new_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let hash = "43".repeat(32);
+        let desktop = setup_follow_desktop(root, &hash);
+
+        let target_row = || {
+            json!({
+                "pid": 41, "window_id": 93, "title": "Checkout",
+                "bundle_id": "com.apple.Safari", "app": "Safari",
+                "bounds": {"x": 4, "y": 8, "width": 500, "height": 300},
+                "is_on_screen": true, "layer": 0, "z_index": 10
+            })
+        };
+        let baseline_same_app = |z: i64| {
+            json!({
+                "pid": 41, "window_id": 199, "title": "Personal Tab",
+                "bundle_id": "com.apple.Safari", "app": "Safari",
+                "bounds": {"x": 40, "y": 60, "width": 480, "height": 340},
+                "is_on_screen": true, "layer": 0, "z_index": z
+            })
+        };
+        let other_app_202 = json!({
+            "pid": 77, "window_id": 202, "title": "Authenticator",
+            "app": "1Password", "bundle_id": "com.agilebits.onepassword7",
+            "bounds": {"x": 120, "y": 90, "width": 380, "height": 320},
+            "is_on_screen": true, "layer": 0, "z_index": 90
+        });
+        let other_app_203 = json!({
+            "pid": 77, "window_id": 203, "title": "Bank App", "app": "Bank",
+            "bounds": {"x": 140, "y": 100, "width": 400, "height": 300},
+            "is_on_screen": true, "layer": 0, "z_index": 95
+        });
+        let other_pid_same_bundle_204 = json!({
+            "pid": 88, "window_id": 204, "title": "Private Safari Profile",
+            "bundle_id": "com.apple.Safari", "app": "Safari",
+            "bounds": {"x": 160, "y": 110, "width": 440, "height": 320},
+            "is_on_screen": true, "layer": 0, "z_index": 98
+        });
+        let missing_pid_207 = json!({
+            "window_id": 207, "title": "Unowned Window",
+            "bounds": {"x": 180, "y": 115, "width": 360, "height": 260},
+            "is_on_screen": true, "layer": 0, "z_index": 99
+        });
+        let mismatched_bundle_208 = json!({
+            "pid": 41, "window_id": 208, "title": "Mismatched Bundle",
+            "bundle_id": "com.other.Private", "app": "Private",
+            "bounds": {"x": 190, "y": 118, "width": 360, "height": 260},
+            "is_on_screen": true, "layer": 0, "z_index": 100
+        });
+        let layout_mismatch_209 = json!({
+            "pid": 41, "window_id": 209, "title": "Layout PID Mismatch",
+            "bundle_id": "com.apple.Safari", "app": "Safari",
+            "bounds": {"x": 200, "y": 120, "width": 360, "height": 240},
+            "is_on_screen": true, "layer": 0, "z_index": 105
+        });
+        let other_app_floating_212 = json!({
+            "pid": 66, "window_id": 212, "title": "Incoming Call", "app": "FaceTime",
+            "bounds": {"x": 220, "y": 130, "width": 320, "height": 220},
+            "is_on_screen": true, "layer": 8, "z_index": 110
+        });
+        let unverified_windows = |extra_row: Option<Value>| {
+            let mut rows = vec![
+                target_row(),
+                baseline_same_app(96),
+                other_app_202.clone(),
+                other_app_203.clone(),
+                other_pid_same_bundle_204.clone(),
+                missing_pid_207.clone(),
+                mismatched_bundle_208.clone(),
+                layout_mismatch_209.clone(),
+                other_app_floating_212.clone(),
+            ];
+            if let Some(row) = extra_row {
+                rows.push(row);
+            }
+            Value::Array(rows)
+        };
+        let set_windows = |rows: Value| {
+            write_json_atomic(&root.join("windows.json"), "windows.json.tmp", &rows);
+        };
+        let extra_frames = || -> Value {
+            std::fs::read(root.join("extra-frames"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_else(|| json!({}))
+        };
+        let ledger = || -> Value {
+            serde_json::from_slice(&std::fs::read(root.join("handoff-display")).unwrap()).unwrap()
+        };
+        let foreground = || std::fs::read_to_string(root.join("foreground")).unwrap_or_default();
+        let list_windows_calls = || {
+            read_driver_calls(root)
+                .into_iter()
+                .filter(|call| call[0] == "list_windows")
+                .count()
+        };
+
+        write_json_atomic(
+            &root.join("extra-frames"),
+            "extra-frames.test-tmp",
+            &json!({
+                "199": {"pid": 41, "window_id": 199, "x": 40, "y": 60, "width": 480, "height": 340}
+            }),
+        );
+        set_windows(json!([target_row(), baseline_same_app(5)]));
+
+        let opened = {
+            let mut cards = desktop.cards.lock().await;
+            desktop
+                .open(
+                    &hash,
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(27),
+                    &mut cards,
+                )
+                .await
+                .unwrap()
+        };
+        assert_eq!(opened["shared"], false);
+
+        write_json_atomic(
+            &root.join("extra-frames"),
+            "extra-frames.test-tmp",
+            &json!({
+                "199": {"pid": 41, "window_id": 199, "x": 40, "y": 60, "width": 480, "height": 340},
+                "209": {"pid": 77, "window_id": 209, "x": 200, "y": 120, "width": 360, "height": 240}
+            }),
+        );
+        set_windows(unverified_windows(None));
+        let before_lists = list_windows_calls();
+        poll_within(
+            async || {
+                (list_windows_calls() >= before_lists + 3)
+                    .then_some(())
+                    .ok_or_else(|| "waiting for watcher ticks with unverified windows".into())
+            },
+            WAIT_CAP,
+            "watcher ignores unverified and other-app windows",
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreground(), "93");
+        assert!(
+            ledger()["followed"]
+                .as_object()
+                .is_none_or(|map| map.is_empty())
+        );
+        for wid in ["202", "203", "204", "207", "208", "212"] {
+            assert!(extra_frames()[wid].is_null(), "window {wid} moved");
+        }
+        assert_eq!(extra_frames()["209"]["x"], 200);
+        assert_eq!(extra_frames()["199"]["x"], 40);
+
+        let verified_popup_210 = json!({
+            "pid": 41, "window_id": 210, "title": "Verified Checkout Popup",
+            "bundle_id": "com.apple.Safari", "app": "Safari",
+            "bounds": {"x": 110, "y": 90, "width": 420, "height": 340},
+            "is_on_screen": true, "layer": 0, "z_index": 50
+        });
+        set_windows(unverified_windows(Some(verified_popup_210)));
+        poll_within(
+            async || {
+                (extra_frames()["210"]["x"] == 1200 && foreground() == "210")
+                    .then_some(())
+                    .ok_or_else(|| "waiting for verified same-app popup 210".into())
+            },
+            WAIT_CAP,
+            "follow verified same-app popup 210 over higher-z other-app windows",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ledger()["followed"],
+            json!({
+                "210": {"pid": 41, "window_id": 210, "x": 110, "y": 90, "width": 420, "height": 340}
+            })
+        );
+
+        set_windows(unverified_windows(None));
+        poll_within(
+            async || {
+                (foreground() == "93")
+                    .then_some(())
+                    .ok_or_else(|| "waiting for target 93 focus restore".into())
+            },
+            WAIT_CAP,
+            "return focus to target 93 while other-app windows remain open",
+        )
+        .await
+        .unwrap();
+        assert!(
+            ledger()["followed"]
+                .as_object()
+                .is_none_or(|map| map.is_empty())
+        );
+
+        let orphan_same_pid_213 = json!({
+            "pid": 41, "window_id": 213, "title": "Orphan Without Target Row",
+            "bundle_id": "com.apple.Safari", "app": "Safari",
+            "bounds": {"x": 150, "y": 120, "width": 400, "height": 300},
+            "is_on_screen": true, "layer": 0, "z_index": 80
+        });
+        set_windows(json!([other_app_202.clone(), orphan_same_pid_213]));
+        let before_orphan_lists = list_windows_calls();
+        poll_within(
+            async || {
+                (list_windows_calls() >= before_orphan_lists + 3)
+                    .then_some(())
+                    .ok_or_else(|| "waiting for watcher ticks without target row".into())
+            },
+            WAIT_CAP,
+            "watcher fails closed when target row is absent",
+        )
+        .await
+        .unwrap();
+        assert!(extra_frames()["213"].is_null());
+        assert!(
+            ledger()["followed"]
+                .as_object()
+                .is_none_or(|map| map.is_empty())
+        );
+
+        {
+            let _guard = desktop.cards.lock().await;
+            desktop.restore(Some(&hash)).await.unwrap();
+        }
+        poll_within(
+            async || {
+                let count = std::fs::read_to_string(root.join("driver.log"))
+                    .unwrap_or_default()
+                    .matches("\"end_session\"")
+                    .count();
+                (count >= 2)
+                    .then_some(())
+                    .ok_or_else(|| format!("end_session count={count}"))
+            },
+            WAIT_CAP,
+            "watcher exits cleanly after restore",
+        )
+        .await
+        .unwrap();
+
+        let calls: Vec<Value> = std::fs::read_to_string(root.join("driver.log"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for call in &calls {
+            let tool = call[0].as_str().unwrap();
+            if matches!(tool, "set_window_frame" | "bring_to_front") {
+                assert_eq!(call[1]["pid"].as_i64(), Some(41), "foreign pid: {call}");
+                let wid = call[1]["window_id"].as_u64();
+                assert!(
+                    matches!(wid, Some(93 | 210)),
+                    "unverified window must never be moved or raised: {call}"
+                );
+            }
+        }
     }
 }
