@@ -894,3 +894,88 @@ fn auto_models_live_reload_changes_picks_and_rejects_invalid() {
         (1, "most")
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn decision_fixture_records_total_and_first_text_counts_for_family_allowlist_and_secret_cases()
+ {
+    use crate::services::chat::terminal::relay_e2e::discord_mock::{
+        self, DecisionFixture, DiscordMockState, NON_OWNER_USER_ID, USER_ID,
+    };
+    use std::sync::atomic::Ordering;
+
+    let dir = tempfile::tempdir().unwrap();
+    let events_path = dir.path().join("fake-discord-events.jsonl");
+    let mock = DiscordMockState::new();
+    *mock.decision_fixture.lock().unwrap() = Some(DecisionFixture::Answer);
+    *mock.events.lock().unwrap() = Some(std::fs::File::create(&events_path).unwrap());
+    let (origin, _, server) = discord_mock::start(mock.clone()).await;
+    let gate = DecisionGate::for_test(
+        Default::default(),
+        [Some("fake-decision-fixture"), None],
+        format!("{origin}/api/v10/decision-fixture"),
+    );
+    let receiver = crate::services::tui_o::ownership::OwnershipGate::default();
+    let allowed = vec!["family-allowed".to_string()];
+    let cases = [
+        ("family-allowed", USER_ID, "오늘 일정 정리해 줘"),
+        ("family-blocked", USER_ID, "가족 모임 사진 정리해 줘"),
+        ("family-allowed", NON_OWNER_USER_ID, "생활 가계부 정리해 줘"),
+        ("family-allowed", USER_ID, "서버 비번은 synthetic9876 야"),
+    ];
+    let settings = AutoModelsConfig::default();
+    for (agent, actor, text) in cases {
+        let opener = Opener::Person {
+            actor: UserId::new(actor),
+            message_id: 1,
+            receiver_epoch: (&receiver, 1),
+        };
+        let can_read = readable_with(&settings, agent, &opener, &allowed, Some(USER_ID));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let chosen =
+            difficulty_with(&settings, Some(&gate), (agent, can_read), text, deadline).await;
+        assert_eq!(chosen, "중", "{agent} {actor}");
+    }
+    assert_eq!(mock.decision_calls.load(Ordering::SeqCst), cases.len());
+    assert_eq!(mock.decision_first_text_calls.load(Ordering::SeqCst), 1);
+    let inputs = mock.decision_inputs.lock().unwrap().clone();
+    assert_eq!(inputs.len(), cases.len());
+    let control: Value = serde_json::from_str(&inputs[0]).unwrap();
+    assert_eq!(control["채널"], "개인·생활");
+    assert_eq!(control["첫 글"], "오늘 일정 정리해 줘");
+    for (idx, withheld) in [
+        (1, "가족 모임 사진 정리해 줘"),
+        (2, "생활 가계부 정리해 줘"),
+        (3, "synthetic9876"),
+    ] {
+        let payload: Value = serde_json::from_str(&inputs[idx]).unwrap();
+        assert_eq!(payload["채널"], "개인·생활");
+        assert!(payload.get("첫 글").is_none(), "{payload}");
+        assert!(!inputs[idx].contains(withheld), "{}", inputs[idx]);
+    }
+    server.abort();
+
+    let log = std::fs::read_to_string(&events_path).unwrap();
+    let records: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|row| row.get("event")?.get("decision_fixture").cloned())
+        .collect();
+    assert_eq!(records.len(), cases.len(), "{log}");
+    assert_eq!(
+        records,
+        vec![
+            json!({"calls": 1, "with_first_text": 1, "has_first_text": true}),
+            json!({"calls": 2, "with_first_text": 1, "has_first_text": false}),
+            json!({"calls": 3, "with_first_text": 1, "has_first_text": false}),
+            json!({"calls": 4, "with_first_text": 1, "has_first_text": false}),
+        ]
+    );
+    for forbidden in [
+        "가족 모임 사진 정리해 줘",
+        "생활 가계부 정리해 줘",
+        "synthetic9876",
+    ] {
+        assert!(!log.contains(forbidden), "event log leaked {forbidden}");
+    }
+}

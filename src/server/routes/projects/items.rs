@@ -158,6 +158,9 @@ pub async fn create(
     body: Body<ItemInput>,
 ) -> AppResult<(StatusCode, Json<ProjectItemResponse>)> {
     let input = strict_body(body)?;
+    if agent && input.acceptance.is_empty() {
+        return Err(error(invalid("acceptance_required", "완료 기준이 없어요")));
+    }
     dependencies(agent, &json!(input))?;
     let item = items::create(&scope.pool, &id, input, &actor).await;
     let view = view(&scope, &id, &item.map_err(error)?.id).await?;

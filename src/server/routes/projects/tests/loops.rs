@@ -2717,7 +2717,10 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     world.sync("OPEN", "", "").await;
     world.status("code", "issue-7", "ready").await;
     for id in ["half", "mine"] {
-        let half = json!({"id": id, "title": "반쪽", "repo": "owner/repo", "issue_number": 7});
+        let half = json!({
+            "id": id, "title": "반쪽", "repo": "owner/repo", "issue_number": 7,
+            "acceptance": [{"id": "done", "text": "된다"}]
+        });
         world.site.done("POST", "/projects/code/items", half).await;
     }
     let cancel = json!({"action": "cancel", "reason": "하지 않기로 했다"});
@@ -3057,7 +3060,10 @@ async fn an_issue_github_does_not_know_holds_back_no_other_pg() {
     for id in ["a", "code"] {
         world.project(id, headless()).await;
     }
-    let lost = json!({"id": "lost", "title": "남는 일", "repo": "owner/repo", "issue_number": 8});
+    let lost = json!({
+        "id": "lost", "title": "남는 일", "repo": "owner/repo", "issue_number": 8,
+        "acceptance": [{"id": "done", "text": "된다"}]
+    });
     world.site.done("POST", "/projects/code/items", lost).await;
     let to = json!({"to_project": "a", "expected_revision": 1, "reason": "옮긴다"});
     let path = "/projects/code/items/lost/move";
