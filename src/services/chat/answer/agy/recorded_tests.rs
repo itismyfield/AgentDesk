@@ -457,11 +457,12 @@ async fn offer_streaming(
     outcome: Option<&str>,
     expected: crate::services::agy_acp::recorded_steering::SteeringOffer,
 ) {
+    let (input, saved) = framed_steering_input(channel, msg, body);
     let mut offer = Box::pin(seat.offer(
         pool,
         token,
         msg,
-        framed_steering_input(channel, msg, body),
+        (input.clone(), saved),
         |action| {
             action();
             true
@@ -473,6 +474,8 @@ async fn offer_streaming(
         frame = peer.next_frame() => frame,
     };
     assert_eq!(frame["method"], "_session/steering");
+    assert_eq!(frame["params"]["sessionId"], peer.session);
+    assert_eq!(frame["params"]["prompt"][0]["text"], input);
     match outcome {
         Some(value) => {
             peer.reply(frame["id"].clone(), serde_json::json!({"outcome": value}))
