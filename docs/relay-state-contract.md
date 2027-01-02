@@ -148,19 +148,19 @@ Paths are written from `src/services/chat/`; a path that starts with
 
 - **Existence is proven by the compiler.** Every `sym:` anchor here has a
   matching real reference in a `#[cfg(test)] mod relay_state_contract_refs`
-  block. The blocks live in `turn_finalizer.rs`, `mailbox_finish.rs`,
-  `recovery_known_ids.rs`, `receipt_settle.rs`, `health/relay_state/lease.rs` and
-  `outbound/o_writer_io.rs` — split by module visibility. A reference is a
+  block. The blocks live in `src/services/chat/session/terminate.rs`,
+  `src/services/chat/queue/mailbox_finish.rs`, `src/services/recovery_known_ids.rs`,
+  `src/services/chat/finish/receipt.rs`, `src/services/turn_ports/relay_state/lease.rs` and
+  `src/services/discord/answer_port.rs` — split by module visibility. A reference is a
   `use <path> as _;` (functions/items), a `let _ = <Type>::<assoc_fn>;`
   (functions and associated functions), or a
   `let _ = |x: &<Type>| { let _ = &x.<field>; };` (fields — `use` cannot name a
   field). Each fails to **compile** if its symbol is renamed, moved, or removed,
-  and `cargo check --workspace --all-targets` (a required CI gate) compiles those
-  blocks. So a rename trips CI regardless of raw strings, macros, or cfg — the
+  and the required Linux lint job compiles those blocks with its workspace
+  all-targets Clippy invocation. So a rename trips CI regardless of raw strings, macros, or cfg — the
   compiler is the source of truth for existence. The block's cfg gate is
   `#[cfg(test)]` or `#[cfg(all(test, unix))]`. `unix` is allowed because the
-  only required PR Rust compile is the `lint` job's clippy (a Linux runner,
-  where `cfg(unix)` is true), so that required job compiles the block; the
+  required `lint` job compiles the block on Linux (where `cfg(unix)` is true); the
   windows lane is advisory/non-required and skipped for relay-only changes, so a
   windows/non-ubuntu gate would run in no required job. The native receipt is
   `#[cfg(unix)]`, so its anchor block is `#[cfg(all(test, unix))]`.
@@ -410,7 +410,7 @@ state.
 
 The unseen-resume baseline was checked against main `538af4dbd`. R5-2 (`47901f438`)
 allows an in-session resume into a first-seen session to be adopted at its SessionStart; it
-does not establish a resume byte boundary (`src/services/claude_tui/source_verify.rs:361–390`).
+does not establish a resume byte boundary (see `verify_claude_source` and `ClaudeHookSource::may_return` in `src/services/claude_tui/source_verify.rs`).
 The boundary-resolution CLI was retired (#7266). Existing durable boundary records remain
 readable. Live unresolved sources stay Pending. Use ordinary `/clear` to start a fresh session,
 following the [current recovery notes](tui-o-writer-canary-runbook.md#9-resolve-an-unseen-resume-boundary).
@@ -427,20 +427,19 @@ following the [current recovery notes](tui-o-writer-canary-runbook.md#9-resolve-
 | With a current binding log, a verified producer exit or a proven successor permits closure at the drained cursor. A verified restart end permits closure through its covered prefix. An incomplete spool or an open official delivery keeps the boundary pending. | `Sources::reconcile_boundary_pending`, `Projection::ended_prefix`, `ChannelStore::first_missed_output` |
 | A missed reply requires a local notice with its time in Korea before the writer records `BoundaryResolved`. The outbox deduplicates the notice across recovery. Replaying the resolved prefix produces no historical post. Later records remain eligible. | `AlarmRouter::missed_output`, `ChannelStore::close_ended_boundary`, `Sources::replay_boundary` |
 
-New Codex rehydration can record `CauseSource::Launch` only when (1) the current spawn nonce
-matches a schema-1 Codex context, tmux session, channel and runtime owner; (2) that context is
-`fresh`, uses `shadow` policy and names no expected native session; (3) the native verifier
-confirms a regular rollout under the provider root, matching UUID/path, CLI non-child metadata
-and stable file identity; and (4) its native creation timestamp is present and no earlier than
-the context. This uses `pane_registration::codex_launch_cause::cause` and
-`verify_codex_hook_source`; the existing earlier-unread-binding guard still overrides Startup.
+The former Codex launch-cause classifier was removed. Launch registration and hook source
+observation now live in `src/services/tui_prompt_dedupe/runtime_binding/codex_hook.rs`.
+`observe_codex_hook_under_source_authority` checks the schema, current execution nonce, channel,
+provider root and prior binding before using `verify_codex_hook_source` to verify the rollout.
+It retains unresolved observations rather than treating them as a confirmed source.
 
-Condition (5), when `first_prompt_digest` is present, requires its SHA-256 to match the first
-real user input's original UTF-8 text. The shared extractor selects that input, excluding
-synthetic records; its trimmed return value is not hashed. Raw text parts are joined with
-newlines without trimming. An incomplete header or prompt, or an unavailable/replaced file,
-defers registration until a later tick; definitive mismatches remain observed. This first-bind
-classification does not reclassify old Pending links, including the investigated sequence 122.
+The execution-end source proof is a separate contract in
+`src/services/codex_tui/execution_end/identity.rs`: `verify_source_for` checks the canonical
+rollout's exact identity, and `fresh_source_evidence` checks fresh mode, the expected policy,
+creation time, and the optional `first_prompt_digest`. The prompt proof hashes the original
+UTF-8 text of the first real user input; text parts are joined with newlines without trimming.
+An incomplete prompt is pending and a definitive mismatch is rejected. This does not infer a
+resume byte boundary.
 
 Hook publication time, elapsed time and EOF alone cannot establish the resume position.
 The writer still accepts verified lineage or explicit binding evidence while a run is active.
