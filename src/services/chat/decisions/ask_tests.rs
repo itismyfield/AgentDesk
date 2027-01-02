@@ -231,6 +231,8 @@ mod forum {
         thread: Option<u64>,
         archived: bool,
         child_archived: bool,
+        child_private: bool,
+        thread_members: Option<Vec<u64>>,
         locked: bool,
         lock_requests: usize,
         messages: Vec<(u64, u64, String)>,
@@ -276,7 +278,14 @@ mod forum {
         use serenity::ChannelType::{Forum as ForumKind, PublicThread, Text};
         let (kind, parent) = match id {
             CHANNEL => (Text, Some(CATEGORY)),
-            CHILD => (PublicThread, Some(CHANNEL)),
+            CHILD => (
+                if forum.child_private {
+                    serenity::ChannelType::PrivateThread
+                } else {
+                    PublicThread
+                },
+                Some(CHANNEL),
+            ),
             FORUM => (ForumKind, None),
             QUIET_FORUM => (ForumKind, Some(CATEGORY)),
             _ => (PublicThread, Some(forum.posted_forum.unwrap_or(FORUM))),
@@ -292,7 +301,7 @@ mod forum {
         if kind == ForumKind {
             channel["available_tags"] = json!([{"id":"1001","name":"작업 공간","moderated":false,"emoji_id":null,"emoji_name":null}]);
         }
-        if kind == PublicThread {
+        if matches!(kind, PublicThread | serenity::ChannelType::PrivateThread) {
             channel["thread_metadata"] = json!({
                 "archived": (id == CHILD && forum.child_archived) || (forum.archived && Some(id) == forum.thread),
                 "locked": forum.locked && Some(id) == forum.thread,
@@ -579,6 +588,81 @@ mod forum {
         Json(message_json(1, discord_mock::BOT_ID, ""))
     }
 
+    fn member_json(user_id: u64, roles: &[u64]) -> Value {
+        let mut member = serenity::Member::default();
+        member.guild_id = serenity::GuildId::new(GUILD);
+        member.user.id = serenity::UserId::new(user_id);
+        member.roles = roles.iter().copied().map(serenity::RoleId::new).collect();
+        serde_json::to_value(member).unwrap()
+    }
+
+    async fn guild_info(State(mock): State<Mock>) -> Response {
+        if mock.lock().unwrap().thread_members.is_none() {
+            return refused(StatusCode::NOT_FOUND);
+        }
+        let mut guild = serenity::Guild::default();
+        guild.id = serenity::GuildId::new(GUILD);
+        guild.owner_id = serenity::UserId::new(discord_mock::BOT_ID);
+        let mut everyone = serenity::Role::default();
+        everyone.id = serenity::RoleId::new(GUILD);
+        everyone.permissions = serenity::Permissions::VIEW_CHANNEL
+            | serenity::Permissions::READ_MESSAGE_HISTORY
+            | serenity::Permissions::SEND_MESSAGES_IN_THREADS;
+        guild.roles.insert(everyone.id, everyone);
+        let mut admin = serenity::Role::default();
+        admin.id = serenity::RoleId::new(700);
+        admin.permissions = serenity::Permissions::ADMINISTRATOR;
+        guild.roles.insert(admin.id, admin);
+        Json(serenity::PartialGuild::from(guild)).into_response()
+    }
+
+    async fn current_user(State(mock): State<Mock>) -> Response {
+        if mock.lock().unwrap().thread_members.is_none() {
+            return refused(StatusCode::NOT_FOUND);
+        }
+        let mut me = serenity::User::default();
+        me.id = serenity::UserId::new(discord_mock::BOT_ID);
+        Json(me).into_response()
+    }
+
+    async fn guild_member(State(mock): State<Mock>) -> Response {
+        if mock.lock().unwrap().thread_members.is_none() {
+            return refused(StatusCode::NOT_FOUND);
+        }
+        Json(member_json(discord_mock::BOT_ID, &[700])).into_response()
+    }
+
+    async fn guild_members(State(mock): State<Mock>) -> Response {
+        if mock.lock().unwrap().thread_members.is_none() {
+            return refused(StatusCode::NOT_FOUND);
+        }
+        Json(json!([
+            member_json(discord_mock::BOT_ID, &[700]),
+            member_json(OWNER, &[]),
+            member_json(STRANGER, &[]),
+        ]))
+        .into_response()
+    }
+
+    async fn thread_members(State(mock): State<Mock>, Path(id): Path<u64>) -> Response {
+        let Some(ids) = mock.lock().unwrap().thread_members.clone() else {
+            return refused(StatusCode::NOT_FOUND);
+        };
+        Json(Value::Array(
+            ids.into_iter()
+                .map(|uid| {
+                    json!({
+                        "id": id.to_string(),
+                        "user_id": uid.to_string(),
+                        "join_timestamp": "2027-01-01T00:00:00Z",
+                        "flags": 0,
+                    })
+                })
+                .collect(),
+        ))
+        .into_response()
+    }
+
     struct Rig {
         db: TestPostgresDb,
         pool: PgPool,
@@ -616,6 +700,11 @@ mod forum {
             .unwrap();
             let mock = Mock::default();
             let app = Router::new()
+                .route("/api/v10/guilds/{g}", get(guild_info))
+                .route("/api/v10/users/@me", get(current_user))
+                .route("/api/v10/guilds/{g}/members/{u}", get(guild_member))
+                .route("/api/v10/guilds/{g}/members", get(guild_members))
+                .route("/api/v10/channels/{id}/thread-members", get(thread_members))
                 .route(
                     "/api/v10/guilds/{g}/channels",
                     get(async |State(mock): State<Mock>| {
@@ -3836,6 +3925,139 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(
             discussion::select(&listed, &rig.shared).await.unwrap(),
             discussion::Selection::Refused
+        );
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn private_thread_does_not_publish_until_forum_viewers_fit_thread_audience_pg() {
+        let rig = Rig::new().await;
+        let http = super::super::publication::command(bot_http::clients(&rig.registry)).unwrap();
+        chat::decision_forums::resolve_or_create(
+            &rig.pool,
+            &http,
+            &Default::default(),
+            serenity::GuildId::new(GUILD),
+            None,
+            "decision",
+            None,
+        )
+        .await
+        .unwrap();
+        rig.mock.lock().unwrap().child_private = true;
+        let id = rig.ask().await;
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
+        assert!(rig.mock.lock().unwrap().post_attempts.is_empty());
+        assert_eq!(
+            rig.read(id).await.publication.publication,
+            PublicationState::Pending
+        );
+        assert!(rig.read(id).await.publication.forum_thread_id.is_none());
+
+        rig.mock.lock().unwrap().thread_members = Some(vec![discord_mock::BOT_ID, OWNER]);
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
+        assert!(rig.mock.lock().unwrap().post_attempts.is_empty());
+        assert_eq!(
+            rig.read(id).await.publication.publication,
+            PublicationState::Pending
+        );
+        assert!(rig.read(id).await.publication.forum_thread_id.is_none());
+
+        rig.mock.lock().unwrap().thread_members = Some(vec![discord_mock::BOT_ID, OWNER, STRANGER]);
+        worker::sweep(
+            &rig.pool,
+            &*rig.registry,
+            bot_http::clients(&rig.registry),
+            &rig.shared,
+        )
+        .await
+        .unwrap();
+        let receipt = rig.read(id).await.publication;
+        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+        assert_eq!(receipt.forum_id.as_deref(), Some("711"));
+        assert_eq!(receipt.forum_thread_id.as_deref(), Some("800"));
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn root_forum_registration_preserves_old_published_forum_guild_link_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        assert!(
+            requests::claim(
+                &rig.pool,
+                id,
+                Some(QUIET_FORUM),
+                None,
+                (12, 13),
+                &["a".into(), "b".into()],
+            )
+            .await
+            .unwrap()
+        );
+        requests::settle_publication(
+            &rig.pool,
+            id,
+            requests::PublicationOutcome::Disabled {
+                thread_id: 801,
+                message_id: 801,
+            },
+        )
+        .await
+        .unwrap();
+        let http = super::super::publication::command(bot_http::clients(&rig.registry)).unwrap();
+        let mut cfg = crate::config::decisions::DecisionsConfig::default();
+        cfg.root_forums_by_guild
+            .insert(GUILD.to_string(), FORUM.to_string());
+        chat::decision_forums::resolve_publication(
+            &rig.pool,
+            &http,
+            &cfg,
+            serenity::GuildId::new(GUILD),
+            Some(serenity::ChannelId::new(CATEGORY)),
+        )
+        .await
+        .unwrap();
+        let old = rig.read(id).await.publication;
+        assert_eq!(old.forum_thread_id.as_deref(), Some("801"));
+        assert_eq!(old.guild_id.as_deref(), Some("500"));
+        let entry = crate::db::decisions::inbox::entry(&rig.pool, id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            entry.thread_url.as_deref(),
+            Some("https://discord.com/channels/500/801")
+        );
+        cfg.quiet_categories.push(CATEGORY.to_string());
+        cfg.quiet_forums_by_category
+            .insert(CATEGORY.to_string(), QUIET_FORUM.to_string());
+        assert_eq!(
+            chat::decision_forums::resolve_publication(
+                &rig.pool,
+                &http,
+                &cfg,
+                serenity::GuildId::new(GUILD),
+                Some(serenity::ChannelId::new(CATEGORY)),
+            )
+            .await
+            .unwrap()
+            .id,
+            QUIET_FORUM
         );
         rig.close().await;
     }
