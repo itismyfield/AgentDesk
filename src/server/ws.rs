@@ -98,32 +98,22 @@ async fn relay(socket: WebSocket, tx: BroadcastTx, last_event_id: Option<String>
     let mut rx = tx.subscribe();
 
     let connected = json!({"type": "connected"}).to_string();
-    if !outlet.send(Message::Text(connected.into())).await {
-        return;
-    }
-
+    let mut backlog = vec![Message::Text(connected.into())];
     if let Some(since) = last_event_id.as_deref().filter(|s| !s.is_empty()) {
         let replayed = tx.replay_since(since);
-        if let Some(reason) = replayed.missed
-            && !outlet.send(resync(reason)).await
-        {
-            return;
-        }
-        for replay in replayed.events {
-            if outlet.shows(&replay)
-                && !outlet
-                    .send(Message::Text(replay.as_ws_message().into()))
-                    .await
-            {
-                return;
-            }
-        }
+        backlog.extend(replayed.missed.map(resync));
+        let shown = replayed.events.iter().filter(|event| outlet.shows(event));
+        backlog.extend(shown.map(|event| Message::Text(event.as_ws_message().into())));
     }
+    let mut backlog = backlog.into_iter();
 
     let send = async {
         let mut ping = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
         loop {
             let frame = tokio::select! {
+                biased;
+                _ = ping.tick() => Message::Ping(vec![].into()),
+                Some(frame) = async { backlog.next() } => frame,
                 result = rx.recv() => match result {
                     Ok(event) if outlet.shows(&event) => Message::Text(event.as_ws_message().into()),
                     Ok(_) => continue,
@@ -133,7 +123,6 @@ async fn relay(socket: WebSocket, tx: BroadcastTx, last_event_id: Option<String>
                     }
                     Err(_) => break,
                 },
-                _ = ping.tick() => Message::Ping(vec![].into()),
             };
             if !outlet.send(frame).await {
                 break;

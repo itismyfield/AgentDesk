@@ -26,7 +26,7 @@ use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex, MutexGuard},
 };
-use transcript::{Frame, Turn};
+use transcript::{Frame, Schedule, Turn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foreground {
@@ -208,6 +208,7 @@ pub struct Snapshot {
     pub foreground: Foreground,
     pub background: Background,
     pub children: Vec<Child>,
+    pub schedule: Schedule,
     source: Option<Source>,
     turn: Option<Turn>,
     revision: u64,
@@ -222,6 +223,7 @@ impl Snapshot {
             foreground: Foreground::Unknown,
             background: Background::Unknown("no_frame"),
             children: Vec::new(),
+            schedule: Schedule::default(),
             source: None,
             turn: None,
             revision: 0,
@@ -437,12 +439,12 @@ pub fn pending_child(session: &str, channel: u64, nonce: &str) -> bool {
 }
 
 #[cfg(unix)]
-pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
+pub(crate) fn work_for_idle_cleanup(session: &str) -> (Background, Schedule) {
     poll::start();
-    observe_with(session, clock(session), false, None, read_caught_up)
-        .map_or(Background::Unknown("read_failed"), |snapshot| {
-            snapshot.background
-        })
+    observe_with(session, clock(session), false, None, read_caught_up).map_or_else(
+        || (Background::Unknown("read_failed"), Schedule::default()),
+        |snapshot| (snapshot.background, snapshot.schedule),
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -577,6 +579,7 @@ fn make_snapshot(
         foreground,
         background,
         children,
+        schedule: frame.schedule.clone(),
         expires,
         source: Some(source),
         turn: frame.turn.clone(),
