@@ -9,6 +9,7 @@ The optional mailbox on the AgentDesk home node supports one Dot account, an opt
 | `dot` | MCP Events and mailbox tools | Off | Signed test callbacks and loopback replies | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
 | `pickle` and `pickle-b` | Pull, final reply and publication | Off | Synthetic key and loopback receiver | Unverified |
 | `muse` | Pull, final reply and publication | Off | Synthetic key and loopback receiver | Unverified |
+| `gemini` | Existing MCP connection: optional pickup and final reply | Off | Mock work grant and loopback receiver | Unverified |
 | Other configured pickup accounts | Pull, final reply and optional publication | Off | Synthetic key and loopback receiver | Unverified |
 
 ## Run locally
@@ -26,7 +27,7 @@ Use the repository's Node.js LTS version from `.nvmrc`. In this directory run `n
 | `ADK_MAILBOX_ISSUER`, `ADK_MAILBOX_INTROSPECTION` | Trusted HTTPS issuer and its fixed RFC 7662 access-token introspection endpoint. Authorization-code flow, exact redirect URIs, state and PKCE S256 belong to the client and IdP; there is no local authorization server or dynamic registration. |
 | `ADK_MAILBOX_CLIENT`, `ADK_MAILBOX_CLIENT_SECRET` | Pre-registered introspection client ID and secret. Only introspection receives them. Never configure a provider token here. |
 | `ADK_MAILBOX_DOT_CLIENT` | Dot’s OAuth client ID. Set this to the app’s registered ID, distinct from the Gemini app. The introspection credentials identify the verifier and are never a fallback. |
-| `ADK_MAILBOX_OWNER`, `ADK_MAILBOX_SERVICE`, `ADK_MAILBOX_CALLBACK_ORIGIN` | One exact IdP subject, one AgentDesk service label mapped exclusively to Dot (default `dot`; `grok`, `grokbot`, `pickle` and `muse` prevent startup), and one approved HTTPS callback origin. No default account or public callback is inferred. |
+| `ADK_MAILBOX_OWNER`, `ADK_MAILBOX_SERVICE`, `ADK_MAILBOX_CALLBACK_ORIGIN` | One exact IdP subject, one AgentDesk service label mapped exclusively to Dot (default `dot`; `grok`, `grokbot`, `pickle`, `muse` and `gemini` prevent startup), and one approved HTTPS callback origin. No default account or public callback is inferred. |
 
 Inject secret values from an OS secret manager; do not commit an environment file or export credentials into shared logs. The dedicated service account must have a working OS credential store. Subscription signing keys are stored there by opaque reference. SQLite holds encrypted request/answer bodies and callback URLs, not bearer tokens, client secrets or signing keys. The process logs neither requests nor payloads. If any key, directory, socket, subscription or grant is missing, no new work is accepted through the affected path.
 
@@ -103,7 +104,7 @@ Enable each account independently. Keep the same state directory and encryption 
 1. Block channel writes and pause internal calls. Keep the old settings, mailbox state and encryption key. Upgrade the home sidecar first, then all AgentDesk servers. Check the existing apps before enabling new accounts.
 2. Choose a unique name matching `[a-z][a-z0-9-]{0,63}`. Avoid Dot, its configured service alias, Grok, Grok Bot and variants of the built-in names. Place the SHA-256 digest of a separate approved Pickle-format key in `ADK_MAILBOX_STATE/<service>.sha256`. Give only that app the key. Uppercase the name, replace **every** hyphen with an underscore, set `ADK_MAILBOX_<ACCOUNT>_PULL=1` and restart the sidecar. No new public route is needed. Keep the same polling interval and JSON contract as Pickle.
 3. Add the same [binding](../../docs/remote-agent-mailbox.md#personal-channels) to both Macs with the service, channel, ingress bot, one `writer_user_id` and a token-only `reply_bot`. Only the owner's accounts can have internal callers. Restart both servers before allowing input. Check one question and one answer.
-4. To retire an account, block channel writes, new internal calls and scheduled notices first. Keep polling until pending questions finish or expire (up to 40 minutes from acceptance). Check queued deliveries. Set `_PULL` to `0` and restart the sidecar. **Keep the variable defined** so accepted replies can finish delivery. Remove the binding and its callers from both Macs and restart both servers.
+4. To retire an account, block channel writes, new internal calls and scheduled notices first. Keep polling until pending questions finish or expire (two hours from acceptance for Gemini, 40 minutes for other pickup accounts). Check queued deliveries. Set `_PULL` to `0` and restart the sidecar. **Keep the variable defined** so accepted replies can finish delivery. Remove the binding and its callers from both Macs and restart both servers.
 5. For rollback, drain pending requests, then restore the sidecar and all AgentDesk servers together with their previous settings. Preserve the mailbox state and encryption key. Never start an older server with new pickup bindings.
 
 Muse uses a `muse_` prefix followed by 64 lowercase hexadecimal characters. Its app sends a saved credential either as `Bearer <key>` or as the bare key, so the `/muse` routes accept both, along with `Muse <key>`. Prefer `Bearer <key>`. Use the same JSON POST contract for pull and reply as Pickle. Expose only the required paths. Keep the schedule comfortably below 40 minutes and verify that the app can authenticate unattended. Disable automation if the app cannot keep credentials private.
@@ -122,7 +123,7 @@ Allow only `work:submit` and `work:read` for this subject and client. Request bo
 
 Only a token whose `client_id` matches `ADK_MAILBOX_WORK_CLIENT` selects local signature verification. The sidecar obtains the HTTPS `jwks_uri` from the configured issuer’s `/.well-known/openid-configuration` and accepts only RS256 `at+jwt` access tokens. It checks the signed issuer, audience, issue time, optional not-before time, expiry, subject, client ID and scopes. Key lookups are shared for 30 seconds, including failures. A newly rotated key may take that long to become usable.
 
-Revoking the app at the issuer can leave an issued token usable until expiry. To block the next work request, remove the principal from the home allowlist and apply the change. To disable all external work, remove the three work settings and restart the sidecar.
+Revoking the app at the issuer can leave an issued token usable until expiry. To block new work submissions, remove the principal from the home allowlist. This does not disable mailbox pickup. To disable pickup, set `ADK_MAILBOX_GEMINI_PULL=0` and restart the sidecar. To disable the whole connection, also remove the three work settings.
 
 Configure `ADK_MAILBOX_WORK_SUBJECT`, `ADK_MAILBOX_WORK_CLIENT` and `ADK_MAILBOX_WORK_TOKEN`. The last value must match the private work token on the home node. Use at least 32 random printable ASCII characters without whitespace and keep it distinct from the Dot publish token. Register the lower-case hex SHA-256 of UTF-8 `JSON.stringify([issuer, resource, subject, clientId])` in [the application allowlist](../../docs/remote-agent-mailbox.md#external-work). Use the exact same strings on both sides.
 
@@ -132,7 +133,11 @@ Gemini can choose an agent from the `agent` field of `submit_work`. The enum lis
 
 Generate a random UUID for each new task. Keep the original UUID for retries and check `work_status` on a conflict. Keep using that ID while the task is waiting or running. Once the task has ended and its original ten-minute approval window has elapsed, even identical submissions conflict. Use a fresh UUID for new work. The original UUID still works for `work_status` and `work_result` during retention.
 
-This grant has no Dot tools or event subscription. Gemini asks for confirmation before every write (`submit_work`). Both `work_status` and `work_result` are read-only. To verify the connection, submit a harmless request. The owner must still review the Decision forum card and press **Start** before the agent runs.
+This grant has no Dot tools or event subscription. Work submission (`submit_work`) remains a write tool. Both `work_status` and `work_result` are read-only. To verify the connection, submit a harmless request. The owner must still review the Decision forum card and press **Start** before the agent runs.
+
+**Optional hourly pickup.** With the work settings above, set `ADK_MAILBOX_GEMINI_PULL=1` on the sidecar and restart it. Set up an [owner-only Gemini channel](../../docs/remote-agent-mailbox.md#personal-channels). On the existing `/mcp` grant, `pickup_request({})` requires `work:read` and returns one `{request_id, text}` or `{empty:true}`. Schedule the app to check on the hour; on an empty result do nothing. Reply using `reply_request({request_id, text})` with `work:submit` before the original two-hour deadline. Use the same ID and answer on retry. Do not ask for a new task ID or start local work to deliver a reply.
+
+These two tools do not require any allowed local work targets. There is no HTTP pickup key, new OAuth scope, webhook or independent publication for Gemini. Direct questions include channel answer instructions; agent questions include search-and-read-only instructions. Verify unattended pickup and reply in the real app before relying on the schedule.
 
 Apply per-source rate limits at the public proxy. The sidecar does not block authenticated clients based on a shared count of HTTP errors. Invalid work input, a conflicting request ID and a busy or rate-limited mailbox each have a distinct fixed error. Other failures hide private details.
 

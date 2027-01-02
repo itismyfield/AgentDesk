@@ -7,6 +7,7 @@ use std::future::Future;
 use tokio::time::Instant;
 
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
+use crate::services::tui_o::store::agy_delivery::HistoryFloor;
 use crate::services::tui_o::writer::confirm::{bounded, first_proof};
 use evidence::{
     CompletedPass, EvidenceScope, FIRST_PASS_AFTER, NotFoundEvidence, PermissionProof, RunScope,
@@ -19,6 +20,13 @@ pub(crate) const PAGES_PER_STEP: usize = 10;
 
 pub trait ProbeRead {
     fn credentials(&self) -> String;
+    fn recorded_floor(
+        &self,
+        _: u64,
+        _: HistoryFloor,
+    ) -> impl Future<Output = Result<Option<ObservedMessage>, String>> + Send {
+        std::future::ready(Err("recorded history access unproven".into()))
+    }
     fn message(
         &self,
         channel: u64,
@@ -49,13 +57,14 @@ pub(crate) struct PassCursor {
     before: Option<u64>,
     started_at: Instant,
     proof: PermissionProof,
-    proof_read: ObservedMessage,
+    proof_read: Option<ObservedMessage>,
     proof_listed: bool,
 }
 
 pub struct ProbeSession {
     pub(in crate::services::tui_o::repost) scope: EvidenceScope,
     proof_ids: Vec<u64>,
+    recorded_floor: Option<HistoryFloor>,
     settled_at: Instant,
     cursor: Option<PassCursor>,
     first: Option<CompletedPass>,
@@ -75,11 +84,23 @@ impl ProbeSession {
         Self {
             scope,
             proof_ids,
+            recorded_floor: None,
             settled_at,
             cursor: None,
             first: None,
             observed: BTreeMap::new(),
             seen: Attribution::default(),
+        }
+    }
+
+    pub fn for_recorded_attempt(
+        scope: EvidenceScope,
+        settled_at: Instant,
+        floor: Option<HistoryFloor>,
+    ) -> Self {
+        Self {
+            recorded_floor: floor,
+            ..Self::new(scope, Vec::new(), settled_at)
         }
     }
 
@@ -163,19 +184,30 @@ impl ProbeSession {
         let (scope, channel) = (&self.scope, self.scope.key.unit().channel_id);
         let verify = |id, read| Some((PermissionProof::verify(scope, id, &read)?, read));
         let read = |id| reader.message(channel, id);
-        match first_proof(&self.proof_ids, read, verify).await {
-            Ok(Some((proof, proof_read))) => Ok(PassCursor {
-                number,
-                upper: None,
-                before: None,
-                started_at,
-                proof,
-                proof_read,
-                proof_listed: false,
-            }),
-            Ok(None) => Err(Progress::Incomplete("read permission unproven".into())),
-            Err(error) => Err(Progress::Incomplete(error)),
-        }
+        let unproven = || Progress::Incomplete("read permission unproven".into());
+        let (proof, proof_read) = if let Some(floor) = self.recorded_floor {
+            let read = bounded(reader.recorded_floor(channel, floor))
+                .await
+                .map_err(Progress::Incomplete)?;
+            let proof =
+                PermissionProof::recorded(scope, floor, read.as_ref()).ok_or_else(unproven)?;
+            (proof, read)
+        } else {
+            let (proof, read) = first_proof(&self.proof_ids, read, verify)
+                .await
+                .map_err(Progress::Incomplete)?
+                .ok_or_else(unproven)?;
+            (proof, Some(read))
+        };
+        Ok(PassCursor {
+            number,
+            upper: None,
+            before: None,
+            started_at,
+            proof,
+            proof_read,
+            proof_listed: false,
+        })
     }
 
     async fn scan(
@@ -199,15 +231,17 @@ impl ProbeSession {
             }
             if cursor.before.is_none() {
                 cursor.upper = page.iter().map(|message| message.id).max();
-                let proof = cursor.proof_read.id;
-                if proof > lower && cursor.upper.is_some_and(|upper| proof <= upper) {
-                    let read = cursor.proof_read.clone();
-                    self.observe(&read);
+                if let Some(read) = &cursor.proof_read
+                    && read.id > lower
+                    && cursor.upper.is_some_and(|upper| read.id <= upper)
+                {
+                    self.observe(read);
                 }
             }
             let upper = cursor.upper.unwrap_or(lower);
-            let proof = cursor.proof.message_id();
-            cursor.proof_listed |= page.iter().any(|message| message.id == proof);
+            cursor.proof_listed |= page
+                .iter()
+                .any(|m| m.channel_id == channel && Some(m.id) == cursor.proof.message_id());
             let in_range = page
                 .iter()
                 .filter(|message| message.id > lower && message.id <= upper);
@@ -227,9 +261,9 @@ impl ProbeSession {
     }
 
     fn complete(&mut self, cursor: PassCursor) -> Progress {
-        let proof = cursor.proof.message_id();
-        let above_anchor = proof > self.scope.original_anchor;
-        if above_anchor && (cursor.upper.is_none_or(|upper| proof > upper) || !cursor.proof_listed)
+        if let Some(proof) = cursor.proof.message_id()
+            && proof > self.scope.original_anchor
+            && (cursor.upper.is_none_or(|upper| proof > upper) || !cursor.proof_listed)
         {
             return Progress::Incomplete("history disagrees with the message read by id".into());
         }
