@@ -2,7 +2,7 @@
 
 AgentDesk connects Discord to AI coding tools on your computer so you can give an agent work and read its reply in the same conversation.
 
-<img src="docs/assets/task-reply.gif" width="338" alt="A Discord thread where a request to plan a picnic gets a three-point reply from AgentDesk about nine seconds later.">
+<img src="docs/assets/task-reply.gif" width="676" alt="In a Discord thread, someone asks for a picnic plan for four in English. Claude replies with what to pack and where to sit.">
 
 It is for people who already use Claude Code, Codex, or Antigravity and want to
 reach them away from the terminal, including from a phone. The tools keep
@@ -29,9 +29,15 @@ Write to an agent in its Discord channel, and its answer arrives in the same
 conversation. Each agent can have its own role and workspace. Use `/stop` in
 the conversation to ask the agent to stop.
 
-<!-- docs/assets/switch-ai.gif (not filmed yet): changing the AI in one channel; add the description with the image -->
+Use `/model` to switch from Claude to Codex and continue the conversation
+without repeating your request.
 
-<!-- docs/assets/delegated-progress.gif (not filmed yet): the progress card of delegated work; add the description with the image -->
+<img src="docs/assets/switch-ai.gif" width="480" alt="Claude suggests three picnic snacks. After the user selects GPT-6.3-Astra, Codex picks cheese and crackers from Claude’s list and explains why.">
+
+When one agent hands work to another, a card in the original thread shows
+the progress and the result.
+
+<img src="docs/assets/delegated-progress.gif" width="640" alt="A card tracks a request for five things to pack for a picnic, then turns green and shows part of the packing list.">
 
 ### Answer when an agent needs you
 
@@ -75,9 +81,12 @@ the [projects guide](docs/projects.md).
 ### See more than text
 
 Agents can post cards with buttons, menus, and charts in the conversation. Press
-a button or pick from a menu, and the agent gets your choice. When one agent
-hands work to another, a card shows how far it has come. See the
-[Discord cards guide](docs/discord-cards.md).
+a button or pick from a menu, and the agent gets your choice.
+Interactive card labels and status messages appear in Korean by default.
+
+<img src="docs/assets/card-press.gif" width="600" alt="Below a picnic budget chart, someone picks Lake over Forest and presses Choose this. The status changes from sending to sent, and the agent suggests setting a time and packing the food.">
+
+See the [Discord cards guide](docs/discord-cards.md).
 
 ### Use more than one computer
 
