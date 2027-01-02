@@ -1897,6 +1897,110 @@ async fn verifier_without_a_test_situation_asks_then_checks_the_same_work_pg() {
     world.close(server).await;
 }
 
+async fn assert_item_card(world: &World, tone: &str, headline: &str, why: &str) {
+    use crate::domain::outbound::outbox::CardNotice;
+
+    let lines = item_lines(world).await;
+    let cards: Vec<Value> = sqlx::query_scalar(
+        "SELECT session_notice FROM message_outbox WHERE reason_code = 'project_item'
+         AND session_notice->>'kind' <> 'person'",
+    )
+    .fetch_all(&world.site.pool)
+    .await
+    .unwrap();
+    assert_eq!(cards.len(), 1, "{lines:?}");
+    let card: CardNotice = serde_json::from_value(cards.into_iter().next().unwrap()).unwrap();
+    let (actual, title) = card.headline();
+    assert_eq!(actual, tone, "{card:?}");
+    assert!(title.contains(headline), "{card:?}");
+    let reason = card.reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains(why) && reason.lines().count() == 1,
+        "{card:?}"
+    );
+    assert!(lines.contains(&card.plain()), "{lines:?}");
+}
+
+#[tokio::test]
+async fn only_the_marked_choice_ends_the_item_without_restarting_design_pg() {
+    for (choice, outcome) in [("drop", "stopped"), ("stop", "granted")] {
+        let mut world = World::open().await;
+        let server = world.serve(SOON);
+        world
+            .shaped("code", thread(), |body| {
+                body["pipeline"]["stages"][0]["name"] = json!("설계");
+            })
+            .await;
+        world.add("code", "fix", "초안").await;
+        let first = world.turn().await;
+        let ask = json!({"status":"needs_decision","question":"설계를 계속할까요?","options":[
+            {"key":"drop","label":"이미 해결된 문제예요","ends_item":true},
+            {"key":"stop","label":"설계 계속하기","ends_item":false}
+        ]});
+        world.report(&first, ask).await;
+        let question = world.question("code", "fix").await;
+        world.decide(&question, Some(choice)).await;
+        let path = format!("/project-runs/{}", question["id"].as_str().unwrap());
+        let settled = world
+            .until(&path, "run", |run| run["state"] == "settled")
+            .await;
+        assert_eq!(settled["outcome"], outcome);
+        if choice == "drop" {
+            drop(server);
+            assert_item_card(&world, "멈춤", "하지 않기로 했어요", "이미 해결된 문제예요").await;
+            let item = world.site.get("/projects/code/items/fix").await;
+            assert_eq!(world.runs(&item["item"]).await.len(), 2);
+            assert!(world.quiet());
+            world.site.close().await;
+        } else {
+            let again = world.turn().await;
+            world.write(&again).await;
+            world.status("code", "fix", "done").await;
+            world.close(server).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_an_item_shows_the_persons_reason_without_a_failure_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "초안").await;
+    let first = world.turn().await;
+    world
+        .report(&first, json!({"status":"pending","check_after_s":600}))
+        .await;
+    world.leave(&first).await;
+    let why = "다른 작업에서 해결했어요";
+    let action = json!({"action":"cancel","reason":why});
+    world
+        .site
+        .done("POST", "/projects/code/items/fix/actions", action)
+        .await;
+    world.status("code", "fix", "cancelled").await;
+    drop(server);
+    assert_item_card(&world, "멈춤", "하지 않기로 했어요", why).await;
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn an_agent_failure_card_includes_the_reported_reason_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.shaped("code", thread(), strict).await;
+    world.add("code", "fix", "초안").await;
+    let first = world.turn().await;
+    let why = "필수 입력 파일이 없어요";
+    world
+        .report(&first, json!({"status":"failed","reason":why}))
+        .await;
+    world.question("code", "fix").await;
+    drop(server);
+    assert_item_card(&world, "실패", "실패", why).await;
+    world.site.close().await;
+}
+
 #[tokio::test]
 async fn a_turn_may_ask_a_person_and_look_again_later_pg() {
     let mut world = World::open().await;
