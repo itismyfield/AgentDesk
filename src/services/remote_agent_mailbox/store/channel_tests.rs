@@ -374,6 +374,18 @@ async fn channel_wait_and_expiry_pg() {
 
 #[tokio::test]
 async fn gemini_channel_and_ask_deadlines_are_isolated_pg() {
+    for service in ["gemini", "duet-2", "duet-3"] {
+        assert_eq!(remote_agents::request_timeout_secs(service, true), 7200);
+        assert_eq!(
+            pull_receipt_prefix(service),
+            "다음 정시 확인 때 가져가요. 받는 곳: "
+        );
+    }
+    assert_eq!(remote_agents::request_timeout_secs("pickle", true), 2400);
+    assert_eq!(
+        pull_receipt_prefix("pickle"),
+        "다음에 확인할 때 가져가요(10분마다). 받는 곳: "
+    );
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let m = mailbox();
