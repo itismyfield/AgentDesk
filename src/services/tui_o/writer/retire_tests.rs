@@ -408,6 +408,7 @@ async fn a_running_claude_writer_keeps_a_replaced_source_that_vanishes_and_retur
             sources
                 .resume(&mut writer, &mut deriver, &mut owed)
                 .unwrap();
+            owed.clear();
             tokio::time::advance(RETIRED_WATCH + std::time::Duration::from_secs(60)).await;
             sources.tend(&mut writer).unwrap();
         }
@@ -417,7 +418,10 @@ async fn a_running_claude_writer_keeps_a_replaced_source_that_vanishes_and_retur
         sources
             .capture(&mut writer, &mut deriver, &mut owed)
             .unwrap();
-        assert!(!owed.is_empty());
+        while let Some(item) = owed.pop_front() {
+            writer.deliver(&item).await;
+        }
+        assert_eq!(harness.port.posts(), ["after return"]);
         assert!(!writer.store().cursor(&old).unwrap().retired);
     }
 }
