@@ -1259,7 +1259,6 @@ async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
     }
 
     drop(hosted);
-    // The queue fixture never starts a terminal process for clear to stop.
     let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
     let cleared = phone
         .post_json(talk, &clear_path, &json!({"reason": "new chat"}))
