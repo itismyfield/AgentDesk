@@ -5067,6 +5067,136 @@ fn streaming_launch_change_defers_during_background_and_blocks_security_changes_
 }
 
 #[test]
+fn resident_deferred_cli_path_change_keeps_witness_consistent_during_background_pg() {
+    use crate::services::chat::recovery::session_reader::first_input;
+
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        settled_on(
+            dialect,
+            false,
+            None,
+            None,
+            "one",
+            async |rig: &mut Rig, log: Log| {
+                let known = rig.selector().await.expect("first conversation");
+                let original = stored(&rig.pool, &rig.owner).await;
+
+                let spawn_bg = r#"{"sessionUpdate":"async_task_spawned","asyncTaskId":"bg-1"}"#;
+                assert!(rig.send(spawn_bg, rig.channel + 11).await.1.is_ok());
+                assert!(agy_acp::holds_background(&original).await.unwrap());
+
+                let mut shared = rig.shared();
+                Arc::get_mut(&mut shared)
+                    .unwrap()
+                    .restart
+                    .current_generation = 2;
+                let resident = first_input(&shared, ChannelId::new(rig.channel), None, true)
+                    .await
+                    .expect("resident relay must accept input after restart");
+                let resident = resident.as_deref();
+                assert_eq!(resident, Some(&original));
+
+                let cli_env = match dialect {
+                    Dialect::Claude => "AGENTDESK_CLAUDE_PATH",
+                    Dialect::Codex => "AGENTDESK_CODEX_PATH",
+                    _ => unreachable!(),
+                };
+                let alt_cli = rig.root.join("alt-bin").join("cli");
+                std::fs::create_dir_all(alt_cli.parent().unwrap()).unwrap();
+                std::fs::write(&alt_cli, CLI).unwrap();
+                std::fs::set_permissions(&alt_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+                {
+                    let _alt = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                        cli_env, &alt_cli,
+                    );
+                    let req = rig.request("during-bg-alt-cli");
+                    let deferred = rig.prepare_with(&req, Some(true), resident).await.expect(
+                        "deferrable cli path change enters resident session during background",
+                    );
+                    assert!(deferred.reattach);
+                    assert_eq!(deferred.nonce(), log.1.execution_nonce);
+                    assert!(!log.sealed());
+                    rig.deliver(&req, deferred, rig.channel + 12).await;
+                    assert_eq!(posts_of(rig, "answer to during-bg-alt-cli"), 1);
+                    assert_eq!(rig.selector().await.as_deref(), Some(known.as_str()));
+                }
+
+                let cswap_cli = rig.root.join("cswap").join("cli");
+                std::fs::create_dir_all(cswap_cli.parent().unwrap()).unwrap();
+                std::fs::write(&cswap_cli, CLI).unwrap();
+                std::fs::set_permissions(&cswap_cli, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+                {
+                    let _cswap =
+                        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                            cli_env, &cswap_cli,
+                        );
+                    let req = rig.request("during-bg-cswap-cli");
+                    let err = rig
+                        .prepare_with(&req, Some(true), resident)
+                        .await
+                        .err()
+                        .expect("cswap cli path change must not enter old resident session");
+                    assert!(
+                        matches!(&err, ProduceFailure::Unsent(reason) if reason == REPLACE_REQUIRED_WAIT),
+                        "{dialect:?} err={err:?}"
+                    );
+                    assert!(!log.sealed());
+                    assert_eq!(stored(&rig.pool, &rig.owner).await, original);
+                }
+
+                {
+                    let _alt = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                        cli_env, &alt_cli,
+                    );
+                    let end_bg = r#"{"sessionUpdate":"async_task_state_update","asyncTaskId":"bg-1","state":"completed"}"#;
+                    let clear_req = rig.request(end_bg);
+                    let still_bg = rig
+                        .prepare_with(&clear_req, Some(true), resident)
+                        .await
+                        .unwrap();
+                    assert!(still_bg.reattach);
+                    rig.deliver(&clear_req, still_bg, rig.channel + 13).await;
+                    assert!(!agy_acp::holds_background(&original).await.unwrap());
+
+                    let after_req = rig.request("after-bg-alt-cli");
+                    let end_core = || {
+                        let mut world = rig.world.lock().unwrap();
+                        world.sessions.last_mut().unwrap().end(None);
+                    };
+                    let replaced = {
+                        let prep = rig.prepare_with(&after_req, Some(true), resident);
+                        tokio::pin!(prep);
+                        tokio::select! {
+                            res = &mut prep => res.unwrap(),
+                            () = log.stopped() => {
+                                end_core();
+                                prep.await.unwrap()
+                            }
+                        }
+                    };
+                    assert!(!replaced.reattach);
+                    assert!(replaced.resumes());
+                    assert_ne!(replaced.nonce(), log.1.execution_nonce);
+                    assert!(log.sealed());
+                    let next_log = rig.serve(&replaced);
+                    rig.deliver(&after_req, replaced, rig.channel + 14).await;
+                    assert_eq!(posts_of(rig, "answer to after-bg-alt-cli"), 1);
+                    assert_eq!(rig.selector().await.as_deref(), Some(known.as_str()));
+
+                    let current = stored(&rig.pool, &rig.owner).await;
+                    assert_ne!(current.execution_nonce, original.execution_nonce);
+                    assert!(agy_acp::close_relay(&current).await.unwrap());
+                    next_log.stopped().await;
+                    end_core();
+                    registry::wait_ended(&current).await;
+                }
+            },
+        );
+    }
+}
+
+#[test]
 fn screen_watch_missing_dir_warns_once_per_path_pg() {
     use crate::db::dispatched_sessions::hosted_execution::external;
     use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
