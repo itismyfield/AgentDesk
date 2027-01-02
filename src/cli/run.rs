@@ -326,6 +326,17 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                     guild_id: guild_id.as_deref(),
                 },
             )),
+            super::args::DiscordAction::ChannelDelete {
+                channel_id,
+                name,
+                guild_id,
+            } => super::direct::run_async(super::direct::cmd_discord_channel_create(
+                super::direct::ChannelAction::Delete {
+                    channel_id: channel_id.get(),
+                    name: &name,
+                    guild_id: guild_id.as_deref(),
+                },
+            )),
             super::args::DiscordAction::ChannelTopic { channel_id, topic } => {
                 super::direct::run_async(super::direct::cmd_discord_channel_create(
                     super::direct::ChannelAction::Topic(channel_id.get(), &topic),

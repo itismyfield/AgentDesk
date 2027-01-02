@@ -638,7 +638,6 @@ mod leader_takeover_tests {
                 reply_bot_identity: 30,
                 display_name: None,
                 service: "pilot",
-                grok_agent: None,
                 mailbox,
                 text: "which day?",
                 timeout_secs: 2,

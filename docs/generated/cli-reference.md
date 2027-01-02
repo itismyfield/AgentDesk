@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 29
-- Commands including nested subcommands: 58
+- Commands including nested subcommands: 59
 
 ## Global options
 
@@ -47,6 +47,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord read`](#agentdesk-discord-read) | Read channel messages |  |
 | [`agentdesk discord category-create`](#agentdesk-discord-category-create) | Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild. |  |
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
+| [`agentdesk discord channel-delete`](#agentdesk-discord-channel-delete) | Delete an unbound Discord channel after verifying its id and exact name |  |
 | [`agentdesk discord channel-topic`](#agentdesk-discord-channel-topic) | Update and verify a registered channel's topic |  |
 | [`agentdesk discord thread-create`](#agentdesk-discord-thread-create) | Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads. |  |
 | [`agentdesk discord thread-archive`](#agentdesk-discord-thread-archive) | Archive a thread after verifying its parent channel. |  |
@@ -337,6 +338,7 @@ Subcommands:
 - `read` — Read channel messages
 - `category-create` — Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild.
 - `channel-create` — Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock.
+- `channel-delete` — Delete an unbound Discord channel after verifying its id and exact name
 - `channel-topic` — Update and verify a registered channel's topic
 - `thread-create` — Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads.
 - `thread-archive` — Archive a thread after verifying its parent channel.
@@ -377,6 +379,18 @@ Usage: `agentdesk discord channel-create [OPTIONS]`
 | `--kind <KIND>` | `text`, `forum` | `True` | Channel kind |
 | `--category-id <CATEGORY_ID>` | `String` |  | Parent category channel id (required for forum) |
 | `--topic <TOPIC>` | `String` |  | Optional channel topic |
+| `--guild-id <GUILD_ID>` | `String` |  | Override the configured guild id |
+
+### `agentdesk discord channel-delete`
+
+Delete an unbound Discord channel after verifying its id and exact name
+
+Usage: `agentdesk discord channel-delete [OPTIONS] <CHANNEL_ID>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<CHANNEL_ID>` | `std::num::NonZeroU64` |  |  |
+| `--name <NAME>` (required) | `String` |  | Exact Discord channel name required to confirm deletion (alias `--expect-name`) |
 | `--guild-id <GUILD_ID>` | `String` |  | Override the configured guild id |
 
 ### `agentdesk discord channel-topic`

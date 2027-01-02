@@ -191,6 +191,65 @@ fn remote_mailbox_case() {
         };
         let channel_unavailable = Arc::new(AtomicBool::new(false));
         let unavailable = channel_unavailable.clone();
+        let make_channel_route = |target_channel: serenity::ChannelId,
+                                  expected_auth: &'static str,
+                                  reply_author: u64| {
+            let recorded = recorded.clone();
+            let ingress_posts = ingress_posts.clone();
+            let history = history.clone();
+            let refused = refused.clone();
+            let lost = lost.clone();
+            let visible = visible.clone();
+            let readable = readable.clone();
+            axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(payload): axum::Json<serde_json::Value>| {
+                let recorded = recorded.clone();
+                let ingress_posts = ingress_posts.clone();
+                let history = history.clone();
+                let refuse = refused.load(SeqCst);
+                let lose_ack = lost.clone();
+                async move {
+                    let sender = headers.get("authorization").and_then(|v| v.to_str().ok());
+                    if sender == Some("Bot test-token") {
+                        let mut reply = discord_mock::user_message(940_632_609_100_001, payload["content"].as_str().unwrap());
+                        reply.channel_id = target_channel;
+                        reply.author.id = serenity::UserId::new(discord_mock::BOT_ID);
+                        reply.author.bot = true;
+                        ingress_posts.lock().unwrap().push(payload);
+                        return axum::Json(reply).into_response();
+                    }
+                    if sender != Some(expected_auth) {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    if refuse {
+                        return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"message":"offline","code":0}))).into_response();
+                    }
+                    let mut messages = history.lock().unwrap();
+                    let mut posts = recorded.lock().unwrap();
+                    if payload["enforce_nonce"] == true
+                        && let Some(i) = posts.iter().position(|p| p["nonce"] == payload["nonce"]) {
+                        return axum::Json(messages[messages.len()-1-i].clone()).into_response();
+                    }
+                    let mut reply = discord_mock::user_message(940_632_609_100_002+messages.len() as u64, payload["content"].as_str().unwrap());
+                    reply.author.id = serenity::UserId::new(reply_author);
+                    reply.author.bot = true;
+                    reply.channel_id = target_channel;
+                    posts.push(payload);
+                    messages.insert(0, reply.clone());
+                    if messages.len() == 7 || lose_ack.swap(false, SeqCst) { return StatusCode::NO_CONTENT.into_response(); }
+                    axum::Json(reply).into_response()
+                }
+            }).get(move || {
+                let history = visible.clone();
+                let show = readable.load(std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    axum::Json(if show {
+                        history.lock().unwrap().iter().filter(|m| m.channel_id == target_channel).cloned().collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    })
+                }
+            })
+        };
         let app = axum::Router::new()
             .route("/api/v10/channels/{id}", axum::routing::get(move |axum::extract::Path(id): axum::extract::Path<u64>, request: Request<Body>| {
                 let forbidden = id == channel.get() && unavailable.load(SeqCst);
@@ -210,49 +269,8 @@ fn remote_mailbox_case() {
                 };
                 axum::Json(discord_mock::discord_user_json(id, "fixture", true)).into_response()
             }))
-            .route("/api/v10/channels/940632609000000/messages",
-            axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(payload): axum::Json<serde_json::Value>| {
-                let recorded=recorded.clone();
-                let ingress_posts = ingress_posts.clone();
-                let history=history.clone();
-                let refuse=refused.load(SeqCst);
-                let lose_ack=lost.clone();
-                async move {
-                    let sender = headers.get("authorization").and_then(|v| v.to_str().ok());
-                    if sender == Some("Bot test-token") {
-                        let mut reply = discord_mock::user_message(940_632_609_100_001, payload["content"].as_str().unwrap());
-                        reply.channel_id = serenity::ChannelId::new(940_632_609_000_000);
-                        reply.author.id = serenity::UserId::new(discord_mock::BOT_ID);
-                        reply.author.bot = true;
-                        ingress_posts.lock().unwrap().push(payload);
-                        return axum::Json(reply).into_response();
-                    }
-                    if sender != Some("Bot fixture-a") {
-                        return StatusCode::FORBIDDEN.into_response();
-                    }
-                    if refuse {
-                        return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"message":"offline","code":0}))).into_response();
-                    }
-                    let mut messages = history.lock().unwrap();
-                    let mut posts = recorded.lock().unwrap();
-                    if payload["enforce_nonce"] == true
-                        && let Some(i) = posts.iter().position(|p| p["nonce"] == payload["nonce"]) {
-                        return axum::Json(messages[messages.len()-1-i].clone()).into_response();
-                    }
-                    let mut reply=discord_mock::user_message(940_632_609_100_002+messages.len() as u64,payload["content"].as_str().unwrap());
-                    reply.author.id=serenity::UserId::new(reply_a);
-                    reply.author.bot=true;
-                    reply.channel_id=serenity::ChannelId::new(940_632_609_000_000);
-                    posts.push(payload);
-                    messages.insert(0,reply.clone());
-                    if messages.len()==7 || lose_ack.swap(false,SeqCst) { return StatusCode::NO_CONTENT.into_response(); }
-                    axum::Json(reply).into_response()
-                }
-            }).get(move || {
-                let history=visible.clone();
-                let show=readable.load(std::sync::atomic::Ordering::SeqCst);
-                async move { axum::Json(if show { history.lock().unwrap().clone() } else { Vec::new() }) }
-            }))
+            .route(&format!("/api/v10/channels/{channel}/messages"), make_channel_route(channel, "Bot fixture-a", reply_a))
+            .route(&format!("/api/v10/channels/{second}/messages"), make_channel_route(second, "Bot fixture-b", reply_b))
             .route(&format!("/api/v10/channels/{pull}/messages"),axum::routing::post(pull_handler.clone()))
             .route(&format!("/api/v10/channels/{pull}/messages/{{*tail}}"),axum::routing::any(pull_handler))
             .fallback(discord_http);
@@ -263,18 +281,18 @@ fn remote_mailbox_case() {
         let replies = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let reply_address = replies.local_addr().unwrap();
         crate::runtime_layout::ensure_credential_layout(root.path()).unwrap();
-        for (name, credential) in [("answer_a", "fixture-a"), ("reader", "fixture-c"), ("grokbot", "fixture-b"), ("provider_bot", "fixture-b"), ("legacy_slot","fixture-b")] {
+        for (name, credential) in [("answer_a", "fixture-a"), ("reader", "fixture-c"), ("muse", "fixture-b"), ("provider_bot", "fixture-b"), ("legacy_slot","fixture-b")] {
             std::fs::write(crate::runtime_layout::credential_token_path(root.path(), name), credential).unwrap();
         }
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
             "agents":[{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
-            "discord":{"bots":{"answer_a":{}, "reader":{}, "grokbot":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
+            "discord":{"bots":{"answer_a":{}, "reader":{}, "muse":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
             "remote_agents": {
-                "publication":{"channel_id":channel.get(),"guild_id":GUILD,"reply_bot_user_id":reply_a},
                 "bindings": [
-                    {"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"dot","reply_bot":"answer_a"},
-                    {"channel_id":second.get(),"ingress_bot_user_id":bot,"service":"grokbot","grok_agent":"sample","reply_bot":"grokbot"},
+                    {"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"answer_a"},
+                    {"channel_id":second.get(),"ingress_bot_user_id":bot,"service":"muse","reply_bot":"muse",
+                     "publication":{"guild_id":GUILD,"reply_bot_user_id":reply_b}},
                     {"channel_id":channel.get()+3,"ingress_bot_user_id":bot,"service":"pilot"},
                     {"channel_id":channel.get()+4,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"absent"},
                     {"channel_id":channel.get()+5,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"no_file"},
@@ -306,7 +324,7 @@ fn remote_mailbox_case() {
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(message.author.id.get());
-            settings.allowed_channel_ids = config.remote_agents.bindings.iter().map(|b| b.channel_id).collect();
+            settings.allowed_channel_ids = config.remote_agents.bindings.iter().filter_map(|b| b.channel_id).collect();
             settings.allow_all_users = true;
             settings.allowed_bot_ids = vec![allowed, notify, bot, reply_a, reply_b];
             settings.allowed_user_ids = vec![unknown];
@@ -321,9 +339,9 @@ fn remote_mailbox_case() {
             let local = mailbox_snapshot(&data.shared, ids::channel_id(channel)).await;
             assert!(!local.holds_input() && local.active_user_message_id.is_none());
         };
-        for (i, disabled) in config.remote_agents.bindings.iter().skip(2).filter(|by| by.channel_id != pull.get()).enumerate() {
+        for (i, disabled) in config.remote_agents.bindings.iter().skip(2).filter(|by| by.channel_id != Some(pull.get())).enumerate() {
             let mut sample = message.clone();
-            let disabled_channel = serenity::ChannelId::new(disabled.channel_id);
+            let disabled_channel = serenity::ChannelId::new(disabled.channel_id.unwrap());
             sample.channel_id = disabled_channel;
             sample.id = serenity::MessageId::new(id + 20 + i as u64);
             let message_id = sample.id.get();
@@ -528,7 +546,7 @@ fn remote_mailbox_case() {
         },WAIT_CAP).await;
         drop(events);
         let mut rebound = config.clone();
-        rebound.remote_agents.bindings[0].reply_bot = Some("grokbot".into());
+        rebound.remote_agents.bindings[0].reply_bot = Some("muse".into());
         let delivery = Arc::new(crate::services::chat::outbound::registry::new_registry());
         delivery.init_bot_tokens().await;
         crate::config_live_reload::install(rebound.clone());
@@ -582,11 +600,19 @@ fn remote_mailbox_case() {
         let long = format!("{}{}  🧪\n@everyone", "한".repeat(1500), "한".repeat(1500));
         let client=reqwest::Client::builder().no_proxy().build().unwrap();
         let publish=|id:uuid::Uuid,text:&str| client.post(format!("http://{reply_address}/publish"))
-            .json(&json!({"publication_id":id,"text":text})).bearer_auth(&token);
+            .json(&json!({"publication_id":id,"service":"muse","text":text})).bearer_auth(&token);
         assert_eq!(publish(publication,&long).send().await.unwrap().status(),StatusCode::FORBIDDEN);
-        std::fs::write(crate::runtime_layout::credential_dir(root.path()).join("mailbox_publish_token"), &token).unwrap();
-        assert_eq!(client.post(format!("http://{reply_address}/publish")).json(&json!({"publication_id":publication,"text":long}))
+        std::fs::write(crate::runtime_layout::credential_dir(root.path()).join("mailbox_publish_muse_token"), &token).unwrap();
+        assert_eq!(client.post(format!("http://{reply_address}/publish")).json(&json!({"publication_id":publication,"service":"muse","text":long}))
             .send().await.unwrap().status(),StatusCode::FORBIDDEN);
+        assert_eq!(client.post(format!("http://{reply_address}/publish")).json(&json!({"publication_id":publication,"text":long})).bearer_auth(&token)
+            .send().await.unwrap().status(),StatusCode::FORBIDDEN);
+        let dot_cap: serde_json::Value = client.post(format!("http://{reply_address}/capabilities")).json(&json!({})).bearer_auth(&token)
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(dot_cap["publish"], json!(false));
+        let muse_cap: serde_json::Value = client.post(format!("http://{reply_address}/capabilities")).json(&json!({"service":"muse"})).bearer_auth(&token)
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(muse_cap["publish"], json!(true));
         let duplicate=|| publish(publication,&long).send();
         let (a,b)=tokio::join!(duplicate(),duplicate());
         assert_eq!(a.unwrap().status(),StatusCode::NO_CONTENT);
@@ -619,12 +645,12 @@ fn remote_mailbox_case() {
         }
         let last=posts.lock().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
         let mut own=discord_mock::user_message(id+50,&last);
-        own.channel_id=channel;
+        own.channel_id=second;
         own.guild_id=Some(serenity::GuildId::new(guild));
-        own.author.id=serenity::UserId::new(reply_a);
+        own.author.id=serenity::UserId::new(reply_b);
         own.author.bot=true;
         input::handle_event(&ctx,&serenity::FullEvent::Message {new_message:own},&data).await.unwrap();
-        assert_no_local_input(channel).await;
+        assert_no_local_input(second).await;
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM remote_agent_requests").fetch_one(&pool).await.unwrap(),5);
         let large = "😀".repeat(4000);
         let held=uuid::Uuid::new_v4();
@@ -739,13 +765,13 @@ fn remote_mailbox_case() {
         input::handle_event(&ctx, &owner, &data).await.unwrap();
         input::handle_event(&ctx, &owner, &data).await.unwrap();
         assert_no_local_input(second).await;
-        let destinations: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT origin_channel_id, service, reply_bot_identity, grok_agent FROM remote_agent_requests
+        let destinations: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT origin_channel_id, service, reply_bot_identity FROM remote_agent_requests
              WHERE discord_message_id IN ($1, $2) ORDER BY discord_message_id",
         ).bind(id.to_string()).bind((id + 12).to_string()).fetch_all(&pool).await.unwrap();
         assert_eq!(destinations, [
-            (channel.to_string(), "dot".to_owned(), reply_a.to_string(), None),
-            (second.to_string(), "grokbot".to_owned(), reply_b.to_string(), Some("sample".to_owned())),
+            (channel.to_string(), "pilot".to_owned(), reply_a.to_string()),
+            (second.to_string(), "muse".to_owned(), reply_b.to_string()),
         ]);
         drop(api);
         driver.abort();

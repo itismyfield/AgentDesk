@@ -55,7 +55,6 @@ pub struct NewRequest<'a> {
     pub reply_bot_identity: u64,
     pub display_name: Option<&'a str>,
     pub service: &'a str,
-    pub grok_agent: Option<&'a str>,
     pub mailbox: &'a Mailbox,
     pub text: &'a str,
     pub timeout_secs: i32,

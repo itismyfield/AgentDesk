@@ -10,7 +10,7 @@ fn mailbox() -> Mailbox {
     }
 }
 
-fn question<'a>(mailbox: &'a Mailbox, id: u64, channel: u64, agent: &'a str) -> NewRequest<'a> {
+fn question<'a>(mailbox: &'a Mailbox, id: u64, channel: u64, text: &'a str) -> NewRequest<'a> {
     NewRequest {
         human_author: true,
         discord_message_id: id,
@@ -18,107 +18,16 @@ fn question<'a>(mailbox: &'a Mailbox, id: u64, channel: u64, agent: &'a str) -> 
         origin_channel_id: channel,
         reply_bot_identity: 30,
         display_name: None,
-        service: "grokbot",
-        grok_agent: Some(agent),
+        service: "pickle",
         mailbox,
-        text: agent,
+        text,
         timeout_secs: 2400,
-    }
-}
-
-fn final_reply(request_id: Uuid, text: &str) -> Reply {
-    Reply {
-        request_id,
-        kind: Kind::GrokFinal,
-        service: None,
-        text: text.to_owned(),
     }
 }
 
 async fn posted(pool: &PgPool) -> Vec<(String, String)> {
     sqlx::query_as("SELECT target,content FROM message_outbox WHERE reason_code LIKE 'remote_agent.%' ORDER BY id")
         .fetch_all(pool).await.unwrap()
-}
-
-#[tokio::test]
-async fn grok_channels_do_not_block_each_other_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let m = mailbox();
-    let a = accept(&pool, question(&m, 101, 21, "first"))
-        .await
-        .unwrap()
-        .request_id;
-    let b = accept(&pool, question(&m, 102, 22, "second"))
-        .await
-        .unwrap()
-        .request_id;
-    let c = accept(&pool, question(&m, 103, 21, "first"))
-        .await
-        .unwrap()
-        .request_id;
-    assert!(begin_wake(&pool, &m, None).await.unwrap().is_empty());
-    let (first, second) = tokio::join!(
-        begin_wake(&pool, &m, Some("first")),
-        begin_wake(&pool, &m, Some("second"))
-    );
-    let first = first.unwrap().pop().unwrap();
-    let second = second.unwrap().pop().unwrap();
-    assert_eq!((first.request_id, second.request_id), (a, b));
-    assert!(first.direct && second.direct);
-    finish_wake(&pool, &m, a, WakeResult::Unknown)
-        .await
-        .unwrap();
-    pool.close().await;
-    let pool = PgPool::connect(&db.database_url).await.unwrap();
-    assert!(
-        accept(&pool, question(&m, 101, 21, "first"))
-            .await
-            .unwrap()
-            .duplicate
-    );
-    assert!(
-        begin_wake(&pool, &m, Some("first"))
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    for _ in 0..2 {
-        receive(&pool, &m, final_reply(b, "B")).await.unwrap();
-    }
-    receive(&pool, &m, final_reply(a, "A")).await.unwrap();
-    assert_eq!(
-        begin_wake(&pool, &m, Some("first"))
-            .await
-            .unwrap()
-            .pop()
-            .unwrap()
-            .request_id,
-        c
-    );
-    finish_wake(&pool, &m, c, WakeResult::Failed("grok_timeout"))
-        .await
-        .unwrap();
-    let messages = posted(&pool).await;
-    assert_eq!(messages.len(), 3);
-    assert_eq!(messages[0], ("channel:22".into(), "B".into()));
-    assert_eq!(messages[1], ("channel:21".into(), "A".into()));
-    let id: i64 =
-        sqlx::query_scalar("SELECT outbox_id FROM remote_agent_requests WHERE request_id=$1")
-            .bind(c)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        destination(&pool, id, &messages[2].1)
-            .await
-            .unwrap()
-            .unwrap()
-            .channel,
-        21
-    );
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test]
@@ -152,7 +61,6 @@ async fn channel_wait_and_expiry_pg() {
     let request = NewRequest {
         service,
         display_name: Some("fixture-reader"),
-        grok_agent: None,
         ..question(&m, 201, 23, "question")
     };
     let id = accept(&pool, request).await.unwrap().request_id;
@@ -176,7 +84,6 @@ async fn channel_wait_and_expiry_pg() {
         &pool,
         NewRequest {
             service,
-            grok_agent: None,
             ..question(&m, 201, 23, "question")
         },
     )
@@ -190,12 +97,16 @@ async fn channel_wait_and_expiry_pg() {
     );
     assert_eq!(registered.receipt.as_ref().unwrap().0, receipt);
     finish_pull_display(tx).await.unwrap();
-    let wake = begin_wake(&pool, &m, None).await.unwrap().pop().unwrap();
+    let wake = begin_wake(&pool, &m, false).await.unwrap().pop().unwrap();
     assert!(wake.direct);
     assert_eq!(wake.request_id, id);
-    let mut reply = final_reply(id, "picked up");
-    reply.kind = Kind::PickleProgress;
-    assert_eq!(receive(&pool, &m, reply).await, Err(Error::Denied));
+    let mismatched = Reply {
+        request_id: id,
+        kind: Kind::PickleProgress,
+        service: None,
+        text: "picked up".into(),
+    };
+    assert_eq!(receive(&pool, &m, mismatched).await, Err(Error::Denied));
     let collected_at = || async {
         sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
             "SELECT collected_at FROM remote_agent_requests WHERE request_id=$1",
@@ -254,7 +165,6 @@ async fn channel_wait_and_expiry_pg() {
             .unwrap();
         let notices = posted(&pool).await;
         assert_eq!(notices.len(), 2 + usize::from(minute >= 40));
-        assert!(notices.iter().all(|(_, text)| text != WAIT_NOTICE));
         if minute >= 40 {
             assert!(notices[2].1.contains("시간이 지났어요"));
         }
@@ -265,7 +175,6 @@ async fn channel_wait_and_expiry_pg() {
         NewRequest {
             service,
             display_name: Some("fixture-reader"),
-            grok_agent: None,
             ..question(&m, 202, 23, "no pickup")
         },
     )
@@ -276,14 +185,13 @@ async fn channel_wait_and_expiry_pg() {
         &pool,
         NewRequest {
             service,
-            grok_agent: None,
             ..question(&m, 203, 23, "same channel")
         },
     )
     .await
     .unwrap()
     .request_id;
-    let wakes = begin_wake(&pool, &m, None).await.unwrap();
+    let wakes = begin_wake(&pool, &m, false).await.unwrap();
     let no_pick = wakes.iter().find(|by| by.request_id == untouched).unwrap();
     for _ in 0..2 {
         receive(
@@ -328,7 +236,7 @@ async fn channel_wait_and_expiry_pg() {
     .unwrap();
     assert_eq!(call.state, "waiting_for_pickup");
     assert!((start..=Utc::now()).contains(&(call.deadline_at - chrono::Duration::minutes(40))));
-    let wake = begin_wake(&pool, &m, None).await.unwrap().pop().unwrap();
+    let wake = begin_wake(&pool, &m, false).await.unwrap().pop().unwrap();
     assert!(!wake.direct);
     assert_eq!(wake.request_id, call.request_id);
     for _ in 0..2 {
@@ -353,7 +261,6 @@ async fn channel_wait_and_expiry_pg() {
         &pool,
         NewRequest {
             service,
-            grok_agent: None,
             ..question(&m, 204, 23, "still delivered")
         },
     )
@@ -361,7 +268,7 @@ async fn channel_wait_and_expiry_pg() {
     .unwrap();
     assert_eq!(posted(&pool).await.len(), before_ask);
     assert_eq!(
-        begin_wake(&pool, &m, None).await.unwrap()[0].request_id,
+        begin_wake(&pool, &m, false).await.unwrap()[0].request_id,
         without_display.request_id
     );
     sqlx::query("ALTER TABLE message_outbox DROP CONSTRAINT reject_receipt")
@@ -373,110 +280,79 @@ async fn channel_wait_and_expiry_pg() {
 }
 
 #[tokio::test]
-async fn gemini_channel_and_ask_deadlines_are_isolated_pg() {
-    for service in ["gemini", "duet-2", "duet-3"] {
-        assert_eq!(remote_agents::request_timeout_secs(service, true), 7200);
-        assert_eq!(
-            pull_receipt_prefix(service),
-            "다음 정시 확인 때 가져가요. 받는 곳: "
-        );
-    }
-    assert_eq!(remote_agents::request_timeout_secs("pickle", true), 2400);
-    assert_eq!(
-        pull_receipt_prefix("pickle"),
-        "다음에 확인할 때 가져가요(10분마다). 받는 곳: "
-    );
+async fn channel_less_hourly_pickups_serve_ask_with_two_hour_deadline_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let m = mailbox();
-    let mut config: remote_agents::RemoteAgentsConfig = serde_json::from_value(serde_json::json!({
+    let config: remote_agents::RemoteAgentsConfig = serde_json::from_value(serde_json::json!({
         "mailbox": m,
-        "bindings":[{"service":"gemini","channel_id":23,"ingress_bot_user_id":6,
-                     "reply_bot":"reader"}],
-        "callers":{"gemini":["reader"]}
+        "callers": {
+            "dot": ["reader"],
+            "grokbot": ["reader"],
+            "gemini": ["reader"],
+            "duet-2": ["reader"],
+            "duet-3": ["reader"]
+        }
     }))
     .unwrap();
-    assert!(config.validate(false, Some(7)).is_ok());
-    config.bindings[0].writer_user_id = Some(7);
-    assert!(config.validate(false, Some(7)).is_ok());
-    config.bindings[0].writer_user_id = Some(8);
-    assert!(config.validate(false, Some(7)).is_err());
-    config.bindings[0].writer_user_id = None;
-    config.bindings[0].reply_bot = None;
-    assert!(config.validate(false, Some(7)).is_err());
-    config.bindings[0].reply_bot = Some("reader".into());
-    config.bindings[0].publication = Some(remote_agents::ChannelPublication {
-        guild_id: 10,
-        reply_bot_user_id: 30,
-    });
-    assert!(config.validate(false, Some(7)).is_err());
-    config.bindings[0].publication = None;
-    let binding = &config.bindings[0];
-    assert!(binding.personal() && binding.admits_writer(7, Some(7)));
-    assert!(!binding.admits_writer(8, Some(7)));
-    assert!(remote_agents::is_pull(&binding.service));
-    assert!(config.may_call("reader", &binding.service));
-    assert!(!config.may_call("stranger", &binding.service));
-    let direct = accept(
-        &pool,
-        NewRequest {
-            service: &binding.service,
-            display_name: Some("fixture-reader"),
-            grok_agent: None,
-            timeout_secs: remote_agents::request_timeout_secs(&binding.service, binding.personal()),
-            ..question(&m, 301, binding.channel_id, "channel question")
-        },
-    )
-    .await
-    .unwrap()
-    .request_id;
-    assert_eq!(
-        posted(&pool).await,
-        [(
-            "channel:23".into(),
-            "다음 정시 확인 때 가져가요. 받는 곳: fixture-reader".into()
-        )]
-    );
-    let call = ask(
-        &pool,
-        Question {
-            request_id: Uuid::new_v4(),
-            caller_agent_id: "reader",
-            service: "gemini",
-            mailbox: &m,
-            text: "external question",
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(call.state, "waiting_for_pickup");
-    let durations: Vec<(Uuid, i64)> = sqlx::query_as(
-        "SELECT request_id, EXTRACT(EPOCH FROM deadline_at-accepted_at)::bigint
-         FROM remote_agent_requests WHERE request_id IN ($1,$2)",
-    )
-    .bind(direct)
-    .bind(call.request_id)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(durations.len(), 2);
-    assert!(durations.iter().all(|(_, duration)| *duration == 7200));
-    let wakes = begin_wake(&pool, &m, None).await.unwrap();
-    assert_eq!(wakes.len(), 2);
-    let wake = wakes.iter().find(|wake| wake.request_id == direct).unwrap();
-    assert!(wake.direct);
-    assert!(
-        wakes
+    config.validate(false, Some(7)).unwrap();
+    for (idx, service) in ["dot", "grokbot", "gemini", "duet-2", "duet-3"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(config.may_call("reader", service));
+        assert!(!config.may_call("stranger", service));
+        assert_eq!(
+            accept(
+                &pool,
+                NewRequest {
+                    service,
+                    ..question(&m, 300 + idx as u64, 23, "channel question")
+                },
+            )
+            .await,
+            Err(Error::InvalidInput),
+            "channel accept must refuse {service}"
+        );
+    }
+    assert_eq!(remote_agents::request_timeout_secs("pickle", true), 2400);
+    for service in ["gemini", "duet-2", "duet-3"] {
+        assert!(remote_agents::is_pull(service));
+        assert_eq!(remote_agents::request_timeout_secs(service, true), 7200);
+        let call = ask(
+            &pool,
+            Question {
+                request_id: Uuid::new_v4(),
+                caller_agent_id: "reader",
+                service,
+                mailbox: &m,
+                text: "external question",
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(call.state, "waiting_for_pickup");
+        let duration: i64 = sqlx::query_scalar(
+            "SELECT EXTRACT(EPOCH FROM deadline_at-accepted_at)::bigint
+             FROM remote_agent_requests WHERE request_id=$1",
+        )
+        .bind(call.request_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(duration, 7200);
+        let wakes = begin_wake(&pool, &m, false).await.unwrap();
+        let wake = wakes
             .iter()
-            .any(|wake| wake.request_id == call.request_id && !wake.direct)
-    );
-    for request_id in [direct, call.request_id] {
+            .find(|wake| wake.request_id == call.request_id)
+            .unwrap();
+        assert!(!wake.direct);
         assert_eq!(
             receive(
                 &pool,
                 &m,
                 Reply {
-                    request_id,
+                    request_id: call.request_id,
                     kind: Kind::PickleFinal,
                     service: Some("muse".into()),
                     text: "wrong account".into(),
@@ -485,37 +361,31 @@ async fn gemini_channel_and_ask_deadlines_are_isolated_pg() {
             .await,
             Err(Error::Denied)
         );
-    }
-    expire_at(&pool, wake.deadline_at - chrono::Duration::minutes(80))
+        expire_at(&pool, wake.deadline_at - chrono::Duration::minutes(80))
+            .await
+            .unwrap();
+        receive(
+            &pool,
+            &m,
+            Reply {
+                request_id: call.request_id,
+                kind: Kind::PickleFinal,
+                service: Some(service.into()),
+                text: "found".into(),
+            },
+        )
         .await
         .unwrap();
-    assert_eq!(posted(&pool).await.len(), 1);
-    receive(
-        &pool,
-        &m,
-        Reply {
-            request_id: call.request_id,
-            kind: Kind::PickleFinal,
-            service: Some("gemini".into()),
-            text: "found".into(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        answer(&pool, "reader", call.request_id)
-            .await
-            .unwrap()
-            .reply
-            .as_deref(),
-        Some("found")
-    );
-    assert_eq!(posted(&pool).await.len(), 1);
-    expire_at(&pool, wake.deadline_at).await.unwrap();
-    assert_eq!(
-        posted(&pool).await[1],
-        ("channel:23".into(), "fixture-reader에서 확인하러 오지 않아 전하지 못했어요. 앱이 켜져 있는지 보고 다시 보내 주세요.".into())
-    );
+        assert_eq!(
+            answer(&pool, "reader", call.request_id)
+                .await
+                .unwrap()
+                .reply
+                .as_deref(),
+            Some("found")
+        );
+    }
+    assert!(posted(&pool).await.is_empty());
     pool.close().await;
     db.drop().await;
 }
@@ -531,7 +401,6 @@ async fn scoped_publication_once_pg() {
         reply_bot_user_id: 30,
     };
     let targets = [
-        ("dot", 20),
         ("pickle", 21),
         ("pickle-b", 22),
         ("muse", 23),
@@ -575,73 +444,9 @@ async fn scoped_publication_once_pg() {
     let rows:Vec<(i64,String)>=sqlx::query_as("SELECT id,content FROM message_outbox WHERE reason_code='remote_agent.publish' ORDER BY id LIMIT $1").bind(targets.len() as i64).fetch_all(&pool).await.unwrap();
     for (i, (outbox, body)) in rows.into_iter().enumerate() {
         let dest = destination(&pool, outbox, &body).await.unwrap().unwrap();
-        assert_eq!(dest.channel, 20 + i as u64);
+        assert_eq!(dest.channel, 21 + i as u64);
         assert_eq!(dest.publication.as_deref(), Some(body.as_str()));
     }
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn grok_notices_start_at_enable_and_survive_restart_once_pg() {
-    use crate::services::remote_agent_mailbox::grokbot::{Body, Feed, Notice, publish_notices};
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let feed = |agent: &str, channel_id| Feed {
-        agent: agent.into(),
-        scope: format!("grokbot:{agent}"),
-        target: remote_agents::Publication {
-            channel_id,
-            guild_id: 10,
-            reply_bot_user_id: 30,
-        },
-    };
-    let feeds = [feed("first", 21), feed("second", 22)];
-    let scopes = feeds.each_ref().map(|feed| feed.scope.clone());
-    let enabled = publication_starts(&pool, &scopes).await.unwrap();
-    let start = enabled[0].timestamp_millis();
-    let notice = |agent: &str, id: &str, timestamp_ms, text: &str| Notice {
-        agent: agent.into(),
-        id: id.into(),
-        timestamp_ms,
-        body: Body::Text(text.into()),
-    };
-    let form = serde_json::json!({"agent":"first","id":"form:x","timestampMs":start + 2,"form":"user-form"});
-    let mut notices = vec![
-        notice("first", "a", start - 1, "before enabling"),
-        notice("first", "b", start + 1, "one"),
-        notice("first", "c", start + 1, "two"),
-        serde_json::from_value(form).unwrap(),
-        notice("first", "d", start + 2, "204"),
-        notice("first", "e", start + 2, "새 일 없음"),
-        notice(
-            "second",
-            "b",
-            enabled[1].timestamp_millis() + 1,
-            "204 found",
-        ),
-    ];
-    for _boot in 0..2 {
-        let starts = publication_starts(&pool, &scopes).await.unwrap();
-        assert_eq!(starts, enabled);
-        publish_notices(&pool, &feeds, &starts, &notices, &mut HashSet::new())
-            .await
-            .unwrap();
-        notices.push(notice("first", "f", start + 3, "while down"));
-    }
-    let expected = [
-        (21, "one"),
-        (21, "two"),
-        (21, "입력 양식: 개인 정보가 있어 앱에만 남겼어요"),
-        (22, "204 found"),
-        (21, "while down"),
-    ]
-    .map(|(channel, text)| (format!("channel:{channel}"), text.to_owned()));
-    assert_eq!(posted(&pool).await, expected);
-    publication_starts(&pool, &scopes[1..]).await.unwrap();
-    let again = publication_starts(&pool, &scopes).await.unwrap();
-    assert!(again[0] > enabled[0]);
-    assert_eq!(again[1], enabled[1]);
     pool.close().await;
     db.drop().await;
 }
