@@ -22,9 +22,13 @@ pub(super) enum InputOutcome {
         error: String,
         result: Value,
         claimed_input: bool,
-        retry_lookup: Option<bool>,
+        retry_thread: Option<bool>,
     },
     Inactive,
+}
+
+fn refused(status: u16) -> bool {
+    (400..500).contains(&status) && status != 429
 }
 
 pub(super) async fn deliver(
@@ -37,7 +41,7 @@ pub(super) async fn deliver(
 ) -> InputOutcome {
     let mut result = json!({});
     let mut claimed_input = false;
-    let mut retry_lookup = None;
+    let mut retry_thread = None;
     let start = async {
         let (mode, post_prompt, source_message_url, late) =
             store.run_delivery_spec(&claimed.run_id).await?;
@@ -76,7 +80,11 @@ pub(super) async fn deliver(
                     (_, route, _) = agent_channel(store, claimed, None).await?;
                 }
                 Err((status, _)) => {
-                    retry_lookup = Some(!(400..500).contains(&status));
+                    let retry = !refused(status);
+                    retry_thread = Some(retry);
+                    if retry {
+                        result["input_thread_id"] = json!(id.to_string());
+                    }
                     bail!("requested routine thread {id} lookup failed under {parent} (status {status})");
                 }
             }
@@ -98,7 +106,13 @@ pub(super) async fn deliver(
         let name = super::execution_mode::shown_name(name, script, post_prompt);
         let channel = match requested {
             Some(id) => id,
-            None if thread => target.open_thread(parent, name).await?,
+            None if thread => match target.open_input_thread(parent, name).await {
+                Ok(id) => id,
+                Err((status, error)) => {
+                    retry_thread = refused(status).then_some(false);
+                    bail!(error);
+                }
+            },
             None => parent,
         };
         if thread {
@@ -167,7 +181,7 @@ pub(super) async fn deliver(
                 error,
                 result,
                 claimed_input,
-                retry_lookup,
+                retry_thread,
             }
         }
     }

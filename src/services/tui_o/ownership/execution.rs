@@ -200,13 +200,14 @@ pub async fn read_refresh(
     provider: &str,
     channel: u64,
     local: &str,
+    home: Option<&str>,
 ) -> (Observation, u64, Option<u64>) {
     let started = std::time::Instant::now();
     let mut acquired_at = None;
     let result = tokio::time::timeout(OWNER_READ_TIMEOUT, async {
         let mut conn = read_pool.acquire().await?;
         acquired_at = Some(std::time::Instant::now());
-        Ok(read_observation_on(&mut conn, runtime_pool, provider, channel, local).await)
+        Ok(read_observation_on(&mut conn, runtime_pool, provider, channel, local, home).await)
     })
     .await;
     let finished = std::time::Instant::now();
@@ -260,19 +261,24 @@ pub fn project_binding(
     })
 }
 
-pub fn away_from_home(provider: &str, channel: u64, executor: &str) -> bool {
-    crate::services::tui_o::cutover::intake_route::site_home(provider, channel)
-        .is_some_and(|(_, home, _)| home != executor)
-}
-
 pub async fn read_observation(
     pool: &PgPool,
     provider: &str,
     channel: u64,
     local: &str,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
+    read_observation_at(pool, provider, channel, local, None).await
+}
+
+pub async fn read_observation_at(
+    pool: &PgPool,
+    provider: &str,
+    channel: u64,
+    local: &str,
+    home: Option<&str>,
+) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let mut conn = pool.acquire().await.map_err(ReadError::temporary)?;
-    read_observation_on(&mut conn, pool, provider, channel, local).await
+    read_observation_on(&mut conn, pool, provider, channel, local, home).await
 }
 
 pub async fn read_observation_on(
@@ -281,6 +287,7 @@ pub async fn read_observation_on(
     provider: &str,
     channel: u64,
     local: &str,
+    home: Option<&str>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let identity = OwnerIdentity::new(provider, &channel.to_string());
     let mut tx = conn
@@ -337,7 +344,7 @@ pub async fn read_observation_on(
     .map_err(ReadError::postgres)?;
     let requires_owner = managed.is_some()
         || owner.as_ref().is_some_and(|(executor, _, run)| {
-            selected || run.is_some() || away_from_home(provider, channel, executor)
+            selected || run.is_some() || home.is_some_and(|home| home != executor)
         });
     if !requires_owner
         && owner

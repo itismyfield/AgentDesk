@@ -219,12 +219,20 @@ pub fn open_thread(
     parent: ChannelId,
     name: String,
     open: ThreadOpen,
-) -> PortFuture<'_, Result<ChannelId, String>> {
+) -> PortFuture<'_, Result<ChannelId, (u16, String)>> {
     Box::pin(async move {
-        create_thread(&*bot(cache)?, parent, name, open)
+        let http = bot(cache).map_err(|error| (0, error))?;
+        create_thread(&http, parent, name, open)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(thread_error)
     })
+}
+
+pub(crate) fn thread_error(error: anyhow::Error) -> (u16, String) {
+    let status = error
+        .downcast_ref::<serenity::Error>()
+        .and_then(crate::services::chat::decision_forums::status);
+    (status.unwrap_or_default(), error.to_string())
 }
 
 pub fn close_thread(

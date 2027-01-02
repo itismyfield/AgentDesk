@@ -4,11 +4,9 @@ use crate::services::routines::execution_mode::RunAi;
 
 pub const INPUT_LOCK: &str = "routine_input";
 
-pub async fn bind_run_turn(pool: &PgPool, origin: &str, turn_id: &str) -> sqlx::Result<()> {
-    let Some(named) = origin.strip_prefix("routine:") else {
-        return Ok(());
-    };
-    let (routine, run) = match named.split_once(":run:") {
+fn named_run(origin: &str) -> Option<(Option<&str>, Option<&str>)> {
+    let named = origin.strip_prefix("routine:")?;
+    Some(match named.split_once(":run:") {
         Some((routine, run)) => (Some(routine), Some(run)),
         None => (
             named
@@ -16,16 +14,46 @@ pub async fn bind_run_turn(pool: &PgPool, origin: &str, turn_id: &str) -> sqlx::
                 .or_else(|| named.rsplit_once(":seq:").map(|(id, _)| id)),
             None,
         ),
-    };
-    sqlx::query(
-        "UPDATE routine_runs SET turn_id = $3 WHERE status = 'running'
+    })
+}
+
+macro_rules! running_origin {
+    () => {
+        " status = 'running'
          AND (id = $1 OR (id = (SELECT in_flight_run_id FROM routines WHERE id = $2)
-              AND ($1::text IS NULL OR run_spec->>'input_origin' = $4)))",
-    )
+              AND ($1::text IS NULL OR run_spec->>'input_origin' = $3)))"
+    };
+}
+
+pub async fn hold_run(conn: &mut PgConnection, origin: &str) -> sqlx::Result<()> {
+    let Some((routine, run)) = named_run(origin) else {
+        return Ok(());
+    };
+    sqlx::query(concat!(
+        "SELECT id FROM routine_runs WHERE",
+        running_origin!(),
+        " FOR SHARE"
+    ))
     .bind(run)
     .bind(routine)
-    .bind(turn_id)
     .bind(origin)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub async fn bind_run_turn(pool: &PgPool, origin: &str, turn_id: &str) -> sqlx::Result<()> {
+    let Some((routine, run)) = named_run(origin) else {
+        return Ok(());
+    };
+    sqlx::query(concat!(
+        "UPDATE routine_runs SET turn_id = $4 WHERE",
+        running_origin!()
+    ))
+    .bind(run)
+    .bind(routine)
+    .bind(origin)
+    .bind(turn_id)
     .execute(pool)
     .await?;
     Ok(())

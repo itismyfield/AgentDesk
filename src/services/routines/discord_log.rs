@@ -35,7 +35,7 @@ struct RoutineLogSubject<'a> {
     store: Option<&'a RoutineStore>,
     attention: AttentionTarget,
     routine: &'a RoutineRecord,
-    thread_id: Option<&'a str>,
+    thread_id: Option<u64>,
 }
 
 impl<'a> RoutineLogSubject<'a> {
@@ -53,7 +53,7 @@ impl<'a> RoutineLogSubject<'a> {
             store: thread.then_some(store),
             attention,
             routine,
-            thread_id: id.filter(|_| thread),
+            thread_id: id.filter(|_| thread).and_then(parse_channel_id),
         }
     }
 }
@@ -153,9 +153,7 @@ impl RoutineDiscordLogger {
             return LogResult::Ok(false).into();
         }
         let subject = RoutineLogSubject::new(store, routine, attention);
-        if attention == AttentionTarget::Thread
-            && subject.thread_id.and_then(parse_channel_id).is_none()
-        {
+        if attention == AttentionTarget::Thread && subject.thread_id.is_none() {
             tracing::warn!(
                 routine_id = %routine.id,
                 routine = %routine.name,
@@ -222,7 +220,7 @@ impl RoutineDiscordLogger {
         &self,
         subject: &RoutineLogSubject<'_>,
     ) -> Result<Option<RoutineLogTarget>, String> {
-        let thread = subject.thread_id.and_then(parse_channel_id);
+        let thread = subject.thread_id;
         let Some(agent) = subject
             .routine
             .agent_id

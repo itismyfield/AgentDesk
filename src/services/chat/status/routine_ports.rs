@@ -317,7 +317,6 @@ impl RoutineBotHttpPort for HealthRegistry {
                     (shared.messenger(parent).open_thread)(&shared.http, parent, name, open)
                         .await
                         .map(ChannelId::get)
-                        .map_err(anyhow::Error::msg)
                 })
             }));
             let (owner, pool) = (owner.clone(), pool.clone());
@@ -396,7 +395,7 @@ pub(super) async fn start_routine_turn(
             .await
             .map_err(anyhow::Error::msg)?;
     }
-    claim_routine(pool, &provider, (parent.get(), channel.get()))
+    claim_routine(pool, &provider, (parent.get(), channel.get()), &request)
         .await
         .map_err(anyhow::Error::msg)?;
     let thread = if channel != parent {

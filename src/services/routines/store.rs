@@ -85,7 +85,7 @@ mod observation_values;
 mod observations;
 mod once;
 pub(super) use crate::db::turns::routine_input_origin;
-pub use once::{INPUT_LOCK, bind_run_turn, run_ai_for_turn};
+pub use once::{INPUT_LOCK, bind_run_turn, hold_run, run_ai_for_turn};
 mod pause_resume;
 mod records;
 mod recovery;
@@ -113,7 +113,7 @@ pub use records::{
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 

@@ -13,7 +13,7 @@ use crate::services::agy_acp::recorded_steering::{Active, SteeringOffer};
 
 pub type RoutineBotHttpResult = Result<RoutineInputTarget, (&'static str, String)>;
 pub type OpenThread =
-    dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>> + Send + Sync;
+    dyn Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64, (u16, String)>> + Send + Sync;
 type ReadParent =
     dyn Fn(u64) -> BoxFuture<'static, Result<Option<u64>, (u16, String)>> + Send + Sync;
 type ChannelCheck = dyn Fn(u64) -> BoxFuture<'static, Result<bool>> + Send + Sync;
@@ -34,7 +34,7 @@ pub struct RoutineInputTarget {
 impl RoutineInputTarget {
     pub fn new(
         owner: Arc<dyn Send + Sync>,
-        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64>>
+        open: impl Fn(u64, String, bool, bool) -> BoxFuture<'static, Result<u64, (u16, String)>>
         + Send
         + Sync
         + 'static,
@@ -74,11 +74,23 @@ impl RoutineInputTarget {
     }
 
     pub async fn open_scoped_thread(&self, parent: u64, name: &str, private: bool) -> Result<u64> {
-        (self.open)(parent, name.to_owned(), private, true).await
+        (self.open)(parent, name.to_owned(), private, true)
+            .await
+            .map_err(|(_, error)| anyhow!(error))
     }
 
     pub(super) async fn open_log_thread(&self, parent: u64, name: &str) -> Result<u64> {
-        (self.open)(parent, name.to_owned(), false, false).await
+        (self.open)(parent, name.to_owned(), false, false)
+            .await
+            .map_err(|(_, error)| anyhow!(error))
+    }
+
+    pub(super) async fn open_input_thread(
+        &self,
+        parent: u64,
+        name: &str,
+    ) -> Result<u64, (u16, String)> {
+        (self.open)(parent, name.to_owned(), false, true).await
     }
 
     pub(crate) async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (u16, String)> {

@@ -57,6 +57,10 @@ pub(crate) fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bo
     read_home(provider, channel, true)
 }
 
+pub fn site_executor(provider: &str, channel: u64) -> Option<String> {
+    site_home(provider, channel).map(|(_, home, _)| home)
+}
+
 fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;

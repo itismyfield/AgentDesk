@@ -50,8 +50,8 @@ impl RoutineDiscordLogger {
         if attention != AttentionTarget::Thread || routine.requester_thread_id.is_some() {
             return Ok(subject);
         }
-        let thread_failed: bool = sqlx::query_scalar(
-            "SELECT result_json ->> 'thread_failure' IS NOT NULL
+        let input_thread: Option<String> = sqlx::query_scalar(
+            "SELECT result_json ->> 'input_thread_id'
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
@@ -59,9 +59,8 @@ impl RoutineDiscordLogger {
         .fetch_one(&*self.pool)
         .await
         .map_err(|error| error.to_string())?;
-        if thread_failed {
-            subject.store = None;
-            subject.thread_id = None;
+        if let Some(thread) = input_thread.as_deref().and_then(parse_channel_id) {
+            subject.thread_id = Some(thread);
         }
         Ok(subject)
     }

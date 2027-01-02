@@ -562,7 +562,9 @@ async fn person_message_follows_the_computer_that_took_the_routine_pg() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let seen = execution::read_observation(&f.pool, "claude", 8486047, "mac-a").await;
+    let home = cutover::intake_route::site_executor("claude", 8486047);
+    let seen =
+        execution::read_observation_at(&f.pool, "claude", 8486047, "mac-a", home.as_deref()).await;
     assert!(seen.is_err());
     cutover::boot_snapshot()
         .unwrap()

@@ -183,15 +183,15 @@ impl RoutineStore {
         result_json: Option<Value>,
         pause: bool,
         claimed_input: Option<bool>,
-        retry_lookup: Option<bool>,
+        retry_thread: Option<bool>,
     ) -> Result<CloseOutcome> {
         self.close_run_guarded(
             run_id,
             CloseRun {
                 run_status: "failed",
-                preserve_due: retry_lookup == Some(true),
-                consume_failed_due: retry_lookup == Some(false),
-                retry_start: claimed_input.is_some() && retry_lookup != Some(false),
+                preserve_due: retry_thread == Some(true),
+                consume_failed_due: retry_thread == Some(false),
+                retry_start: claimed_input.is_some() && retry_thread != Some(false),
                 action: claimed_input.map(|_| "agent"),
                 result_json,
                 error: Some(error),
