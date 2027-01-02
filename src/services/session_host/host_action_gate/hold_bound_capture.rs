@@ -25,6 +25,7 @@ enum_labels!(
         RuntimeKind => "provider_binding_mismatch",
         ClaudeBackgroundUnknown => "claude_background_unknown",
         ClaudeChildPending => "claude_child_pending",
+        ClaudeSchedulePending => "claude_schedule_pending",
         CodexBackgroundUnknown => "codex_background_unknown",
         CodexChildPending => "codex_child_pending",
         RecheckWitness => "witness_recheck_failed",
@@ -217,13 +218,17 @@ impl HostedIdleGuard {
         require(quiet.num_minutes() >= minutes, TooRecent)?;
         let pending = match (&provider, binding.runtime_kind) {
             (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui) => {
-                match activity::background_for_idle_cleanup(session) {
-                    Background::Clear => None,
+                let (background, schedule) = activity::work_for_idle_cleanup(session);
+                match background {
                     Background::Unknown(reason) => {
                         tracing::warn!(session, reason, "claude_background_unknown");
                         return Err(ClaudeBackgroundUnknown);
                     }
+                    _ if schedule.holds(quiet, chrono::Utc::now()) => {
+                        return Err(ClaudeSchedulePending);
+                    }
                     Background::ChildPending => Some(ClaudeChildPending),
+                    Background::Clear => None,
                 }
             }
             (ProviderKind::Codex, RuntimeHandoffKind::CodexTui) => {

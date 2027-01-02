@@ -764,45 +764,52 @@ async fn device_ticket_keeps_its_limits_on_either_port_pg() {
     rig.start_bot();
     let phone = Phone::new();
     phone.connect(&rig, &app).await;
-    let (usual, port) = rig.listeners(None, "read");
-    let mut urls = Vec::new();
-    for app in [&port, &usual] {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        urls.push(format!("ws://{}/ws", listener.local_addr().unwrap()));
-        let app = app.clone();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    }
-    let ticket = async || {
-        let issued = phone.ask(&port, "POST", "/api/auth/ws-ticket").await;
-        issued.body["ticket"].as_str().unwrap().to_string()
-    };
-    let status = async |url: &str| match connect_async(url).await {
-        Ok((socket, _)) => Ok(socket),
-        Err(Error::Http(refused)) => Err(refused.status().as_u16()),
-        Err(error) => panic!("{error}"),
-    };
-    assert_eq!(status(&urls[0]).await.err(), Some(401));
-    assert!(status(&urls[1]).await.is_ok());
-    let origin = "http://localhost";
-    let browser = [("host", "localhost"), ("origin", origin)];
-    let browser = signed(&usual, ("POST", "/api/auth/ws-ticket"), "", "", &browser).await;
-    let browser = browser.body["ticket"].as_str().unwrap();
-    let browser = status(&format!("{}?ticket={browser}", urls[0])).await;
-    assert_eq!(browser.err(), Some(401));
+    for token in [None, Some("dashboard-fixture")] {
+        let (usual, port) = rig.listeners(token, "read");
+        let mut urls = Vec::new();
+        for app in [&port, &usual] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            urls.push(format!("ws://{}/ws", listener.local_addr().unwrap()));
+            let app = app.clone();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        }
+        let ticket = async || {
+            let issued = phone.ask(&port, "POST", "/api/auth/ws-ticket").await;
+            issued.body["ticket"].as_str().unwrap().to_string()
+        };
+        let status = async |url: &str| match connect_async(url).await {
+            Ok((socket, _)) => Ok(socket),
+            Err(Error::Http(refused)) => Err(refused.status().as_u16()),
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(status(&urls[0]).await.err(), Some(401));
+        let expected = token.map(|_| 401);
+        assert_eq!(status(&urls[1]).await.err(), expected, "{token:?}");
+        let origin = "http://localhost";
+        let browser = [
+            ("host", "localhost"),
+            ("origin", origin),
+            ("authorization", "Bearer dashboard-fixture"),
+        ];
+        let browser = signed(&usual, ("POST", "/api/auth/ws-ticket"), "", "", &browser).await;
+        let browser = browser.body["ticket"].as_str().unwrap();
+        let browser = status(&format!("{}?ticket={browser}", urls[0])).await;
+        assert_eq!(browser.err(), Some(401));
 
-    let mut open = Vec::new();
-    for url in [&urls[0], &urls[1], &urls[0], &urls[1]] {
-        let url = format!("{url}?ticket={}", ticket().await);
-        open.push(status(&url).await.unwrap());
-        assert_eq!(status(&url).await.err(), Some(401));
-    }
-    for url in &urls {
-        let url = format!("{url}?ticket={}", ticket().await);
-        assert_eq!(status(&url).await.err(), Some(429));
-    }
-    for socket in &mut open {
-        let first = socket.next().await.unwrap().unwrap();
-        assert!(first.to_text().unwrap().contains("connected"));
+        let mut open = Vec::new();
+        for url in [&urls[0], &urls[1], &urls[0], &urls[1]] {
+            let url = format!("{url}?ticket={}", ticket().await);
+            open.push(status(&url).await.unwrap());
+            assert_eq!(status(&url).await.err(), Some(401));
+        }
+        for url in &urls {
+            let url = format!("{url}?ticket={}", ticket().await);
+            assert_eq!(status(&url).await.err(), Some(429));
+        }
+        for socket in &mut open {
+            let first = socket.next().await.unwrap().unwrap();
+            assert!(first.to_text().unwrap().contains("connected"));
+        }
     }
     rig.close().await;
 }

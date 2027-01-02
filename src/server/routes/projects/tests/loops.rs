@@ -577,6 +577,61 @@ async fn stages_offer_keep_and_run_their_own_agents_to_the_end_pg() {
             "land passed"
         ]
     );
+    world
+        .channels(json!({"codex": "4848", "antigravity": "4444"}))
+        .await;
+    for (provider, parent, model, effort) in [
+        ("claude", 4242, "claude-opus-5-6", "max"),
+        ("codex", 4848, "gpt-6.3-astra", "high"),
+        ("antigravity", 4444, "gemini-pro", "low"),
+    ] {
+        let judge = json!({"agent": "lab-agent", "provider": provider,
+            "model": model, "effort": effort});
+        let mut body = world::draft(provider, json!({"agent": "judge", "provider": "codex"}));
+        body["pipeline"]["roles"]["verifier"] = json!([judge]);
+        let stages = &mut body["pipeline"]["stages"];
+        stages[3] = json!({
+            "id": "verify", "name": "검증", "judges": "land", "needs": ["make"],
+            "criteria": "acceptance", "on_fail": "make",
+            "run": {"agent": "verifier", "brief": "머지한 커밋을 확인한다"}});
+        let refused = world.site.send("POST", "/projects", body.clone()).await;
+        let refused = refused.refused(422, "pipeline_invalid");
+        let problem = &refused["context"]["problems"][0];
+        assert_eq!(problem["at"], "roles.verifier[0]");
+        assert_eq!(problem["code"], "model_needs_code_stage");
+        body["pipeline"]["stages"][2]["outputs"]["main_commit"] = json!("commit");
+        world.site.done("POST", "/projects", body).await;
+        let path = format!("/projects/{provider}/pipeline");
+        let shown = world.site.get(&path).await;
+        let roles = shown["options"]["roles"].as_array().unwrap();
+        for (role, sized) in [("writer", false), ("verifier", true)] {
+            let role = roles.iter().find(|by| by["value"] == role).unwrap();
+            let mut models = role["models"].as_array().unwrap().iter();
+            assert_eq!(models.any(|by| !by["by"]["model"].is_null()), sized);
+        }
+        let landed = json!({"status": "ok", "outputs": {
+            "main": {"text": "초안"}, "main_commit": "a".repeat(40)}});
+        world.answers(&format!("land-{provider}"), &landed);
+        world.add(provider, provider, "초안").await;
+        let made = world.turn().await;
+        assert_eq!(made.parent, 4545);
+        let report = json!({"status": "ok", "outputs": {"doc": {"text": "초안"}}});
+        world.report(&made, report).await;
+        let turn = world.turn().await;
+        assert_eq!((&*turn.provider, turn.parent), (provider, parent));
+        assert_eq!(
+            world.work(&turn).await["inputs"]["land"]["main_commit"]["hash"],
+            "a".repeat(40)
+        );
+        let launched = turn.session.as_ref().unwrap();
+        let defaults = (Some("other".into()), Some("medium".into()));
+        assert_eq!(
+            launched.launch_settings(defaults),
+            (Some(model.into()), Some(effort.into()))
+        );
+        world.report(&turn, marks(true)).await;
+        assert_eq!(world.steps(provider, provider).await, PASSED);
+    }
     drop(repo);
     world.close(server).await;
 }
