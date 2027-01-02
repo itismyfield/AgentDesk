@@ -212,7 +212,9 @@ pub async fn prompt_on(
         }
     };
     match result {
-        Err(PromptFailure::Unsent(reason)) if handed_off && reason != output::UNSENT => {
+        Err(PromptFailure::Unsent(reason) | PromptFailure::SettingRefused(reason))
+            if handed_off && reason != output::UNSENT =>
+        {
             Err(PromptFailure::Held(reason))
         }
         other => other,
