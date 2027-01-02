@@ -504,7 +504,6 @@ fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
 #[tokio::test]
 async fn stale_replay_proofs_backfill_across_twenty_five_sources_without_replaying_settled_history()
 {
-    use crate::services::tui_o::store::ledger::settlement::SettledCoord;
     use std::collections::BTreeMap;
 
     const SOURCES: usize = 25;
@@ -574,17 +573,16 @@ async fn stale_replay_proofs_backfill_across_twenty_five_sources_without_replayi
             }
             let settled_count = settled.len();
             for (index, (piece, range)) in settled.into_iter().enumerate() {
-                let mut coord = SettledCoord::new(cursor.source.clone(), range);
+                let mut coord = settled_coord_for_test(cursor.source.clone(), range);
                 if index + 1 == settled_count {
                     let seq = rotation.link(&cursor.source).unwrap().seq;
-                    store
-                        .certify_settlement(
-                            &mut coord,
-                            (seq, from, if start == 0 { 4 } else { 0 }),
-                            &holes,
-                        )
-                        .unwrap();
-                    assert_eq!(coord.replay.as_ref().unwrap().open_holes.len(), holes.len());
+                    let open_holes = certify_settled_coord_for_test(
+                        &mut store,
+                        &mut coord,
+                        (seq, from, if start == 0 { 4 } else { 0 }),
+                        &holes,
+                    );
+                    assert_eq!(open_holes, holes.len());
                 }
                 entries.push(LedgerEntry::Prepared {
                     tool_card_members: Vec::new(),
@@ -657,27 +655,13 @@ async fn stale_replay_proofs_backfill_across_twenty_five_sources_without_replayi
         file.set_modified(old - std::time::Duration::from_secs(5))
             .unwrap();
         drop(file);
-        let recover = || {
-            boot::capture();
-            let recovery = harness.channel().recovery_costs();
-            boot::Trace::new(CHANNEL, Some(ShadowProvider::Claude), 0, 0)
-                .phase("recover")
-                .finish_recover("ok", Some(recovery));
-            boot::events()
-                .into_iter()
-                .find(|event| event.stage == "recover" && event.status == "ok")
-                .unwrap()
-                .details
-                .recovery
-                .unwrap()
-        };
-        let scanned = recover();
+        let scanned = harness.recover_boot_segments(ShadowProvider::Claude);
         assert_eq!(
             (
-                scanned.segments.verified,
-                scanned.segments.scanned,
-                scanned.segments.no_proof_sources,
-                scanned.segments.manifest_mismatch_sources,
+                scanned.verified,
+                scanned.scanned,
+                scanned.no_proof_sources,
+                scanned.manifest_mismatch_sources,
                 scanned.spool_records
             ),
             (24, 1, 0, 1, history_per_source as u64)
@@ -700,13 +684,13 @@ async fn stale_replay_proofs_backfill_across_twenty_five_sources_without_replayi
             costs.backfill_branches,
             BTreeMap::from([("saved", SOURCES)])
         );
-        let scanned = recover();
+        let scanned = harness.recover_boot_segments(ShadowProvider::Claude);
         assert_eq!(
             (
-                scanned.segments.verified,
-                scanned.segments.scanned,
-                scanned.segments.no_proof_sources,
-                scanned.segments.manifest_mismatch_sources,
+                scanned.verified,
+                scanned.scanned,
+                scanned.no_proof_sources,
+                scanned.manifest_mismatch_sources,
                 scanned.spool_records
             ),
             (25, 0, 0, 0, 0)
