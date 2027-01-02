@@ -4745,6 +4745,238 @@ async fn screen_watch_wakes_when_missing_log_directories_appear() {
 }
 
 #[test]
+fn streaming_launch_change_defers_during_background_and_blocks_security_changes_pg() {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::services::chat::finish::execution_context::ExecutionContext;
+    use crate::services::chat::increment_global_active;
+    use crate::services::chat::input::start::test_support::{
+        owner_input::OwnerTurn, recorded_failure, replay_start::settle_owner_setup,
+    };
+    use crate::services::chat::outbound::answer_port::GatewayPort;
+    use crate::services::chat::queue::mailbox_try_start_turn_behind_queue;
+    use crate::services::chat::state::test_rest;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+    use crate::services::turn_orchestrator::{
+        PendingQueueItem, queued_head::v2::source_admission::Admitted, test_support::queue_item,
+    };
+
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        for direct in [false, true] {
+            settled_on(
+                dialect,
+                direct,
+                None,
+                None,
+                "one",
+                async |rig: &mut Rig, log: Log| {
+                    let known = rig.selector().await.expect("first conversation");
+                    let original = stored(&rig.pool, &rig.owner).await;
+
+                    let spawn_bg = r#"{"sessionUpdate":"async_task_spawned","asyncTaskId":"bg-1"}"#;
+                    assert!(rig.send(spawn_bg, rig.channel + 11).await.1.is_ok());
+                    assert!(agy_acp::holds_background(&original).await.unwrap());
+
+                    let moved_dir = rig.root.join("moved-during-bg");
+                    std::fs::create_dir(&moved_dir).unwrap();
+                    let mut moved_req = rig.request("during-bg");
+                    moved_req.working_directory = moved_dir.clone();
+
+                    let deferred = rig
+                        .prepare(&moved_req)
+                        .await
+                        .expect("deferrable cwd change enters running session during background");
+                    assert!(deferred.reattach);
+                    assert_eq!(deferred.nonce(), log.1.execution_nonce);
+                    assert!(!log.sealed());
+                    rig.deliver(&moved_req, deferred, rig.channel + 12).await;
+                    assert_eq!(posts_of(rig, "answer to during-bg"), 1);
+                    assert_eq!(rig.selector().await.as_deref(), Some(known.as_str()));
+
+                    let mut profile_req = rig.request("profile-change");
+                    profile_req.auth_overlay.profile_id = "other-account".into();
+                    profile_req
+                        .auth_overlay
+                        .env
+                        .insert("ADK_TEST_PROFILE".into(), "other".into());
+                    let profile_err = rig
+                        .prepare(&profile_req)
+                        .await
+                        .err()
+                        .expect("account change must not enter old session");
+                    assert!(
+                        matches!(&profile_err, ProduceFailure::Unsent(r) if r.starts_with("activity_not_quiet")),
+                        "{dialect:?} direct={direct} profile_err={profile_err:?}"
+                    );
+                    assert!(!log.sealed());
+                    assert_eq!(stored(&rig.pool, &rig.owner).await, original);
+
+                    let transition =
+                        UnplacedLease::try_acquire(&rig.transition, ChannelId::new(rig.channel))
+                            .unwrap();
+                    let lane_req = rig.request("lane-narrow");
+                    let lane_err = prepare_recorded(
+                        &rig.root,
+                        &rig.pool,
+                        (rig.channel, rig.channel),
+                        (
+                            &rig.session_key(),
+                            &rig.owner.discord_token_hash,
+                            Some(true),
+                        ),
+                        (&lane_req, Some(true), None),
+                        ProviderExecutionContext::default(),
+                        (&transition, (&rig.gate, rig.epoch)),
+                    )
+                    .await
+                    .err()
+                    .expect("narrowed permission/lane policy must not enter old session");
+                    drop(transition);
+                    assert!(
+                        matches!(&lane_err, ProduceFailure::Unsent(r) if r.starts_with("activity_not_quiet")),
+                        "{dialect:?} direct={direct} lane_err={lane_err:?}"
+                    );
+
+                    let mut readonly_req = rig.request("readonly-tools");
+                    readonly_req.tool_policy = ToolPolicy::ReadOnly;
+                    assert!(matches!(
+                        rig.prepare(&readonly_req).await,
+                        Err(ProduceFailure::Refused(reason)) if reason == agy_acp::RESTRICTED_TOOLS
+                    ));
+
+                    let shared = rig.shared();
+                    let mock = MockDiscord::channel(rig.channel).await;
+                    let _rest = test_rest::install(mock.http.clone());
+                    let replay = GatewayPort::replay_io(&mock.http);
+                    let ch = ChannelId::new(rig.channel);
+                    let wait_msg = rig.channel + 90;
+                    let mailbox = shared.mailbox(ch);
+                    let ctx = shared.queue_persistence_context(&shared.provider);
+                    mailbox.v2_ensure_channel(&ctx, ch).await.unwrap();
+                    let item: PendingQueueItem =
+                        queue_item(rig.channel, wait_msg, 7, 5, "profile-change");
+                    assert!(matches!(
+                        mailbox
+                            .v2_admit_ticket(item, format!("wait-notice-{wait_msg}"))
+                            .await
+                            .unwrap(),
+                        Admitted::Queued | Admitted::Duplicate
+                    ));
+                    for _ in 0..2 {
+                        let (owner, _done) = OwnerTurn::claimed_for_test(&shared, ch).await;
+                        let cancel = Arc::new(CancelToken::new());
+                        assert!(
+                            mailbox_try_start_turn_behind_queue(
+                                &shared,
+                                ch,
+                                cancel.clone(),
+                                UserId::new(7),
+                                MessageId::new(wait_msg),
+                                Some(owner.claim().front().clone()),
+                            )
+                            .await
+                        );
+                        increment_global_active(&shared, "replace_wait_test");
+                        let state = ExecutionContext::new(
+                            dialect.provider(),
+                            rig.channel,
+                            7,
+                            wait_msg,
+                            "profile-change".into(),
+                        );
+                        let err = ProduceFailure::Unsent(match &profile_err {
+                            ProduceFailure::Unsent(reason) => reason.clone(),
+                            other => panic!("{other:?}"),
+                        });
+                        settle_owner_setup(
+                            &replay,
+                            &shared,
+                            &state,
+                            &cancel,
+                            owner,
+                            recorded_failure(err),
+                        )
+                        .await;
+                    }
+                    let notices: Vec<_> = mock
+                        .requests_for(rig.channel)
+                        .into_iter()
+                        .filter(|r| r.starts_with("POST ") && r.contains("백그라운드 작업"))
+                        .collect();
+                    assert_eq!(
+                        notices.len(),
+                        1,
+                        "{dialect:?} direct={direct} notices={notices:?}"
+                    );
+                    assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
+                    drop(_rest);
+
+                    let end_bg = r#"{"sessionUpdate":"async_task_state_update","asyncTaskId":"bg-1","state":"completed"}"#;
+                    let mut clear_req = rig.request(end_bg);
+                    clear_req.working_directory = moved_dir.clone();
+                    let still_bg = rig.prepare(&clear_req).await.unwrap();
+                    assert!(still_bg.reattach);
+                    rig.deliver(&clear_req, still_bg, rig.channel + 13).await;
+                    assert!(!agy_acp::holds_background(&original).await.unwrap());
+
+                    let mut after_req = rig.request("after-bg");
+                    after_req.working_directory = moved_dir.clone();
+                    let busy_guard =
+                        UnplacedLease::try_acquire(&rig.transition, ChannelId::new(rig.channel))
+                            .unwrap();
+                    assert!(
+                        UnplacedLease::try_acquire(&rig.transition, ChannelId::new(rig.channel))
+                            .is_err()
+                    );
+                    drop(busy_guard);
+
+                    let end_core = || {
+                        let mut world = rig.world.lock().unwrap();
+                        world.sessions.last_mut().unwrap().end(None);
+                    };
+                    let replaced = if direct {
+                        rig.prepare(&after_req).await.unwrap()
+                    } else {
+                        let prep = rig.prepare(&after_req);
+                        tokio::pin!(prep);
+                        tokio::select! {
+                            res = &mut prep => res.unwrap(),
+                            () = log.stopped() => {
+                                end_core();
+                                prep.await.unwrap()
+                            }
+                        }
+                    };
+                    assert!(!replaced.reattach);
+                    assert!(replaced.resumes());
+                    assert_ne!(replaced.nonce(), log.1.execution_nonce);
+                    assert!(log.sealed());
+                    let next_log = (!direct && !replaced.reattach).then(|| rig.serve(&replaced));
+                    rig.deliver(&after_req, replaced, rig.channel + 14).await;
+                    assert_eq!(posts_of(rig, "answer to after-bg"), 1);
+                    assert_eq!(rig.selector().await.as_deref(), Some(known.as_str()));
+
+                    let mut followup_req = rig.request("after-replace-second");
+                    followup_req.working_directory = moved_dir;
+                    let reused = rig.prepare(&followup_req).await.unwrap();
+                    assert!(reused.reattach);
+                    rig.deliver(&followup_req, reused, rig.channel + 15).await;
+                    assert_eq!(posts_of(rig, "answer to after-replace-second"), 1);
+
+                    let current = stored(&rig.pool, &rig.owner).await;
+                    assert_ne!(current.execution_nonce, original.execution_nonce);
+                    assert!(agy_acp::close_relay(&current).await.unwrap());
+                    if let Some(next_log) = next_log {
+                        next_log.stopped().await;
+                        end_core();
+                    }
+                    registry::wait_ended(&current).await;
+                },
+            );
+        }
+    }
+}
+
+#[test]
 fn screen_watch_missing_dir_warns_once_per_path_pg() {
     use crate::db::dispatched_sessions::hosted_execution::external;
     use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
