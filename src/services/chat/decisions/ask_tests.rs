@@ -2096,14 +2096,18 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             rig.sweep().await;
             rig.select_and_settle(id, ended).await;
             assert!(
-                followup::result(&rig.pool, (id, CAPABILITY), "처리했습니다.")
+                followup::result(&rig.pool, (id, CAPABILITY), "처리에 실패했어요.")
                     .await
                     .unwrap()
             );
             assert_eq!(rig.drain().await[0].0, "200 OK");
+            assert_eq!(
+                rig.mock.lock().unwrap().last_send["content"],
+                "이렇게 처리했어요: 처리에 실패했어요."
+            );
             let closed = rig.read(id).await;
             assert_eq!(closed.selected_option, Some(2));
-            assert_eq!(closed.conclusion.as_deref(), Some("처리했습니다."));
+            assert_eq!(closed.conclusion.as_deref(), Some("처리에 실패했어요."));
             assert!(closed.closed_at.is_some());
             rig.close().await;
         }
@@ -2305,7 +2309,22 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         );
         assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
         assert_eq!(rig.drain().await[0].0, "200 OK");
+        let result = "이렇게 처리했어요: 끝냈어요.";
+        sqlx::query(
+            "UPDATE message_outbox SET status = 'held', transport_state = 'unknown' WHERE content = $1",
+        )
+        .bind(result)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
         rig.sweep().await;
+        let state: String =
+            sqlx::query_scalar("SELECT transport_state FROM message_outbox WHERE content = $1")
+                .bind(result)
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "acked");
         let selected = rig.read(id).await;
         assert_eq!(selected.selected_option, Some(2));
         assert_eq!(selected.conclusion.as_deref(), Some("끝냈어요."));
@@ -2313,12 +2332,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         {
             let forum = rig.mock.lock().unwrap();
             assert_eq!(forum.last_send_target, Some(800));
-            assert!(
-                forum.last_send["content"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("이렇게 처리했어요: 끝냈어요.")
-            );
+            assert_eq!(forum.last_send["content"], result);
             assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
             assert!(forum.archived && forum.locked);
         }
