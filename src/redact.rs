@@ -21,7 +21,7 @@ const SECRET_KEY: &str = r"(?:[A-Z0-9_-]*(?:TOKEN|SECRET|PASSW(?:OR)?D|DATABASE_
 const QUOTED: &str = r#""(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"#;
 static ASSIGNMENT_VALUE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?i)^(?:{QUOTED}|(?:{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP}(?:{QUOTED})?|{BEARER}|\S)+)"#
+        r#"(?i)^(?:{QUOTED}(?:{QUOTED}|[a-z0-9._+-])*|(?:{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP}(?:{QUOTED})?|{BEARER}|\S)+)"#
     ))
     .unwrap()
 });
@@ -264,7 +264,7 @@ pub fn contains_secret(input: &str) -> bool {
 
 const PREFIXES: &str = r"(?i)(?:gh[pousr]_[a-z0-9_-]+|github_pat_[a-z0-9_-]+|sk-[a-z0-9_-]+|xox[a-z][.-][a-z0-9_.-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2}|(?:glpat-|glptt-|npm_|pypi-|hf_|xapp-|shpat_|pickle_|muse_)[a-z0-9_-]+|SG\.[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|op://\S+)";
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?i)(?:^|[^a-z0-9]|{ESCAPE_END})({PREFIXES})")).unwrap()
+    Regex::new(&format!(r"(?i)(?:^|[^a-z0-9_-]|{ESCAPE_END})({PREFIXES})")).unwrap()
 });
 
 pub fn has_token_prefix(input: &str) -> bool {
@@ -272,6 +272,12 @@ pub fn has_token_prefix(input: &str) -> bool {
 }
 
 fn embeds_token(segment: &str) -> bool {
+    if segment
+        .bytes()
+        .all(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'-'))
+    {
+        return false;
+    }
     segment.match_indices(['_', '-']).any(|(at, _)| {
         TOKEN
             .find(&segment[at + 1..])
@@ -303,12 +309,8 @@ fn opaque(text: &str, masks: &mut Masks) {
         let path = value.contains('/')
             && !value.contains('=')
             && (value.starts_with('/')
-                || value.starts_with("./")
                 || before.ends_with(['~', '…', '.'])
-                || value.split('/').all(|s| {
-                    s.bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
-                }));
+                || relative_path(value, &text[token.end()..]));
         if path {
             let mut start = token.start();
             for segment in value.split('/') {
@@ -325,10 +327,30 @@ fn opaque(text: &str, masks: &mut Masks) {
                 }
                 start = end + 1;
             }
-        } else if opaque_value(value) {
+        } else if !git_oid(value) && opaque_value(value) {
             masks.push((token.range(), Mask::Secret));
         }
     }
+}
+
+fn relative_path(value: &str, suffix: &str) -> bool {
+    if value.contains('+') {
+        return false;
+    }
+    // Mixed-case, slash-separated encoded data can resemble a relative path.
+    !value.bytes().any(|c| c.is_ascii_uppercase())
+        || value.matches('/').count() >= 2
+            && (suffix.starts_with('.')
+                || value
+                    .split('/')
+                    .any(|s| !s.is_empty() && !s.bytes().any(|c| c.is_ascii_digit())))
+}
+
+fn git_oid(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 fn opaque_value(value: &str) -> bool {
@@ -456,6 +478,10 @@ fn bearer(text: &str, masks: &mut Masks) {
         {
             range.start += prefix.len();
         }
+        let label = text[range.clone()].trim_end_matches(['.', ',', '?', ')']);
+        if label.eq_ignore_ascii_case("Bearer token") || label.eq_ignore_ascii_case("Bearer JWT") {
+            continue;
+        }
         masks.push((range, Mask::Bearer));
     }
 }
@@ -476,6 +502,34 @@ fn header_fields(text: &str, masks: &mut Masks) {
     for cap in FIELD.captures_iter(text) {
         masks.push((cap.get(1).unwrap().range(), Mask::Header));
     }
+}
+
+fn wrapped_value(line: &str, key: &str, value: &str) -> Option<(usize, Mask)> {
+    if !key.contains('=') || key.contains(['"', '\'']) || !line.contains(['"', '\'']) {
+        return None;
+    }
+    let quote = card::open_quote(line)?;
+    let rest = value.split(['\r', '\n']).next()?;
+    let mut chars = rest.char_indices();
+    let mut end = rest.len();
+    while let Some((at, c)) = chars.next() {
+        if c == quote {
+            end = at;
+            break;
+        }
+        if c == '\\' && quote == '"' {
+            chars.next();
+        }
+    }
+    // A shell command inside quotes still has separate arguments on a permission card.
+    let command = line.trim_end_matches(quote).trim();
+    let shell = command.ends_with(" -c") || command.starts_with("ssh ");
+    let kind = if shell || !rest[..end].contains(char::is_whitespace) {
+        Mask::Argument
+    } else {
+        Mask::Secret
+    };
+    Some((end, kind))
 }
 
 fn assignments(text: &str, masks: &mut Masks) {
@@ -513,10 +567,18 @@ fn assignments(text: &str, masks: &mut Masks) {
         {
             continue;
         }
+        let start = text.len() - value.len();
+        if start == key.end()
+            && let Some((len, kind)) = wrapped_value(line, key.as_str(), value)
+        {
+            if len != 0 {
+                masks.push((start..start + len, kind));
+            }
+            continue;
+        }
         let Some(found) = ASSIGNMENT_VALUE.find(value) else {
             continue;
         };
-        let start = text.len() - value.len();
         let mut end = start + found.len();
         if value.starts_with(['{', '[']) {
             let mut stream =
@@ -533,7 +595,8 @@ fn pairs(text: &str, rule: &CredentialPattern, masks: &mut Masks) {
     for cap in rule.pair.captures_iter(text) {
         let value = cap.get(2).unwrap();
         let key = cap[1].trim();
-        let before = &text[..cap.get(1).unwrap().start()];
+        let start = cap.get(1).unwrap().start();
+        let before = &text[..start];
         let plain_word = value.as_str().bytes().all(|c| c.is_ascii_lowercase());
         let article = before.split_whitespace().next_back().is_some_and(|word| {
             ["a", "an", "the", "this", "that", "which"]
@@ -541,19 +604,14 @@ fn pairs(text: &str, rule: &CredentialPattern, masks: &mut Masks) {
                 .any(|a| word.eq_ignore_ascii_case(a))
         });
         if identifier(key)
-            || before
-                .strip_suffix('-')
-                .is_some_and(|s| s.ends_with(char::is_alphanumeric))
-                && !key.starts_with('-')
-            || plain_word
-                && (key.eq_ignore_ascii_case("basic")
-                    || key.eq_ignore_ascii_case("token") && article)
-            || cap[0].trim() == "-path"
-                && before
-                    .rsplit(['\n', ';', '|', '&'])
-                    .next()
-                    .and_then(|line| line.split_whitespace().next())
-                    == Some("find")
+            || !key.starts_with('-')
+                && (before.ends_with(['=', '-']) || masks.iter().any(|(r, _)| r.contains(&start)))
+            || key.eq_ignore_ascii_case("basic") && plain_word
+            || key.eq_ignore_ascii_case("token")
+                && (plain_word && article
+                    || ["or", "and", "·"]
+                        .iter()
+                        .any(|word| value.as_str().eq_ignore_ascii_case(word)))
             || key.trim_end_matches('=').eq_ignore_ascii_case("--cookie")
                 && masks.iter().any(|(r, _)| value.range().contains(&r.start))
         {
@@ -589,8 +647,6 @@ fn short_options(text: &str, mut emit: impl FnMut(regex::Match<'_>)) {
 }
 
 fn options(text: &str, masks: &mut Masks) {
-    static SHORT: LazyLock<CredentialPattern> =
-        LazyLock::new(|| CredentialPattern::new(r"(?:^|[\s;&|])(?-i:-p)"));
     static ARGUMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{WORD}")).unwrap());
     short_options(text, |key| {
         if let Some(value) = ARGUMENT.find(&text[key.end()..]) {
@@ -602,7 +658,7 @@ fn options(text: &str, masks: &mut Masks) {
             masks.push((cap.get(2).unwrap().range(), Mask::Argument));
         }
     }
-    for rule in [&*FLAGS, &*POSITIONAL, &*SHORT] {
+    for rule in [&*FLAGS, &*POSITIONAL] {
         pairs(text, rule, masks);
     }
 }

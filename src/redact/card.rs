@@ -30,11 +30,12 @@ fn argument(raw: &str, range: Range<usize>) -> Option<Range<usize>> {
         return Some(range);
     };
     if word.len() < range.len()
-        && value[word.end()..].starts_with(['"', '\''])
-        && value[word.end() + 1..range.len()]
-            .split(char::is_whitespace)
-            .next()
-            .is_some_and(|s| s.contains(['"', '\'']))
+        && (value.starts_with(['"', '\'']) && !value[word.end()..].starts_with('/')
+            || value[word.end()..].starts_with(['"', '\''])
+                && value[word.end() + 1..range.len()]
+                    .split(char::is_whitespace)
+                    .next()
+                    .is_some_and(|s| s.contains(['"', '\''])))
     {
         return Some(range);
     }
@@ -201,13 +202,21 @@ pub fn redact_card(raw: &str, invisible: fn(char) -> bool) -> (String, usize, us
 }
 
 pub fn balanced_quotes(raw: &str) -> bool {
+    open_quote(raw).is_none()
+}
+
+pub(super) fn open_quote(raw: &str) -> Option<char> {
     let mut quote = None;
-    for ch in raw.chars() {
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
         match (quote, ch) {
+            (None | Some('"'), '\\') => {
+                chars.next();
+            }
             (Some(open), close) if open == close => quote = None,
             (None, '\'' | '"') => quote = Some(ch),
             _ => {}
         }
     }
-    quote.is_none()
+    quote
 }

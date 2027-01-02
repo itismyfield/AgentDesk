@@ -298,6 +298,41 @@ curl --cookie 'session='adjacent-four https://four.test"#,
     for (input, expected) in cases {
         verify(&input.replace("{key}", &["s", "k-"].concat()), expected);
     }
+    for (input, expected) in [
+        (
+            r#"echo "token=fixture head" after"#,
+            r#"echo "token=***" after"#,
+        ),
+        ("echo 'token=fixture tail' after", "echo 'token=***' after"),
+        (
+            r#"echo "token=fixture \"quoted\" tail;more" && next"#,
+            r#"echo "token=***" && next"#,
+        ),
+        (
+            "echo 'token=fixture tail\nvisible",
+            "echo 'token=***\nvisible",
+        ),
+        ("curl --key 'fixture'tail /path", "curl --key *** /path"),
+        ("TOKEN='fixture'tail ./run", "TOKEN=*** ./run"),
+        ("Authorization: Bearer token", "Authorization: Bearer ***"),
+        ("Authorization: Bearer JWT", "Authorization: Bearer ***"),
+        ("Bearer token-data", "Bearer ***"),
+        ("Bearer JWT.payload", "Bearer ***"),
+        (
+            "find . -print && mysql -pfixture db",
+            "find . -print && mysql -p*** db",
+        ),
+    ] {
+        verify(input, expected);
+        assert_eq!(redact_card(input, char::is_control).0, expected);
+    }
+    let oid = "a1".repeat(20);
+    verify(&format!("token={oid}"), "token=***");
+    let change = format!("{oid} 변경 확인");
+    verify(&change, &change);
+    let registered_oid = "b2".repeat(20);
+    register_known_secret(&registered_oid);
+    verify(&registered_oid, "***");
     for (name, tail) in [
         ("ghp", "_fixture"),
         ("gho", "_fixture"),
@@ -353,6 +388,16 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             "p_x"
         ),
         "ordinary words and short_hex_123 task-specific ask-user",
+        "Which auth: Bearer token or API key?",
+        "1. Bearer token",
+        "2. Bearer JWT",
+        "find . -path ./x -print",
+        "src/components/agent-manager/auditRegressions.test.tsx",
+        "src/components/onboarding/OnboardingWizardActions.test.tsx",
+        "src/components/settings/SettingsConnectionsModel.test.ts",
+        "east-asian run_npm_install my_hf_model use_pickle_cache",
+        "src/components/settings/use_pickle_cache",
+        "src/components/v2/SettingsConnectionsModel",
         "src/services/discord/session_choice ./target/debug/build/agentdesk-cache",
         "build_codex_memento_prompt_for_issue_4309",
         "fn holds(run: &Run, token: &str) { let passed = report.ok(); }",

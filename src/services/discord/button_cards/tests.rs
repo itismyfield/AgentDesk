@@ -4311,7 +4311,7 @@ E
             ),
             (
                 "echo \"TOKEN={value} next\" && git status",
-                "echo \"TOKEN=*** next\" && git status",
+                "echo \"TOKEN=***\" && git status",
                 hidden,
             ),
             ("TOKEN={value}) && echo ok", "TOKEN=***) && echo ok", hidden),
