@@ -100,7 +100,9 @@ async fn prepare_remote_mailbox(
         return Ok(false);
     };
     for binding in &config.remote_agents.bindings {
-        let channel = binding.channel_id;
+        let Some(channel) = binding.channel_id else {
+            continue;
+        };
         let id = channel.to_string();
         let local = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id=$1 OR thread_channel_id=$1)

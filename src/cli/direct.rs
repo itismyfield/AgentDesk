@@ -630,6 +630,11 @@ pub(crate) enum ChannelAction<'a> {
         topic: Option<&'a str>,
         guild_id: Option<&'a str>,
     },
+    Delete {
+        channel_id: u64,
+        name: &'a str,
+        guild_id: Option<&'a str>,
+    },
     Topic(u64, &'a str),
 }
 
@@ -643,8 +648,28 @@ pub(crate) async fn cmd_discord_channel_create(action: ChannelAction<'_>) -> Res
             topic,
             guild_id,
         } => create_discord_channel(&state, name, Some(kind), category_id, topic, guild_id).await,
+        ChannelAction::Delete {
+            channel_id,
+            name,
+            guild_id,
+        } => delete_discord_channel(&state, channel_id, name, guild_id).await,
         ChannelAction::Topic(id, topic) => update_channel_topic(&state, id, topic).await,
     }
+}
+
+async fn delete_discord_channel(
+    state: &AppState,
+    channel_id: u64,
+    name: &str,
+    guild_id_override: Option<&str>,
+) -> Result<(), String> {
+    let guild_id = resolve_guild_id(state, guild_id_override)?;
+    let http = command_http_for_cli(state).await?;
+    let deleted =
+        super::discord_channel_create::delete_channel(state, &http, guild_id, channel_id, name)
+            .await?;
+    print_json(&deleted);
+    Ok(())
 }
 
 async fn create_discord_channel(
@@ -742,7 +767,7 @@ async fn update_channel_topic(state: &AppState, id: u64, topic: &str) -> Result<
         .remote_agents
         .bindings
         .iter()
-        .any(|binding| binding.channel_id == id)
+        .any(|binding| binding.channel_id == Some(id))
         && crate::services::chat::settings::direct_role_binding(
             crate::domain::ids::ChannelId::new(id),
             Some(&current.name),

@@ -212,6 +212,18 @@ pub(crate) enum DiscordAction {
         #[arg(long)]
         guild_id: Option<String>,
     },
+    #[command(about = "Delete an unbound Discord channel after verifying its id and exact name")]
+    ChannelDelete {
+        channel_id: std::num::NonZeroU64,
+        #[arg(
+            long,
+            alias = "expect-name",
+            help = "Exact Discord channel name required to confirm deletion"
+        )]
+        name: String,
+        #[arg(long, help = "Override the configured guild id")]
+        guild_id: Option<String>,
+    },
     #[command(about = "Update and verify a registered channel's topic")]
     ChannelTopic {
         channel_id: std::num::NonZeroU64,

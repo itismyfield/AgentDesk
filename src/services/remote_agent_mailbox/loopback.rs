@@ -58,21 +58,17 @@ async fn receive(
             .then_some(())
     };
     let matches = || {
-        std::iter::once("dot")
-            .chain(remote_agents::pull_services())
+        remote_agents::pull_services()
+            .into_iter()
             .filter(|service| {
-                let file = if *service == "dot" {
-                    "mailbox_publish_token".to_owned()
-                } else {
-                    format!("mailbox_publish_{service}_token")
-                };
+                let file = format!("mailbox_publish_{service}_token");
                 authorized(&file).is_some()
             })
     };
     let publication = |service: Option<String>| {
-        let scope = service.unwrap_or_else(|| "dot".into());
+        let scope = service?;
         let mut found = matches();
-        if found.next()? != scope
+        if found.next()? != scope.as_str()
             || found.next().is_some()
             || authorized("mailbox_work_token").is_some()
         {
@@ -190,7 +186,7 @@ pub(super) async fn pump(pool: &PgPool, mailbox: &Mailbox) -> Result<bool, Error
         .retry(reqwest::retry::never())
         .build()
         .map_err(|_| Error::Storage)?;
-    let attempts = store::begin_wake(pool, mailbox, None).await?;
+    let attempts = store::begin_wake(pool, mailbox, false).await?;
     let claimed = !attempts.is_empty();
     let client = &client;
     let results = futures::future::join_all(attempts.into_iter().map(|wake| async move {

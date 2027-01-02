@@ -20,7 +20,7 @@ pub async fn consumes(
     let bot = ctx.cache.current_user().id;
     let author = message.author.id.get();
     let text = message.content.trim();
-    if bot.get() != binding.ingress_bot_user_id
+    if Some(bot.get()) != binding.ingress_bot_user_id
         || channel != effective
         || crate::services::chat::ids::candidate_message_id(message).is_none()
         || !message.attachments.is_empty()
@@ -101,7 +101,6 @@ pub async fn consumes(
                     .then(|| clients.reply_bot_display_name(binding.reply_bot.as_deref()))
                     .flatten(),
                 service: &binding.service,
-                grok_agent: binding.grok_agent.as_deref(),
                 mailbox: remote_agents::mailbox().ok_or("remote mailbox unavailable")?,
                 text: &message.content,
                 timeout_secs: remote_agents::request_timeout_secs(

@@ -651,21 +651,33 @@ mod fake_discord {
             }),
         );
         let driver = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let (slot, service) = restart.map_or(("pickle", "pickle"), |_| ("mailbox", "dot"));
+        let service = "pickle";
+        let reply_channel = channel + 1;
         let mut t = Scenario::configured("mailbox-restart", "claude", None, |cfg| {
-            cfg["discord"]["bots"][slot] = json!({});
+            cfg["discord"]["bots"][service] = json!({});
+            let mut bindings = vec![json!({
+                "channel_id":channel,"ingress_bot_user_id":BOT_ID,"reply_bot":service,"service":service
+            })];
+            if restart.is_some() {
+                bindings[0]["publication"] = json!({"guild_id":GUILD_ID,"reply_bot_user_id":bot});
+                bindings.push(json!({
+                    "channel_id":reply_channel,"ingress_bot_user_id":BOT_ID,
+                    "reply_bot":service,"service":"mailbox"
+                }));
+            }
             cfg["remote_agents"] = json!({
-                "bindings":[{"channel_id":channel,"ingress_bot_user_id":BOT_ID,"reply_bot":slot,"service":service}],
-                "publication":restart.map(|_| json!({"channel_id":channel,"guild_id":GUILD_ID,"reply_bot_user_id":bot})),
+                "bindings":bindings,
                 "mailbox":{"home_node":"single-node","register":register,"replies":replies}
             });
-        }).await;
+        })
+        .await;
         let dir = t.root.path().join("credential");
         let token = uuid::Uuid::new_v4().to_string();
-        let key = dir.join(format!("{slot}_bot_token"));
+        let key = dir.join(format!("{service}_bot_token"));
         write_secret_file(&key, "fake-mailbox").unwrap();
         if restart.is_some() {
-            write_secret_file(&dir.join("mailbox_publish_token"), &token).unwrap();
+            t.mock.allow_guild_channel(reply_channel, "mailbox");
+            write_secret_file(&dir.join("mailbox_publish_pickle_token"), &token).unwrap();
         }
         let client = Client::builder()
             .no_proxy()
@@ -734,7 +746,7 @@ mod fake_discord {
             return;
         };
         let mut cases = Vec::new();
-        for kind in ["P", "R"] {
+        for (kind, channel) in [("P", channel), ("R", reply_channel)] {
             for (cut, method, visible) in [
                 ("before", Method::GET, 0),
                 ("unconfirmed", Method::POST, 2),
@@ -755,7 +767,7 @@ mod fake_discord {
                     client
                         .post(format!("http://{replies}/publish"))
                         .bearer_auth(&token)
-                        .json(&json!({"publication_id":uuid::Uuid::new_v4(),"text":body}))
+                        .json(&json!({"service":service,"publication_id":uuid::Uuid::new_v4(),"text":body}))
                 } else {
                     t.send_to(channel, &tag);
                     let wake = await_within(requests.recv(), Duration::from_secs(10))
@@ -777,7 +789,7 @@ mod fake_discord {
                     .count();
                 assert_eq!(prefix, visible, "{stop} {kind} {cut}");
                 eprintln!("mailbox stop={stop} kind={kind} cut={cut} visible={prefix}");
-                cases.push((tag, body, cut, interrupted));
+                cases.push((channel, tag, body, cut, interrupted));
                 if stop == "term" {
                     t.drain().await;
                 }
@@ -786,17 +798,19 @@ mod fake_discord {
             }
         }
         t.until("all mailbox tails", || {
-            let texts = t.mock.visible_texts(channel);
-            cases
-                .iter()
-                .all(|(tag, _, _, _)| texts.iter().any(|s| s.contains(&format!("{tag}160"))))
+            cases.iter().all(|(channel, tag, _, _, _)| {
+                t.mock
+                    .visible_texts(*channel)
+                    .iter()
+                    .any(|s| s.contains(&format!("{tag}160")))
+            })
         })
         .await;
         t.drain().await;
         driver.abort();
-        let texts = t.mock.visible_texts(channel);
         let posts = t.mock.channel_posts.lock().unwrap();
-        for (tag, body, cut, interrupted) in cases {
+        for (channel, tag, body, cut, interrupted) in cases {
+            let texts = t.mock.visible_texts(channel);
             let parts: Vec<_> = texts
                 .iter()
                 .filter(|s| s.contains(&tag))
@@ -823,7 +837,8 @@ mod fake_discord {
             assert_eq!((parts.len(), missing, extra, ordered), (6, 0, 0, true));
             assert_eq!(actual, body);
         }
-        assert_eq!(texts.len(), 36);
+        assert_eq!(t.mock.visible_texts(channel).len(), 18);
+        assert_eq!(t.mock.visible_texts(reply_channel).len(), 18);
         t.assert_handled();
     }
 

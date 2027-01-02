@@ -4,7 +4,7 @@ Disabled by default. The application owns the Discord request, deadline and repl
 
 ## Configuration
 
-Use a new guild text channel with no local role, session, host, O writer or queued input. Multiple bindings can share the mailbox. Each Discord channel ID may appear only once across all services. Restart to apply changes. The home node is the cluster instance ID, or `single-node` outside a cluster. Keep the two addresses stable while requests are pending.
+Channel-bound services use a new guild text channel with no local role, session, host, O writer or queued input. Channel-less services (`dot`, `grokbot`, `gemini`, `duet-2`, `duet-3`) do not bind a Discord channel and omit `channel_id`, `ingress_bot_user_id`, `reply_bot` and `publication`. Multiple bindings can share the mailbox. Each Discord channel ID may appear only once across all services. Restart to apply changes. The home node is the cluster instance ID, or `single-node` outside a cluster. Keep the two addresses stable while requests are pending.
 
 ```yaml
 discord:
@@ -22,42 +22,41 @@ remote_agents:
     replies: "127.0.0.1:43102"
 ```
 
-Each binding names a dedicated provider-less reply slot in `discord.bots`, separate from any agent gateway. Supply its token in `credential/<slot>_bot_token`; it needs no gateway connection or agent session. If the name is blank, the slot is absent or already used by a provider or agent gateway, or the credential file is unavailable, startup logs the reason. Only that binding stops accepting requests, and its channel still cannot feed a local agent.
+Each channel binding names a dedicated provider-less reply slot in `discord.bots`, separate from any agent gateway. Supply its token in `credential/<slot>_bot_token`; it needs no gateway connection or agent session. If the name is blank, the slot is absent or already used by a provider or agent gateway, or the credential file is unavailable, startup logs the reason. Only that binding stops accepting requests, and its channel still cannot feed a local agent.
 
-Only the selected ingress bot accepts plain text. For Dot and ordinary drivers the owner and allowed users may write as humans. As in ordinary channels, command-bot and explicitly allowed bot messages must pass the turn-message filters. The ingress bot itself, this binding's reply bot, the notify bot (even if listed), and other unapproved bots cannot start remote work. Webhooks, threads, attachments and referenced messages never start remote work. The request is committed before local deduplication. After rebinding, the shared database still owns each original Discord message ID, including IDs first seen on another node after boot.
+Only the selected ingress bot accepts plain text. For ordinary channel drivers the owner and allowed users may write as humans. As in ordinary channels, command-bot and explicitly allowed bot messages must pass the turn-message filters. The ingress bot itself, this binding's reply bot, the notify bot (even if listed), and other unapproved bots cannot start remote work. Webhooks, threads, attachments and referenced messages never start remote work. The request is committed before local deduplication. After rebinding, the shared database still owns each original Discord message ID, including IDs first seen on another node after boot.
 
-A remote binding is not a local agent ID. `agentdesk send-to-agent --to <id>` and the role-based Discord send endpoint resolve local agents; neither can start remote work. A service name is an unknown agent (404). An agent whose channel is a remote channel without a local role is refused (403, `channel not in role-map`). Adding a local role lets the post through, but the remote gate then ignores every message in that channel. Multiple Grok channels can share the same service when their agents differ.
+A remote binding is not a local agent ID. `agentdesk send-to-agent --to <id>` and the role-based Discord send endpoint resolve local agents; neither can start remote work. A service name is an unknown agent (404). An agent whose channel is a remote channel without a local role is refused (403, `channel not in role-map`). Adding a local role lets the post through, but the remote gate then ignores every message in that channel.
 
 ## Personal channels
 
-Upgrade the [sidecar](../sidecars/remote-agent-mailbox/README.md#pickup-accounts) first, then all server nodes before adding personal bindings. Keep existing Dot settings and the original sidecar state. Use these sample bindings under the existing mailbox configuration.
+Upgrade the [sidecar](../sidecars/remote-agent-mailbox/README.md#pickup-accounts) first, then all server nodes before adding or changing personal bindings. Keep the original sidecar state. Pickle (`pickle`, `pickle-b`), Muse (`muse`) and custom pickup accounts keep Discord channel bindings; `dot`, `grokbot`, `gemini`, `duet-2` and `duet-3` do not bind a Discord channel and serve `ask-external` (`remote_agents.callers`) instead. Use these sample bindings under the existing mailbox configuration.
 
 ```yaml
 bindings:
-  - {channel_id: 101, ingress_bot_user_id: 501, service: grokbot, grok_agent: sample, reply_bot: grokbot, publication: {guild_id: 701, reply_bot_user_id: 503}}
   - {channel_id: 102, ingress_bot_user_id: 501, service: pickle, reply_bot: pickle, publication: {guild_id: 701, reply_bot_user_id: 502}}
   - {channel_id: 103, ingress_bot_user_id: 501, service: pickle-b, writer_user_id: 601, reply_bot: pickle}
-  - {channel_id: 104, ingress_bot_user_id: 501, service: muse, reply_bot: muse}
+  - {channel_id: 104, ingress_bot_user_id: 501, service: muse, reply_bot: muse, publication: {guild_id: 701, reply_bot_user_id: 504}}
   - {channel_id: 105, ingress_bot_user_id: 501, service: field-notes-2, writer_user_id: 602, reply_bot: reader}
-  - {channel_id: 106, ingress_bot_user_id: 501, service: gemini, reply_bot: gemini_reply}
+  - {service: dot}
+  - {service: grokbot}
+  - {service: gemini}
+  - {service: duet-2}
+  - {service: duet-3}
 ```
 
-Use one binding per Grok agent or pickup account. A nonzero `writer_user_id` selects pickup and limits input to that human. The writer must also be allowed by the ingress bot. Only the owner can write to Grok, primary Pickle, Muse and Gemini. The `pickle`, `muse` and `gemini` bindings can omit the writer. The secondary `pickle-b` requires a different writer and shares the Pickle reply bot. Restrict Discord visibility separately. Threads are ignored. A rejected secret gets a short notice without quoting the input. Channel questions for Gemini, `duet-2` and `duet-3` announce the next hourly check and expire two hours after acceptance. Other personal channels keep their 40-minute deadline. Late answers cannot reopen them.
-
-Grok send and read use the same stored agent and request ID. Each agent has its own queue. Agent calls share the default agent's queue. A claimed send resumes with reads after restart. Only matching final answers reach the channel.
-
-A Grok binding with a nested `publication` also posts what that bot writes in turns it started itself, such as scheduled jobs. The selected Grok worker runs `grok notices` once a minute for all enabled bots together. Install a tool version with that command first. Only completed text messages qualify. Questions typed in the app or channel, `ask-external` calls, turns with another bot, and messages that say only `204` or `새 일 없음` are not posted as notices. If a turn contains an order, address or payment form, the channel gets one line per turn naming only the kind of form and saying it was left in the app because it contains personal information. The form contents never leave the tool. Each message has a fixed ID, so reading it again cannot post it twice. Each bot has its own hourly quota, and messages over the limit are tried again a minute later. The first check after enabling stores a start marker in `remote_agent_delivery_batches`. Earlier messages are never posted. Messages written while the server was down are posted after it returns if they are still among the 500 most recent transcript entries. The marker uses one unit of the first hour's quota. Removing `publication` and restarting clears the marker, so enabling it again starts fresh. A message over 8,000 UTF-16 units or containing a recognised secret is refused with a log line that omits its text.
+Use one binding per service. Channel-less services (`dot`, `grokbot`, `gemini`, `duet-2`, `duet-3`) reject `channel_id`, `ingress_bot_user_id`, `reply_bot` and `publication`, and bindings no longer accept `grok_agent`. `dot` and `grokbot` also reject `writer_user_id`, while `gemini`, `duet-2` and `duet-3` accept only an omitted or owner `writer_user_id`. Listing those five services in `bindings` is optional when they are already configured under `callers`. For channel-bound pickup accounts, a nonzero `writer_user_id` selects pickup and limits input to that human; the writer must also be allowed by the ingress bot. Only the owner can write to primary `pickle` and `muse`, which may omit `writer_user_id` (or omit `channel_id` and all channel fields when used without a Discord channel); when bound to a channel, `reply_bot` must match the service name (`pickle` or `muse`). The secondary `pickle-b` requires a channel, a `writer_user_id` other than the owner and `reply_bot: pickle`. Restrict Discord visibility separately. Threads are ignored. A rejected secret gets a short notice without quoting the input. Personal pickup channels (`pickle`, `pickle-b`, `muse` and custom pickup accounts) keep their 40-minute deadline and announce the 10-minute pickup check; late answers cannot reopen them. Hourly MCP pickup accounts (`gemini`, `duet-2`, `duet-3`) have no Discord channel and serve `ask-external` calls with a two-hour deadline.
 
 Private pickup registrations include the original deadline. Only confirmed human channel questions include `X-Mailbox-Direct: 1`. The original question stays intact. Agent calls keep the search and read instruction. The sidecar sends `service` with every `pickle_progress` and `pickle_final`. An older sidecar may omit it only for primary Pickle. The server checks the service against the request. Pickup updates internal progress silently.
 
-HTTP pickup bindings can opt into submitted notices with a nested `publication` containing only the guild and actual reply bot ID. The channel is inherited. The sidecar supplies its service and separate internal authorization for capabilities and publication. The receiving node checks both. Each account has its own publication IDs and hourly quota. A changed destination or bot identity prevents delivery. Only explicitly submitted routine notices enter this path. Do not enable it until app conversations are isolated from scheduled reporting.
+Channel-bound HTTP pickup bindings (`pickle`, `pickle-b`, `muse` and custom pickup accounts) can opt into submitted notices with a nested `publication` containing only the guild and actual reply bot ID. The channel is inherited. The sidecar supplies its service and separate internal authorization for capabilities and publication. The receiving node checks both. Each account has its own publication IDs and hourly quota. A changed destination or bot identity prevents delivery. Only explicitly submitted routine notices enter this path. Do not enable it until app conversations are isolated from scheduled reporting.
 
 ### Add or retire a pickup account on two Macs
 
 1. Block channel writes and pause internal calls. Keep the old settings, mailbox state and encryption key. Upgrade the home sidecar first, then all AgentDesk servers. Check the existing apps before enabling new accounts.
 2. Pick a unique service matching `[a-z][a-z0-9-]{0,63}`. Avoid Dot and its configured alias, Grok, Grok Bot and variants of the built-in names. For `field-notes-2`, install the approved key digest in `field-notes-2.sha256`, set `ADK_MAILBOX_FIELD_NOTES_2_PULL=1` and restart the sidecar. Uppercase the name and replace every hyphen with an underscore for environment variables. The app uses the existing Pickle POST paths and authorization format.
 3. On both Macs add the same binding with the writer, ingress bot and a token-only reply bot. Restart both servers. Only the home server registers requests and receives pickup replies. Either Mac can handle expiry. Verify one question and one final answer before granting channel write access and resuming any listed callers.
-4. To remove an account, deny channel writes and stop new calls and scheduled notices. Keep both bindings and polling in place until pending questions finish or expire (two hours from acceptance for hourly MCP pickup accounts (Gemini, `duet-2`, `duet-3`), 40 minutes for other pickup accounts). Check queued deliveries. Set the sidecar flag to `0` and restart it. Keep the variable defined so stored answers can retry. Remove the binding and its callers on both Macs and restart both servers.
+4. To remove an account, deny channel writes (for channel-bound accounts) and stop new calls and scheduled notices. Keep existing bindings, callers and polling in place until pending questions finish or expire (two hours from acceptance for channel-less hourly MCP pickup accounts (`gemini`, `duet-2`, `duet-3`), 40 minutes for channel-bound pickup accounts). Check queued deliveries. Set the sidecar flag to `0` and restart it. Keep the variable defined so stored answers can retry. Remove the binding and its callers on both Macs and restart both servers.
 5. For rollback, drain pending requests, then restore the sidecar and all AgentDesk servers together with their previous settings. Preserve the mailbox state and encryption key. Never start an older server with new pickup bindings.
 
 Scheduled polling was inspired by [gnh1201/speedwagon-fedi](https://github.com/gnh1201/speedwagon-fedi) (MIT). No code was copied.
@@ -73,26 +72,31 @@ Both addresses must be distinct numeric loopback sockets with nonzero ports. The
 
 Use JSON with exactly the documented fields. A reply is nonblank and at most 8,000 UTF-16 units. Older drivers can continue using 1,600 units. The driver never supplies a destination. Repeated identical progress text produces a single notice per request. Different progress text can produce more notices. The first final locks the request, queues its answer and closes it in one transaction. Replayed finals cannot queue another answer, even after restart. Progress received after a final has no effect.
 
-## Optional publication by Dot
+## Optional publication by pickup accounts
 
-Leave `remote_agents.publication` unset to disable independent posts. After upgrading all server nodes, select one existing `service: dot` binding with a dedicated reply slot. Set its channel, guild and the actual Discord user ID of that slot under the same `remote_agents` mapping.
+Top-level `remote_agents.publication` and Dot independent publication (`credential/mailbox_publish_token`) have been removed and are rejected by configuration validation. Independent posts are available only for channel-bound pickup bindings (`pickle`, `pickle-b`, `muse` or a channel-bound custom pickup account). Leave `publication` unset on a binding to disable independent posts. After upgrading all server nodes, add a nested `publication` with the guild and the actual Discord user ID of that binding's dedicated reply slot (distinct from `ingress_bot_user_id`). The channel ID is inherited from the binding.
 
 ```yaml
-publication:
-  channel_id: 123456789
-  guild_id: 234567890
-  reply_bot_user_id: 345678901
+remote_agents:
+  bindings:
+    - channel_id: 123456789
+      ingress_bot_user_id: 987654321
+      reply_bot: pickle
+      service: pickle
+      publication:
+        guild_id: 234567890
+        reply_bot_user_id: 345678901
 ```
 
-Supply a separate high-entropy bearer value of at least 32 characters in the home node's private `credential/mailbox_publish_token` file and the [sidecar secret manager](../sidecars/remote-agent-mailbox/README.md). Dot's existing `mailbox:write` grant covers both replies and independent posts. Keep the mailbox restricted to Dot at the identity provider. Do not apply the new configuration to an older binary.
+Supply a separate high-entropy bearer value of at least 32 characters for each publishing service in the home node's private `credential/mailbox_publish_<service>_token` file (distinct from `credential/mailbox_work_token` and other services' publish tokens) and the [sidecar secret manager](../sidecars/remote-agent-mailbox/README.md#key-based-pickup). Do not apply the new configuration to an older binary.
 
-On the reply socket, POST `{}` to `/capabilities` for `max_utf16` and `publish`. Only a matching bearer and configured publication return true. Without capabilities use the old reply contract. POST `{"publication_id":"<uuid>","text":"..." }` to `/publish` with that bearer. The text has the reply limit. The server accepts no destination fields. A 204 confirms durable acceptance, including a repeated ID and body. A changed body gets 409. A missing or wrong bearer gets 403. No question, agent turn or wake is created.
+On the reply socket, POST `{"service":"<service>"}` to `/capabilities` with that bearer for `max_utf16` and `publish`. Only a matching per-service bearer, non-empty `service` and configured channel-bound `publication` return `"publish": true`; omitting `service` or requesting `dot` returns `"publish": false`. Without capabilities use the old reply contract. POST `{"publication_id":"<uuid>","service":"<service>","text":"..."}` to `/publish` with that bearer. The text has the reply limit. The server accepts no destination fields. A 204 confirms durable acceptance, including a repeated ID and body. A changed body gets 409. A missing or wrong bearer, omitted `service` or unconfigured service (including `dot`) gets 403. No question, agent turn or wake is created.
 
 The database reserves the entire post under one lock. Each part of a split post counts toward the limit of 60 Discord messages in a rolling hour. A 429 rejects the whole batch. Active batches retain their reservation. Completed batches count for an hour after the last confirmation, and held batches for an hour after the final attempt. Ordinary replies and progress consume no publication quota.
 
 ## Failure and recovery
 
-The home worker sends requests even when another node leads. Storing a request notifies it, so the registration goes out at once; it keeps going while requests are waiting and otherwise looks again after 60 seconds in case a notification was lost. It binds the reply port before attempting a registration. Each attempt is durably fenced before the POST, whose timeout is the smaller of eight seconds and the remaining deadline. For Dot a lost response, unexpected status or abandoned attempt cannot cause automatic re-registration. A committed progress or final is also evidence of acceptance. Otherwise the worker records `delivery_unknown` and queues the original channel notice in one transaction. A failed transaction leaves the attempt fenced; expiry reconciles it after 30 seconds or at the ten-minute deadline, whichever comes first. A request never attempted or accepted without a final times out at the deadline. Only the cluster leader settles expired requests and prunes old content. It sleeps until the nearest expiry, a notification or 60 seconds, and a new leader checks as soon as it takes over, so requests end even while the home node is down.
+The home worker sends requests even when another node leads. Storing a request notifies it, so the registration goes out at once; it keeps going while requests are waiting and otherwise looks again after 60 seconds in case a notification was lost. It binds the reply port before attempting a registration. Each attempt is durably fenced before the POST, whose timeout is the smaller of eight seconds and the remaining deadline. For Dot a lost response, unexpected status or abandoned attempt cannot cause automatic re-registration. A committed progress or final is also evidence of acceptance. Otherwise the worker records `delivery_unknown` (and queues the original channel notice for channel-bound requests) in one transaction. A failed transaction leaves the attempt fenced; expiry reconciles it after 30 seconds or at the ten-minute deadline, whichever comes first. A request never attempted or accepted without a final times out at the deadline. Only the cluster leader settles expired requests and prunes old content. It sleeps until the nearest expiry, a notification or 60 seconds, and a new leader checks as soon as it takes over, so requests end even while the home node is down.
 
 The channel, guild and authenticated reply bot ID come from the original request row. When changing a binding, keep the old bot slot and credential until outstanding replies finish. If that identity is unavailable, delivery is withheld rather than switching to the new reply bot or the ingress bot. Message outbox IDs determine ownership, not a reserved agent name. The shared stored-nonce sender suppresses mentions and embeds and never substitutes a different bot or destination. An accepted outbox entry is not proof that Discord displayed it. A minute-based sweep prunes settled request and answer bodies after seven days; ID ownership and hashes remain. The worker splits the original text at Unicode character boundaries into parts of at most 1,500 UTF-16 units. Invisible origin and identity markers surround each part. The next part waits for a stored Discord ID. The final waits for earlier progress while it is pending or processing. Held progress no longer blocks the answer.
 
@@ -114,7 +118,7 @@ $ agentdesk ask-external --from project-agentdesk --request-id <uuid> --wait 90
 
 **Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The receiving server stores each question in the shared mailbox. Dot and Grok Bot keep their 600-second deadline. Dot uses the local sidecar. Agent requests to Dot and the other external services start with a search-and-read-only instruction. Only confirmed human channel requests get the Discord answer formatting guidance.
 
-**Pickup accounts.** For Pickle use the [phone setup](../sidecars/remote-agent-mailbox/README.md#pickle). Start by having the phone check every 10 minutes. Pickle and other HTTP pickup accounts have 40 minutes to reply. For Gemini, enable `ADK_MAILBOX_GEMINI_PULL=1` on the [existing MCP connection](../sidecars/remote-agent-mailbox/README.md#gemini). Gemini and the hourly MCP pickup accounts `duet-2` and `duet-3` have two hours to answer both channel questions and `ask-external` calls. Use `pickup_request` and `reply_request` without a pickup key. The server passes the original deadline as Unix milliseconds in `X-Mailbox-Deadline-Ms` on private registration. An unconfirmed registration can be retried after 30 seconds with the same ID and deadline. The sidecar saves the question without a wake. The caller sees `waiting_for_pickup` until a pull reports `pickle_progress` through `/replies`, then `progress`. If disconnected, the phone can fetch the open question again. A `pickle_final` both acknowledges pickup and closes the question. Late first answers are refused. Use `--request-id` to read the result with the external-data notice.
+**Pickup accounts.** For Pickle use the [phone setup](../sidecars/remote-agent-mailbox/README.md#pickle). Start by having the phone check every 10 minutes. Pickle and other HTTP pickup accounts have 40 minutes to reply. For Gemini, enable `ADK_MAILBOX_GEMINI_PULL=1` on the [existing MCP connection](../sidecars/remote-agent-mailbox/README.md#gemini). Gemini and the hourly MCP pickup accounts `duet-2` and `duet-3` have no Discord channel and have two hours to answer `ask-external` calls. Use `pickup_request` and `reply_request` without a pickup key. The server passes the original deadline as Unix milliseconds in `X-Mailbox-Deadline-Ms` on private registration. An unconfirmed registration can be retried after 30 seconds with the same ID and deadline. The sidecar saves the question without a wake. The caller sees `waiting_for_pickup` until a pull reports `pickle_progress` through `/replies`, then `progress`. If disconnected, the phone can fetch the open question again. A `pickle_final` both acknowledges pickup and closes the question. Late first answers are refused. Use `--request-id` to read the result with the external-data notice.
 
 **Grok Bot.** Set `remote_agents.mailbox.grokbot_node` to the cluster instance ID of the computer with the signed-in app. Use the same setting and mailbox addresses on all servers and restart them. A missing or blank value selects `home_node`. Dot, Pickle and the reply socket stay on `home_node`. In a cluster, a new call to a missing or offline worker immediately returns `registration_failed` with the configured node in `reason`. If the worker goes offline after acceptance, the original deadline still applies.
 
@@ -144,7 +148,7 @@ Only a complete reply from the requested bot with a matching final line before t
 
 **Origin.** `caller_agent_id` marks an agent question. Such a row has none of the four Discord columns and never has an outbox entry; a Discord row has all four and gets its outbox entry when it settles. Table constraints refuse a mixture.
 
-**Permission.** All calls are refused by default. List callers separately for `dot`, `grokbot` and pickup accounts whose writer is the Discord owner. A primary `callers.pickle` entry still works without a channel. Other pickup accounts require a binding. Never list agents that handle another person's channels. The command supplies no channel identifier. Each caller must exist in `agents`. The example assumes the owner is the writer for `field-notes-2`.
+**Permission.** All calls are refused by default. List callers separately for the built-in callable services (`dot`, `grokbot`, `pickle`, `gemini`, `duet-2`, `duet-3`) and other pickup accounts whose writer is the Discord owner. Those six built-in services all work under `remote_agents.callers` without a Discord channel or a `bindings` entry (and `dot`, `grokbot`, `gemini`, `duet-2` and `duet-3` cannot bind a Discord channel). `muse` and custom owner pickup accounts (such as `field-notes-2`) require a `bindings` entry whose writer is the Discord owner. Non-owner pickup accounts such as `pickle-b` cannot be listed in `callers`. Never list agents that handle another person's channels. The command supplies no channel identifier. Each caller must exist in `agents`. The example assumes the owner is the writer for `field-notes-2`.
 
 ```yaml
 remote_agents:
@@ -153,6 +157,8 @@ remote_agents:
     grokbot: [project-agentdesk]
     pickle: [project-agentdesk]
     gemini: [project-agentdesk]
+    duet-2: [project-agentdesk]
+    duet-3: [project-agentdesk]
     field-notes-2: [project-agentdesk]
 ```
 
@@ -186,11 +192,11 @@ Only Dot has completed a live mailbox exchange. Local protocol tests use fake re
 
 | Service label | Wake | Read and answer | Driver code | Evidence for the external side | Live exchange |
 | --- | --- | --- | --- | --- | --- |
-| `dot` (default) | Signed MCP Events webhook, at most two retries | MCP tools | Present, off by default | Test-channel event, read and final | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
-| `grokbot` | Selected worker runs `grok send` per bot | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
-| `pickle` and `pickle-b` | No wake | Phone polls and submits a final or a routine notice | Optional sidecar routes | Local simulation only | Not verified |
-| `muse` | No wake | Poll, reply and routine notices | Optional sidecar routes | Local simulation only | Not verified |
-| `gemini` | No wake | Hourly MCP pickup and final reply | Existing Gemini grant, opt-in | Local simulation only | Not verified |
+| `dot` (default) | Signed MCP Events webhook, at most two retries | MCP tools (`ask-external` only; no Discord channel) | Present, off by default | Test-channel event, read and final | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
+| `grokbot` | Selected worker runs `grok send` for `뉴스견` (`ask-external` only; no Discord channel) | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
+| `pickle` and `pickle-b` | No wake | Phone polls and submits a final or a routine notice (Discord channel kept; `pickle` also supports `ask-external`) | Optional sidecar routes | Local simulation only | Not verified |
+| `muse` | No wake | Poll, reply and routine notices (Discord channel kept) | Optional sidecar routes | Local simulation only | Not verified |
+| `gemini`, `duet-2`, `duet-3` | No wake | Hourly MCP pickup and final reply (`ask-external` only; no Discord channel) | Existing Gemini/MCP pickup grants, opt-in | Local simulation only | Not verified |
 | Other configured pickup accounts | No wake | Poll, reply and optional notices | Shared Pickle routes | Local simulation only | Not verified |
 
 Raise a level only after a real read and final in a test channel, and record the date and measured latency.
