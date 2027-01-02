@@ -303,7 +303,7 @@ async fn web_fetch_completed_allows_idle_cleanup_after_subagent_stop() {
     stop(&r, "webagent").await;
     assert_eq!(
         collector::observe(&r.session).background,
-        collector::Background::Unknown("unmatched_stop")
+        collector::Background::ChildPending
     );
     r.append(json!({"type":"user","message":{"content":[
         {"type":"tool_result","tool_use_id":"web1","is_error":false,"content":"Example Domain"}
@@ -328,7 +328,7 @@ async fn batched_sync_results_remain_terminal_across_collector_reads() {
     stop(&r, "agent-a").await;
     assert_eq!(
         collector::observe(&r.session).background,
-        collector::Background::Unknown("unmatched_stop")
+        collector::Background::ChildPending
     );
     r.append(
         json!({"type":"user","message":{"content":[
@@ -345,10 +345,7 @@ async fn batched_sync_results_remain_terminal_across_collector_reads() {
         done.children.iter().all(|c| c.finished == Some(true)),
         "every synchronous exact result is terminal"
     );
-    assert_eq!(
-        done.background,
-        collector::Background::Unknown("unmatched_stop")
-    );
+    assert_eq!(done.background, collector::Background::Clear);
     r.append(json!({"type":"user","message":{"content":[
         {"type":"tool_result","tool_use_id":"ordinary","is_error":false},
         {"type":"tool_result","tool_use_id":"a","is_error":false,
