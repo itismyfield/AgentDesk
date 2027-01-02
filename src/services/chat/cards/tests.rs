@@ -1710,6 +1710,18 @@ async fn card_click_prompt_omits_internal_identifiers_and_keeps_human_text_pg() 
             },
             "사유: 일정 변경",
         ),
+        (
+            (41, None, 106),
+            button(
+                "release-surface",
+                "release-btn",
+                "승인",
+                json!({"name":"release_approve","userMessage":"staging 배포를 승인합니다","context":{"target":"staging","release":"v2"}}),
+            ),
+            By::Discord(9),
+            Input::Button,
+            "staging 배포를 승인합니다 (release: v2)",
+        ),
     ];
     let mut texts = Vec::new();
     for (place, body, by, input, expected) in cases {
@@ -1723,6 +1735,47 @@ async fn card_click_prompt_omits_internal_identifiers_and_keeps_human_text_pg() 
         assert_eq!(text, expected);
         texts.push(text);
     }
+
+    let approve_pair = card(
+        "deploy-targets",
+        json!({}),
+        json!([
+            {"id":"root","component":"Card","children":["approve-staging","approve-prod"]},
+            {"id":"approve-staging","component":"Button","child":"l-staging","action":{"event":{"name":"approve_deploy","userMessage":"배포를 승인합니다","context":{"target":"staging"}}}},
+            {"id":"l-staging","component":"Text","text":"승인"},
+            {"id":"approve-prod","component":"Button","child":"l-prod","action":{"event":{"name":"approve_deploy","userMessage":"배포를 승인합니다","context":{"target":"production"}}}},
+            {"id":"l-prod","component":"Text","text":"승인"}
+        ]),
+    );
+    let mut pair_texts = Vec::new();
+    for (index, msg_id, expected) in [
+        (0, 107, "배포를 승인합니다 (target: staging)"),
+        (1, 108, "배포를 승인합니다 (target: production)"),
+    ] {
+        let tok = uuid::Uuid::new_v4().simple().to_string();
+        chat_cards::publish(
+            pool,
+            &tok,
+            (41, None, msg_id),
+            ("relay", provider),
+            approve_pair.clone(),
+        )
+        .await
+        .unwrap();
+        let text = press(
+            pool,
+            provider,
+            loc(&tok, 0, index, 41, msg_id),
+            By::Discord(9),
+            Input::Button,
+        )
+        .await
+        .unwrap();
+        assert_eq!(text, expected);
+        pair_texts.push(text);
+    }
+    assert_ne!(pair_texts[0], pair_texts[1]);
+    texts.extend(pair_texts);
 
     let tok = uuid::Uuid::new_v4().simple().to_string();
     let pick = card(
@@ -1766,7 +1819,8 @@ async fn card_click_prompt_omits_internal_identifiers_and_keeps_human_text_pg() 
 
     let leaked = "surfaceId sourceComponentId \"version\" deploy-surface confirm-btn deploy_confirm \
         review-surface approve-btn approve_event pick-surface send-btn send_city v-seoul \
-        retry-surface retry-btn retry_run choice-surface reason-pick";
+        retry-surface retry-btn retry_run choice-surface reason-pick \
+        release-surface release-btn release_approve deploy-targets approve-staging approve-prod approve_deploy";
     assert!(
         texts
             .iter()

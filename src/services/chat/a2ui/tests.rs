@@ -789,3 +789,109 @@ fn copy_button_preserves_hidden_text_without_action_and_shares_card_index() {
     wrong_catalog["createSurface"]["catalogId"] = json!(CATALOG);
     assert!(Surface::posted(&wrong_catalog).is_err());
 }
+
+#[test]
+fn prompt_text_preserves_non_duplicate_explicit_context_with_user_message() {
+    let mut deploy = Surface::publication(&json!({"version":"1.0","createSurface":{
+        "surfaceId":"deploy-targets","catalogId":super::OPENUI,
+        "components":[
+            {"id":"root","component":"Card","children":["approve-staging","approve-prod"]},
+            {"id":"approve-staging","component":"Button","child":"label-staging","action":{"event":{
+                "name":"approve_deploy","userMessage":"배포를 승인합니다","context":{"target":"staging"}
+            }}},
+            {"id":"label-staging","component":"Text","text":"승인"},
+            {"id":"approve-prod","component":"Button","child":"label-prod","action":{"event":{
+                "name":"approve_deploy","userMessage":"배포를 승인합니다","context":{"target":"production"}
+            }}},
+            {"id":"label-prod","component":"Text","text":"승인"}
+        ]
+    }}))
+    .unwrap();
+    let staging_action = deploy.activate(0, None).unwrap().0.unwrap();
+    let prod_action = deploy.activate(1, None).unwrap().0.unwrap();
+    let staging = deploy.prompt_text(0, &staging_action).unwrap();
+    let prod = deploy.prompt_text(1, &prod_action).unwrap();
+    assert_eq!(staging, "배포를 승인합니다 (target: staging)");
+    assert_eq!(prod, "배포를 승인합니다 (target: production)");
+    assert_ne!(staging, prod);
+
+    let press_single = |model: Value, event: Value| {
+        let mut surface = Surface::publication(&json!({"version":"1.0","createSurface":{
+            "surfaceId":"single-btn","catalogId":super::OPENUI,"dataModel":model,
+            "components":[
+                {"id":"root","component":"Card","children":["btn"]},
+                {"id":"btn","component":"Button","child":"label","action":{"event":event}},
+                {"id":"label","component":"Text","text":"승인"}
+            ]
+        }}))
+        .unwrap();
+        let action = surface.activate(0, None).unwrap().0.unwrap();
+        surface.prompt_text(0, &action).unwrap()
+    };
+
+    assert_eq!(
+        press_single(
+            json!({}),
+            json!({
+                "name":"approve_deploy",
+                "userMessage":"staging 배포를 승인합니다",
+                "context":{"target":"staging","release":"v2.1"}
+            }),
+        ),
+        "staging 배포를 승인합니다 (release: v2.1)"
+    );
+    assert_eq!(
+        press_single(
+            json!({}),
+            json!({
+                "name":"approve_deploy",
+                "userMessage":"staging에 배포를 승인합니다",
+                "context":{"target":"staging"}
+            }),
+        ),
+        "staging에 배포를 승인합니다"
+    );
+    assert_eq!(
+        press_single(
+            json!({"status":"Ready"}),
+            json!({
+                "name":"submit",
+                "userMessage":{"@path":"/status"},
+                "context":{"item":{"kind":"note"},"status":{"@path":"/status"}}
+            }),
+        ),
+        "Ready (item: kind: note)"
+    );
+    assert_eq!(
+        press_single(
+            json!({}),
+            json!({
+                "name":"approve_deploy",
+                "userMessage":"prod-canary v2 배포 승인",
+                "context":{"target":"prod","step":2,"force":true}
+            }),
+        ),
+        "prod-canary v2 배포 승인 (force: true, step: 2, target: prod)"
+    );
+
+    let mut with_picker = Surface::publication(&json!({"version":"1.0","createSurface":{
+        "surfaceId":"deploy-picker","catalogId":super::OPENUI,
+        "dataModel":{"cities":["v-seoul"]},
+        "components":[
+            {"id":"root","component":"Card","children":["pick","go"]},
+            {"id":"pick","component":"Select","submitOnSelect":false,"value":{"@path":"/cities"},
+                "options":[{"label":"서울","value":"v-seoul"},{"label":"부산","value":"v-busan"}]},
+            {"id":"go","component":"Button","child":"label","action":{"event":{
+                "name":"deploy_city","userMessage":"배포를 승인합니다",
+                "context":{"cities":{"@path":"/cities"},"target":"staging"}
+            }}},
+            {"id":"label","component":"Text","text":"승인"}
+        ]
+    }}))
+    .unwrap();
+    let action = with_picker.activate(1, None).unwrap().0.unwrap();
+    assert_eq!(
+        with_picker.prompt_text(1, &action).as_deref(),
+        Some("배포를 승인합니다: 서울 (target: staging)")
+    );
+}

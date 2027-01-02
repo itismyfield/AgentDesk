@@ -487,16 +487,17 @@ impl Layout<'_> {
                     .filter(|s| !s.is_empty());
                 let head = user_message.unwrap_or(label.as_str());
                 let choices = self.selected_labels(surface, mounted.node);
-                let extras = if user_message.is_some() {
-                    Vec::new()
-                } else {
-                    self.explicit_context_details(mounted.node, &action["action"]["context"])
-                };
                 let text = if choices.is_empty() {
                     head.to_owned()
                 } else {
                     format!("{head}: {}", choices.join(", "))
                 };
+                let extras = self.explicit_context_details(
+                    mounted.node,
+                    &action["action"]["context"],
+                    &text,
+                    user_message.is_some(),
+                );
                 Some(if extras.is_empty() {
                     text
                 } else {
@@ -529,23 +530,46 @@ impl Layout<'_> {
         }
     }
 
-    fn explicit_context_details(&self, node: &Value, resolved: &Value) -> Vec<String> {
+    fn explicit_context_details(
+        &self,
+        node: &Value,
+        resolved: &Value,
+        shown: &str,
+        has_user_message: bool,
+    ) -> Vec<String> {
         let Some(raw_ctx) = node["action"]["event"]
             .get("context")
             .and_then(Value::as_object)
         else {
             return Vec::new();
         };
+        let message_path = has_user_message
+            .then(|| {
+                node["action"]["event"]
+                    .get("userMessage")
+                    .and_then(|value| value["@path"].as_str())
+            })
+            .flatten();
         let mut details = Vec::new();
         for (key, raw_value) in raw_ctx {
             if let Some(path) = raw_value["@path"].as_str()
-                && self.path_targets_picker(path)
+                && (self.path_targets_picker(path) || message_path == Some(path))
             {
                 continue;
             }
-            if let Some(value) = resolved.get(key).and_then(control::plain_value) {
-                details.push(format!("{key}: {value}"));
+            let Some(resolved_value) = resolved.get(key) else {
+                continue;
+            };
+            let Some(value) = control::plain_value(resolved_value) else {
+                continue;
+            };
+            let detail = format!("{key}: {value}");
+            if mentions_value(shown, &detail)
+                || (!resolved_value.is_boolean() && mentions_value(shown, &value))
+            {
+                continue;
             }
+            details.push(detail);
         }
         details
     }
@@ -600,6 +624,47 @@ fn sends(node: &Value, choice: &str) -> bool {
         .filter_map(|v| v["@path"].as_str());
     let mut rests = paths.filter_map(|p| choice.strip_prefix(if p == "/" { "" } else { p }));
     rests.any(|rest| rest.starts_with('/')) || (node["component"] == "Button" && context.is_null())
+}
+
+fn mentions_value(haystack: &str, needle: &str) -> bool {
+    let needle = needle.trim();
+    let (Some(first), Some(last)) = (needle.chars().next(), needle.chars().next_back()) else {
+        return false;
+    };
+    let numeric = needle.chars().all(|c| c.is_ascii_digit());
+    let glued_before = |adj: Option<char>| {
+        adj.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+    };
+    let glued_after = |adj: Option<char>| match adj {
+        None => false,
+        Some(c) if matches!(c, '_' | '-' | '/') => true,
+        Some(c) if !numeric && last.is_ascii_alphanumeric() => c.is_ascii_alphanumeric(),
+        Some(c) => c.is_alphanumeric(),
+    };
+    let dot_glued = |edge: char, rest: &str, forward: bool| {
+        let mut chars = rest.chars();
+        let dot = if forward {
+            chars.next()
+        } else {
+            chars.next_back()
+        };
+        let beyond = if forward {
+            chars.next()
+        } else {
+            chars.next_back()
+        };
+        dot == Some('.')
+            && edge.is_ascii_alphanumeric()
+            && beyond.is_some_and(|c| c.is_ascii_alphanumeric())
+    };
+    haystack.match_indices(needle).any(|(start, _)| {
+        let prefix = &haystack[..start];
+        let suffix = &haystack[start + needle.len()..];
+        !glued_before(prefix.chars().next_back())
+            && !glued_after(suffix.chars().next())
+            && !dot_glued(first, prefix, false)
+            && !dot_glued(last, suffix, true)
+    })
 }
 
 fn openui_text(surface: &Surface, node: &Value) -> Result<String, SurfaceError> {
