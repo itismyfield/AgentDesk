@@ -153,10 +153,8 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
             _ => return Some(detail),
         },
     };
-    let guild = guild.map_or_else(|| "@me".to_owned(), |guild| guild.to_string());
-    detail.push_str(&format!(
-        "\n원본 메시지: <https://discord.com/channels/{guild}/{target}/{id}>"
-    ));
+    let url = (ports.post_url)(guild, channel, Some(MessageId::new(id)));
+    detail.push_str(&format!("\n원본 메시지: <{url}>"));
     Some(detail)
 }
 

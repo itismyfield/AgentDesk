@@ -8,6 +8,9 @@ pub enum Control {
     Button {
         action: Value,
     },
+    Copy {
+        text: String,
+    },
     Modal {
         form: ModalForm,
         close: bool,
@@ -128,6 +131,26 @@ pub(super) fn parse<'a>(
         }
         Some("ChoicePicker") => picker(surface, node, strict)?,
         Some("Select") if surface.catalog == OPENUI => picker(surface, node, strict)?,
+        Some("CopyButton") if surface.catalog == OPENUI => {
+            let data = fields(
+                node,
+                &["id", "component", "label", "text"],
+                &["variant", "style"],
+            )?;
+            let style = button_style(surface, data)?;
+            let label = limited(surface.resolve(&data["label"])?, cap(80))?;
+            let value = text(surface.resolve(&data["text"])?)?;
+            (
+                Face::Button {
+                    label: label.to_owned(),
+                    style,
+                    disabled: false,
+                },
+                Control::Copy {
+                    text: value.to_owned(),
+                },
+            )
+        }
         Some("Button") => {
             let data = fields(
                 node,
@@ -140,19 +163,7 @@ pub(super) fn parse<'a>(
                     &["variant"]
                 },
             )?;
-            if data.contains_key("style") && data.contains_key("variant") {
-                return Err(SurfaceError("provide only one button style"));
-            }
-            let style = match data.get("variant").or_else(|| data.get("style")) {
-                None => ButtonStyle::Secondary,
-                Some(v) if v == "default" || (surface.catalog == OPENUI && v == "secondary") => {
-                    ButtonStyle::Secondary
-                }
-                Some(v) if v == "primary" => ButtonStyle::Primary,
-                Some(v) if surface.catalog == OPENUI && v == "success" => ButtonStyle::Success,
-                Some(v) if surface.catalog == OPENUI && v == "danger" => ButtonStyle::Danger,
-                _ => return Err(SurfaceError("unsupported component variant")),
-            };
+            let style = button_style(surface, data)?;
             let label = label(surface, take(text(&data["child"])?)?, cap(80))?;
             (
                 Face::Button {
@@ -166,6 +177,22 @@ pub(super) fn parse<'a>(
             )
         }
         _ => return Err(SurfaceError("expected a button or choice picker")),
+    })
+}
+
+fn button_style(surface: &Surface, data: &Map<String, Value>) -> Result<ButtonStyle, SurfaceError> {
+    if data.contains_key("style") && data.contains_key("variant") {
+        return Err(SurfaceError("provide only one button style"));
+    }
+    Ok(match data.get("variant").or_else(|| data.get("style")) {
+        None => ButtonStyle::Secondary,
+        Some(v) if v == "default" || (surface.catalog == OPENUI && v == "secondary") => {
+            ButtonStyle::Secondary
+        }
+        Some(v) if v == "primary" => ButtonStyle::Primary,
+        Some(v) if surface.catalog == OPENUI && v == "success" => ButtonStyle::Success,
+        Some(v) if surface.catalog == OPENUI && v == "danger" => ButtonStyle::Danger,
+        _ => return Err(SurfaceError("unsupported component variant")),
     })
 }
 

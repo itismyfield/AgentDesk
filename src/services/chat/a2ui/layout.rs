@@ -127,7 +127,10 @@ impl<'a> Builder<'a> {
         let mut items = Vec::new();
         for id in options {
             let option = self.take(text(id)?)?;
-            if !matches!(option["component"].as_str(), Some("Button" | "LinkButton")) {
+            if !matches!(
+                option["component"].as_str(),
+                Some("Button" | "LinkButton" | "CopyButton")
+            ) {
                 return Err(SurfaceError("expected a button or link"));
             }
             items.push(self.control(option)?);
@@ -363,7 +366,9 @@ impl Surface {
                     }
                     Part::Chart(index)
                 }
-                Some("Button" | "ChoicePicker" | "Select" | "Modal" | "Overflow") => {
+                Some(
+                    "Button" | "CopyButton" | "ChoicePicker" | "Select" | "Modal" | "Overflow",
+                ) => {
                     if !b.menus(node, &mut parts)? {
                         continue;
                     }

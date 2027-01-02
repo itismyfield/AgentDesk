@@ -1,4 +1,4 @@
-pub const DISCORD_MESSAGE_HARD_LIMIT_CHARS: usize = 2000;
+pub const MESSAGE_HARD_LIMIT_CHARS: usize = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LengthStrategy {
@@ -7,14 +7,14 @@ pub enum LengthStrategy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DiscordOutboundPolicy {
+pub struct OutboundPolicy {
     pub length_strategy: LengthStrategy,
     pub idempotent: bool,
     pub paced: bool,
     pub reply_required: bool,
 }
 
-impl DiscordOutboundPolicy {
+impl OutboundPolicy {
     pub fn review_notification() -> Self {
         Self {
             length_strategy: LengthStrategy::Compact,

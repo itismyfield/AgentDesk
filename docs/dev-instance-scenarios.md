@@ -151,7 +151,7 @@ EOF
 ```sh
 MSG_ID=$(curl -sf -X POST http://127.0.0.1:<port>/api/discord/card \
   -H 'Content-Type: application/json' \
-  -d '{"channel_id":"<ch>","card":{"version":"1.0","createSurface":{"surfaceId":"screen-check-smoke","catalogId":"https://openui.com/catalogs/channels","components":[{"component":"Card","id":"root","children":["heading","desc","go"]},{"component":"Header","id":"heading","text":"시험 화면 카드"},{"component":"Text","id":"desc","text":"버튼과 본문이 함께 표시되는지 확인해요."},{"component":"Button","id":"go","child":"label","action":{"event":{"name":"confirm"}}},{"component":"Text","id":"label","text":"확인"}]}}}' \
+  -d '{"channel_id":"<ch>","card":{"version":"1.0","createSurface":{"surfaceId":"screen-check-smoke","catalogId":"https://openui.com/catalogs/channels","components":[{"component":"Card","id":"root","children":["heading","desc","go","copy"]},{"component":"Header","id":"heading","text":"시험 화면 카드"},{"component":"Text","id":"desc","text":"버튼과 본문이 함께 표시되는지 확인해요."},{"component":"Button","id":"go","child":"label","action":{"event":{"name":"confirm"}}},{"component":"Text","id":"label","text":"확인"},{"component":"CopyButton","id":"copy","label":"예시 복사","text":"echo hello"}]}}}' \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["message_ids"][0]); assert d["ok"] and not d["fallback"]')
 python3 - <uuid> "$MSG_ID" <<'PY'
 import json, sys, time
@@ -171,10 +171,13 @@ flat = list(walk(m.get("components", [])))
 types = [n.get("type") for n in flat]
 buttons = [n.get("custom_id") for n in flat if n.get("type") == 2]
 print("flags=", m.get("flags"), "types=", types, "buttons=", buttons)
+assert any(isinstance(cid, str) and cid.startswith("a2c:") for cid in buttons)
+assert any(isinstance(cid, str) and cid.startswith("a2y:") for cid in buttons)
 PY
 ```
 
 - **볼 것**: API 응답이 `ok: true`, `fallback: false`이고 `message_ids`가 돌아오는지, Discord 메시지에 Components V2 플래그(`flags`에 `32768` 포함)와 컨테이너(`type: 17`)·텍스트(`type: 10`)·버튼(`type: 2`, `custom_id: a2c:...`)이 들어 있는지 확인한다.
+- **CopyButton 확인**: 위 카드에 복사 단추(`type: 2`, `custom_id: a2y:...`)도 함께 나타난다. 시험 채널에서 복사 단추를 두 번 누르면 각각 누른 사람에게만 `echo hello`가 그대로 보이고, 카드가 닫히거나 에이전트 턴이 시작되지 않아야 한다. 24시간이 지난 단추는 거절하는지 별도로 확인한다. 긴 글은 정확히 2,000 UTF-16 단위 이하씩 최대 다섯 메시지, 그보다 길면 `copy.txt`로 돌려주는지 확인한다.
 - **자주 틀리는 점**: 컴포넌트 수가 40개를 넘거나 접힌 본문을 합쳐 UTF-16 4,000자를 넘기면 `fallback: true`가 되어 버튼 없는 일반 글로 내려간다. `accentColor`를 문자열(`"#5865F2"`)로 적으면 거부되므로 정수(`5793266`)로 넘겨야 한다.
 
 ### 6. `routines-schedule` — 루틴·예약 카드 (`/routines`·Discord 예약)
