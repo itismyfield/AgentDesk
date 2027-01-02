@@ -635,8 +635,8 @@ impl Room {
             }
             match self.login_on(&node, provider, profiles.as_deref(), makes) {
                 Ok(false) if last.is_some() => retry.push(node),
-                Ok(_) => {
-                    known |= last.is_none();
+                Ok(verified) => {
+                    known |= verified && last.is_none();
                     ready.push(node);
                 }
                 Err(why) => refused = refused.min(why),
@@ -1061,7 +1061,7 @@ impl Engine {
             .iter()
             .filter(|o| o.project.live() || o.item.eval.is_some())
         {
-            let initial = (&open.project, None, None);
+            let initial = (&open.project, None, None, false);
             let title = open.item.title.as_str();
             for run in &open.case.runs {
                 let Some(by) = run.agent() else { continue };
@@ -1075,7 +1075,8 @@ impl Engine {
                 let usable = host.is_some()
                     && matches!(room.login(open, by, false, None, None), Ok((_, true)));
                 let key = (&open.project.id, &by.provider);
-                let (_, _, latest) = logins.entry(key).or_insert(initial);
+                let (_, _, latest, verified) = logins.entry(key).or_insert(initial);
+                *verified |= usable;
                 if latest.is_none_or(|(seen, _)| at > seen) {
                     *latest = Some((at, (failed && !usable).then_some((by, title))));
                 }
@@ -1101,19 +1102,20 @@ impl Engine {
                         Ok((_, true)) | Err(W::ProviderLimited) => None,
                         _ => continue,
                     };
-                    let (_, candidate, _) = logins.entry(key).or_insert(initial);
+                    let (_, candidate, _, verified) = logins.entry(key).or_insert(initial);
+                    *verified |= missing.is_none();
                     *candidate = candidate.or(missing);
                 }
             }
         }
         let mut recovered = Vec::new();
-        for ((id, provider), (project, candidate, latest)) in logins {
+        for ((id, provider), (project, candidate, latest, verified)) in logins {
             let key = format!("project:{id}:login:{provider}");
             if let Some(subject) = candidate.or(latest.and_then(|(_, failed)| failed)) {
                 if let Err(error) = self.tell_login(config, project, subject, &key).await {
                     tracing::warn!(%error, "project login notice failed");
                 }
-            } else {
+            } else if verified {
                 recovered.push(key);
             }
         }
