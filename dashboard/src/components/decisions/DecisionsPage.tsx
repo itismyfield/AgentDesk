@@ -13,10 +13,10 @@ import AgentPersona from "../AgentPersona";
 import { CardBoundary } from "../common/CardBoundary";
 import { Cap, CardNote, CardSkeleton, KitCard, RowButton, RowLink, StatusDot } from "../common/KitPrimitives";
 import { NotConnected } from "../common/NotConnected";
-import { agentName, buildTodoItems } from "../home/homeModel";
+import { buildTodoItems } from "../home/homeModel";
 import { useWaitingItems } from "../projects/projectQueries";
 import { DecisionDrawer } from "./DecisionDrawer";
-import { decisionStatus, isTestDecision, useOpenDecisions, usePastDecisions } from "./decisionModel";
+import { decisionHeading, decisionStatus, isTestDecision, useOpenDecisions, usePastDecisions } from "./decisionModel";
 
 type Tr = (ko: string, en: string) => string;
 type View = "open" | "past";
@@ -37,14 +37,14 @@ function DecisionRow({ decision, agent, selected, onOpen, isKo, tr }: {
   const at = decision.selection?.selected_at ?? decision.closed_at ?? decision.created_at;
   const detail = [
     settled ? decision.selection?.label ?? (decision.selection ? tr("모두 제외", "None chosen") : status.label) : null,
-    agent ? agentName(agent, isKo) : decision.agent_id,
     formatRelativeTime(Date.parse(at), isKo),
   ].filter(Boolean).join(" · ");
   return (
     <RowButton className={ROW} selected={selected} onClick={() => onOpen(decision.request_id)}>
       <StatusDot tone={status.tone} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13.5px] leading-5 text-[var(--fg)]">{plainLine(decision.title)}</span>
+        <span className="block text-[13.5px] leading-5 text-[var(--fg)] [overflow-wrap:anywhere]">{decisionHeading(decision)}</span>
+        <span className="block text-[13.5px] leading-5 text-[var(--fg-dim)] [overflow-wrap:anywhere]">{plainLine(decision.title)}</span>
         <Cap className="block truncate">{detail}</Cap>
         <span className="sr-only">{status.label}</span>
       </span>
@@ -173,7 +173,6 @@ export default function DecisionsPage({ isKo, agents }: { isKo: boolean; agents:
       <DecisionDrawer
         id={id}
         listed={listed?.find((decision) => decision.request_id === id)}
-        agents={byId}
         isKo={isKo}
         tr={tr}
         onClose={() => update("id", null, true)}

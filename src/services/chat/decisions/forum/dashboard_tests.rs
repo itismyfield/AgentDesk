@@ -1167,6 +1167,21 @@ async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg
             let mock = rig.mock.lock().unwrap();
             assert_eq!(mock.posts, 0);
             assert_eq!(mock.dm_cards.len(), before + 1);
+            let heading =
+                &mock.dm_cards.last().unwrap()["components"][0]["components"][0]["content"];
+            assert!(
+                heading
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .nth(1)
+                    .unwrap()
+                    .starts_with("**")
+            );
+            assert_eq!(
+                mock.dm_cards.last().unwrap()["allowed_mentions"]["users"],
+                json!([])
+            );
             assert_eq!(mock.dm_recipients.last().unwrap(), &OWNER.to_string());
         }
         let card = rig.dm(request).await;

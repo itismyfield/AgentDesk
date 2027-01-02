@@ -193,8 +193,7 @@ pub(crate) enum DiscordAction {
         #[arg(long)]
         guild_id: Option<String>,
     },
-    /// Create a text channel (list-then-create, not concurrency safe) or, with
-    /// `--kind forum`, the category's Decision forum once under a PG lock.
+    #[command(about = "Create a text channel or prepare a Decision forum")]
     ChannelCreate {
         /// Channel display name
         #[arg(long)]
@@ -202,13 +201,24 @@ pub(crate) enum DiscordAction {
         /// Channel kind
         #[arg(long, value_enum, default_value_t)]
         kind: super::discord_channel_create::ChannelKind,
-        /// Parent category channel id (required for forum)
-        #[arg(long, required_if_eq("kind", "forum"))]
+        #[arg(
+            long,
+            help = "Parent for a text channel, or a registered quiet category for a forum"
+        )]
         category_id: Option<String>,
         /// Optional channel topic
         #[arg(long)]
         topic: Option<String>,
         /// Override the configured guild id
+        #[arg(long)]
+        guild_id: Option<String>,
+    },
+    #[command(
+        about = "Compare a prepared root Decision forum with this server's source audiences; does not enable publication"
+    )]
+    ForumAudience {
+        #[arg(long)]
+        forum_id: std::num::NonZeroU64,
         #[arg(long)]
         guild_id: Option<String>,
     },

@@ -23,12 +23,23 @@ async fn decision_forum_guard_knows_ready_and_configured_forums_pg() {
         .unwrap();
     let mut config = DecisionsConfig::default();
     config
-        .forums_by_category
+        .quiet_forums_by_category
         .insert("13".into(), "8211002".into());
+    store(&pool, 1, 10, "replacement", &ready("8211005"))
+        .await
+        .unwrap();
+    assert!(
+        store(&pool, 2, 16, "other guild", &ready("8211001"))
+            .await
+            .is_err()
+    );
+    let preserved: (String,String)=sqlx::query_as("SELECT guild_id,category_id FROM decision_forums WHERE forum_id='8211001' AND state='ready'").fetch_one(&pool).await.unwrap();
+    assert_eq!(preserved, ("1".to_string(), "@old:8211001".to_string()));
     let forums = Forums::default();
     let guarded = [
         (8_211_001, true),
         (8_211_002, true),
+        (8_211_005, true),
         (10, false),
         (11, false),
         (8_211_999, false),
@@ -64,7 +75,7 @@ async fn decision_forum_guard_takes_a_newly_configured_forum_at_once_pg() {
     assert!(!forums.contains(Some(&pool), &before, 8_211_004).await);
     let mut after = before.clone();
     after
-        .forums_by_category
+        .quiet_forums_by_category
         .insert("15".into(), "8211004".into());
     assert!(forums.contains(Some(&pool), &after, 8_211_004).await);
     pool.close().await;

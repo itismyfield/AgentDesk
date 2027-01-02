@@ -622,6 +622,27 @@ pub(crate) async fn cmd_discord_category_create(
     create_discord_channel(&state, name, None, None, None, guild_id_override).await
 }
 
+async fn forum_audience(
+    state: &AppState,
+    forum_id: std::num::NonZeroU64,
+    guild_override: Option<&str>,
+) -> Result<(), String> {
+    let http = command_http_for_cli(state).await?;
+    let guild = resolve_guild_id(state, guild_override)?;
+    let config = &state.config.discord.decisions;
+    let report = crate::services::chat::decision_forums::audience::inspect(
+        &http,
+        guild,
+        forum_id.into(),
+        config,
+        None,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+    print_json(&serde_json::to_value(report).map_err(|err| err.to_string())?);
+    Ok(())
+}
+
 pub(crate) enum ChannelAction<'a> {
     Create {
         name: &'a str,
@@ -630,6 +651,7 @@ pub(crate) enum ChannelAction<'a> {
         topic: Option<&'a str>,
         guild_id: Option<&'a str>,
     },
+    ForumAudience(std::num::NonZeroU64, Option<&'a str>),
     Topic(u64, &'a str),
 }
 
@@ -643,6 +665,7 @@ pub(crate) async fn cmd_discord_channel_create(action: ChannelAction<'_>) -> Res
             topic,
             guild_id,
         } => create_discord_channel(&state, name, Some(kind), category_id, topic, guild_id).await,
+        ChannelAction::ForumAudience(id, guild) => forum_audience(&state, id, guild).await,
         ChannelAction::Topic(id, topic) => update_channel_topic(&state, id, topic).await,
     }
 }

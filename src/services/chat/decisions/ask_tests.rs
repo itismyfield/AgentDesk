@@ -249,6 +249,10 @@ mod forum {
         fail_post: bool,
         forbid_post: bool,
         refuse_image_post: Option<StatusCode>,
+        refuse_tag_post: bool,
+        move_after_tag_failure: bool,
+        source_moved: bool,
+        applied_tags: Vec<Value>,
         refused_images: Vec<Value>,
         partial_archive: bool,
         limit_post: bool,
@@ -271,7 +275,7 @@ mod forum {
     fn channel_json(id: u64, forum: &Forum) -> Value {
         use serenity::ChannelType::{Forum as ForumKind, PublicThread, Text};
         let (kind, parent) = match id {
-            CHANNEL => (Text, CATEGORY),
+            CHANNEL => (Text, CATEGORY + u64::from(forum.source_moved)),
             CHILD => (PublicThread, CHANNEL),
             FORUM => (ForumKind, CATEGORY),
             _ => (PublicThread, FORUM),
@@ -284,6 +288,9 @@ mod forum {
         channel.parent_id = Some(serenity::ChannelId::new(parent));
         channel.owner_id = Some(serenity::UserId::new(discord_mock::BOT_ID));
         let mut channel = serde_json::to_value(channel).unwrap();
+        if kind == ForumKind {
+            channel["available_tags"] = json!([{"id":"1001","name":"작업 공간","moderated":false,"emoji_id":null,"emoji_name":null}]);
+        }
         if kind == PublicThread {
             channel["thread_metadata"] = json!({
                 "archived": (id == CHILD && forum.child_archived) || (forum.archived && Some(id) == forum.thread),
@@ -322,6 +329,13 @@ mod forum {
         let body: Value = serde_json::from_str(payload).unwrap();
         let mut forum = mock.lock().unwrap();
         forum.post_attempts.push(std::time::Instant::now());
+        forum.applied_tags.push(body["applied_tags"].clone());
+        if body["applied_tags"].is_array() && std::mem::take(&mut forum.refuse_tag_post) {
+            forum.source_moved = forum.move_after_tag_failure;
+            return (StatusCode::BAD_REQUEST, Json(json!({"message":"Invalid Form Body", "code":50035,
+                "errors":{"applied_tags":{"0":{"_errors":[{"code":"INVALID_TAG","message":"Unknown tag"}]}}}
+            }))).into_response();
+        }
         if std::mem::take(&mut forum.limit_post) {
             let limit = [("retry-after", "0.5"), ("x-ratelimit-global", "true")];
             return (limit, refused(StatusCode::TOO_MANY_REQUESTS)).into_response();
@@ -580,6 +594,11 @@ mod forum {
         }
 
         async fn on(_root: crate::config::TestRuntimeRootGuard) -> Self {
+            if crate::config::snapshot().is_none() {
+                let mut config = crate::config::Config::default();
+                config.data.dir = _root.path().join("data");
+                crate::config_live_reload::install(config);
+            }
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
@@ -588,6 +607,15 @@ mod forum {
             )
             .bind(CHANNEL.to_string())
             .execute(&pool)
+            .await
+            .unwrap();
+            crate::db::decision_forums::store(
+                &pool,
+                GUILD,
+                CATEGORY,
+                "decision",
+                &crate::db::decision_forums::ForumState::Ready(FORUM.to_string()),
+            )
             .await
             .unwrap();
             let mock = Mock::default();
@@ -1517,15 +1545,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let rig = Rig::new().await;
         let name = "게임-결정";
         rig.mock.lock().unwrap().name = Some(name);
-        let http = super::super::publication::command(bot_http::clients(&rig.registry)).unwrap();
-        chat::decision_forums::resolve_or_create(
+        crate::db::decision_forums::store(
             &rig.pool,
-            &http,
-            &Default::default(),
-            serenity::GuildId::new(GUILD),
-            serenity::ChannelId::new(CATEGORY),
+            GUILD,
+            CATEGORY,
             name,
-            None,
+            &crate::db::decision_forums::ForumState::Ready(FORUM.to_string()),
         )
         .await
         .unwrap();
@@ -1560,13 +1585,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(rig.mock.lock().unwrap().posts, 1);
         let (text, disabled) = rig.starter();
         let lines = [
-            "<@100> **배포**",
+            "asker",
+            "**배포** <@100>",
             "배경",
             "**1. 진행** · 추천 70%",
             "**2. 축소** · 추천 30%",
             "**3. 보류** · 추천 0%",
             "**4. 취소** · 추천 0%",
-            "-# asker · ref=r1",
+            "-# ref=r1",
             "-# 선택 대기 중",
             &format!("-# Decision {id}"),
         ];
@@ -2789,6 +2815,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 forum.last_send["allowed_mentions"]["users"],
                 expected_users(quiet)
             );
+            if quiet {
+                assert_eq!(forum.last_send["flags"].as_u64().unwrap() & 4096, 4096);
+                assert_eq!(forum.last_send["allowed_mentions"]["parse"], json!([]));
+                assert_eq!(forum.last_send["allowed_mentions"]["roles"], json!([]));
+                assert_eq!(forum.last_send["allowed_mentions"]["replied_user"], false);
+            }
         }
 
         async fn post_ask(&self, extra: Value) -> (StatusCode, Value) {
@@ -2920,6 +2952,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             );
             for case in [
                 "start",
+                "legacy",
                 "late",
                 "reject",
                 "tamper",
@@ -3070,6 +3103,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             link.starts_with("외부 요청 · Gemini · <https://discord.com/channels/")
                 && !link.contains("첫 줄")
         );
+        if case == "legacy" {
+            sqlx::query("UPDATE decision_publications SET display=NULL, rendered=NULL WHERE forum_thread_id='800'")
+                .execute(pool).await.unwrap();
+            rig.sweep().await;
+        }
         let request = requests::of_thread(pool, 800).await.unwrap().unwrap();
         let entry = json!(
             decisions::inbox::detail(pool, request.request_id, None)
@@ -3157,8 +3195,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 Refused
             );
         } else if case == "tamper" {
-            rig.mock.lock().unwrap().starter["components"][0]["components"][0]["content"] =
-                json!("replaced");
+            let mut forum = rig.mock.lock().unwrap();
+            let heading = &mut forum.starter["components"][0]["components"][0]["content"];
+            let raw = heading.as_str().unwrap().split_once('\n').unwrap().1;
+            *heading = json!(format!(
+                "<@{OWNER}> {}",
+                raw.replace(&format!(" <@{OWNER}>"), "")
+            ));
+            drop(forum);
             assert_eq!(
                 discussion::select(&pressed(OWNER, 0), &rig.shared)
                     .await
@@ -3525,7 +3569,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 module_path!()
             );
             let (_, name) = name.split_once("::").unwrap();
-            for case in ["quiet", "thread", "default", "other"] {
+            for case in ["quiet", "thread", "moved", "default", "other"] {
                 let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
                 child
                     .env(PROBE, case)
@@ -3550,12 +3594,17 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             ),
             "quiet" => (
                 CHANNEL,
-                json!({"quiet_categories": [CATEGORY.to_string()]}),
+                json!({"quiet_categories": [CATEGORY.to_string()], "quiet_forums_by_category": {(CATEGORY.to_string()): FORUM.to_string()}}),
                 true,
+            ),
+            "moved" => (
+                CHILD,
+                json!({"workspace_by_channel": {(CHANNEL.to_string()): "w"}}),
+                false,
             ),
             "thread" => (
                 CHILD,
-                json!({"quiet_categories": [CATEGORY.to_string()]}),
+                json!({"quiet_categories": [CATEGORY.to_string()], "quiet_forums_by_category": {(CATEGORY.to_string()): FORUM.to_string()}, "workspace_by_channel": {(CHANNEL.to_string()): "w"}}),
                 true,
             ),
             _ => unreachable!(),
@@ -3564,6 +3613,18 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let mut config = crate::config::Config::default();
         config.data.dir = rig._root.path().join("data");
         config.discord.decisions = serde_json::from_value(configured.clone()).unwrap();
+        if matches!(case.as_str(), "thread" | "moved") {
+            config.workspaces.insert(
+                "w".into(),
+                crate::domain::pipeline::WorkspaceConfig {
+                    name: "작업 공간".into(),
+                    ..Default::default()
+                },
+            );
+            let mut mock = rig.mock.lock().unwrap();
+            mock.refuse_tag_post = true;
+            mock.move_after_tag_failure = case == "moved";
+        }
         let serialized = json!(config.discord.decisions);
         crate::config_live_reload::install(config);
         #[cfg(unix)]
@@ -3580,11 +3641,39 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         rig.allow(&[RECIPIENT, LISTED]).await;
         let named = json!({"recipient": RECIPIENT.to_string(), "target": {"channel_id": target.to_string()}});
         let (status, asked) = rig.post_ask(named).await;
+        if case == "moved" {
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{asked}");
+            {
+                let forum = rig.mock.lock().unwrap();
+                assert_eq!(forum.applied_tags, [json!(["1001"])]);
+                assert_eq!(forum.posts, 0);
+            }
+            rig.close().await;
+            return;
+        }
         assert_eq!(status, StatusCode::CREATED, "{asked}");
         let id: Uuid = asked["request_id"].as_str().unwrap().parse().unwrap();
         let initial = rig.mock.lock().unwrap().initial.clone();
+        if case == "thread" {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.applied_tags, [json!(["1001"]), Value::Null]);
+            assert_eq!(forum.posts, 1);
+        }
         let (starter, _) = rig.starter();
         assert_eq!(initial["allowed_mentions"]["users"], expected_users(quiet));
+        assert_eq!(
+            initial["flags"].as_u64().unwrap() & 4096,
+            if quiet { 4096 } else { 0 }
+        );
+        assert_eq!(initial["allowed_mentions"]["replied_user"], false);
+        assert_eq!(
+            initial["components"][0]["components"][0]["content"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .next(),
+            Some("asker")
+        );
         assert_eq!(serialized, configured);
         let stored = rig.read(id).await;
         assert_eq!(stored.logical_channel_id, CHANNEL.to_string());
@@ -3647,6 +3736,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .decisions
                 .quiet_categories
                 .push(CATEGORY.to_string());
+            crate::config_live_reload::install(config);
+        }
+        if quiet {
+            let mut config = (*crate::config::snapshot().unwrap()).clone();
+            config.discord.decisions.quiet_categories.clear();
             crate::config_live_reload::install(config);
         }
         rig.check_followup("추가 정보", quiet || case == "default")

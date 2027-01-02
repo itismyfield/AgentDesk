@@ -289,12 +289,13 @@ it.each([
 });
 
 it.each([
-  { ordinals: [1], shown: "전부 끄기 · ada" },
-  { ordinals: [], shown: "모두 제외 · ada" },
+  { ordinals: [1], shown: "전부 끄기 ·" },
+  { ordinals: [], shown: "모두 제외 ·" },
 ])("lists settled decisions with what was chosen: $shown", async ({ ordinals, shown }) => {
   choose(ordinals, "discord");
   await open("/decisions?view=past");
   await until(() => expect(text()).toContain(shown));
+  expect(button(server.decision.title).textContent!.indexOf("ada")).toBeLessThan(button(server.decision.title).textContent!.indexOf(shown));
 });
 
 it("leaves out what test agents asked and still offers the next page", async () => {
@@ -308,4 +309,24 @@ it("leaves out what test agents asked and still offers the next page", async () 
   await open("/decisions?view=past");
   await until(() => expect(button("더 보기")).toBeDefined());
   expect(text()).not.toMatch(/링크 미리보기를 끌까요|지난 결정이 없어요/);
+});
+
+it("shows agent, related project and task before the question on the row and drawer", async () => {
+  Object.assign(server.decision, { agent_name: "하늬", project_name: "새뜰", item_title: "표지 교정" });
+  await open();
+  const heading = "하늬 · 새뜰 / 표지 교정";
+  await until(() => expect(button(server.decision.title)?.textContent).toContain(heading));
+  expect(button(server.decision.title).textContent!.indexOf(heading)).toBeLessThan(button(server.decision.title).textContent!.indexOf(server.decision.title));
+  await click(button(server.decision.title));
+  await until(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain(heading));
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent!.indexOf(heading)).toBeLessThan(dialog.textContent!.indexOf(server.decision.title));
+  expect(dialog.textContent!.split(heading)).toHaveLength(2);
+});
+
+it("uses the old agent id when no display fields are supplied", async () => {
+  await openDetail();
+  await until(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("ada"));
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent!.indexOf("ada")).toBeLessThan(dialog.textContent!.indexOf(server.decision.title));
 });

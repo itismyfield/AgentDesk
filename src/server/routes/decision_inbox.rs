@@ -135,6 +135,10 @@ pub(super) async fn list(
         inbox::page(pool, query.status.lifecycle(), before, query.limit + 1, who)
             .await
             .map_err(database_unavailable)?;
+    let config = crate::config::snapshot();
+    for entry in &mut decisions {
+        entry.resolve_agent_name(config.as_deref());
+    }
     let at = |last: &Entry| json!([last.created_at, last.request_id]);
     let next_cursor = next_cursor(&mut decisions, limit, &scope, at);
     personal(
@@ -169,10 +173,11 @@ async fn visible(
 ) -> AppResult<(Uuid, Option<SignedIn>, Entry)> {
     let id = Uuid::try_parse(request_id).map_err(|_| not_found())?;
     let session = signed_in(state, headers).await?;
-    let entry = inbox::detail(state.pool()?, id, viewer(&session))
+    let mut entry = inbox::detail(state.pool()?, id, viewer(&session))
         .await
         .map_err(database_unavailable)?
         .ok_or_else(not_found)?;
+    entry.resolve_agent_name(crate::config::snapshot().as_deref());
     Ok((id, session, entry))
 }
 
