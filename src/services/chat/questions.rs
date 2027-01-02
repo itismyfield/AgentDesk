@@ -38,6 +38,7 @@ pub enum Refused {
     Ended,
     Expired,
     Invalid,
+    TooLong,
     Unavailable(Error),
 }
 

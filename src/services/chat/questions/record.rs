@@ -6,10 +6,11 @@ use crate::domain::message_split::byte_index_at_discord_message_units;
 use crate::domain::provider::ProviderKind;
 use crate::domain::tool_summary::CardText::Question as QuestionText;
 use crate::domain::tool_text::CardChanges;
-use crate::services::agent_protocol::choice::{BUTTON_UNITS, MENU_CHARS};
+use crate::services::agent_protocol::choice::{BUTTON_UNITS, MENU_CHARS, SurveyAnswer};
 use crate::services::chat::Error;
 use crate::services::chat::a2ui::OPENUI;
 use crate::services::chat::watch::activity::choice_window::{ChoiceWindow, QuestionInput::Text};
+use crate::services::claude_tui::hook_server::relay_receipts::fits;
 use crate::services::session_host::model::BlockedKind;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -80,7 +81,7 @@ pub(crate) struct Card {
     #[serde(default)]
     pub(crate) selected: Vec<String>,
     #[serde(default)]
-    pub(crate) answers: Vec<Vec<String>>,
+    pub(crate) answers: Vec<SurveyAnswer>,
     #[serde(default)]
     pub(crate) upload: Option<u64>,
     pub(crate) result: Option<String>,
@@ -119,7 +120,7 @@ impl Card {
     ) {
         self.answer_request = app.map(str::to_owned);
         if let Some(next) = self.prompt.following() {
-            self.answers.push(self.picked_labels(index, &selected));
+            self.answers.push(self.survey_answer(index, &selected));
             (self.prompt, self.result) = (next, None);
             self.revision += 1;
             return;
@@ -132,11 +133,33 @@ impl Card {
         self.revision += 1;
     }
 
-    pub(crate) fn picked_labels(&self, index: usize, selected: &[String]) -> Vec<String> {
+    pub(crate) fn survey_answer(&self, index: usize, selected: &[String]) -> SurveyAnswer {
         match self.prompt.choices.get(index) {
-            Some(Answer::Option(_, label)) => vec![label.clone()],
-            _ => selected.to_vec(),
+            Some(Answer::Option(_, label)) => SurveyAnswer::Picked(vec![label.clone()]),
+            Some(Answer::Write) => SurveyAnswer::Written {
+                written: selected.concat(),
+            },
+            _ => SurveyAnswer::Picked(selected.to_vec()),
         }
+    }
+
+    pub(crate) fn fits_hook(&self, text: &str) -> bool {
+        if self.live_question().is_none() {
+            return true;
+        }
+        let longest = |prompt: &Prompt| {
+            let labels = prompt.choices.iter().filter_map(|choice| match choice {
+                Answer::Option(_, label) => Some(json!([label])),
+                Answer::Select(labels) => Some(json!(labels)),
+                _ => None,
+            });
+            labels.max_by_key(|labels| labels.to_string().len())
+        };
+        let later = std::iter::successors(self.prompt.next.as_deref(), |p| p.next.as_deref());
+        let mut answers: Vec<_> = self.answers.iter().map(|answer| json!(answer)).collect();
+        answers.push(json!({"written":text}));
+        answers.extend(later.filter_map(longest));
+        fits(answers.into())
     }
 
     pub(crate) fn start_deadline(&mut self) {
