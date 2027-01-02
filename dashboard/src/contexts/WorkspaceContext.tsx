@@ -8,12 +8,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { Agent, DispatchedSession, WSEvent } from "../types";
+import type { Agent, DashboardChangedPayload, DispatchedSession, WSEvent } from "../types";
 import * as api from "../api/client";
 import { localeName, useI18n, type UiLanguage } from "../i18n";
 import { isTestAgent } from "../lib/agentHelpers";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
-import { applySessionOverlay, mergeAgentStatus } from "./session-overlay";
+import { applySessionOverlay, mergeAgentStatus, showSessionActivity } from "./session-overlay";
 
 interface WorkspaceContextValue {
   agents: Agent[];
@@ -121,22 +121,32 @@ export function WorkspaceProvider({
   }, [sessionsFailed]);
 
   useEffect(() => {
+    function showAgentStatus(a: Agent) {
+      const previous = agentsRef.current.find((agent) => agent.id === a.id);
+      const curLang = langRef.current;
+      const label =
+        (a.name || a.name_ko
+          ? localeName(curLang, { ...a, name: a.name || a.name_ko || "agent" })
+          : "") || "agent";
+      const news = previous?.status === a.status || isTestAgent(a) ? null
+        : a.status === "working" ? AGENT_NEWS.started
+          : a.status === "idle" && previous?.status === "working" ? AGENT_NEWS.finished : null;
+      if (news) pushNotificationRef.current(`${label} ${news[curLang]}`, news.level, `agent:${a.id}`);
+      setAgents((prev) => mergeAgentStatus(prev, a));
+    }
     function handleWs(e: Event) {
       const event = (e as CustomEvent<WSEvent>).detail;
       switch (event.type) {
-        case "agent_status": {
-          const a = event.payload as Agent;
-          const previous = agentsRef.current.find((agent) => agent.id === a.id);
-          const curLang = langRef.current;
-          const label =
-            (a.name || a.name_ko
-              ? localeName(curLang, { ...a, name: a.name || a.name_ko || "agent" })
-              : "") || "agent";
-          const news = previous?.status === a.status || isTestAgent(a) ? null
-            : a.status === "working" ? AGENT_NEWS.started
-              : a.status === "idle" && previous?.status === "working" ? AGENT_NEWS.finished : null;
-          if (news) pushNotificationRef.current(`${label} ${news[curLang]}`, news.level, `agent:${a.id}`);
-          setAgents((prev) => mergeAgentStatus(prev, a));
+        case "agent_status":
+          showAgentStatus(event.payload as Agent);
+          break;
+        case "dashboard_changed": {
+          const change = event.payload as DashboardChangedPayload | null;
+          if (change?.topic !== "agent" || !change.hint || !("working" in change.hint)) break;
+          const { working, session } = change.hint;
+          const agent = agentsRef.current.find(({ id }) => id === change.id);
+          if (!working && agent?.status === "working") showAgentStatus({ ...agent, status: "idle" });
+          if (session) setSessions((prev) => showSessionActivity(prev, session));
           break;
         }
         case "agent_created":

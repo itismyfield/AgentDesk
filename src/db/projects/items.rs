@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
@@ -386,6 +386,69 @@ pub(super) async fn followers(conn: &mut PgConnection, uid: Uuid) -> Result<Vec<
     Ok(rows.bind(uid).fetch_all(conn).await?)
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemChild"))]
+pub struct Child {
+    pub id: String,
+    pub title: String,
+    pub status: ItemStatus,
+    pub board_stage: String,
+    pub depends_on: Vec<String>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub(super) acceptance: Vec<Criterion>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub(super) released: bool,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub(super) new_files: Value,
+}
+
+pub(super) async fn children(
+    conn: &mut PgConnection,
+    project: &str,
+    ids: &BTreeSet<&str>,
+) -> Result<Vec<Child>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<Json<Child>> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id', c.id, 'title', c.title, 'status', c.status,
+             'board_stage', c.board_stage, 'released', c.released_at IS NOT NULL,
+             'acceptance', COALESCE(c.pinned_spec->'acceptance', c.acceptance),
+             'new_files', COALESCE(c.pinned_spec->'input', c.input)->'new_files',
+             'depends_on', COALESCE((SELECT jsonb_agg(d.id ORDER BY d.id)
+                 FROM project_item_deps e JOIN project_items d ON d.uid = e.depends_on_uid
+                 WHERE e.item_uid = c.uid), '[]'))
+         FROM project_items c WHERE c.project_id = $1 AND c.id = ANY($2) ORDER BY c.item_seq",
+    )
+    .bind(project)
+    .bind(Vec::from_iter(ids))
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+pub fn missing_results(input: &Value) -> Vec<String> {
+    let needs = input["depends_on"].as_array().into_iter().flatten();
+    let told = |id: &&str| {
+        let result = input["required_results"][*id].as_str();
+        result.is_some_and(|text| !text.trim().is_empty())
+    };
+    let missing = needs.filter_map(Value::as_str).filter(|id| !told(id));
+    missing
+        .map(|id| format!("먼저 받아야 하는 결과를 required_results.{id}에 적으세요."))
+        .collect()
+}
+
+pub(super) fn file_path(path: &str) -> bool {
+    let odd = |c: char| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '[' | ']');
+    let here = |part: &str| part.is_empty() || part == "." || part == "..";
+    !path.split('/').any(here) && !path.chars().any(odd)
+}
+
 pub fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
     let Some(value) = input.get("target_files") else {
         return Ok(None);
@@ -403,13 +466,7 @@ pub fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
     let mut paths = Vec::new();
     for value in list {
         let path = value.as_str().ok_or_else(bad)?;
-        if path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-            || path
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '[' | ']'))
-        {
+        if !file_path(path) {
             return Err(bad());
         }
         paths.push(path.to_lowercase());

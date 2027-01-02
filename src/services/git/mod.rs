@@ -16,7 +16,7 @@ pub use repo_resolver::{
 };
 #[allow(unused_imports)]
 pub use runner::{GitCommand, GitCommandError};
-pub use worktree_resolver::{ManagedWorktreeCleanup, cleanup_managed_worktree};
+pub use worktree_resolver::{KeptUntil, ManagedWorktreeCleanup, cleanup_managed_worktree};
 
 pub(crate) fn git_command() -> std::process::Command {
     crate::services::platform::binary_resolver::git_command()
@@ -63,10 +63,12 @@ fn git_dir(path: &str, kind: &str) -> Option<PathBuf> {
     Path::new(dir.trim()).canonicalize().ok()
 }
 
+const WORKSPACE_MARK: &str = "agentdesk-workspace";
+
 fn linked_repository(path: &str) -> Option<(PathBuf, PathBuf)> {
     let common = git_dir(path, "--git-common-dir")?;
     let dir = git_dir(path, "--git-dir")?;
-    (dir != common).then(|| (dir.join("agentdesk-workspace"), common))
+    (dir != common).then(|| (dir.join(WORKSPACE_MARK), common))
 }
 
 pub fn record_worktree_workspace(path: &str, parent: &str) -> std::io::Result<()> {
@@ -91,7 +93,17 @@ fn under_root(root: Option<PathBuf>, path: &str) -> bool {
 }
 
 pub fn is_managed_worktree_path(path: &str) -> bool {
-    under_root(worktrees_root(), path)
+    under_root(worktrees_root(), path) || marked_tree(path).is_some()
+}
+
+fn marked_tree(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path).canonicalize().ok()?;
+    let tree = path.ancestors().find(|dir| dir.join(".git").exists())?;
+    let pointer = std::fs::read_to_string(tree.join(".git")).ok()?;
+    let dir = tree.join(pointer.trim_end().strip_prefix("gitdir: ")?);
+    dir.join(WORKSPACE_MARK)
+        .is_file()
+        .then(|| tree.to_path_buf())
 }
 
 pub fn workspace_for_worktree(path: &str, parent: Option<&str>) -> Result<Option<String>, String> {

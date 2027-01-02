@@ -12,7 +12,6 @@ use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
-use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::discord_port::{
     RoutineAiRequest, RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineNotice,
     RoutineTurnStartOutcome, RoutineTurnStartRequest, RoutineTurnStartStatus,
@@ -28,6 +27,7 @@ use crate::services::routines::store::{
     NewRoutine, RoutineLifecycle, RoutinePatch, RoutineStore, bind_run_turn, run_ai_for_turn,
 };
 use crate::services::routines::test_support::run_due_tick;
+use crate::services::routines::{RoutineDiscordLogger, RoutineScriptLoader};
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -2543,7 +2543,7 @@ async fn attach_web_watch(store: &RoutineStore, mode: RoutineExecutionMode) -> S
     let script = "builtin/watch-web";
     let mut new = routine(script, "fresh", None);
     new.schedule = Some("@every 5m".into());
-    let input = json!({"url":"https://watch.example/","expect":{"changed":true}});
+    let input = json!({"url":"https://watch.example/?key=private-query","expect":{"changed":true}});
     let check_state = WATCH_PAGE_FOR_TEST
         .scope("A", prepare(script, Some(input), true, false))
         .await
@@ -2589,8 +2589,61 @@ async fn web_watch_tick(
     outcomes.into_iter().next().unwrap()
 }
 
+struct FirstComputer {
+    receipt: Arc<Mutex<Option<bool>>>,
+    server: tokio::task::JoinHandle<()>,
+    _loopback: crate::services::session_forwarding::loopback_seam::LoopbackGuard,
+    _live: crate::config_live_reload::TestLiveGuard,
+}
+
+impl FirstComputer {
+    const NAME: &str = "first-computer";
+
+    async fn start(pool: &PgPool) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}");
+        let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        config.cluster.nodes.insert(
+            Self::NAME.into(),
+            crate::config::ClusterNodeConfig {
+                trusted_forward_origin: Some(origin.clone()),
+                allow_private_forwarding: true,
+                allow_insecure_http_forwarding: true,
+            },
+        );
+        crate::config_live_reload::install(config);
+        sqlx::query("INSERT INTO worker_nodes(instance_id,status,capabilities,last_heartbeat_at) VALUES ($1,'online',$2,now())")
+            .bind(Self::NAME)
+            .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}))
+            .execute(pool).await.unwrap();
+        let receipt = Arc::new(Mutex::new(None));
+        let answer = receipt.clone();
+        let route = axum::routing::get(move || {
+            let answer: Option<bool> = *answer.lock().unwrap();
+            async move {
+                match answer {
+                    Some(answer) => axum::Json(answer),
+                    None => std::future::pending().await,
+                }
+            }
+        });
+        let app = axum::Router::new().route("/api/routines/runs/{run}/receipt", route);
+        Self {
+            receipt,
+            server: tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+            _loopback: crate::services::session_forwarding::loopback_seam::allow_loopback_for_test(
+                address,
+            ),
+            _live: live,
+        }
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn recurring_web_changes_open_one_turn_each_across_restart_pg() {
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     insert_boot_agent(&pool).await;
@@ -2661,6 +2714,68 @@ async fn recurring_web_changes_open_one_turn_each_across_restart_pg() {
             .checkpoint
             .is_some_and(|p| p["seq"] == 3)
     );
+    let first = FirstComputer::start(&peer).await;
+    let on = |name| root.set_value("AGENTDESK_INSTANCE_ID", name);
+    for (receipt, page, next_page) in [
+        (Some(true), "C", "D"),
+        (Some(false), "E", "F"),
+        (None, "G", "H"),
+    ] {
+        {
+            let _node = on(FirstComputer::NAME);
+            bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+            tokio::select! {
+                _=bot.accepted.notified()=>{}
+                _=tick(&original,page,Some(&bot))=>panic!("expected interrupted delivery"),
+            }
+        }
+        let _node = on("second-computer");
+        sqlx::query("UPDATE routine_runs SET lease_expires_at=NOW()-interval '1 second' WHERE routine_id=$1 AND status='running'")
+            .bind(&id).execute(&peer).await.unwrap();
+        assert_eq!(
+            reopened.recover_stale_running_runs().await.unwrap().len(),
+            1
+        );
+        if receipt == Some(false) {
+            bot.starts.lock().unwrap().pop();
+        }
+        *first.receipt.lock().unwrap() = receipt;
+        let before = bot.starts.lock().unwrap().len();
+        let taken = tick(&reopened, page, Some(&bot)).await;
+        let result = taken.result_json.unwrap();
+        let sent = bot.starts.lock().unwrap().len() - before;
+        match receipt {
+            Some(true) => assert!(result["recovered_run"].is_string() && sent == 0, "{result}"),
+            Some(false) => assert!(result["recovered_run"].is_null() && sent == 1, "{result}"),
+            None => {
+                assert_eq!(
+                    (&result["reason"], sent),
+                    (&json!("delivery_unconfirmed"), 0)
+                );
+                *first.receipt.lock().unwrap() = Some(true);
+                let back = tick(&reopened, page, Some(&bot)).await;
+                assert!(back.result_json.unwrap()["recovered_run"].is_string());
+            }
+        }
+        for (page, status) in [
+            (page, "skipped"),
+            (next_page, "succeeded"),
+            (next_page, "skipped"),
+        ] {
+            assert_eq!(tick(&reopened, page, Some(&bot)).await.status, status);
+        }
+    }
+    let origins = std::mem::take(&mut *bot.starts.lock().unwrap())
+        .into_iter()
+        .map(|input| input.origin_id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        origins,
+        (1..=9)
+            .map(|seq| format!("routine:{id}:seq:{seq}"))
+            .collect::<Vec<_>>()
+    );
+    first.server.abort();
     peer.close().await;
     pool.close().await;
     db.drop().await;
@@ -2704,6 +2819,62 @@ async fn recurring_web_failure_after_accept_keeps_the_next_change_pg() {
     assert_eq!(resent.status, "succeeded");
     assert!(resent.result_json.unwrap()["recovered_run"].is_null());
     assert_eq!(bot.starts.lock().unwrap().len(), 1);
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Mutex::new(file.reopen().unwrap()))
+        .finish();
+    let _logs = tracing::subscriber::set_default(subscriber);
+    let tick_log = || {
+        let logs = std::fs::read_to_string(file.path()).unwrap();
+        logs.lines()
+            .rfind(|line| line.contains("routine tick evaluation failed"))
+            .unwrap()
+            .to_owned()
+    };
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+    let reason = "웹 페이지를 열 수 없어요. (HTTP 403)";
+    for sent in [1, 1, 2, 2] {
+        let blocked = crate::services::routines::builtin_check::WATCH_STATUS_FOR_TEST
+            .scope(403, web_watch_tick(&store, &id, "private-body", Some(&bot)))
+            .await;
+        let (status, error, result): (String, String, Value) =
+            sqlx::query_as("SELECT status, error, result_json FROM routine_runs WHERE id = $1")
+                .bind(&blocked.run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((status.as_str(), error.as_str()), ("failed", reason));
+        assert_eq!(result["reason"], reason);
+        assert!(!result.to_string().contains("private"), "{result}");
+        let log = tick_log();
+        assert!(log.contains(" WARN ") && log.contains(reason), "{log}");
+        assert!(!log.contains("private"), "{log}");
+
+        logger.log_run_outcome(&store, &blocked).await;
+        let notices: Vec<String> = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE source = 'routine-runtime' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(notices.len(), sent, "{notices:?}");
+        assert!(notices.iter().all(|notice| notice.contains(reason)));
+        if sent == 2 {
+            let third = format!("3번 연속 실패했어요.\n마지막 실패 이유: {reason}");
+            assert!(notices[1].contains(&third), "{}", notices[1]);
+        }
+    }
+
+    sqlx::query("UPDATE routines SET runner = runner #- '{$adk,check_input,expect}' WHERE id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let broken = web_watch_tick(&store, &id, "D", Some(&bot)).await;
+    assert_eq!(broken.error.as_deref(), Some("routine_tick_exception"));
+    assert!(tick_log().contains(" ERROR "));
     pool.close().await;
     db.drop().await;
 }

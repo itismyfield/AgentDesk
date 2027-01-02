@@ -86,6 +86,8 @@ export function openVoiceDb(dir: string, exclusive = false) {
     }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_requests') WHERE name='server_card'").get())
       db.exec('ALTER TABLE voice_requests ADD COLUMN server_card INTEGER NOT NULL DEFAULT 0')
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_answers') WHERE name='recall_ms'").get())
+      db.exec('ALTER TABLE voice_answers ADD COLUMN recall_ms INTEGER')
     prune(db)
     return db
   } catch (error) { db.close(); throw error }

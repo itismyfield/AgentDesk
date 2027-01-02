@@ -157,9 +157,43 @@ pub(crate) async fn run(
         .dashboard
         .then(|| dashboard_events::spawn(runtime_pool, broadcast_tx.clone()));
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
+    let (bind_host, bind_decision) = routes::resolve_secure_bind_host(&config);
+    bind_security_diagnostics::log_decision(&config, &bind_host, &bind_decision);
+    let addr = format!("{}:{}", bind_host, config.server.port);
+    let listener = crate::services::platform::network::bind_tcp_listener(&addr)
+        .await
+        .map_err(|error| {
+            let reason = match error.kind() {
+                std::io::ErrorKind::AddrInUse => "이미 사용 중인 포트입니다",
+                std::io::ErrorKind::PermissionDenied => "포트를 열 권한이 없습니다",
+                _ => "주소를 사용할 수 없습니다",
+            };
+            anyhow::anyhow!(
+                "{addr}에서 HTTP 서버를 시작하지 못했습니다. {reason} ({error}). \
+                 server.host를 확인하고 server.port를 빈 포트로 바꾼 뒤 다시 실행하세요."
+            )
+        })?;
+    let addr = listener.local_addr()?;
+    crate::config::test_instance::lifecycle::bound_listener(addr).map_err(anyhow::Error::msg)?;
+    let device_listener = match config.mobile.listen_port {
+        Some(port) if modules.dashboard => open_device_port(port).await,
+        Some(port) => {
+            tracing::warn!(
+                port,
+                "mobile.listen_port stays closed: it needs runtime_profile full"
+            );
+            None
+        }
+        None => None,
+    };
+    let mut served_config = config.clone();
+    if device_listener.is_none() {
+        served_config.mobile.access = crate::config::MobileAccess::None;
+    }
+
     let control_plane_auth_state = routes::AppState {
         pg_pool: pg_pool.clone(),
-        config: Arc::new(config.clone()),
+        config: Arc::new(served_config),
         broadcast_tx: broadcast_tx.clone(),
         batch_buffer: batch_buffer.clone(),
         health_registry: health_registry.clone(),
@@ -179,37 +213,11 @@ pub(crate) async fn run(
         None => app,
     };
 
-    let (bind_host, bind_decision) = routes::resolve_secure_bind_host(&config);
-    bind_security_diagnostics::log_decision(&config, &bind_host, &bind_decision);
-    let addr = format!("{}:{}", bind_host, config.server.port);
-    let listener = crate::services::platform::network::bind_tcp_listener(&addr)
-        .await
-        .map_err(|error| {
-            let reason = match error.kind() {
-                std::io::ErrorKind::AddrInUse => "이미 사용 중인 포트입니다",
-                std::io::ErrorKind::PermissionDenied => "포트를 열 권한이 없습니다",
-                _ => "주소를 사용할 수 없습니다",
-            };
-            anyhow::anyhow!(
-                "{addr}에서 HTTP 서버를 시작하지 못했습니다. {reason} ({error}). \
-                 server.host를 확인하고 server.port를 빈 포트로 바꾼 뒤 다시 실행하세요."
-            )
-        })?;
-    let addr = listener.local_addr()?;
-    crate::config::test_instance::lifecycle::bound_listener(addr).map_err(anyhow::Error::msg)?;
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
-    let devices = match (config.mobile.listen_port, devices) {
-        (Some(port), Some(router)) => open_device_port(port, router).await,
-        (Some(port), None) => {
-            tracing::warn!(
-                port,
-                "mobile.listen_port stays closed: it needs runtime_profile full"
-            );
-            None
-        }
-        _ => None,
-    };
+    let devices = device_listener
+        .zip(devices)
+        .map(|(listener, router)| axum::serve(listener, router).into_future());
     tracing::info!("HTTP server listening on {addr}");
     on_listening(addr);
     let server = axum::serve(
@@ -246,15 +254,12 @@ pub(crate) async fn run(
     Ok(())
 }
 
-async fn open_device_port(
-    port: u16,
-    router: axum::Router,
-) -> Option<impl Future<Output = std::io::Result<()>>> {
+async fn open_device_port(port: u16) -> Option<tokio::net::TcpListener> {
     let addr = format!("127.0.0.1:{port}");
     match crate::services::platform::network::bind_tcp_listener(&addr).await {
         Ok(listener) => {
             tracing::info!("device port listening on {addr}");
-            Some(axum::serve(listener, router).into_future())
+            Some(listener)
         }
         Err(error) => {
             tracing::error!(%addr, %error, "device port could not open; connected phones cannot read");

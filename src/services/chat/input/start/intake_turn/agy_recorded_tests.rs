@@ -1206,6 +1206,7 @@ async fn recorded_sealed_exit(
         .path()
         .join(format!("o_store/{channel_name}/agy-delivery/antigravity"));
     let source = completion_key.map(|_| TranscriptSource {
+        person_wrote: false,
         resumed: Vec::new(),
         typing_bot: Some("fixture".into()),
         session_key: "agy-recorded-fixture".into(),
@@ -3330,6 +3331,7 @@ enum FooterOverlap {
     SlowReaction,
     ActiveCancel,
     ActiveDiscarded,
+    ActiveReturned,
     CompletedBeforeClear,
     ReleasedQueue,
 }
@@ -3352,6 +3354,7 @@ async fn slow_reactions_do_not_block_three_agy_clears_pg() {
 async fn clear_active_agy_cancels_and_settles_both_inputs_before_reset_pg() {
     Box::pin(clear_after_footer(FooterOverlap::ActiveCancel)).await;
     Box::pin(clear_after_footer(FooterOverlap::ActiveDiscarded)).await;
+    Box::pin(clear_after_footer(FooterOverlap::ActiveReturned)).await;
     Box::pin(clear_after_footer(FooterOverlap::CompletedBeforeClear)).await;
 }
 
@@ -3510,6 +3513,7 @@ async fn clear_after_footer(overlap: FooterOverlap) {
                     }
                     FooterOverlap::ActiveCancel
                     | FooterOverlap::ActiveDiscarded
+                    | FooterOverlap::ActiveReturned
                     | FooterOverlap::CompletedBeforeClear => {
                         Box::pin(clear_active_prompt(
                             &shared,
@@ -3519,6 +3523,7 @@ async fn clear_after_footer(overlap: FooterOverlap) {
                             &key,
                             matches!(other, FooterOverlap::CompletedBeforeClear),
                             matches!(other, FooterOverlap::ActiveCancel),
+                            matches!(other, FooterOverlap::ActiveReturned),
                         ))
                         .await
                     }
@@ -3695,6 +3700,7 @@ async fn clear_active_prompt(
     key: &str,
     normal_first: bool,
     complete_joined: bool,
+    cancelled_last: bool,
 ) {
     use super::super::super::busy_send::payload_tests::AcpSink;
     use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
@@ -3811,8 +3817,9 @@ async fn clear_active_prompt(
     let script = r#"while IFS= read -r frame; do
             case "$frame" in
                 *'"method":"session/cancel"'*) printf '%s
-' "$3"; break;;
-                *'joined input'*) printf '%s
+' "$3"; [ "$4" = "last" ] && printf '%s
+' "$2"; break;;
+                *'joined input'*) [ "$4" = "last" ] || printf '%s
 ' "$2"; if [ "$4" = "yes" ]; then printf '%s
 ' "$3"; break; fi;;
                 *'"method":"session/prompt"'*) printf '%s
@@ -3827,7 +3834,11 @@ async fn clear_active_prompt(
             &partial.to_string(),
             &steer.to_string(),
             &terminal.to_string(),
-            if normal_first { "yes" } else { "no" },
+            match (normal_first, cancelled_last) {
+                (true, _) => "yes",
+                (_, true) => "last",
+                _ => "no",
+            },
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -4011,7 +4022,15 @@ async fn clear_active_prompt(
         .await;
         cleared
     };
-    assert_eq!(cleared.reply(), "대화 세션을 초기화했어요.");
+    let discarded = if cancelled_last {
+        "\n대기 중인 글 1개를 비웠어요."
+    } else {
+        ""
+    };
+    assert_eq!(
+        cleared.reply(),
+        format!("대화 세션을 초기화했어요.{discarded}")
+    );
     await_within(running, WAIT_CAP).await.unwrap().unwrap();
     if complete_joined {
         steering_tests::assert_steered(&dir, &header, turn, joined.get());
@@ -4028,12 +4047,12 @@ async fn clear_active_prompt(
     ));
     {
         let sent = discord.successful_requests_for(channel.get());
-        if complete_joined || normal_first {
+        if complete_joined || normal_first || cancelled_last {
             assert_eq!(
                 sent.iter()
                     .filter(|r| r.starts_with("POST ") && r.contains("joined input"))
                     .count(),
-                usize::from(!normal_first),
+                usize::from(complete_joined && !normal_first),
                 "{sent:?}"
             );
         }
@@ -4475,6 +4494,7 @@ async fn failed_start(
             message: inputs[0],
         },
         transcript: TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "agy-failed-start".into(),

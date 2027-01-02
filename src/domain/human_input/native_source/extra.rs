@@ -18,6 +18,7 @@ const KNOWN: &[&str] = &[
     "logical_channel_id",
     "native_proof",
     "not_sent",
+    "person_wrote",
     "request_owner_user_id",
     "session_key",
     "started_at",

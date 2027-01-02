@@ -84,7 +84,7 @@ pub use hook::{HookClaim, RunPlacement, hook_token_hash};
 mod observation_values;
 mod observations;
 mod once;
-pub(super) use once::routine_input_origin;
+pub(super) use crate::db::turns::routine_input_origin;
 pub use once::{INPUT_LOCK, bind_run_turn, run_ai_for_turn};
 mod pause_resume;
 mod records;
@@ -138,6 +138,10 @@ pub struct ResumeRoutineRequiresNextDueAt;
 pub fn is_resume_routine_requires_next_due_at(error: &anyhow::Error) -> bool {
     error.is::<ResumeRoutineRequiresNextDueAt>()
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("origin_id belongs to another routine")]
+pub struct OriginTaken;
 
 #[derive(Clone)]
 pub struct RoutineStore {

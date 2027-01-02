@@ -621,6 +621,7 @@ mod tests {
             .unwrap();
         };
         let source = TranscriptSource {
+            person_wrote: true,
             resumed: vec![(
                 stopped,
                 crate::services::tui_input::human_frame::idle("user", "7", "resumed question"),
@@ -716,6 +717,13 @@ mod tests {
                 .await
                 .unwrap();
                 assert_eq!(receipt, outcome.as_str());
+                let origins: Vec<String> =
+                    sqlx::query_scalar("SELECT consumed_origin_ids FROM turns WHERE turn_id=$1")
+                        .bind(&turn)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert!(origins.contains(&crate::db::turns::human_origin(&turn)));
                 assert_eq!(assistant.as_deref(), saved);
                 let Some(text) = saved else {
                     assert!(events.is_none());
@@ -1385,6 +1393,7 @@ mod tests {
         let provider = ProviderKind::Antigravity;
         let channel = 8_340;
         let source = TranscriptSource {
+            person_wrote: false,
             resumed: Vec::new(),
             typing_bot: Some("fixture".into()),
             session_key: "acp-cut".into(),
