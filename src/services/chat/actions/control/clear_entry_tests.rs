@@ -2926,3 +2926,56 @@ async fn assert_forwarded_clear(rig: &Rig, channels: &[ChannelId], target: &'sta
     }
     server.abort();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn remote_clear_owner_reads_local_and_foreign_in_one_query_pg() {
+    use crate::services::chat::actions::session_owner::remote_clear_owner;
+    use crate::services::cluster::intake_router_hook::owner_record::{self, OwnerIdentity};
+    let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
+    let provider = &rig.data.provider;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let remote = "clear-live-executor";
+    sqlx::query("INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ($1, 'online', $2, NOW())")
+        .bind(remote)
+        .bind(serde_json::json!({"intake_worker":{"enabled":true,"providers":["claude"]}}))
+        .execute(&rig.pool).await.unwrap();
+    for (n, executor, expected) in [(112, "offline-executor", None), (113, remote, Some(remote))] {
+        let (channel, _) = rig.channel(n, Fault::Clean).await;
+        if expected.is_none() {
+            let id = OwnerIdentity::new(provider.as_str(), &channel.to_string());
+            let mut tx = rig.pool.begin().await.unwrap();
+            owner_record::custody::lock(&mut tx, &id).await.unwrap();
+            owner_record::acquire_owner_in_tx(&mut tx, &id, &local)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        sqlx::query(
+            "UPDATE sessions SET channel_id=$2, instance_id=$3, status='idle' WHERE session_key=$1",
+        )
+        .bind(rig.key(channel).await)
+        .bind(channel.to_string())
+        .bind(executor)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        let probe = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*rig.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let owner = remote_clear_owner(rig.shared(), &probe, provider, channel)
+            .await
+            .unwrap();
+        assert_eq!(owner.as_deref(), expected);
+        let reads: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(generic_plans + custom_plans), 0)::bigint
+             FROM pg_prepared_statements WHERE statement NOT LIKE '%pg_prepared_statements%'",
+        )
+        .fetch_one(&probe)
+        .await
+        .unwrap();
+        probe.close().await;
+        assert_eq!(reads, 1, "owner lookup for {executor}");
+    }
+}
