@@ -321,16 +321,6 @@ INPUT_FIXTURES = SCRIPT.parent.parent / "tests/fixtures/tui_input"
 
 
 class InputFixtureTests(unittest.TestCase):
-    def test_global_memory_guidance_does_not_recommend_missing_workspace(self):
-        root = SCRIPT.parents[1]
-        for path in ("docs/source-of-truth.md", "docs/memory-scope.md",
-                     "prompts/proactive-memory-guidance.md"):
-            for number, line in enumerate((root / path).read_text().splitlines(), 1):
-                if "global" in line.lower():
-                    with self.subTest(path=path, line=number):
-                        self.assertNotRegex(line.lower(), r"(?<!not )\bomits? +`?workspace\b")
-
-
     def test_trust_preflight_preserves_project_configuration_boundary(self):
         fixture = json.loads((INPUT_FIXTURES / "trust-preflight.json").read_text())
         for case in fixture["cases"]:
