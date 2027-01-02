@@ -467,13 +467,30 @@ fn private_keys(text: &str, masks: &mut Masks) {
     masks.extend(BLOCK.find_iter(text).map(|m| (m.range(), Mask::Secret)));
 }
 
+fn has_auth_token(value: &str) -> bool {
+    value.contains(char::is_alphanumeric)
+        || value
+            .bytes()
+            .filter(|c| b"._~+/-".contains(c))
+            .nth(1)
+            .is_some()
+}
+
 fn bearer(text: &str, masks: &mut Masks) {
     static VALUE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"{}(?:{BEARER}|\S)+", BEARER_PREFIX.as_str())).unwrap()
+        Regex::new(&format!(
+            r"{}(?P<token>(?:{BEARER}|\S)+)",
+            BEARER_PREFIX.as_str()
+        ))
+        .unwrap()
     });
     static ESCAPE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!("^{ESCAPE_END}")).unwrap());
-    for value in VALUE.find_iter(text) {
+    for cap in VALUE.captures_iter(text) {
+        if !has_auth_token(&cap["token"]) {
+            continue;
+        }
+        let value = cap.get(0).unwrap();
         let mut range = value.range();
         if value.as_str().starts_with(['\\', '\x1b'])
             && let Some(prefix) = ESCAPE.find(value.as_str())
@@ -607,7 +624,7 @@ fn pairs(text: &str, rule: &CredentialPattern, masks: &mut Masks) {
         if identifier(key)
             || !key.starts_with('-')
                 && (before.ends_with(['=', '-']) || masks.iter().any(|(r, _)| r.contains(&start)))
-            || key.eq_ignore_ascii_case("basic") && plain_word
+            || key.eq_ignore_ascii_case("basic") && (plain_word || !has_auth_token(value.as_str()))
             || key.eq_ignore_ascii_case("token")
                 && (plain_word && article
                     || ["or", "and", "·"]
