@@ -29,9 +29,15 @@ pub enum ForumError {
     #[error("the forum requires a tag; a decision must also be publishable without a tag")]
     RequiresTag,
     #[error("discord: {0}")]
-    Discord(#[from] serenity::Error),
+    Discord(#[source] Box<serenity::Error>),
     #[error("storage: {0}")]
     Storage(#[from] sqlx::Error),
+}
+
+impl From<serenity::Error> for ForumError {
+    fn from(error: serenity::Error) -> Self {
+        Self::Discord(Box::new(error))
+    }
 }
 
 pub(super) fn usable(channel: &serenity::GuildChannel) -> Result<(), ForumError> {
