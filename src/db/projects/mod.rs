@@ -4,6 +4,7 @@ pub mod control;
 mod error;
 pub mod evals;
 pub mod events;
+mod hold;
 pub mod items;
 pub mod moving;
 pub mod notices;
@@ -60,6 +61,8 @@ pub struct Project {
     pub control_epoch: i64,
     pub max_active_items: i32,
     pub decision_agent: Option<String>,
+    pub owner_channel_id: Option<String>,
+    pub owner_parent_id: Option<String>,
     pub wake_owner: bool,
     pub paid_cap_usd: Option<f64>,
     pub pipeline_revision: i64,
@@ -406,7 +409,7 @@ pub async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
 macro_rules! columns {
     () => {
         "id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
-         max_active_items, decision_agent, wake_owner, paid_cap_usd, pipeline_revision, revision,
+         max_active_items, decision_agent, owner_channel_id, owner_parent_id, wake_owner, paid_cap_usd, pipeline_revision, revision,
          description, private, owner_user_id, goals"
     };
 }
@@ -557,6 +560,7 @@ fn valid(input: &ProjectInput) -> Result<()> {
 pub async fn create(
     pool: &PgPool,
     input: &ProjectInput,
+    owner_parent_id: Option<String>,
     source: impl Into<Draft>,
     actor: &str,
     workspaces: &Workspaces,
@@ -575,6 +579,8 @@ pub async fn create(
         control_epoch: 1,
         max_active_items: input.max_active_items,
         decision_agent: input.decision_agent.clone(),
+        owner_channel_id: input.owner_channel_id.clone(),
+        owner_parent_id,
         wake_owner: input.wake_owner,
         paid_cap_usd: None,
         pipeline_revision: 1,
@@ -618,6 +624,7 @@ pub async fn patch(
     id: &str,
     expected: i64,
     mut patch: Map<String, Value>,
+    owner_parent_id: Option<String>,
     (actor, agent): (&str, bool),
     workspaces: &Workspaces,
 ) -> Result<Project> {
@@ -647,6 +654,9 @@ pub async fn patch(
     let changes = json!(patch);
     let (input, mut next): (ProjectInput, Project) = overlaid(&project, patch)?;
     valid(&input)?;
+    if changes.get("owner_channel_id").is_some() || changes.get("decision_agent").is_some() {
+        next.owner_parent_id = owner_parent_id;
+    }
     if next.goals != project.goals {
         if agent && project.goals.iter().any(|g| !next.goals.contains(g)) {
             return Err(conflict(

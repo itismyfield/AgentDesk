@@ -1,7 +1,6 @@
 use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect};
 use crate::services::chat::{SharedData, outbound::answer_port};
 use crate::services::chat::{agy_delivery::recovery_ports::ChannelLeases, shared_state::ReplayIo};
-use crate::services::provider::CancelToken;
 use crate::services::{
     chat::agy_delivery::{
         autonomous, boot_recovery,
@@ -98,11 +97,7 @@ pub async fn adopt_restarted_turns(
     shared: &Arc<SharedData>,
     resume: Option<&Arc<Http>>,
 ) -> Vec<u64> {
-    use crate::domain::ids::{ChannelId, UserId};
-    use crate::services::chat::{
-        bot_runtime::increment_global_active, mailbox_finish::mailbox_clear_recovery_marker,
-        task_supervisor,
-    };
+    use crate::services::chat::{agy_delivery::Projection, task_supervisor};
 
     if Dialect::named(shared.provider.as_str()).is_none() {
         return Vec::new();
@@ -124,7 +119,7 @@ pub async fn adopt_restarted_turns(
         }
     };
     let mut adopted = Vec::new();
-    let owner = UserId::new(shared.settings.read().await.owner_user_id.unwrap_or(1));
+    let projection = AgyProjection(shared.clone());
     for (channel, execution, record, raw) in executions {
         let turn = match observe_turn(shared, channel).await {
             Ok(Some(turn)) if turn.restarted && turn.execution == execution => turn,
@@ -134,24 +129,13 @@ pub async fn adopt_restarted_turns(
                 continue;
             }
         };
-        if turn.recorded_end(&scope, record, raw).await {
+        if record.source_ref.initial_source.is_none()
+            || turn.recorded_end(&scope, record, raw).await
+            || projection
+                .resume_turn(turn.lease, boot_recovery::restart_token(turn.lease))
+                .await
+        {
             adopted.push(channel);
-            continue;
-        }
-        let key = turn.lease.key;
-        let cancel = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
-        let channel = ChannelId::from(key.destination);
-        let id = Some(key.id.into());
-        let kickoff = shared
-            .mailboxes
-            .with_current_mailbox(channel, |mailbox| async move {
-                mailbox.recovery_kickoff(Arc::new(cancel), owner, id).await
-            })
-            .await;
-        if kickoff.activated_turn() {
-            increment_global_active(shared, "agy_restarted_turn");
-            mailbox_clear_recovery_marker(shared, channel).await;
-            adopted.push(channel.get());
         }
     }
     let Some(http) = resume else {

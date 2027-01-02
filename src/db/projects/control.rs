@@ -5,10 +5,11 @@ use uuid::Uuid;
 use super::board::DONE;
 use super::error::Result;
 use super::events::record;
+use super::hold::{issue_progress, normalize_hold, write_hold};
 use super::items::Item;
 use super::runs::{Open, ask_person, busy, change_open, close_down, open};
 use super::split;
-use super::waiting::{reconsider, validate, write_hold};
+use super::waiting::{reconsider, validate};
 use super::{
     Control, Project, Workspaces, conflict, find, fresh, invalid, items, lock, missing, overlaid,
     write_transition,
@@ -105,6 +106,12 @@ pub async fn patch<'a>(
     let project = lock(&mut tx, project).await?;
     let uid = items::uid(&mut tx, &project.id, id).await?;
     let item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
+    if patch.contains_key("waiting") {
+        return Err(invalid(
+            "invalid_body",
+            "기존 일감의 대기는 item wait에서 바꾸세요.",
+        ));
+    }
     let rewired = patch.contains_key("depends_on");
     let pinned = item.pipeline_revision_id.is_some();
     project.edit_at(&mut tx, rewired && pinned).await?;
@@ -246,7 +253,7 @@ pub async fn act_at<'a>(
         if let Some(run) = opened.case.runs.iter().find(restored) {
             let hold = &run.evidence["hold_review"]["hold"];
             if hold.is_object() {
-                write_hold(&mut tx, &opened.item, json!({"to":hold}), actor).await?;
+                write_hold(&mut tx, opened.item.at(), json!({"to":hold}), actor).await?;
             }
         }
     }
@@ -329,14 +336,7 @@ pub async fn hold(
     actor: &str,
 ) -> Result<()> {
     if let Some(hold) = &mut wanted {
-        hold.text = hold.text.trim().to_owned();
-        if !["blocked", "failed"].contains(&&*hold.reason) {
-            let rule = "blocked나 failed만 적습니다. approval은 열린 결정에서 나옵니다.";
-            return Err(invalid("waiting_reason_invalid", rule));
-        }
-        if !(1..=300).contains(&hold.text.chars().count()) {
-            return Err(invalid("waiting_text_length", "이유는 1~300자로 적으세요."));
-        }
+        normalize_hold(hold)?;
     }
     let asked = wanted
         .take_if(|hold| hold.condition.is_none())
@@ -360,6 +360,14 @@ pub async fn hold(
     {
         *pending = *old;
     }
+    if let Some(hold) = &wanted
+        && let Some(Condition::IssueClosed { repo, issue_number }) = &hold.condition
+        && !issue_progress(&mut tx, repo, *issue_number)
+            .await?
+            .needs_hold()?
+    {
+        wanted = None;
+    }
     if asked.is_none() && held == wanted {
         return Ok(());
     }
@@ -371,7 +379,9 @@ pub async fn hold(
     if let Some(hold) = wanted.as_mut()
         && let Some(condition) = hold.condition.as_mut()
     {
-        validate(&mut tx, project, uid, condition, &hold.text).await?;
+        if !matches!(condition, Condition::IssueClosed { .. }) {
+            validate(&mut tx, project, uid, condition, &hold.text).await?;
+        }
         if let Condition::After { pending, .. } = condition {
             *pending = Some(true);
             timed = true;
@@ -400,7 +410,7 @@ pub async fn hold(
         ));
     }
     let change = json!({"from":held,"to":wanted});
-    write_hold(&mut tx, &opened.item, change, actor).await?;
+    write_hold(&mut tx, opened.item.at(), change, actor).await?;
     let row = &mut opened.item;
     row.hold_condition = wanted.and_then(|h| h.condition);
     row.revision += 1;

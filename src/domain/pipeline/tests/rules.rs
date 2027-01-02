@@ -73,6 +73,8 @@ fn a_provider_never_reviews_its_own_commit() {
         checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Some(crate::domain::pipeline::Picked {
             provider: crate::domain::provider::ProviderKind::Codex,
+            model: Some("gpt-6.3-astra".to_owned()),
+            effort: Some("xhigh".to_owned()),
             reason: None,
         }))
     };
@@ -88,7 +90,10 @@ fn a_provider_never_reviews_its_own_commit() {
     };
     flow.case.plan(&desk);
     let review = flow.only("review");
-    assert_eq!(flow.run(review).agent().unwrap().provider, "claude");
+    let review_agent = flow.run(review).agent().unwrap();
+    assert_eq!(review_agent.provider, "claude");
+    assert_eq!(review_agent.model.as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(review_agent.effort.as_deref(), Some("high"));
     assert_eq!(
         flow.run(review).evidence["assignment_reason"],
         "배정 규칙은 Codex였지만 만든 회사라서 Claude가 맡았어요"
@@ -858,4 +863,95 @@ fn a_shared_review_sends_work_back_to_the_bound_maker_and_asks_after_three_misse
         flow.miss("review", "default", &[]);
     }
     assert_eq!((flow.works("build"), flow.asks("build")), (3, 1));
+}
+
+#[test]
+fn picked_model_and_effort_apply_when_provider_matches_and_skip_on_fallback() {
+    use crate::domain::provider::ProviderKind;
+
+    fn pick_desk<'a>(
+        only: &'a str,
+        load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, WaitReason>,
+        pick: &'a PickOrder<'a>,
+    ) -> Desk<'a> {
+        Desk {
+            only: Some((only, "")),
+            seat: true,
+            tools_allowed: true,
+            files_available: true,
+            repeat: None,
+            released: false,
+            load,
+            pick: Some(pick),
+        }
+    }
+    fn picked(
+        provider: ProviderKind,
+        model: &str,
+        effort: &str,
+    ) -> Result<Option<Picked>, WaitReason> {
+        Ok(Some(Picked {
+            provider,
+            model: Some(model.to_owned()),
+            effort: Some(effort.to_owned()),
+            reason: None,
+        }))
+    }
+    fn summary<'a>(flow: &'a Flow, stage: &str) -> (&'a str, Option<&'a str>, Option<&'a str>) {
+        let agent = flow.run(flow.only(stage)).agent().unwrap();
+        (
+            agent.provider.as_str(),
+            agent.model.as_deref(),
+            agent.effort.as_deref(),
+        )
+    }
+
+    fn flow_for(source: Value, skip_design: bool) -> Flow {
+        let mut flow = Flow::of(source, "agentdesk", 0);
+        flow.case.level = Some("high".into());
+        if skip_design {
+            flow.case.spec.skip = vec!["design".to_owned()];
+        }
+        flow
+    }
+
+    let mut source = Flow::new("code", 0).source;
+    source["roles"]["implementer"] = json!([
+        {"agent": "project-agentdesk", "provider": "claude"},
+        {"agent": "project-agentdesk", "provider": "codex"},
+        {"agent": "project-agentdesk", "provider": "antigravity"},
+    ]);
+
+    let mut design_flow = flow_for(source.clone(), false);
+    let pick_design = |_: PickRequest| picked(ProviderKind::Codex, "gpt-6.3-astra", "high");
+    design_flow
+        .case
+        .plan(&pick_desk("design", &|_, _, _| Ok(0), &pick_design));
+    assert_eq!(summary(&design_flow, "design"), ("codex", None, None));
+
+    let mut impl_flow = flow_for(source.clone(), true);
+    let pick_agy = |_: PickRequest| picked(ProviderKind::Antigravity, "gemini-4-carbon", "xhigh");
+    let impl_desk = pick_desk("implement", &|_, _, _| Ok(0), &pick_agy);
+    impl_flow.case.plan(&impl_desk);
+    let picked_run = impl_flow.only("implement");
+    assert_eq!(
+        summary(&impl_flow, "implement"),
+        ("antigravity", Some("gemini-4-carbon"), Some("xhigh"))
+    );
+
+    withdraw(&mut impl_flow, "implement");
+    impl_flow.case.plan(&impl_desk);
+    assert_ne!(impl_flow.only("implement"), picked_run);
+    assert_eq!(summary(&impl_flow, "implement"), ("claude", None, None));
+
+    let mut fallback_flow = flow_for(source, true);
+    let blocked = |_: &Stage, _: &str, by: &Candidate| {
+        (by.provider != "antigravity")
+            .then_some(0)
+            .ok_or(WaitReason::ProviderLimited)
+    };
+    fallback_flow
+        .case
+        .plan(&pick_desk("implement", &blocked, &pick_agy));
+    assert_eq!(summary(&fallback_flow, "implement"), ("claude", None, None));
 }

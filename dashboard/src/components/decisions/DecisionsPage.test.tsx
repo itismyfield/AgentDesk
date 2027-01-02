@@ -194,6 +194,21 @@ it("keeps the same key when a failed opinion is sent again", async () => {
   expect(writes()[2].body.idempotency_key).not.toBe(first.idempotency_key);
 });
 
+it("counts the opinion and asks before closing on one that was not sent", async () => {
+  await openDetail();
+  const field = await write("가족 채널은 빼 주세요");
+  expect(text()).toContain("12/1,800");
+  const close = document.querySelector<HTMLElement>('[role="dialog"] button[aria-label="Close"]')!;
+  await click(close);
+  await until(() => expect(text()).toContain("보내지 않은 의견이 있어요."));
+  await click(button("계속 편집"));
+  expect(field.value).toBe("가족 채널은 빼 주세요");
+  await click(close);
+  await click(button("버리고 나가기"));
+  await until(() => expect(document.querySelector("textarea")).toBeNull());
+  expect(writes()).toEqual([]);
+});
+
 it("blocks the other kind of answer while one is being sent", async () => {
   let reply!: (value: Reply) => void;
   server.answer = () => new Promise<Reply>((resolve) => { reply = resolve; });

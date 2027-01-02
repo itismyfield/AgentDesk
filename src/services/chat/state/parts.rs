@@ -46,7 +46,7 @@ pub enum ManualSend {
     BeforePost(&'static str, String),
     BotUnavailable(&'static str, String),
     Answered(&'static str, String),
-    DiscordFailed(&'static str, String),
+    SendFailed(&'static str, String),
 }
 
 impl ManualSend {
@@ -56,7 +56,7 @@ impl ManualSend {
                 Err((status, body))
             }
             Self::Answered(status, body) => Ok((status, body)),
-            Self::DiscordFailed(status, detail) => {
+            Self::SendFailed(status, detail) => {
                 let error = format!("Discord send failed: {detail}");
                 let body = serde_json::json!({"ok": false, "error": error});
                 Ok((status, body.to_string()))
@@ -225,7 +225,7 @@ type OpenThreadPort = for<'a> fn(
     ChannelId,
     String,
     ThreadOpen,
-) -> PortFuture<'a, Result<ChannelId, String>>;
+) -> PortFuture<'a, Result<ChannelId, (u16, String)>>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
 impl SharedData {
@@ -261,8 +261,11 @@ pub enum ThreadOpen {
     Routine { private: bool, strict: bool },
 }
 
+pub type PostUrl = fn(Option<u64>, ChannelId, Option<MessageId>) -> String;
+
 #[derive(Clone, Copy)]
 pub struct Messenger {
+    pub post_url: PostUrl,
     pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
     pub deliver_card: DeliverCardPort,
     pub draw_card: DrawCardPort,
@@ -526,6 +529,30 @@ impl SharedData {
         });
     }
 
+    pub fn trace_restart_stage(
+        &self,
+        channel: ChannelId,
+        work: RestartWork,
+        status: &'static str,
+        reason: &'static str,
+    ) {
+        let stage = match work {
+            RestartWork::Owner => "Owner",
+            RestartWork::History => "History",
+            RestartWork::Queue => "Queue",
+        };
+        tracing::info!(
+            channel = channel.get(),
+            provider = self.provider.as_str(),
+            generation = self.restart.current_generation,
+            boot_ms = self.restart.recovery_started_at.elapsed().as_millis() as u64,
+            stage,
+            status,
+            reason,
+            "[restart] channel boot stage"
+        );
+    }
+
     pub fn finish_restart_work(self: &Arc<Self>, channel: ChannelId, work: RestartWork) {
         let Some(pending) = self.restart.channel_recovery.get() else {
             return;
@@ -536,6 +563,9 @@ impl SharedData {
                     self.restart
                         .live_history_waiters()
                         .retain(|id| *id != channel);
+                }
+                if work == RestartWork::Owner && parts.contains(&work) {
+                    self.trace_restart_stage(channel, work, "complete", "");
                 }
                 parts.retain(|part| *part != work);
                 parts.is_empty()

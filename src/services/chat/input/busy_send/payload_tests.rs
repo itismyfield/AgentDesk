@@ -224,7 +224,10 @@ pub async fn unread_context(
         channel,
         Some("agy-session"),
         (message, &[]),
-        crate::services::chat::actions::text_command_match::is_text_command,
+        (
+            crate::services::chat::actions::text_command_match::is_text_command,
+            shared.messenger(channel).post_url,
+        ),
     )
     .await
     .unwrap()

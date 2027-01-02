@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::chat::session_runtime::{
-    reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
+    ReusableFolder, reconstruct_managed_worktree_metadata, resolve_reusable_folder,
     restore_cwd::persist_session_cwd_to_db,
 };
 
@@ -214,6 +214,23 @@ pub fn should_force_provider_worktree_isolation(
     isolate_override.unwrap_or(non_main_provider_channel)
 }
 
+pub fn requires_provider_worktree_isolation(
+    channel_id: ChannelId,
+    channel_name: Option<&str>,
+) -> bool {
+    super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
+        channel_id,
+        channel_name,
+    )
+    .as_ref()
+    .is_some_and(|policy| {
+        should_force_provider_worktree_isolation(
+            policy.non_main_provider_channel,
+            policy.isolate_override,
+        )
+    })
+}
+
 #[derive(Debug, Default)]
 pub struct ProviderWorktreeIsolationOutcome {
     pub applied: bool,
@@ -272,19 +289,18 @@ pub async fn ensure_provider_worktree_isolation(
         .as_deref()
         .or(channel_name)
         .unwrap_or("unknown");
-    let reusable = resolve_reusable_worktree(
-        shared.pg_pool.as_ref(),
-        &shared.token_hash,
-        provider,
-        worktree_channel_name,
-        channel_id.get(),
-        &canonical,
+    let reusable = resolve_reusable_folder(
+        (shared.pg_pool.as_ref(), &shared.token_hash, provider),
+        (worktree_channel_name, channel_id.get(), channel_id.get()),
+        (&canonical, false),
+        None,
         crate::utils::bridge_deadline::current(),
     )
     .await;
     let reusable = match reusable {
-        Some((worktree, true)) => Some(worktree),
-        Some((worktree, false)) if conflict.is_none() => {
+        Some(ReusableFolder::Workspace(_)) => return ProviderWorktreeIsolationOutcome::default(),
+        Some(ReusableFolder::Worktree(worktree, true)) => Some(worktree),
+        Some(ReusableFolder::Worktree(worktree, false)) if conflict.is_none() => {
             let sessions = &shared.core.lock().await.sessions;
             detect_worktree_conflict(sessions, &worktree.worktree_path, channel_id)
                 .is_none()

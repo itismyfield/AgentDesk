@@ -9,7 +9,6 @@ use sqlx::PgPool;
 use super::transport::parse_channel_id;
 use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::intent::notice_embed;
 pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::result::{DeliveryResult, FallbackUsed};
@@ -21,7 +20,7 @@ use crate::services::chat::outbound::delivery::{
     delivery_raw_message_id, first_raw_message_id, try_deliver_outbound,
 };
 use crate::services::chat::outbound::message::DiscordOutboundMessage;
-use crate::services::chat::outbound::policy::DiscordOutboundPolicy;
+use crate::services::chat::outbound::policy::OutboundPolicy;
 use crate::services::chat::outbound::{
     DISCORD_HARD_LIMIT_CHARS, DiscordOutboundClient, OutboundDedupClaim, OutboundDedupReservation,
     OutboundDeduper, outbound_fingerprint,
@@ -114,7 +113,7 @@ pub(super) enum ManualDeliveryOutcome {
     },
 }
 
-pub(super) fn post_status(
+pub(crate) fn post_status(
     error: &DispatchMessagePostError,
     transient: &'static str,
 ) -> &'static str {
@@ -345,7 +344,7 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
         id,
         content,
         channel,
-        DiscordOutboundPolicy::preserve_inline_content(),
+        OutboundPolicy::preserve_inline_content(),
     )
     .with_create_nonce(nonce);
     let dedup = crate::services::chat::outbound::shared_outbound_deduper();
@@ -377,7 +376,7 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
     summary: Option<&str>,
     create_nonce: Option<String>,
 ) -> ManualDeliveryOutcome {
-    let policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
+    let policy = OutboundPolicy::preserve_inline_content().without_idempotency();
     let mut outbound_msg = DiscordOutboundMessage::new("manual", "manual", content, target, policy);
     if let Some(nonce) = create_nonce {
         outbound_msg = outbound_msg.with_create_nonce(nonce);
@@ -511,7 +510,7 @@ impl SerenityManualOutboundClient {
         handoff: &HandoffPost,
     ) -> Result<String, DispatchMessagePostError> {
         use crate::services::chat::{
-            a2ui::DiscordMessage,
+            discord_a2ui::DiscordMessage,
             http::{HANDOFF_TAG, handoff_input},
             ids,
         };
@@ -610,9 +609,7 @@ impl SerenityManualOutboundClient {
         });
         let quiet = untrusted || matches!(self.style, TextStyle::Text(true));
         let posted = if let TextStyle::Notice(title) = &self.style {
-            let embed = notice_embed(title);
-            crate::services::chat::http::post_embedded(&self.http, channel, message, Some(&embed))
-                .await
+            crate::services::chat::http::post_notice(&self.http, channel, message, title).await
         } else {
             post_text(&self.http, channel, message, quiet, hint.or(Some(channel))).await
         };

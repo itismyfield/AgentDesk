@@ -50,14 +50,18 @@ export function config(env: NodeJS.ProcessEnv) {
     state = get('STATE')
   demand(key.length === 32 && key.toString('base64') === raw && isAbsolute(state))
   const service = env.ADK_MAILBOX_SERVICE ?? 'dot'
-  demand(/^[a-z][a-z0-9_-]{0,63}$/.test(service) && !/^(grok(bot)?|pickleb?|muse)$/.test(service.replace(/[-_]/g, '')))
+  demand(service !== 'gemini' && /^[a-z][a-z0-9_-]{0,63}$/.test(service) && !/^(grok(bot)?|pickleb?|muse)$/.test(service.replace(/[-_]/g, '')))
   const dotClient = env.ADK_MAILBOX_DOT_CLIENT === undefined ? undefined : get('DOT_CLIENT')
   const work = env.ADK_MAILBOX_WORK_SUBJECT
     ? { subject: get('WORK_SUBJECT'), client: get('WORK_CLIENT'), token: get('WORK_TOKEN') }
     : undefined
   if (work) demand(work.client !== dotClient && work.subject !== get('OWNER') && /^[!-~]{32,}$/.test(work.token) && work.token !== env.ADK_MAILBOX_PUBLISH_TOKEN)
-  const accounts = new Set(['pickle', 'pickle-b', 'muse'])
+  const owner = get('OWNER'), client = get('CLIENT')
+  const clients = new Set([client, dotClient, work?.client])
+  const accounts = new Set(['pickle', 'pickle-b', 'muse', 'gemini'])
   for (const variable of Object.keys(env)) {
+    const binding = /^(ADK_MAILBOX_.+)_MCP_(CLIENT|SUBJECT)$/.exec(variable)
+    if (binding && env[variable] !== undefined) demand(env[binding[1] + '_PULL'] !== undefined)
     if (!variable.startsWith('ADK_MAILBOX_') || !variable.endsWith('_PULL')) continue
     const raw = variable.slice('ADK_MAILBOX_'.length, -'_PULL'.length)
     demand(/^[A-Z][A-Z0-9_]{0,63}$/.test(raw))
@@ -69,9 +73,18 @@ export function config(env: NodeJS.ProcessEnv) {
   const pulls = [...accounts].map(name => {
     const variable = 'ADK_MAILBOX_' + name.toUpperCase().replaceAll('-', '_')
     const enabled = env[variable + '_PULL'] === '1'
+    const mcpClient = env[variable + '_MCP_CLIENT']
+    const mcpSubject = env[variable + '_MCP_SUBJECT'] ?? owner
+    if (mcpClient !== undefined) {
+      demand(name !== 'gemini' && /^\S+$/.test(mcpClient) && !clients.has(mcpClient))
+      demand(mcpSubject && mcpSubject.trim() === mcpSubject)
+      clients.add(mcpClient)
+    } else demand(env[variable + '_MCP_SUBJECT'] === undefined)
+    const mcp = name === 'gemini' || mcpClient !== undefined
+    if (name === 'gemini' && enabled) demand(work)
     const publishToken = env[variable + '_PUBLISH_TOKEN']
     if (publishToken !== undefined) demand(/^[!-~]{32,}$/.test(publishToken))
-    return { service: name, enabled, path: join(state, name + '.sha256'), publishToken }
+    return { service: name, enabled, mcp, mcpClient, mcpSubject, path: join(state, name + '.sha256'), publishToken }
   })
   const tokens = [work?.token, env.ADK_MAILBOX_PUBLISH_TOKEN, ...pulls.map(p => p.publishToken)].filter(Boolean)
   demand(new Set(tokens).size === tokens.length)
@@ -89,9 +102,9 @@ export function config(env: NodeJS.ProcessEnv) {
     state,
     key,
     publishToken: service === 'dot' && /^[!-~]{32,}$/.test(env.ADK_MAILBOX_PUBLISH_TOKEN ?? '') ? env.ADK_MAILBOX_PUBLISH_TOKEN : undefined,
-    owner: get('OWNER'),
+    owner,
     service,
-    client: get('CLIENT'),
+    client,
     clientSecret: get('CLIENT_SECRET'),
   }
 }
@@ -103,3 +116,4 @@ export const limit = 600_000
 export const timeout = 4_000
 
 export const workScopes = ['work:submit', 'work:read']
+export const pickupScopes = ['pickup:read', 'pickup:reply']

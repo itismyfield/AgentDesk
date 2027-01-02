@@ -90,7 +90,7 @@ impl Fixture {
     async fn request_with_gate(&self, body: Value, gate: WriterGate) -> (StatusCode, Value) {
         if body["source"] == "handoff" {
             let send = super::deliver_turn_input(
-                super::HumanInputCaller::CompletedHandoff,
+                super::HumanInputCaller::CompletedHandoff.into(),
                 super::State(self.state.clone()),
                 super::Path(AGENT.into()),
                 Default::default(),

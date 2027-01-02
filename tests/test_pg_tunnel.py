@@ -125,7 +125,7 @@ class WrapperSafetyTests(unittest.TestCase):
         cases = {
             "/usr/bin/ssh -f -N mac-mini -L 127.0.0.1:15432:/tmp/.s.PGSQL.5432": "mac-mini",
             "ssh -f -N mac-mini -L 127.0.0.1:15432:127.0.0.1:5432": "mac-mini",
-            "/usr/bin/ssh -N -T -o BatchMode=yes -o ConnectTimeout=10 "
+            "/usr/bin/ssh -N -T -o BatchMode=yes -o ConnectTimeout=5 "
             "-L 127.0.0.1:15432:/tmp/.s.PGSQL.5432 mac-mini": "mac-mini",
             "ssh -fN -oBatchMode=yes -L 127.0.0.1:15432:/tmp/.s.PGSQL.5432 -- mac-mini": "mac-mini",
         }
@@ -174,8 +174,8 @@ class WrapperSafetyTests(unittest.TestCase):
             })
             events = root / "takeover"
             env = {**os.environ, "EVENTS": str(events)}
-            base = ["-N", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                    "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+            base = ["-N", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                    "-o", "ServerAliveInterval=4", "-o", "ServerAliveCountMax=2",
                     "-o", "ExitOnForwardFailure=yes", "-L"]
             sock = "127.0.0.1:15432:/tmp/.s.PGSQL.5432"
             for args in (["--take-over-canonical", "extra"], [str(config), *base, "127.0.0.1:15432:127.0.0.1:5432"]):
@@ -1259,7 +1259,7 @@ _pg_sql_probe 25432
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertEqual(password_file.read_bytes(), b"")
 
-    def test_generated_plist_is_valid_and_round_trips_metachar_paths(self):
+    def _installed_plist(self):
         with tempfile.TemporaryDirectory() as tmp:
             adk = Path(tmp) / "adk & <rel>"
             for sub in ("bin", "config", "logs"):
@@ -1276,31 +1276,46 @@ _pg_sql_probe 25432
 
             plist_path = home / "Library/LaunchAgents/com.agentdesk.pg-tunnel.plist"
             with plist_path.open("rb") as f:
-                plist = plistlib.load(f)
-            self.assertEqual(
-                plist["ProgramArguments"],
-                [
-                    str(adk / "bin/pg-tunnel.sh"),
-                    str(adk / "config/pg-tunnel.env"),
-                    "-N",
-                    "-T",
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "ConnectTimeout=10",
-                    "-o",
-                    "ServerAliveInterval=15",
-                    "-o",
-                    "ServerAliveCountMax=3",
-                    "-o",
-                    "ExitOnForwardFailure=yes",
-                    "-L",
-                    "127.0.0.1:15432:/tmp/.s.PGSQL.5432",
-                ],
-            )
-            self.assertTrue(plist["KeepAlive"])
-            self.assertEqual(plist["ThrottleInterval"], 10)
-            self.assertEqual(plist["ProcessType"], "Interactive")
+                return adk, plistlib.load(f)
+
+    def test_tunnel_recovery_budget_and_file_limit(self):
+        _, plist = self._installed_plist()
+        args = plist["ProgramArguments"]
+        options = dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "-o")
+        detection = int(options["ServerAliveInterval"]) * (int(options["ServerAliveCountMax"]) + 1)
+        with self.subTest("recovery"):
+            restart = detection + plist["ThrottleInterval"]
+            self.assertLessEqual(restart, 20)
+            self.assertLessEqual(restart + int(options["ConnectTimeout"]), 20)
+        with self.subTest("file limit"):
+            self.assertEqual(plist.get("SoftResourceLimits", {}).get("NumberOfFiles"), 16384)
+
+    def test_generated_plist_is_valid_and_round_trips_metachar_paths(self):
+        adk, plist = self._installed_plist()
+        self.assertEqual(
+            plist["ProgramArguments"],
+            [
+                str(adk / "bin/pg-tunnel.sh"),
+                str(adk / "config/pg-tunnel.env"),
+                "-N",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "-o",
+                "ServerAliveInterval=4",
+                "-o",
+                "ServerAliveCountMax=2",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-L",
+                "127.0.0.1:15432:/tmp/.s.PGSQL.5432",
+            ],
+        )
+        self.assertTrue(plist["KeepAlive"])
+        self.assertEqual(plist["ThrottleInterval"], 2)
+        self.assertEqual(plist["ProcessType"], "Interactive")
 
     def test_missing_machine_config_does_not_touch_launchd(self):
         with tempfile.TemporaryDirectory() as tmp:

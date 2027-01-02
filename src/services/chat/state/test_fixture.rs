@@ -43,6 +43,7 @@ pub(in crate::services::chat) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
 };
 
 pub(in crate::services::chat) const MESSENGER: Messenger = Messenger {
+    post_url: crate::services::chat::messenger::post_url,
     fallback_notice: |cache| offline(cache, "fallback_notice", None),
     deliver_card: |_, _, _, _| unexpected_port("deliver_card"),
     draw_card: |cache, _, _, _| Box::pin(async move { offline(cache, "draw_card", Ok(())) }),
@@ -73,7 +74,9 @@ pub(in crate::services::chat) const MESSENGER: Messenger = Messenger {
     archive_threads: |cache, _| offline(cache, "archive_threads", ()),
     safety_reset: |_| None,
     typing: |cache, _| Box::pin(async move { no_http(cache, "typing") }),
-    open_thread: |cache, _, _, _| Box::pin(async move { no_http(cache, "open_thread") }),
+    open_thread: |cache, _, _, _| {
+        Box::pin(async move { no_http(cache, "open_thread").map_err(|error| (0, error)) })
+    },
     close_thread: |cache, _| Box::pin(async move { no_http(cache, "close_thread") }),
 };
 

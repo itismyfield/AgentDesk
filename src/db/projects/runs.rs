@@ -233,7 +233,7 @@ pub async fn plan(
     } else {
         open.reserve(&mut tx, workspaces, seat).await?
     };
-    open.save(&mut tx, actor).await?;
+    Box::pin(open.save(&mut tx, actor)).await?;
     tx.commit().await?;
     let mut runs = open.case.runs;
     runs.retain(|run| plan.reserved.contains(&run.id));
@@ -254,7 +254,7 @@ pub async fn change<T>(
 ) -> Result<(T, Plan)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, whole, workspaces).await?;
-    let changed = change_open(&mut tx, &mut open, actor, act).await?;
+    let changed = Box::pin(change_open(&mut tx, &mut open, actor, act)).await?;
     tx.commit().await?;
     close_down(pool, &open.project.id).await?;
     Ok(changed)
@@ -289,7 +289,7 @@ pub async fn change_open<T>(
         open.case.halt(false);
     }
     let plan = open.replan(NO_SEAT);
-    open.save(conn, actor).await?;
+    Box::pin(open.save(conn, actor)).await?;
     Ok((done, plan))
 }
 
@@ -612,6 +612,49 @@ async fn ci_evidence(
     }));
     *evidence = json!({"complete": true, "repo": repo, "observations": observations});
     Ok(Some(checked))
+}
+
+pub async fn follow_device(
+    pool: &PgPool,
+    spaces: &Workspaces,
+    item: &Item,
+    run: &Run,
+    actor: &str,
+) -> Result<()> {
+    let mut choice = None;
+    let mut outcome = Outcome::Stopped;
+    if let Some(id) = run.evidence["device_lead"].as_str() {
+        let id = id
+            .parse()
+            .map_err(|_| invalid("device_wait", "기기 대상을 확인하세요."))?;
+        let lead = get(pool, id).await?;
+        if lead.open() && lead.revoked_at.is_none() {
+            return Ok(());
+        }
+        if lead.ended(Outcome::Granted) && lead.revoked_at.is_none() {
+            choice = lead.verdict.and_then(|v| v.choice);
+        } else if !lead.ended(Outcome::Stopped) {
+            outcome = Outcome::Errored;
+        }
+    } else {
+        let condition = serde_json::from_value(run.evidence["device_hold"].clone())
+            .map_err(|_| invalid("device_wait", "기기 조건을 확인하세요."))?;
+        let mut conn = pool.acquire().await?;
+        use super::hold::Progress;
+        match waiting::progress(&mut conn, &item.project_id, item.uid, &condition).await? {
+            Progress::Pending => return Ok(()),
+            Progress::Satisfied => choice = Some("go".to_owned()),
+            Progress::Impossible(_) => {}
+        }
+    }
+    change(pool, spaces, item.uid, true, actor, |fresh| {
+        if fresh.admits(run) && fresh.case.runs.contains(run) {
+            fresh.case.answer_device(run, choice.as_deref(), outcome)?;
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(())
 }
 
 #[cfg(any(test, feature = "test-support"))]

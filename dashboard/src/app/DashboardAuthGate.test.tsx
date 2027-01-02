@@ -40,6 +40,10 @@ it("waits for a server that is down without asking for a token, and asks only wh
   expect(tokenInput!.getAttribute("autocorrect")).toBe("off");
   expect(tokenInput!.getAttribute("spellcheck")).toBe("false");
   expect(tokenInput!.hasAttribute("data-1p-ignore")).toBe(false);
+  await act(async () => container.querySelector<HTMLElement>('button[aria-label="입력한 값 보기"]')!.click());
+  expect(tokenInput!.type).toBe("text");
+  await act(async () => container.querySelector<HTMLElement>('button[aria-label="입력한 값 숨기기"]')!.click());
+  expect(tokenInput!.type).toBe("password");
 
   session.mockResolvedValue({ ok: true, authenticated: true, auth_enabled: true, csrf_token: "" });
   await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));

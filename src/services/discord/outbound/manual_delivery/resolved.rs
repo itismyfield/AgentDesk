@@ -124,7 +124,7 @@ pub(in crate::services::chat::outbound) async fn send_authorized_manual_message<
             }
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
-            ManualSend::DiscordFailed(send_result.failure_status(), detail.clone())
+            ManualSend::SendFailed(send_result.failure_status(), detail.clone())
         }
     }
 }

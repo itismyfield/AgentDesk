@@ -53,8 +53,8 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
   return (
     <div data-testid="project-task-list" className="grid min-w-0 gap-3">
       <TaskFilterBar filter={filter} tr={tr}>
-        <button type="button" aria-pressed={byPriority} onClick={() => setByPriority((value) => !value)} className={TASK_TOGGLE}>
-          <ArrowDownWideNarrow size={14} aria-hidden />{tr("우선순위순", "By priority")}
+        <button type="button" aria-pressed={byPriority} title={tr("우선순위순", "By priority")} onClick={() => setByPriority((value) => !value)} className={cn(TASK_TOGGLE, "max-[899px]:w-11 max-[899px]:justify-center")}>
+          <ArrowDownWideNarrow size={14} aria-hidden className="max-[899px]:size-4" /><span className="max-[899px]:sr-only">{tr("우선순위순", "By priority")}</span>
         </button>
       </TaskFilterBar>
       <ProjectOrder project={project} items={board.items} selectedId={selectedId} onOpen={onOpen} isKo={language === "ko"} tr={tr} />

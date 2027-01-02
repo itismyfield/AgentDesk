@@ -22,9 +22,13 @@ pub(super) enum InputOutcome {
         error: String,
         result: Value,
         claimed_input: bool,
-        retry_lookup: Option<bool>,
+        retry_thread: Option<bool>,
     },
     Inactive,
+}
+
+fn refused(status: u16) -> bool {
+    (400..500).contains(&status) && status != 429
 }
 
 pub(super) async fn deliver(
@@ -37,7 +41,7 @@ pub(super) async fn deliver(
 ) -> InputOutcome {
     let mut result = json!({});
     let mut claimed_input = false;
-    let mut retry_lookup = None;
+    let mut retry_thread = None;
     let start = async {
         let (mode, post_prompt, source_message_url, late) =
             store.run_delivery_spec(&claimed.run_id).await?;
@@ -51,9 +55,13 @@ pub(super) async fn deliver(
         let bot_http = bot_http.ok_or_else(|| anyhow!("routine Discord input unavailable"))?;
         let state = store.check_state(&claimed.routine_id).await?;
         let mut requested = if thread {
-            store
+            match store
                 .previous_watch_thread(&claimed.routine_id, checkpoint)
                 .await?
+            {
+                Some(id) => Some(id),
+                None => store.run_spec(&claimed.run_id).await?["input_thread_id"].as_u64(),
+            }
         } else {
             state["input_thread_id"]
                 .as_str()
@@ -72,8 +80,11 @@ pub(super) async fn deliver(
                     (_, route, _) = agent_channel(store, claimed, None).await?;
                 }
                 Err((status, _)) => {
-                    retry_lookup = Some(!(400..500).contains(&status));
-                    result["thread_lookup_retry"] = json!(retry_lookup);
+                    let retry = !refused(status);
+                    retry_thread = Some(retry);
+                    if retry {
+                        result["input_thread_id"] = json!(id.to_string());
+                    }
                     bail!("requested routine thread {id} lookup failed under {parent} (status {status})");
                 }
             }
@@ -95,7 +106,13 @@ pub(super) async fn deliver(
         let name = super::execution_mode::shown_name(name, script, post_prompt);
         let channel = match requested {
             Some(id) => id,
-            None if thread => target.open_thread(parent, name).await?,
+            None if thread => match target.open_input_thread(parent, name).await {
+                Ok(id) => id,
+                Err((status, error)) => {
+                    retry_thread = refused(status).then_some(false);
+                    bail!(error);
+                }
+            },
             None => parent,
         };
         if thread {
@@ -116,7 +133,7 @@ pub(super) async fn deliver(
             store,
             bot_http,
             &target,
-            claimed,
+            (claimed, &state),
             (agent_id, provider, parent, channel),
             &origin_id,
             (name, detection.filter(|_| post_prompt), late.map(|due| due.timestamp())),
@@ -164,7 +181,7 @@ pub(super) async fn deliver(
                 error,
                 result,
                 claimed_input,
-                retry_lookup,
+                retry_thread,
             }
         }
     }
@@ -239,7 +256,7 @@ async fn post_routine_card(
     store: &RoutineStore,
     bot_http: &dyn RoutineBotHttpPort,
     target: &RoutineInputTarget,
-    claimed: &ClaimedRoutineRun,
+    (claimed, state): (&ClaimedRoutineRun, &Value),
     (agent_id, provider, parent, channel): (&str, &str, u64, u64),
     origin_id: &str,
     (name, detection, scheduled_for): (&str, Option<&str>, Option<i64>),
@@ -247,6 +264,15 @@ async fn post_routine_card(
     let result = async {
         let (description, started) = store.run_card_details(claimed).await?;
         let redact = |text: &str| crate::utils::redact::redact_known_secrets(text);
+        let registered = state["check_input"]["prompt"]
+            .as_str()
+            .filter(|_| claimed.script_ref == PROMPT);
+        let task_detail = [registered, description.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|text| !text.is_empty())
+            .map(redact);
         let card = RoutineNotice::Card(RoutineCardNotice {
             pool: store.pool().clone(),
             run_id: claimed.run_id.clone(),
@@ -259,6 +285,7 @@ async fn post_routine_card(
                 .as_deref()
                 .map(|text| compact_multiline(&redact(text), 180))
                 .filter(|text| !text.is_empty()),
+            task_detail,
             detection: detection.map(|text| compact(&redact(text), 1200)),
             started: started.timestamp(),
             scheduled_for,

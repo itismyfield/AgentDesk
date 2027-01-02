@@ -8336,11 +8336,11 @@
   },
   {
     "category": "queue",
-    "description": "The project id belongs in the URL. The JSON body must contain a separate id for the new item, for example {\"id\":\"review\",\"title\":\"Review changes\"}. Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "The project id belongs in the URL. The JSON body must contain a separate id for the new item, for example {\"id\":\"review\",\"title\":\"Review changes\"}. Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`, except agents (`X-Agent-Id`) must send non-empty `acceptance` or get 422 `acceptance_required`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
-        "description": "`{id, text}` completion criteria.",
+        "description": "`{id, text}` completion criteria. Required (non-empty) when called with `X-Agent-Id` (422 `acceptance_required`).",
         "location": "body",
         "required": false,
         "type": "array"

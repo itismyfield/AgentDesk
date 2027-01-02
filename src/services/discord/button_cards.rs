@@ -7,6 +7,7 @@ use crate::services::chat::cards::receipt::{
     self, At, By, CONTINUE, MISSING_FILES, NOTICE, Opened, Receipt, ResendAttachments, binding,
     bound, bound_agent, continuation_token, menu_token, publish_button, resend_model,
 };
+use crate::services::chat::discord_a2ui;
 use crate::services::chat::input::start::attachments::AttachmentDescriptor;
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
@@ -293,7 +294,7 @@ impl SharedData {
             json!([{"id":"root","component":"Text","text":notice}])
         };
         let card = json!({"version":"1.0","createSurface":{
-            "surfaceId":"resend","catalogId":super::a2ui::CATALOG,"oneShot":true,
+            "surfaceId":"resend","catalogId":crate::services::chat::a2ui::CATALOG,"oneShot":true,
             "dataModel":model.unwrap_or_else(|| json!({})),"components":components
         }});
         publish_card(
@@ -341,10 +342,9 @@ async fn publish_card(
             .await
             .map_err(|_| Code::BAD_GATEWAY)
     };
-    let rendered = surface.card(token, 0, Phase::Live);
+    let rendered = discord_a2ui::card(&surface, token, 0, Phase::Live);
     let fallback = rendered.is_err();
-    let all = surface.unbounded(token, 0).map_err(PostError::Invalid)?;
-    let controls = !all.controls.is_empty();
+    let controls = !surface.controls().map_err(PostError::Invalid)?.is_empty();
     if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
         return Err(PostError::InteractiveBotMismatch);
     }
@@ -381,7 +381,7 @@ async fn publish_card(
             if !keep(message.id.get(), &[]).await {
                 if controls
                     && resend.is_none()
-                    && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
+                    && let Ok(closed) = discord_a2ui::card(&surface, token, 0, Phase::Disabled)
                 {
                     let _ = dispatch_channel_edit(
                         http,
@@ -764,7 +764,7 @@ async fn project(
         _ if card.closed => Phase::Disabled,
         _ => Phase::Live,
     };
-    let Ok(rendered) = surface.card(token, card.revision, phase) else {
+    let Ok(rendered) = discord_a2ui::card(&surface, token, card.revision, phase) else {
         return Ok(cards::displayed(pool, token, shown, View::Hidden).await?);
     };
     let mut body = json!(rendered.message);
@@ -804,7 +804,7 @@ async fn project(
         body = json!({"components":[body["components"][0]["components"][0]]});
         if let Some(notice) = &card.restored_notice {
             body["content"] = json!(notice);
-            let embed = crate::domain::outbound::intent::notice_embed("모델 확인");
+            let embed = super::http::notice_embed("모델 확인");
             body = super::http::with_embed(body, Some(&embed));
         }
         if let Some(reason) = &card.refused {
@@ -856,14 +856,13 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     let Some(card) = receipt::open(pool, at, data.provider.as_str(), bound).await? else {
         return Ok(None);
     };
-    if card
-        .surface
-        .card(at.token, at.revision, Phase::Live)
-        .is_err()
-    {
+    if discord_a2ui::card(&card.surface, at.token, at.revision, Phase::Live).is_err() {
         return Ok(None);
     }
-    Ok(card.form()?.map(|form| json!({"type":9,"data":form.data})))
+    let id = format!("a2m:{}:{}:{}", at.token, at.revision, at.index);
+    Ok(card
+        .form()?
+        .map(|form| json!({"type":9,"data":discord_a2ui::modal_data(&form.form, &id)})))
 }
 
 async fn submit(m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
@@ -942,11 +941,87 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     data.shared.deliver_card_answer(pool, &token).await
 }
 
+fn copy_parts(text: &str) -> Option<Vec<&str>> {
+    fn split(mut text: &str, prefer_lines: bool) -> Option<Vec<&str>> {
+        use crate::domain::message_split::{
+            DISCORD_MSG_LIMIT, byte_index_at_discord_message_units, discord_message_units,
+        };
+        let mut parts = Vec::new();
+        while discord_message_units(text) > DISCORD_MSG_LIMIT {
+            if parts.len() == 4 {
+                return None;
+            }
+            let mut end = byte_index_at_discord_message_units(text, DISCORD_MSG_LIMIT);
+            if prefer_lines && let Some(newline) = text[..end].rfind('\n') {
+                end = newline + 1;
+            }
+            let (head, rest) = text.split_at(end);
+            parts.push(head);
+            text = rest;
+        }
+        parts.push(text);
+        Some(parts)
+    }
+    split(text, true).or_else(|| split(text, false))
+}
+
+async fn copy_pressed(i: &ComponentInteraction, data: &Data) -> Result<Option<String>, Error> {
+    if !matches!(i.data.kind, Kind::Button | Kind::Unknown(26)) || !allowed(data, &i.user).await {
+        return Ok(None);
+    }
+    let (channel, message) = (ids::channel_id(i.channel_id), ids::message_id(i.message.id));
+    let Some(at) = pressed_at(&i.data.custom_id, "a2y", channel, message) else {
+        return Ok(None);
+    };
+    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+    let Some(card) = receipt::open_copy(pool, at, data.provider.as_str(), bound).await? else {
+        return Ok(None);
+    };
+    Ok(card.copy_text(at.index)?)
+}
+
+async fn copy_response(ctx: &Context, i: &ComponentInteraction, data: &Data) -> Result<(), Error> {
+    use poise::serenity_prelude::{CreateAllowedMentions, CreateAttachment};
+    i.defer_ephemeral(ctx).await?;
+    let edit = text_reply::edit().allowed_mentions(CreateAllowedMentions::new());
+    let text = match copy_pressed(i, data).await {
+        Ok(Some(text)) => text,
+        Ok(None) | Err(_) => {
+            i.edit_response(ctx, edit.content("지금은 이 글을 불러올 수 없어요."))
+                .await?;
+            return Ok(());
+        }
+    };
+    let Some(parts) = copy_parts(&text) else {
+        i.edit_response(
+            ctx,
+            edit.new_attachment(CreateAttachment::bytes(text.into_bytes(), "copy.txt")),
+        )
+        .await?;
+        return Ok(());
+    };
+    if let Some((first, rest)) = parts.split_first() {
+        i.edit_response(ctx, edit.content(*first)).await?;
+        for part in rest {
+            let reply = text_reply::followup()
+                .ephemeral(true)
+                .allowed_mentions(CreateAllowedMentions::new())
+                .content(*part);
+            i.create_followup(ctx, reply).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn component(
     ctx: &Context,
     i: &ComponentInteraction,
     data: &Data,
 ) -> Result<bool, Error> {
+    if i.data.custom_id.starts_with("a2y:") {
+        copy_response(ctx, i, data).await?;
+        return Ok(true);
+    }
     if i.data.custom_id.starts_with("a2m:") {
         let callback =
             tokio::time::timeout(std::time::Duration::from_millis(2000), open_form(i, data)).await;

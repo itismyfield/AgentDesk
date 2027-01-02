@@ -23,6 +23,8 @@ const KIND_COLOR: Record<string, string> = { todo: "var(--fg-faint)", active: "v
 interface Column extends BoardStage {
   items: ProjectItem[];
   total: number;
+  sharedKey?: string;
+  collapsed?: boolean;
 }
 
 export function ItemProgress({ item, today, tr, isKo }: { item: ProjectItem; today: string; tr: Tr; isKo: boolean }) {
@@ -50,8 +52,8 @@ export function ItemProgress({ item, today, tr, isKo }: { item: ProjectItem; tod
   );
 }
 
-function BoardCard({ item, selected, controls, onOpen, roster, today, language, tr }: {
-  item: ProjectItem; selected: boolean; controls?: string; onOpen: (id: string) => void; roster: Agent[] | null; today: string; language: string; tr: Tr;
+function BoardCard({ item, selected, controls, onOpen, roster, today, language, tr, stage }: {
+  item: ProjectItem; selected: boolean; stage?: string; controls?: string; onOpen: (id: string) => void; roster: Agent[] | null; today: string; language: string; tr: Tr;
 }) {
   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
   const number = itemNumber(item);
@@ -70,6 +72,7 @@ function BoardCard({ item, selected, controls, onOpen, roster, today, language, 
         selected && "border-[var(--accent)] hover:border-[var(--accent)]",
       )}
     >
+      {stage && <Cap>{stage}</Cap>}
       {number ? <span className="max-w-full truncate font-mono text-[11px] leading-4 text-[var(--fg-muted)]">{number}</span> : null}
       <span className={cn("line-clamp-3 text-[13.5px] leading-[19px] [overflow-wrap:anywhere] [word-break:keep-all]", done ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
       {why ? <span title={why} className={cn("text-xs leading-4 text-[var(--fg-muted)] [overflow-wrap:anywhere]", item.pending?.reason !== "repo_unmapped" && item.pending?.reason !== "user_reply" && "line-clamp-2")}>{why}</span> : null}
@@ -101,6 +104,30 @@ function columnsOf(project: Project, board: Board, items: ProjectItem[], filtere
   });
 }
 
+function groupedColumns(columns: Column[], collapsed: Record<string, boolean>, phone: boolean, everyStage: boolean): Column[] {
+  const result: Column[] = [];
+  for (let i = 0; i < columns.length;) {
+    const first = columns[i++];
+    const run = [first];
+    while (first.shared && columns[i]?.shared === first.shared) run.push(columns[i++]);
+    const visible = run.filter(column => everyStage || column.total > 0);
+    if (phone || !first.shared || run.length < 2) {
+      result.push(...visible);
+      continue;
+    }
+    const key = "$shared:" + first.id;
+    if (collapsed[key] && visible.length) {
+      result.push({ ...first, id: key, name: first.shared, sharedKey: key, collapsed: true,
+        total: run.reduce((sum, column) => sum + column.total, 0),
+        items: run.flatMap(column => column.items).sort(newestStageFirst),
+      });
+    } else {
+      result.push(...visible.map(column => ({ ...column, sharedKey: key })));
+    }
+  }
+  return result;
+}
+
 export default function ProjectBoard({ project, board, selectedId, controls, onOpen, onMoreFinished, today, language, tr }: {
   project: Project; board: Board; selectedId: string | null; controls?: string; onOpen: (id: string) => void; onMoreFinished: () => void; today: string; language: string; tr: Tr;
 }) {
@@ -111,9 +138,11 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
   const [shown, setShown] = useState<Record<string, number>>({});
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [everyStage, setEveryStage] = useState(false);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const columns = useMemo(() => columnsOf(project, board, filter.matching, filter.filtered, tr), [project, board, filter.matching, filter.filtered, tr]);
-  const placement = useMemo(() => new Map(columns.flatMap((column) => column.items.map((item) => [item.id, column.id] as const))), [columns]);
+  const visibleColumns = useMemo(() => groupedColumns(columns, collapsed, phone, everyStage), [columns, collapsed, phone, everyStage]);
+  const placement = useMemo(() => new Map(visibleColumns.flatMap((column) => column.items.map((item) => [item.id, column.id] as const))), [visibleColumns]);
   const empty = columns.filter((column) => column.total === 0).length;
   const limit = (column: Column) => shown[column.id] ?? PAGE;
   const more = (column: Column) => {
@@ -128,7 +157,7 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
     return (
       <>
         {visible.map((item) => (
-          <BoardCard key={item.id} item={item} selected={item.id === selectedId} controls={controls} onOpen={onOpen} roster={roster} today={today} language={language} tr={tr} />
+          <BoardCard key={item.id} item={item} stage={column.collapsed ? stageName(project.board, item.board_stage, tr) : undefined} selected={item.id === selectedId} controls={controls} onOpen={onOpen} roster={roster} today={today} language={language} tr={tr} />
         ))}
         {column.total === 0 ? <Cap className="block px-1 py-2">{tr("일감이 없어요", "No items")}</Cap> : null}
         {rest > 0 ? (
@@ -138,22 +167,22 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
     );
   };
 
+  const emptyStages = empty ? (
+    <Button variant="ghost" size="sm" className="w-fit" aria-expanded={everyStage} onClick={() => setEveryStage(!everyStage)}>
+      {everyStage ? tr("빈 단계 숨기기", "Hide empty stages") : tr(`빈 단계 ${empty}개 보기`, `Show ${empty} empty stages`)}
+    </Button>
+  ) : null;
+
   return (
     <div data-testid="project-board" className="grid min-w-0 gap-3">
-      <TaskFilterBar filter={filter} tr={tr}>
-        {empty ? (
-          <Button variant="ghost" size="sm" aria-expanded={everyStage} onClick={() => setEveryStage(!everyStage)}>
-            {everyStage ? tr("빈 단계 숨기기", "Hide empty stages") : tr(`빈 단계 ${empty}개 보기`, `Show ${empty} empty stages`)}
-          </Button>
-        ) : null}
-      </TaskFilterBar>
+      <TaskFilterBar filter={filter} tr={tr}>{phone ? null : emptyStages}</TaskFilterBar>
       {empty === columns.length ? <Cap className="block py-8 text-center">{filter.filtered ? tr("맞는 일감이 없어요.", "No item matches.") : tr("아직 일감이 없어요.", "No items yet.")}</Cap> : null}
       <BoardMotion
         placement={placement}
-        viewKey={JSON.stringify([phone, filter.key, shown, open, everyStage])}
+        viewKey={JSON.stringify([phone, filter.key, shown, open, everyStage, collapsed])}
         className={phone ? "grid min-w-0 gap-1.5" : "-mx-6 flex min-w-0 items-start gap-3 overflow-x-auto px-6 pb-2"}
       >
-        {columns.filter((column) => everyStage || column.total > 0).map((column) => {
+        {visibleColumns.map((column) => {
           const count = <span className="text-xs font-medium text-[var(--fg-muted)] tabular-nums">{column.total}</span>;
           if (phone) {
             return (
@@ -162,6 +191,7 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
                   <StageMark stage={column} />
                   <span className="min-w-0 truncate">{column.name}</span>
                   {count}
+                  {column.shared && <Cap className="truncate">{column.shared}</Cap>}
                   <ChevronDown aria-hidden size={16} className={cn("ml-auto shrink-0 text-[var(--fg-faint)] transition-transform motion-reduce:transition-none", !isOpen(column) && "-rotate-90")} />
                 </RowButton>
                 {isOpen(column) ? <div id={`${id}-${column.id}`} className="grid min-w-0 gap-1.5 px-2 pb-2">{body(column)}</div> : null}
@@ -170,6 +200,12 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
           }
           return (
             <section key={column.id} data-board-column={column.id} aria-label={column.name} className="flex max-h-[calc(100dvh-15rem)] min-h-28 w-[272px] shrink-0 flex-col rounded-[var(--r-lg)] bg-[var(--bg-1)]">
+              {column.shared && (column.sharedKey ? <button type="button"
+                className="mx-3 mt-2 flex min-w-0 items-center gap-1 text-left text-xs text-[var(--fg-muted)]"
+                aria-expanded={!column.collapsed} aria-label={column.collapsed ? tr(`${column.shared} 펼치기`, `Expand ${column.shared}`) : tr(`${column.shared} 접기`, `Collapse ${column.shared}`)}
+                onClick={() => setCollapsed(current => ({ ...current, [column.sharedKey!]: !column.collapsed }))}>
+                <ChevronDown size={14} className={column.collapsed ? "-rotate-90" : ""} /><span className="truncate">{column.shared}</span>
+              </button> : <Cap className="mx-3 mt-2 truncate">{column.shared}</Cap>)}
               <h3 className="m-0 flex shrink-0 items-center gap-2 px-3 pt-2.5 pb-1.5 text-[13px] leading-5 font-semibold text-[var(--fg)]">
                 <StageMark stage={column} /><span className="min-w-0 truncate">{column.name}</span>{count}
               </h3>
@@ -178,6 +214,7 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
           );
         })}
       </BoardMotion>
+      {phone ? emptyStages : null}
     </div>
   );
 }

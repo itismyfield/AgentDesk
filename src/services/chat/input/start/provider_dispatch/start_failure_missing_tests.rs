@@ -746,7 +746,7 @@ async fn project_stage(pool: &sqlx::PgPool, channel: u64) -> uuid::Uuid {
         status: ProjectStatus::Active,
         ..Default::default()
     };
-    projects::create(pool, &project, &pipeline, "test", &Default::default())
+    projects::create(pool, &project, None, &pipeline, "test", &Default::default())
         .await
         .unwrap();
     let input = serde_json::from_value(json!({"id":"one","title":"one","body":"본문","priority":"1","acceptance":[{"id":"done","text":"된다"}]})).unwrap();

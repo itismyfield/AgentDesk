@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Json;
@@ -24,6 +25,15 @@ pub(super) struct Desktop {
     pub creation_root: Option<PathBuf>,
     pub backend: Arc<dyn CaptureBackend>,
     pub cards: tokio::sync::Mutex<CardOpens>,
+    pub opening: AtomicUsize,
+}
+
+pub(super) struct OpeningGuard(Arc<Desktop>);
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        self.0.opening.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[derive(Default)]
@@ -99,6 +109,27 @@ enum Front {
     SecurityPrompt,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    None,
+    Background,
+    Foreground,
+}
+
+struct ClickTarget {
+    token: Option<String>,
+    point: Option<(f64, f64)>,
+}
+
+impl ClickTarget {
+    fn point(point: (f64, f64)) -> Self {
+        Self {
+            token: None,
+            point: Some(point),
+        }
+    }
+}
+
 pub(super) fn new_session() -> String {
     format!("handoff-{}", uuid::Uuid::new_v4().simple())
 }
@@ -158,6 +189,23 @@ impl Desktop {
             Err(_) if mac => Ok(false),
             result => Ok(!result?.1.is_empty() || !mac),
         }
+    }
+
+    pub fn begin_open(self: &Arc<Self>) -> OpeningGuard {
+        self.opening.fetch_add(1, Ordering::AcqRel);
+        OpeningGuard(Arc::clone(self))
+    }
+
+    pub async fn viewing_active(&self) -> bool {
+        if self.opening.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        if self.arrangement().is_none() {
+            return false;
+        }
+        tail(&self.tailremote, "status")
+            .await
+            .is_ok_and(|status| !status.contains("Sessions: none"))
     }
 
     pub async fn check(&self, args: &Value, space: Option<&mut Space>) -> Result<(), Reply> {
@@ -221,6 +269,31 @@ impl Desktop {
         Ok(plate_gone)
     }
 
+    async fn click_target(
+        &self,
+        args: &Value,
+        target: &ClickTarget,
+        viewport: (u32, u32),
+        prior: Attempt,
+        attempts: &mut u32,
+    ) -> Attempt {
+        let token = target.token.as_deref();
+        if prior == Attempt::None
+            && let Some(click) = click_args(args, token, target.point, viewport, "background")
+        {
+            *attempts += 1;
+            if call(&self.driver_bin, "click", click).await.is_ok() {
+                return Attempt::Background;
+            }
+        }
+        let fg_token = target.point.is_none().then_some(token).flatten();
+        if let Some(click) = click_args(args, fg_token, target.point, viewport, "foreground") {
+            *attempts += 1;
+            let _ = call(&self.driver_bin, "click", click).await;
+        }
+        Attempt::Foreground
+    }
+
     async fn enlarge_space(
         &self,
         args: &Value,
@@ -228,55 +301,107 @@ impl Desktop {
         others: &[String],
         until: Instant,
     ) -> Result<(), Reply> {
-        let mut names = vec![SPACE_LIST_BUTTON, name];
-        names.extend(others.iter().map(String::as_str));
-        let query = names.join("|");
-        let mut tapped = false;
-        let mut named = false;
+        let query = space_query(name, others);
+        let mut tapped = Attempt::None;
+        let mut named = Attempt::None;
+        let mut list_click = Attempt::None;
         let mut last_click: Option<Instant> = None;
+        let mut list_open = false;
+        let mut share = 0.0;
+        let mut small = false;
+        let mut button_found = false;
+        let mut name_found = false;
+        let mut attempts = 0_u32;
         while Instant::now() < until {
             if let Some((view, seen)) = self.plate_view(args, &query).await {
+                list_open = seen.list_open;
+                share = seen.share;
+                small = seen.center.is_some();
                 if seen.share >= 0.25 {
                     return Ok(());
                 }
-                let small = seen.share >= 0.003;
-                let row = if small || named {
-                    None
-                } else {
-                    lone_name(&view, name, others)
-                };
-                let target = if small {
-                    (!tapped).then_some(seen.center)
-                } else if row.is_some() {
-                    row
-                } else if last_click.is_none_or(|at| at.elapsed() >= 3 * SECOND) {
-                    space_list_button(&view)
-                } else {
-                    None
-                };
-                if let Some((x, y)) = target {
-                    let mut click = args.clone();
-                    click["x"] = json!(x);
-                    click["y"] = json!(y);
-                    click["delivery_mode"] = json!("background");
-                    let clicked = call(&self.driver_bin, "click", click).await.is_ok();
-                    tapped |= clicked && small;
-                    named |= clicked && row.is_some();
+                let found_name = lone_name(&view, name, others);
+                name_found = found_name.is_some();
+                let button = space_list_button(&view);
+                button_found = button.is_some();
+                if small {
+                    if let Some(point) = seen.center.filter(|_| tapped != Attempt::Foreground) {
+                        tapped = self
+                            .click_target(
+                                args,
+                                &ClickTarget::point(point),
+                                seen.viewport,
+                                tapped,
+                                &mut attempts,
+                            )
+                            .await;
+                        last_click = Some(Instant::now());
+                    }
+                } else if let Some(point) = found_name.filter(|_| named != Attempt::Foreground) {
+                    named = self
+                        .click_target(
+                            args,
+                            &ClickTarget::point(point),
+                            seen.viewport,
+                            named,
+                            &mut attempts,
+                        )
+                        .await;
                     last_click = Some(Instant::now());
+                } else if let Some(button) = button
+                    .as_ref()
+                    .filter(|_| !seen.list_open && list_click == Attempt::Background)
+                {
+                    list_click = self
+                        .click_target(args, button, seen.viewport, list_click, &mut attempts)
+                        .await;
+                    last_click = Some(Instant::now());
+                } else if last_click.is_none_or(|at| at.elapsed() >= 3 * SECOND) {
+                    if seen.list_open {
+                        let mut scroll = args.clone();
+                        scroll["x"] = json!(seen.viewport.0 / 2);
+                        scroll["y"] = json!(seen.viewport.1 / 2);
+                        scroll["direction"] = json!("down");
+                        scroll["by"] = json!("line");
+                        scroll["amount"] = json!(6);
+                        scroll["delivery_mode"] = json!("background");
+                        let mut result = call(&self.driver_bin, "scroll", scroll.clone()).await;
+                        if matches!(result, Err(HandoffError::NoEffect)) {
+                            scroll["delivery_mode"] = json!("foreground");
+                            result = call(&self.driver_bin, "scroll", scroll).await;
+                        }
+                        if result.is_err() {
+                            break;
+                        }
+                    } else if let Some(button) = button.as_ref() {
+                        list_click = self
+                            .click_target(args, button, seen.viewport, list_click, &mut attempts)
+                            .await;
+                        last_click = Some(Instant::now());
+                    }
                 }
             }
             sleep(SECOND).await;
         }
+        tracing::warn!(
+            list_open,
+            share,
+            small,
+            button_found,
+            name_found,
+            attempts,
+            "ego space enlarge timed out"
+        );
         Err(failed(
             "작업 공간을 크게 열지 못했어요.",
             "Could not open the task space at full size.",
         ))
     }
 
-    async fn plate_view(&self, args: &Value, query: &str) -> Option<(Value, Plate)> {
+    async fn plate_view(&self, target: &Value, query: &str) -> Option<(Value, Plate)> {
         let dir = tempfile::tempdir().ok()?;
         let picture = dir.path().join("window.png");
-        let mut args = args.clone();
+        let mut args = target.clone();
         args["include_accessibility_tree"] = json!(true);
         args["tree_format"] = json!("elements");
         args["query"] = json!(query);
@@ -285,7 +410,14 @@ impl Desktop {
         let view = call(&self.driver_bin, "get_window_state", args)
             .await
             .ok()?;
-        let plate = find_plate(&fs::read(picture).ok()?)?;
+        if ["pid", "window_id"]
+            .iter()
+            .any(|key| view.get(*key).is_some_and(|id| id != &target[*key]))
+        {
+            return None;
+        }
+        let hint = places(&view, |text| text.starts_with(SPACE_HINT));
+        let plate = find_plate(&fs::read(picture).ok()?, &hint)?;
         Some((view, plate))
     }
 
@@ -403,13 +535,14 @@ impl Desktop {
         let (url, displays) = self.remote().await.map_err(no_remote)?;
         self.release_previous(hash, args).await?;
         self.check(args, None).await?;
-        if let Front::SecurityPrompt = self.front(args).await? {
-            return self.shared_link(args, &url, &displays).await;
-        }
+        let front = self.front(args).await?;
         let mut ready = Instant::now() + 8 * SECOND;
         if let Some(space) = space {
             let gone = *plate.insert(self.show_space(args, space).await?);
             ready = gone.max(Instant::now() + 8 * SECOND);
+        }
+        if let Front::SecurityPrompt = front {
+            return self.shared_link(args, &url, &displays).await;
         }
         if ready > limit {
             return Err(failed(
@@ -957,7 +1090,8 @@ else {
       if ((await labelled()).length !== 1) fault = "tab";
       if (open && !fault) {
         await task.page(want.tab).cdp("Page.bringToFront");
-        if (!(await labelled())[0]?.active) fault = "tab";
+        const active = await labelled();
+        if (active.length !== 1 || !active[0].active) fault = "tab";
       }
       if (open && !fault) {
         await task.page(want.tab).evaluate((life) => {
@@ -977,18 +1111,23 @@ else {
 console.log("adk:" + JSON.stringify({ id: rows[0]?.id ?? null, fault, others }));
 "#;
 
+const SPACE_HINT: &str = "Hold ⌥ and press S";
 const SPACE_LIST_BUTTON: &str = "Open Space";
 
 fn places(view: &Value, wanted: impl Fn(&str) -> bool) -> Vec<Value> {
+    matching_rects(view, |row| {
+        ["label", "title", "value", "description"]
+            .iter()
+            .any(|key| row[*key].as_str().is_some_and(&wanted))
+    })
+}
+
+fn matching_rects(view: &Value, wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
     ["elements", "observations"]
         .iter()
         .filter_map(|key| view[*key].as_array())
         .flatten()
-        .filter(|row| {
-            ["label", "title", "value", "description"]
-                .iter()
-                .any(|key| row[*key].as_str().is_some_and(&wanted))
-        })
+        .filter(|row| wanted(row))
         .filter_map(|row| picture_rect(view, row))
         .filter(|rect| {
             let tall = view["screenshot_height"].as_f64().unwrap_or(f64::MAX);
@@ -1019,20 +1158,135 @@ fn middle(rect: &Value) -> Option<(f64, f64)> {
     Some((half("x", "width")?, half("y", "height")?))
 }
 
-fn space_list_button(view: &Value) -> Option<(f64, f64)> {
-    middle(places(view, |text| text.starts_with(SPACE_LIST_BUTTON)).first()?)
+fn click_args(
+    args: &Value,
+    token: Option<&str>,
+    point: Option<(f64, f64)>,
+    (width, height): (u32, u32),
+    mode: &str,
+) -> Option<Value> {
+    if let Some(token) = token {
+        return Some(json!({
+            "session": args["session"],
+            "element_token": token,
+            "delivery_mode": mode,
+        }));
+    }
+    let (x, y) = point?;
+    let mut click = args.clone();
+    click["x"] = json!(x);
+    click["y"] = json!(y);
+    if width > 0 && height > 0 {
+        click["coordinate_space"] = json!({"width": width, "height": height});
+    }
+    click["delivery_mode"] = json!(mode);
+    Some(click)
+}
+
+fn space_query(name: &str, others: &[String]) -> String {
+    let mut terms = vec![SPACE_LIST_BUTTON.to_owned(), SPACE_HINT.to_owned()];
+    let mut push = |text: &str| {
+        if !terms.iter().any(|existing| existing == text) {
+            terms.push(text.to_owned());
+        }
+        if text.chars().count() > 4 {
+            let prefix: String = text.chars().take(4).collect();
+            if !terms.contains(&prefix) {
+                terms.push(prefix);
+            }
+        }
+    };
+    push(name);
+    for other in others {
+        push(other);
+    }
+    terms.join("|")
+}
+
+fn row_token(row: &Value) -> Option<String> {
+    row["element_token"]
+        .as_str()
+        .or_else(|| row["token"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn space_list_button(view: &Value) -> Option<ClickTarget> {
+    let tall = view["screenshot_height"].as_f64().unwrap_or(f64::MAX);
+    ["elements", "observations"]
+        .iter()
+        .filter_map(|key| view[*key].as_array())
+        .flatten()
+        .find_map(|row| {
+            let mut texts = ["label", "title", "value", "description"]
+                .into_iter()
+                .filter_map(|key| row[key].as_str())
+                .map(str::trim);
+            let matched = matches!(row["role"].as_str(), Some("AXButton" | "Button"))
+                && !texts
+                    .clone()
+                    .any(|text| text.starts_with("Open Space in new window"))
+                && texts.any(|text| {
+                    matches!(
+                        text,
+                        SPACE_LIST_BUTTON
+                            | "Open Space (⌥S)"
+                            | "Open Space (Alt+S)"
+                            | "Open Space list"
+                    )
+                });
+            if !matched {
+                return None;
+            }
+            let token = row_token(row);
+            let point = match picture_rect(view, row) {
+                Some(rect)
+                    if rect["height"]
+                        .as_f64()
+                        .is_some_and(|height| height < tall / 4.) =>
+                {
+                    middle(&rect)
+                }
+                Some(_) => return None,
+                None => None,
+            };
+            (token.is_some() || point.is_some()).then_some(ClickTarget { token, point })
+        })
+}
+
+fn ellipsis_prefix(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    let prefix = trimmed
+        .strip_suffix('…')
+        .or_else(|| trimmed.strip_suffix("..."))?
+        .trim_end();
+    (prefix.chars().count() >= 4).then_some(prefix)
 }
 
 fn lone_name(view: &Value, name: &str, others: &[String]) -> Option<(f64, f64)> {
     if view["truncated"] == true || view["observations_truncated"] == true {
         return None;
     }
-    let found = places(view, |text| text == name);
+    let exact = places(view, |text| text == name);
+    let found = if !exact.is_empty() {
+        exact
+    } else {
+        places(view, |text| {
+            ellipsis_prefix(text).is_some_and(|prefix| {
+                name.starts_with(prefix) && !others.iter().any(|other| other.starts_with(prefix))
+            })
+        })
+    };
     let height = |rect: &Value| rect["height"].as_f64().unwrap_or(f64::MAX);
     let spot = found
         .iter()
         .min_by(|a, b| height(a).total_cmp(&height(b)))?;
-    let taken = places(view, |text| others.iter().any(|other| other == text));
+    let taken = places(view, |text| {
+        others.iter().any(|other| other == text)
+            || ellipsis_prefix(text).is_some_and(|prefix| {
+                !name.starts_with(prefix) && others.iter().any(|other| other.starts_with(prefix))
+            })
+    });
     let ambiguous = found.iter().any(|same| !overlaps(same, spot))
         || taken.iter().any(|other| overlaps(other, spot));
     if ambiguous { None } else { middle(spot) }
@@ -1040,31 +1294,78 @@ fn lone_name(view: &Value, name: &str, others: &[String]) -> Option<(f64, f64)> 
 
 struct Plate {
     share: f64,
-    center: (f64, f64),
+    center: Option<(f64, f64)>,
+    list_open: bool,
+    viewport: (u32, u32),
 }
 
-fn find_plate(picture: &[u8]) -> Option<Plate> {
+fn find_plate(picture: &[u8], hint: &[Value]) -> Option<Plate> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(picture));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
     let mut pixels = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut pixels).ok()?;
     let step = info.color_type.samples();
-    let (mut count, mut across, mut down) = (0_u64, 0_u64, 0_u64);
-    for (y, row) in pixels.chunks_exact(info.line_size).enumerate() {
-        for (x, pixel) in row.chunks_exact(step).enumerate() {
-            if matches!(pixel, [200..=255, 0..=90, 150..=230, ..]) {
-                count += 1;
-                across += x as u64;
-                down += y as u64;
+    let marked = pixels
+        .chunks_exact(info.line_size)
+        .enumerate()
+        .flat_map(|(y, row)| {
+            row.chunks_exact(step)
+                .enumerate()
+                .filter_map(move |(x, pixel)| {
+                    matches!(pixel, [200..=255, 0..=90, 150..=230, ..])
+                        .then_some((x as f64, y as f64))
+                })
+        });
+    let (count, across, down) = marked.clone().fold((0_u64, 0., 0.), |(n, sx, sy), (x, y)| {
+        (n + 1, sx + x, sy + y)
+    });
+    let total = f64::from(info.width) * f64::from(info.height);
+    let share = count as f64 / total;
+    let mid = (across / count.max(1) as f64, down / count.max(1) as f64);
+    let blocked = hint
+        .iter()
+        .filter_map(|rect| {
+            let (x, y) = middle(rect)?;
+            Some((
+                x,
+                y,
+                rect["width"].as_f64()? / 2. + 6.,
+                rect["height"].as_f64()? / 2. + 6.,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let covered = |(x, y): (f64, f64)| {
+        blocked
+            .iter()
+            .any(|&(cx, cy, w, h)| (cx - x).abs() <= w && (cy - y).abs() <= h)
+    };
+    let center = if !(0.003..0.25).contains(&share) {
+        None
+    } else if !covered(mid) {
+        Some(mid)
+    } else {
+        let mut column = vec![None; info.height as usize];
+        let mut row = vec![None; info.width as usize];
+        for (x, y) in marked.filter(|&point| !covered(point)) {
+            if x == mid.0.round() {
+                column[y as usize] = Some((x, y));
+            }
+            if y == mid.1.round() {
+                row[x as usize] = Some((x, y));
             }
         }
-    }
-    let total = f64::from(info.width) * f64::from(info.height);
-    let seen = count.max(1) as f64;
+        column
+            .split(Option::is_none)
+            .chain(row.split(Option::is_none))
+            .max_by_key(|run| run.len())
+            .and_then(|run| run.get(run.len() / 2).copied().flatten())
+    };
     Some(Plate {
-        share: count as f64 / total,
-        center: (across as f64 / seen, down as f64 / seen),
+        share,
+        center,
+        list_open: !hint.is_empty(),
+        viewport: (info.width, info.height),
     })
 }
 

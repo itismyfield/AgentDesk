@@ -41,7 +41,10 @@ mod agent_channels;
 pub use agent_channels::{AgentChannelConfig, AgentChannels, normalize_dispatch_profile};
 use agent_channels::{default_true, is_default};
 mod discord;
-pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
+pub use discord::{
+    AUTO_EFFORT_LEVELS, AutoDifficultyConfig, AutoModelsConfig, AutoProviderTiersConfig, BotConfig,
+    DiscordBotAuthConfig, DiscordConfig,
+};
 mod channel_alias;
 pub use channel_alias::{channel_snowflake, resolve_channel_alias};
 pub mod runtime_profile;
@@ -718,6 +721,7 @@ pub fn load_from_path(path: &Path) -> Result<Config> {
 pub fn validate_config(config: &Config) -> Result<()> {
     test_instance::environment::validate_config(config).map_err(anyhow::Error::msg)?;
     runtime_validation::validate(config)?;
+    config.discord.auto_models.validate()?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
     anyhow::ensure!(

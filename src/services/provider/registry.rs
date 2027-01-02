@@ -124,8 +124,16 @@ pub mod fixture {
             supports_restricted_tool_policy: false,
             supports_tui_hosting: false,
             system_prompt_transport: "none",
+            skill_layout: None,
+            skill_invocation: None,
+            supports_deferred_tool_search: false,
+            developer_instructions_suffix: None,
+            launch_context_fallback: None,
+            shared_knowledge_placement:
+                crate::domain::provider::SharedKnowledgePlacement::InitialTurnContext,
             model_tiers: crate::domain::provider::ModelTiers {
-                lowest: &[],
+                id_prefix: "",
+                highest_requires_work: false,
                 middle: &[],
                 highest: &[],
             },

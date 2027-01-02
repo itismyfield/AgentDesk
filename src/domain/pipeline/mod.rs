@@ -70,6 +70,7 @@ pub struct ProjectInput {
     pub status: ProjectStatus,
     pub max_active_items: i32,
     pub decision_agent: Option<String>,
+    pub owner_channel_id: Option<String>,
     pub wake_owner: bool,
     pub description: String,
     pub private: bool,
@@ -88,6 +89,7 @@ impl Default for ProjectInput {
             status: ProjectStatus::Planned,
             max_active_items: 2,
             decision_agent: None,
+            owner_channel_id: None,
             wake_owner: false,
             description: String::new(),
             private: false,
@@ -114,6 +116,8 @@ pub enum Priority {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ItemInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Hold>,
     pub id: String,
     pub title: String,
     pub body: String,
@@ -235,6 +239,10 @@ pub enum Condition {
         pending: Option<bool>,
     },
     OwnerDevice {},
+    IssueClosed {
+        repo: String,
+        issue_number: i64,
+    },
     ItemReleased {
         uid: Uuid,
         #[serde(default, skip_serializing_if = "Option::is_none")]

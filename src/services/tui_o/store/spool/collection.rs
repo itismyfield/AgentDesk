@@ -183,14 +183,17 @@ impl super::super::OStore {
                 return Ok(false);
             }
             if !paths.is_empty() {
-                let proof = replay::selected(
+                let mut proofs = replay::governing_proofs(
                     cursor,
                     stored.settled_replay.as_ref(),
                     ledger.settled_replay(source),
                 );
-                if proof.is_some_and(|proof| {
-                    !proof.open_holes.is_empty() || (proof.bind_seq, proof.owed_from) != scope
-                }) {
+                let proof = proofs.next();
+                if proof.is_some_and(|candidate| {
+                    !candidate.open_holes.is_empty()
+                        || (candidate.bind_seq, candidate.owed_from) != scope
+                }) || proofs.any(|other| !other.open_holes.is_empty())
+                {
                     return Ok(false);
                 }
                 paths.sort_unstable_by_key(|(start, _)| *start);
@@ -351,10 +354,11 @@ impl ChannelStore {
         scope: ReplayScope,
     ) -> bool {
         self.sources.get(&source_key(source)).is_some_and(|spool| {
-            spool.replay_proof(&self.ledger).is_some_and(|proof| {
-                proof.captured_through == spool.cursor.captured_through
-                    && spool.usable(proof, scope).unwrap_or(false)
-            })
+            spool
+                .replay_proof_for_scope(&self.ledger, scope)
+                .ok()
+                .flatten()
+                .is_some_and(|proof| proof.captured_through == spool.cursor.captured_through)
         })
     }
 
@@ -402,28 +406,35 @@ impl ChannelStore {
             if !expired && !spool.cursor.retired {
                 return Ok(false);
             }
-            if let Some(proof) = spool.replay_proof(ledger) {
-                if !expired
-                    && proof.open_holes.iter().any(|hole| {
-                        let id = (
-                            source.clone(),
-                            hole.source_range.start,
-                            hole.source_range.end,
-                        );
-                        !notices
-                            .evidence
-                            .get(&id)
-                            .is_some_and(|e| notices.terminal(ledger, &id, e))
-                    })
-                {
-                    return Ok(false);
-                }
-                if proof.captured_through == spool.cursor.captured_through
-                    && proof.open_holes.is_empty()
-                    && spool.usable(proof, scope)?
-                {
-                    return Ok(true);
-                }
+            if !expired
+                && replay::governing_proofs(
+                    &spool.cursor,
+                    spool.settled_replay.as_ref(),
+                    ledger.settled_replay(source),
+                )
+                .flat_map(|proof| &proof.open_holes)
+                .any(|hole| {
+                    let id = (
+                        source.clone(),
+                        hole.source_range.start,
+                        hole.source_range.end,
+                    );
+                    !notices
+                        .evidence
+                        .get(&id)
+                        .is_some_and(|e| notices.terminal(ledger, &id, e))
+                })
+            {
+                return Ok(false);
+            }
+            if spool
+                .replay_proof_for_scope(ledger, scope)?
+                .is_some_and(|proof| {
+                    proof.captured_through == spool.cursor.captured_through
+                        && proof.open_holes.is_empty()
+                })
+            {
+                return Ok(true);
             }
             let Some(proof) = spool.certify(scope, &[], None)? else {
                 return Ok(false);

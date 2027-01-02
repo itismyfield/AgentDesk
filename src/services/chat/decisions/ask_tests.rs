@@ -396,7 +396,7 @@ mod forum {
             .max()
             .unwrap()
             + 1;
-        let content = body["content"].as_str().unwrap().to_string();
+        let content = body["content"].as_str().unwrap_or_default().to_string();
         if let Some(reference) = body["message_reference"]["message_id"].as_str() {
             forum.references.push((id, reference.to_string()));
         }
@@ -2603,13 +2603,18 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         {
             let forum = rig.mock.lock().unwrap();
             assert_eq!(forum.last_send_target, Some(CHANNEL));
-            assert_eq!(forum.last_send["content"], "");
-            assert!(
-                forum.last_send["embeds"][0]["description"]
-                    .as_str()
-                    .unwrap()
-                    .contains(&id.to_string())
-            );
+            let card = &forum.last_send["components"][0];
+            assert_eq!(card["accent_color"], 16_705_372, "{}", forum.last_send);
+            let text = card["components"][0]["content"].as_str().unwrap();
+            let text = text.replace(['\u{200B}', '\u{200C}'], "");
+            assert_eq!(text, format!("`결론 대기`\n**{}**", open.title));
+            let button = &card["components"][1]["components"];
+            assert_eq!(button.as_array().unwrap().len(), 1);
+            assert_eq!(button[0]["label"], "결정 보기");
+            let post = open.publication.forum_thread_id.as_deref().unwrap();
+            let url = button[0]["url"].as_str().unwrap();
+            assert!(url.starts_with("https://discord.com/channels/") && url.ends_with(post));
+            assert!(!forum.last_send.to_string().contains(&id.to_string()));
             let mentions = &forum.last_send["allowed_mentions"];
             assert_eq!(mentions["parse"], json!([]));
             for key in ["users", "roles"] {
@@ -4070,8 +4075,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .unwrap()
             .unwrap();
         assert_eq!(
-            entry.thread_url.as_deref(),
-            Some("https://discord.com/channels/500/801")
+            json!(entry)["discord"]["thread_url"],
+            "https://discord.com/channels/500/801"
         );
         cfg.quiet_categories.push(CATEGORY.to_string());
         cfg.quiet_forums_by_category

@@ -1106,7 +1106,7 @@ async fn task_inline_and_completion_payloads_reach_discord_in_their_own_format()
         (
             7_340_973,
             task("build", "killed", "<result>done</result>"),
-            Some(0x95A5A6),
+            Some(16_705_372),
         ),
         (
             7_340_974,
@@ -1349,6 +1349,12 @@ mod lettered {
 
     pub(super) fn messenger(_: ChannelId) -> Messenger {
         Messenger {
+            post_url: |_, channel, message| {
+                format!(
+                    "https://letters.invalid/{channel}/{}",
+                    message.map_or_else(String::new, |id| id.to_string())
+                )
+            },
             outbound: |shared, _| Some(Arc::new(Letters(letters(&shared.http).0.clone()))),
             deliver_card: |shared, provider, _, event| {
                 Box::pin(async move {

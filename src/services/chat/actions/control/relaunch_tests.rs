@@ -32,6 +32,12 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
         crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)])
             .with_screen();
 
+    shared
+        .settings
+        .write()
+        .await
+        .channel_relaunch_pending
+        .insert(channel.to_string());
     for _ in 0..3 {
         reset_provider_session_if_pending(
             crate::services::chat::outbound::channel::turn_io(&discord.http),
@@ -52,4 +58,52 @@ async fn hosted_saved_fast_and_model_resets_are_consumed_with_one_notice() {
     let saved = crate::services::chat::settings::load_bot_settings(token);
     assert!(saved.channel_fast_mode_reset_pending.is_empty());
     assert!(saved.channel_fast_modes[&channel.to_string()]);
+    assert!(
+        saved
+            .channel_relaunch_pending
+            .contains(&channel.to_string())
+    );
+    for provider in [
+        ProviderKind::Antigravity,
+        ProviderKind::Unsupported("fixture".into()),
+    ] {
+        assert!(
+            reset_provider_session_if_pending(
+                crate::services::chat::outbound::channel::turn_io(&discord.http),
+                &shared,
+                &provider,
+                channel,
+                channel,
+                None,
+            )
+            .await
+            .is_none()
+        );
+        assert!(
+            shared
+                .settings
+                .read()
+                .await
+                .channel_relaunch_pending
+                .contains(&channel.to_string())
+        );
+    }
+    assert!(discord.take().is_empty());
+    for _ in 0..3 {
+        reset_provider_session_if_pending(
+            crate::services::chat::outbound::channel::turn_io(&discord.http),
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+            channel,
+            None,
+        )
+        .await;
+    }
+    assert_eq!(discord.take().len(), 1);
+    assert!(
+        crate::services::chat::settings::load_bot_settings(token)
+            .channel_relaunch_pending
+            .is_empty()
+    );
 }

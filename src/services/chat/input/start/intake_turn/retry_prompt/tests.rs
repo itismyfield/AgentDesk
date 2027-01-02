@@ -253,7 +253,7 @@ async fn returning_claude_and_codex_receive_the_other_ais_recorded_requests_pg()
             ChannelId::new(id),
             session,
             (n, &[]),
-            is_text_command,
+            (is_text_command, crate::services::chat::messenger::post_url),
         )
         .await?;
         prompts.push(
@@ -387,7 +387,15 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
     let pg = Some(&pool);
     let p = claude.as_str();
     let msg = (first_id, &[][..]);
-    let first = History::unread(pg, p, None, channel, None, msg, is_text_command);
+    let first = History::unread(
+        pg,
+        p,
+        None,
+        channel,
+        None,
+        msg,
+        (is_text_command, crate::services::chat::messenger::post_url),
+    );
     assert_eq!(first.await?, (config_change, None));
     if config_change {
         assert_eq!(snapshot().await?["floor_from_input"], first_id);

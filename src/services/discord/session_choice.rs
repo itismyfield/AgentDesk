@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Phase, Surface};
+use crate::services::chat::discord_a2ui;
 use crate::services::chat::watch::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow,
     QuestionInput::{Direct, Text},
@@ -54,6 +55,7 @@ use crate::services::session_host::registry::CoreExecution;
 const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const TAKEN: &str = "이미 답했거나 닫힌 선택이에요.";
+const TOO_LONG: &str = "답이 길어 보내지 않았어요. 카드에서 더 짧게 적어 주세요.";
 const SENDING: &str = "답을 전달하는 중이에요. 결과는 카드에 표시할게요.";
 const NEXT_QUESTION: &str = "답을 골랐어요. 카드에서 다음 질문에 답해 주세요.";
 const SEEN_AGAIN_WITHIN: Duration = Duration::from_secs(30);
@@ -110,7 +112,7 @@ impl Card {
         let id = |index: &str| format!("{PREFIX}{}:{opened}:{}:{index}", self.nonce, self.revision);
         let closed = self.message == 0 || self.state != State::Open;
         let phase = if closed { Phase::Disabled } else { Phase::Live };
-        let mut body = json!(surface.render_as(id, phase)?.message);
+        let mut body = json!(discord_a2ui::render_as(&surface, id, phase)?.message);
         if self.prompt.file.is_some() {
             let parts = body["components"][0]["components"]
                 .as_array_mut()
@@ -259,7 +261,6 @@ async fn pressed(
     let ["sc", nonce, opened, revision, index] = fields.as_slice() else {
         return Ok(None);
     };
-    let written = index.starts_with(WRITTEN);
     let (Ok(opened), Ok(revision)) = (opened.parse::<Uuid>(), revision.parse::<u64>()) else {
         return Ok(None);
     };
@@ -277,6 +278,7 @@ async fn pressed(
         return Ok(None);
     };
     let card = &row.card;
+    let written = index.starts_with(WRITTEN) && card.live_question().is_none();
     let same_revision = if written {
         revision <= card.revision
     } else {
@@ -307,6 +309,7 @@ fn taken(answer: Result<bool, Refused>, more: bool) -> Result<Option<&'static st
     let next = if more { NEXT_QUESTION } else { SENDING };
     match answer {
         Err(Refused::Unavailable(error)) => Err(error),
+        Err(Refused::TooLong) => Ok(Some(TOO_LONG)),
         answer => Ok(answer.unwrap_or(false).then_some(next)),
     }
 }
@@ -474,9 +477,10 @@ pub(super) async fn write(
         return Ok(None);
     };
     let person = (index, m.user.id.get());
+    let more = row.card.prompt.next.is_some();
     taken(
         row.take(pool, person, Reply::Written(text), None).await,
-        false,
+        more,
     )
 }
 

@@ -1,7 +1,12 @@
 use crate::logging::pg_census;
 use crate::services::chat::*;
+use crate::services::routines::discord_port::RoutineInputClaim;
 use crate::services::tui_o::channel_policy::BootChannels;
-use crate::services::tui_o::{cutover, ownership::execution, writer::host};
+use crate::services::tui_o::{
+    cutover::{self, intake_route::site_executor},
+    ownership::execution,
+    writer::host,
+};
 use futures::StreamExt as _;
 use std::future::Future;
 use std::time::Instant;
@@ -166,7 +171,10 @@ async fn prepare_channels(
         let _read = reads.acquire().await;
         let result = match (pool, local) {
             (Some(pool), Ok(local)) => {
-                let read = execution::read_observation(pool, provider.as_str(), channel, local);
+                let name = provider.as_str();
+                let home = site_executor(name, channel);
+                let read =
+                    execution::read_observation_at(pool, name, channel, local, home.as_deref());
                 let read = read_with_deadline("owner_execution.prepare", read)
                     .await
                     .map_err(|_| {
@@ -201,6 +209,82 @@ mod tests;
 
 pub fn gateway_transport_lost(shared: &SharedData) {
     shared.restart.legacy_lease_lost();
+}
+
+pub(in crate::services::chat) async fn claim_routine(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    (parent, channel): (u64, u64),
+    admission: &RoutineInputClaim,
+) -> Result<(), String> {
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, custody, read_latest_owner_in_tx,
+    };
+    let denied = |error: anyhow::Error| error.to_string();
+    let name = provider.as_str();
+    let Some(snapshot) = cutover::boot_snapshot() else {
+        return admission.check().await.map_err(denied);
+    };
+    let Ok(local) = super::instance::local_id(snapshot.configured_id(), Duration::ZERO).await
+    else {
+        return admission.check().await.map_err(denied);
+    };
+    if site_executor(name, parent).is_none_or(|home| home == local) {
+        return admission.check().await.map_err(denied);
+    }
+    if !admission.is_routine() {
+        admission.check().await.map_err(denied)?;
+    }
+    let identity = OwnerIdentity::new(name, &channel.to_string());
+    let unavailable = |error: sqlx::Error| error.to_string();
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    custody::lock(&mut tx, &identity)
+        .await
+        .map_err(unavailable)?;
+    let owner = read_latest_owner_in_tx(&mut tx, &identity)
+        .await
+        .map_err(unavailable)?
+        .filter(|owner| owner.status == "active");
+    if let Some(other) = owner
+        .as_ref()
+        .filter(|owner| owner.owner_instance_id != local)
+    {
+        return Err(format!(
+            "channel execution owner is {}",
+            other.owner_instance_id
+        ));
+    }
+    admission.check_in_tx(&mut tx).await.map_err(denied)?;
+    if owner.is_none()
+        && let AcquireOutcome::Blocked { reason } = acquire_owner_in_tx(&mut tx, &identity, &local)
+            .await
+            .map_err(unavailable)?
+    {
+        return Err(reason);
+    }
+    tx.commit().await.map_err(unavailable)?;
+    let _refresh = snapshot.lock_execution_refresh(channel).await;
+    let installed = snapshot
+        .execution_for(channel, name)
+        .and_then(|view| view.permit.ok())
+        .is_some_and(|permit| {
+            permit.executor == local && permit.gate().current().epoch().is_some()
+        });
+    if installed {
+        return Ok(());
+    }
+    let read = async {
+        read_mode(pool, provider, channel).await?;
+        let home = site_executor(name, channel);
+        execution::read_observation_at(pool, name, channel, &local, home.as_deref()).await
+    };
+    let permit = read
+        .await
+        .map_err(|error| error.reason)?
+        .ok_or("channel execution owner is not confirmed")?;
+    snapshot.observe_for(name, channel, Ok(Some(permit)));
+    remember_installed(&snapshot, provider, channel);
+    Ok(())
 }
 
 #[derive(PartialEq)]
@@ -268,10 +352,14 @@ async fn read_authority(
                 let binding = executor.as_deref().and_then(|node| {
                     execution::SessionRef::from_hosted(binding.as_ref(), provider, &ch, node).ok()
                 });
+                let channel = ch.parse().ok()?;
+                let away = executor.as_deref().is_some_and(|node| {
+                    site_executor(provider, channel).is_some_and(|home| home != node)
+                });
                 Some((
-                    ch.parse().ok()?,
+                    channel,
                     Authority {
-                        managed,
+                        managed: managed || away,
                         external,
                         owner: executor.zip(generation),
                         binding,
@@ -485,9 +573,15 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
         let (result, pool_wait_us, execution_us) = match (pool, &local) {
             (Some(pool), Ok(local)) => {
                 let read_pool = snapshot.execution_read_pool(pool);
-                let (result, pool_wait_us, execution_us) =
-                    execution::read_refresh(pool, &read_pool, provider.as_str(), channel, local)
-                        .await;
+                let (result, pool_wait_us, execution_us) = execution::read_refresh(
+                    pool,
+                    &read_pool,
+                    provider.as_str(),
+                    channel,
+                    local,
+                    site_executor(provider.as_str(), channel).as_deref(),
+                )
+                .await;
                 let result = read_mode(&read_pool, provider, channel).await.and(result);
                 (result, Some(pool_wait_us), execution_us)
             }

@@ -4176,7 +4176,10 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     world.shaped("code", headless(), observes).await;
     let items = "/projects/code/items";
     for id in ["remote", "other", "channel"] {
-        let body = json!({"id":id,"title":format!("{id} 확인")});
+        let body = json!({
+            "id": id, "title": format!("{id} 확인"),
+            "acceptance": [{"id": "done", "text": "된다"}]
+        });
         world.site.done("POST", items, body).await;
     }
     let mut work = json!({"id":"make","title":"초안","priority":"1","acceptance":[{"id":"one","text":"구현"}],"depends_on":["other","remote"]});
@@ -4242,7 +4245,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     assert!(!worked(&world).await);
     let mut told = orders(&world).await;
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("‘초안’ 일감이") && told[0].contains("‘remote 확인’(취소)"));
+    assert!(told[0].contains(" · 초안 · ") && told[0].contains("‘remote 확인’(취소)"));
     assert!(told[0].contains("남은 앞 일감을 기다려요"));
     assert!(!told[0].contains("시작") && !told[0].contains("other"));
     item_action(&world, "other", "cancel").await;
@@ -4285,7 +4288,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
         .await
         .unwrap();
     let lines = item_lines(&world).await;
-    let person = lines.iter().filter(|line| line.contains("사람의 답을"));
+    let person = lines.iter().filter(|line| line.contains("답해 주세요"));
     assert_eq!(person.count(), 2, "{lines:?}");
     assert_eq!(orders(&world).await, told);
     let last = json!({"id":"last","title":"마지막 확인","priority":"1","depends_on":["check"],
@@ -4319,11 +4322,13 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert_eq!(lines[0], told[0]);
     for title in ["마지막 확인", "다음 확인"] {
-        let by = format!("‘{title}’ 일감이");
+        let by = format!(" · {title} · ");
         let line = lines.iter().find(|line| line.contains(&by)).unwrap();
         assert!(line.contains("‘시험 채널 확인’(실패)") && line.contains("시작해요"));
     }
-    let scan = json!({"id":"scan","title":"자료 확인"});
+    let scan = json!({
+        "id": "scan", "title": "자료 확인", "acceptance": [{"id": "done", "text": "된다"}]
+    });
     world.site.done("POST", items, scan).await;
     world.add("code", "publish", "발행").await;
     hold(&world, "publish", after(&world, "scan").await).await;
@@ -4336,7 +4341,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     told = orders(&world).await;
     assert_eq!(told.len(), 4, "{told:?}");
     assert_eq!(told[..3], lines);
-    assert!(told[3].contains("‘발행’ 일감이") && told[3].contains("‘자료 확인’(취소)"));
+    assert!(told[3].contains(" · 발행 · ") && told[3].contains("‘자료 확인’(취소)"));
     assert!(told[3].contains("시작해요"));
     for line in &told {
         assert_eq!(line.lines().count(), 1, "{line}");
@@ -4456,12 +4461,19 @@ async fn stale_dependency_answer_keeps_the_current_order_pg() {
         .done(
             "POST",
             items,
-            json!({"id":"remote","title":"다른 컴퓨터에서 확인"}),
+            json!({
+                "id":"remote","title":"다른 컴퓨터에서 확인",
+                "acceptance":[{"id":"done","text":"된다"}]
+            }),
         )
         .await;
     world
         .site
-        .done("POST", items, json!({"id":"other","title":"새 순서"}))
+        .done(
+            "POST",
+            items,
+            json!({"id":"other","title":"새 순서","acceptance":[{"id":"done","text":"된다"}]}),
+        )
         .await;
     world
         .site
@@ -4511,6 +4523,15 @@ async fn stale_dependency_answer_keeps_the_current_order_pg() {
     world.site.close().await;
 }
 
+async fn long_ended(world: &World) {
+    sqlx::query(
+        "UPDATE turns SET terminal_confirmed_at = terminal_confirmed_at - INTERVAL '11 minutes'",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
     use crate::domain::pipeline::WaitReason;
@@ -4542,6 +4563,7 @@ async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
     ] {
         let mut world = World::with(|source| {
             source["projects"]["max_agent_runs"] = json!(4);
+            source["cluster"]["api_base_url"] = json!("https://desk.example.com");
             if reason == "no_node" {
                 source["workspaces"]["lab"]["nodes"] = json!(["unavailable"]);
             }
@@ -4581,7 +4603,8 @@ async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
         assert!(item_lines(&world).await.is_empty());
         assert!(world.quiet());
 
-        let expected = usize::from(reason != "resource");
+        let waits = reason != "resource";
+        let expected = usize::from(waits && !wake);
         let rounds = if reason == "repo_unmapped" { 2 } else { 1 };
         for episode in 1..=rounds {
             age(&world, reason, 14).await;
@@ -4597,12 +4620,33 @@ async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
                     && line.contains(label)
                     && !line.contains("github.repo_dirs")
             }));
-            if wake && expected != 0 {
+            let links: Vec<Value> = sqlx::query_scalar(
+                "SELECT session_notice->'links' FROM message_outbox WHERE reason_code = 'project_item'",
+            )
+            .fetch_all(&world.site.pool)
+            .await
+            .unwrap();
+            let page = "https://desk.example.com/projects?id=code&item=old";
+            assert!(
+                links.iter().all(|by| *by == json!([["일감 보기", page]])),
+                "{links:?}"
+            );
+            if wake && waits {
                 let turn = world.turn().await;
                 assert_eq!((turn.channel, turn.parent), (4242, 4242));
                 assert!(turn.origin.starts_with("project-wake:"));
                 assert!(turn.prompt.contains(label));
                 world.leave(&turn).await;
+                if episode == rounds {
+                    assert!(item_lines(&world).await.is_empty());
+                    long_ended(&world).await;
+                    let blocked = item_lines(&world).await;
+                    assert_eq!(blocked.len(), 1, "{blocked:?}");
+                    assert!(blocked[0].contains("풀어 주세요") && blocked[0].contains(label));
+                    assert_eq!(item_lines(&world).await, blocked);
+                    assert!(world.quiet());
+                    break;
+                }
             }
             assert!(world.quiet());
             assert_eq!(item_lines(&world).await, lines);
@@ -4699,12 +4743,27 @@ async fn a_silent_item_is_told_once_per_stall_and_wakes_only_an_owner_who_asked_
         };
         for round in 1..=2 {
             let lines = item_lines(&world).await;
-            assert_eq!(lines.len(), round, "{lines:?}");
-            assert!(lines.iter().all(|line| line.contains("움직이지 않아요")));
+            assert_eq!(lines.len(), if wake { 0 } else { round }, "{lines:?}");
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| line.contains("10분 넘게 멈춰 있어요"))
+            );
             if wake {
                 let turn = world.turn().await;
                 assert_eq!((turn.channel, turn.parent), (4242, 4242));
                 assert!(turn.origin.starts_with("project-wake:"));
+                world.leave(&turn).await;
+                if round == 2 {
+                    assert!(item_lines(&world).await.is_empty());
+                    long_ended(&world).await;
+                    let blocked = item_lines(&world).await;
+                    assert_eq!(blocked.len(), 1, "{blocked:?}");
+                    assert!(blocked[0].contains("풀어 주세요"), "{blocked:?}");
+                    assert_eq!(item_lines(&world).await, blocked);
+                    assert!(world.quiet());
+                    break;
+                }
             }
             assert_eq!(item_lines(&world).await, lines);
             assert!(world.quiet());
@@ -4762,16 +4821,33 @@ async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_p
             .unwrap();
         let lines = item_lines(&world).await;
         let told = |words: &str| lines.iter().filter(|line| line.contains(words)).count();
-        let words = ["다시 하고 있어요", "실패해 멈췄어요", "사람의 답을"];
-        assert_eq!((lines.len(), words.map(told)), (3, [1, 1, 1]), "{lines:?}");
-        if wake {
-            let turn = world.turn().await;
-            assert_eq!((turn.channel, turn.parent), (4242, 4242));
-        }
+        let words = ["다시 하고 있어요", "실패해 멈췄어요", "답해 주세요"];
+        let gave_up = usize::from(!wake);
+        assert_eq!(words.map(told), [0, gave_up, 1], "{lines:?}");
+        assert_eq!(lines.len(), 1 + gave_up, "{lines:?}");
+        let woken = if wake { Some(world.turn().await) } else { None };
         world.decide(&question, Some("stop")).await;
         assert_eq!(item_lines(&world).await, lines);
         world.status("code", "stuck", "failed").await;
         assert!(world.quiet());
+        if let Some(turn) = woken {
+            assert_eq!((turn.channel, turn.parent), (4242, 4242));
+            assert!(turn.prompt.contains("채널에 글을 쓰지 마세요"));
+            sqlx::query(
+                "UPDATE stage_runs SET verdict = verdict - 'choice' WHERE outcome = 'stopped'",
+            )
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+            world.leave(&turn).await;
+            assert_eq!(item_lines(&world).await, lines);
+            long_ended(&world).await;
+            let blocked = item_lines(&world).await;
+            assert_eq!(blocked.len(), 2, "{blocked:?}");
+            assert!(blocked[1].contains("풀어 주세요"), "{blocked:?}");
+            assert_eq!(item_lines(&world).await, blocked);
+            assert!(world.quiet(), "the failure and the stop share one wake");
+        }
         world.site.close().await;
     }
     for errored in [false, true] {
@@ -4811,7 +4887,17 @@ async fn a_tool_stop_told_before_an_update_is_not_told_again_pg() {
     .execute(&world.site.pool)
     .await
     .unwrap();
-    assert_eq!(item_lines(&world).await, ["told", "told"]);
+    for _ in 0..3 {
+        tick_engine(&world, Some(world.bots()))
+            .tick(&world.site.config)
+            .await
+            .unwrap();
+    }
+    let told: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox")
+        .fetch_all(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(told, ["told", "told"]);
     world.site.close().await;
 }
 
@@ -4945,6 +5031,24 @@ async fn failed_tool_is_told_once_and_redo_runs_only_that_stage(errored: bool) {
             world.leave(&turn).await;
         }
     }
+    drop(server);
+    for change in [
+        "UPDATE projects SET wake_owner = true",
+        "DELETE FROM message_outbox",
+    ] {
+        sqlx::query(change).execute(&world.site.pool).await.unwrap();
+    }
+    assert!(item_lines(&world).await.is_empty());
+    let woken = world.turn().await;
+    world.leave(&woken).await;
+    assert!(item_lines(&world).await.is_empty());
+    long_ended(&world).await;
+    let blocked = item_lines(&world).await;
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    assert!(blocked[0].contains("풀어 주세요") && blocked[0].contains(why));
+    assert_eq!(item_lines(&world).await, blocked);
+    assert!(world.quiet());
+    server = world.serve(SOON);
     world.lift(file);
     world
         .site
@@ -5050,7 +5154,11 @@ async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
     drop(server);
     let mut before = world.site.pool.begin().await.unwrap();
     for (told, change) in [
-        (limit > 2, "DELETE FROM message_outbox"),
+        (
+            limit > 2,
+            "WITH woken AS (DELETE FROM project_events WHERE kind = 'owner_woken')
+             DELETE FROM message_outbox",
+        ),
         (
             false,
             "UPDATE stage_runs SET evidence = evidence - 'returned'",
@@ -5065,9 +5173,9 @@ async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
     }
     before.rollback().await.unwrap();
     let lines = third(&world).await;
-    assert_eq!(lines.len(), usize::from(limit > 2), "{lines:?}");
+    assert_eq!(lines.len(), usize::from(limit > 2 && !wake), "{lines:?}");
     for line in &lines {
-        for part in ["‘제목’", "구현", "3번째", "제목이 빠졌습니다"] {
+        for part in [" · 제목 · ", "구현", "3번째", "제목이 빠졌습니다"] {
             assert!(line.contains(part), "{part}: {line}");
         }
     }
@@ -5084,7 +5192,7 @@ async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
         wakes.push(turn);
     }
     wakes.retain(|turn| turn.prompt.contains("번째"));
-    assert_eq!(wakes.len(), if wake { lines.len() } else { 0 });
+    assert_eq!(wakes.len(), usize::from(limit > 2 && wake));
     for turn in &wakes {
         assert_eq!((turn.channel, turn.parent), (4242, 4242));
         assert!(turn.prompt.contains("제목이 빠졌습니다"));
@@ -5127,10 +5235,84 @@ async fn an_owner_who_cannot_be_woken_hides_no_other_item_pg() {
     .fetch_one(&world.site.pool)
     .await
     .unwrap();
-    assert_eq!(told, 2);
+    assert_eq!(told, 0);
     assert_eq!(world.turn().await.channel, 4242);
-    assert_eq!(item_lines(&world).await.len(), 2);
+    assert!(item_lines(&world).await.is_empty());
     assert_eq!(world.turn().await.channel, 4242);
     assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn merges_of_one_day_share_a_card_that_loses_and_repeats_none_pg() {
+    let world = World::open().await;
+    world.project("code", thread()).await;
+    let mut items = Vec::new();
+    for number in 1..=4 {
+        world
+            .add("code", &format!("i{number}"), &format!("일감 {number}"))
+            .await;
+        let path = format!("/projects/code/items/i{number}");
+        let item = world.site.get(&path).await["item"].take();
+        items.push(item["uid"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
+    let noon = (Utc::now() - TimeDelta::days(2))
+        .date_naive()
+        .and_hms_opt(3, 0, 0)
+        .unwrap()
+        .and_utc();
+    let merge = async |number: usize, at: DateTime<Utc>| {
+        sqlx::query(
+            "INSERT INTO project_events (project_id, item_uid, kind, actor, payload, created_at)
+             VALUES ('code', $1, 'item_merged', 'tester', jsonb_build_object('url', $2::text), $3)",
+        )
+        .bind(items[(number - 1) % 4])
+        .bind(format!("https://github.com/lab/repo/pull/{number}"))
+        .bind(at)
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    };
+    let cards = async || -> Vec<Vec<u64>> {
+        let (one, two) = (tick_engine(&world, None), tick_engine(&world, None));
+        let config = &world.site.config;
+        let (one, two) = tokio::join!(one.tick(config), two.tick(config));
+        one.and(two).unwrap();
+        let rows: Vec<Value> = sqlx::query_scalar(
+            "SELECT session_notice->'items' FROM message_outbox
+             WHERE reason_code = 'project_merges' ORDER BY id",
+        )
+        .fetch_all(&world.site.pool)
+        .await
+        .unwrap();
+        let number = |item: &Value| {
+            let url = item["url"].as_str().unwrap();
+            url.rsplit('/').next().unwrap().parse().unwrap()
+        };
+        let numbers = |row: &Value| row.as_array().unwrap().iter().map(number).collect();
+        rows.iter().map(numbers).collect()
+    };
+    for number in 1..=3 {
+        merge(number, noon + TimeDelta::minutes(number as i64)).await;
+    }
+    assert_eq!(cards().await, [vec![1, 2, 3]]);
+    merge(4, noon + TimeDelta::hours(13)).await;
+    assert_eq!(cards().await, [vec![1, 2, 3], vec![4]], "the day is Korean");
+    sqlx::query(
+        "UPDATE message_outbox SET status = 'failed', session_notice = session_notice || '{\"shown\":1}'
+         WHERE id = (SELECT min(id) FROM message_outbox WHERE reason_code = 'project_merges')",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    let after = cards().await;
+    assert_eq!(after, [vec![1, 2, 3], vec![4], vec![2, 3]]);
+    for number in 5..=16 {
+        merge(number, noon + TimeDelta::minutes(number as i64)).await;
+    }
+    let full: Vec<_> = (2..=3).chain(5..=14).collect();
+    let more = [vec![1, 2, 3], vec![4], full, vec![15, 16]];
+    assert_eq!(cards().await, more, "a full card goes on in a new one");
+    assert_eq!(cards().await, more);
     world.site.close().await;
 }

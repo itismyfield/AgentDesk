@@ -1028,7 +1028,7 @@ mod movement_tests {
                 };
                 let login = async |data: &Arc<SharedData>| {
                     AgyProjection(data.clone())
-                        .wait_for_login(turn)
+                        .wait_for_login(turn, 0)
                         .await
                         .unwrap()
                 };

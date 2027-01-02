@@ -123,8 +123,9 @@ async fn prepare(
             managed && selected.is_none() && previous_site.is_some_and(|previous| previous != home);
         if let Some(owner) = active.filter(|owner| {
             let remote_thread = channel != policy && owner.owner_instance_id != gateway;
+            let away = mode == IntakeRoutingMode::Enforce && owner.owner_instance_id != *home;
             !site_change
-                && (managed || *routed || selected.is_some() || remote_thread)
+                && (managed || *routed || selected.is_some() || remote_thread || away)
                 && surface.is_ok()
         }) {
             fixed = Some(owner.owner_instance_id.clone());
@@ -302,7 +303,8 @@ pub(super) async fn switch(
         });
     }
     let payload = build_payload_for_insert(ctx, &target, &labels, &agent);
-    let (pending, first_plan) = custody::stage_with_plan(pool, &payload, &shared).await?;
+    let (pending, first_plan) =
+        custody::stage_with_plan(pool, &payload, &shared, ctx.attempt_no.max(1)).await?;
     let (head, planned) = match first_plan {
         Some(plan) => (pending, plan),
         None => match plan::replan_held(pool, id, &shared.context).await? {

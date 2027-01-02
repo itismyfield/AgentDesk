@@ -69,6 +69,7 @@ impl Lab {
         create(
             &self.pool,
             &input,
+            None,
             &self.pipelines[pipeline],
             ME,
             &self.workspaces,

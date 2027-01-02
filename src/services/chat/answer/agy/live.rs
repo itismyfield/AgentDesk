@@ -16,7 +16,7 @@ use super::replay::{
     self, Error, Evidence, Post, Progress, Projection, Replay, SteeredInputs, Transport,
     abandon_image, guarded, post_recorded,
 };
-use super::saved_cards::Shift;
+use super::saved_cards::{Shift, same_card};
 use super::translate::{ThoughtPiece, Translations};
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::dialect::Dialect;
@@ -729,7 +729,9 @@ impl<'a> LiveReplay<'a> {
         let posted = card.is_some_and(|index| live.cards[index].receipt.is_some());
         if let Some(index) = card {
             let old = &live.cards[index];
-            if old.body_offset != activity.body_offset {
+            if old.body_offset != activity.body_offset
+                && !same_card(old, &write.payload, image.as_ref())
+            {
                 return Err(damage("agy activity moved within its turn").into());
             }
             if old.omitted() || old.translated_payload.is_some() {
@@ -1112,6 +1114,18 @@ impl<'a> LiveReplay<'a> {
         display: Option<String>,
     ) -> Result<Plan, Error> {
         let output = prompt.map(|p| &p.output);
+        let live = self.journal.state().live.as_ref();
+        let resumed = live
+            .and_then(|live| live.transcript.as_ref())
+            .is_some_and(|source| !source.resumed.is_empty());
+        let opening = output.is_some_and(|out| out.opening_answered && resumed);
+        let answered_inputs: std::collections::BTreeSet<_> = seal
+            .steered
+            .iter()
+            .copied()
+            .filter(|id| output.is_some_and(|out| out.answered_inputs.contains(id)))
+            .chain(opening.then_some(seal.key.id.get()))
+            .collect();
         let mut plan = Plan::record_with_display(
             seal,
             self.origin,
@@ -1141,6 +1155,7 @@ impl<'a> LiveReplay<'a> {
                 thoughts,
                 final_start,
                 prompt.is_some_and(RecordedPrompt::permission_timeout),
+                answered_inputs.into_iter().collect(),
             )
         })
         .map_err(damage)?;
@@ -1555,8 +1570,9 @@ impl CardChanges {
     pub(super) fn retain(&mut self, card: &mut VisibleCard) -> bool {
         let activity = &card.activity;
         let key = (activity.ordinal, activity.piece);
+        let existed = self.seen.contains_key(&key);
         match publication(
-            self.seen.contains_key(&key) || card.image.is_some(),
+            existed || card.image.is_some(),
             self.hidden_through,
             activity.ordinal,
             card.show,
@@ -1578,7 +1594,7 @@ impl CardChanges {
                     return false;
                 }
                 previous.clone_from(&activity.payload);
-                if activity.piece >= SPEECH_PIECE {
+                if !existed && activity.piece >= SPEECH_PIECE {
                     self.posted.insert(activity.body_offset);
                 }
                 card.show = true;

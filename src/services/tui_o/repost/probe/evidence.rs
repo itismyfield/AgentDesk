@@ -4,6 +4,7 @@ use super::matcher::ObservedMessage;
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::o_piece_attempts::AttemptRow;
 use crate::services::tui_o::repost::o_piece_delivery::{DeliveryRow, PieceKey};
+use crate::services::tui_o::store::agy_delivery::HistoryFloor;
 
 pub const MATCHER_VERSION: i32 = 3;
 pub const FIRST_PASS_AFTER: Duration = Duration::from_secs(10);
@@ -59,7 +60,7 @@ impl EvidenceScope {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PermissionProof {
-    message_id: u64,
+    message_id: Option<u64>,
     credentials: String,
 }
 
@@ -73,12 +74,34 @@ impl PermissionProof {
             && read.channel_id == scope.key.unit().channel_id
             && read.author_id == scope.sender_id;
         proven.then(|| Self {
-            message_id: requested,
+            message_id: Some(requested),
             credentials: scope.run.credentials.clone(),
         })
     }
 
-    pub(crate) fn message_id(&self) -> u64 {
+    pub(super) fn recorded(
+        scope: &EvidenceScope,
+        floor: HistoryFloor,
+        read: Option<&ObservedMessage>,
+    ) -> Option<Self> {
+        let message_id = match (floor, read) {
+            (HistoryFloor::Empty, None) if scope.original_anchor == 0 => None,
+            (HistoryFloor::After(id), Some(read))
+                if read.id == id.get()
+                    && read.channel_id == scope.key.unit().channel_id
+                    && read.id > scope.original_anchor =>
+            {
+                Some(read.id)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            message_id,
+            credentials: scope.run.credentials.clone(),
+        })
+    }
+
+    pub(crate) fn message_id(&self) -> Option<u64> {
         self.message_id
     }
 }

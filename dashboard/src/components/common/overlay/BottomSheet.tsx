@@ -1,6 +1,6 @@
 import { Drawer as VaulDrawer } from "vaul";
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { useI18n } from "../../../i18n";
 import { getOverlayAccessibleTitle } from "./accessibility";
 import { useReturnFocus } from "./useReturnFocus";
@@ -35,20 +35,32 @@ export function BottomSheet({
     "Bottom sheet",
   );
   const returnFocus = useReturnFocus(open);
+  const wanted = useRef(open);
+  wanted.current = open;
+  const sheet = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const settle = () => {
+    if (!wanted.current) return;
+    sheet.current?.style.setProperty("transform", "translate3d(0, 0, 0)");
+    backdrop.current?.style.setProperty("opacity", "1");
+  };
 
   return (
     <VaulDrawer.Root
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose();
+        if (nextOpen) return;
+        onClose();
+        requestAnimationFrame(settle);
       }}
       direction="bottom"
       modal
       dismissible
     >
       <VaulDrawer.Portal>
-        <VaulDrawer.Overlay className="fixed inset-0 z-[70] bg-black/30" />
+        <VaulDrawer.Overlay ref={backdrop} className="fixed inset-0 z-[70] bg-black/30" />
         <VaulDrawer.Content
+          ref={sheet}
           aria-label={accessibleTitle}
           onEscapeKeyDown={(event) => {
             if (!closeOnEsc) event.preventDefault();
