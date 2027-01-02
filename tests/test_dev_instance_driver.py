@@ -14,6 +14,7 @@ from unittest import mock
 from scripts.dev_instance import identity
 from scripts.dev_instance.config import provider_home
 from tests import test_dev_instance as declarations
+from tests.test_dev_instance_claude_login import answer_claude_prompts
 
 
 def fixture_json(root,relative,value):
@@ -1169,8 +1170,8 @@ class DriverTests(unittest.TestCase):
         driver, admission, _ = self.modules()
         admitted = admission.admit(self.fixture.base, self.root.name, time.monotonic()+10, request=self.request)
         manifest = copy.deepcopy(admitted.manifest)
-        manifest['claude_login'] = {'mode': 'default_active', 'account_slot': 3,
-            'login_home': str(self.fixture.home), 'config_dir': str(self.root/'home/.adk/profiles/claude/test-claude'),
+        manifest['claude_login'] = {'mode': 'default_active', 'account_slot': 3, 'login_home': str(self.fixture.home),
+            'config_dir': str(answer_claude_prompts(self.fixture.home/'.adk/dev/claude-login/slot-3')),
             'cli': str(self.fixture.home/'.local/share/claude/fixture')}
         def factory(admitted, deadline):
             child = self.client(admitted, deadline)
@@ -1201,8 +1202,8 @@ class DriverTests(unittest.TestCase):
         capture.assert_not_called()
         admitted = admission.admit(self.fixture.base, self.root.name, time.monotonic()+10, request=self.request)
         manifest = copy.deepcopy(admitted.manifest)
-        manifest['claude_login'] = {'mode': 'default_active', 'account_slot': 3,
-            'login_home': str(self.fixture.home), 'config_dir': str(self.root/'home/.adk/profiles/claude/test-claude'),
+        manifest['claude_login'] = {'mode': 'default_active', 'account_slot': 3, 'login_home': str(self.fixture.home),
+            'config_dir': str(answer_claude_prompts(self.fixture.home/'.adk/dev/claude-login/slot-3')),
             'cli': str(self.fixture.home/'.local/share/claude/fixture')}
         log = (self.root/'logs/dcserver.stdout.log').read_text()
         with mock.patch.object(driver, 'admit', return_value=replace(admitted, manifest=manifest)):

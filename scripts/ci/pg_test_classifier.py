@@ -261,18 +261,34 @@ def _edge_boundary(clean: str, opening: int, counter: list[int] | None = None) -
 def _mask_nested_items(
     body: str, counter: list[int] | None = None
 ) -> str:
-    """Blank block-local functions/impls so their seeds do not taint a test."""
+    """Blank block-local impls and uncalled functions so their seeds do not taint a test."""
     spans: list[tuple[int, int]] = []
+    local_fns: dict[tuple[int, int], str] = {}
     for pattern in (_FN, _IMPL):
         for match in pattern.finditer(body):
             opening = match.end() - 1 if pattern is _IMPL else _function_body_opening(body, match.end())
             if opening is None:
                 continue
-            spans.append((match.start(), _matching_brace(body, opening, counter) + 1))
-    masked = list(body)
-    for start, end in spans:
-        masked[start:end] = ("\n" if char == "\n" else " " for char in masked[start:end])
-    return "".join(masked)
+            span = (match.start(), _matching_brace(body, opening, counter) + 1)
+            spans.append(span)
+            if pattern is _FN:
+                local_fns[span] = match.group("name")
+
+    def blank(hidden: Iterable[tuple[int, int]]) -> str:
+        masked = list(body)
+        for start, end in hidden:
+            masked[start:end] = ("\n" if char == "\n" else " " for char in masked[start:end])
+        return "".join(masked)
+
+    hidden = set(spans)
+    visible = blank(hidden)
+    while called := {
+        span for span in hidden & local_fns.keys()
+        if re.search(rf"(?<![\w.:]){re.escape(local_fns[span])}\s*\(", visible)
+    }:
+        hidden -= called
+        visible = blank(hidden)
+    return visible
 
 
 def _impl_method_bodies(body: str, counter: list[int] | None = None) -> list[str]:
@@ -455,14 +471,14 @@ def discover_pg_inventory(
     globs and ``use`` re-exports. A body-local import can start at a module-scope
     alias, and a path starting at a child module is relative to that module.
     Test and helper bodies use the same reference extractor and both mask
-    block-local functions and impls. A test that re-runs the test binary
+    block-local impls and the block-local functions they never call. A test that re-runs the test binary
     (``current_exe`` with ``--exact``) needs PG when a test named by a string
     literal it reaches does; naming no resolvable test is an unanalysable finding.
 
     Self-exec evidence follows named associated and Self:: calls with call-local
     string arguments; unrelated impl methods lend no raw literals.
 
-    Out of scope are block-local call graphs, value-receiver dispatch and PG method
+    Out of scope are value-receiver dispatch and PG method
     dispatch (PG reach treats an impl as one type-level item), plus UFCS
     receivers containing generic, tuple, reference, or ``dyn`` type syntax. A
     real Rust parser would be required to cover those forms without broad false
