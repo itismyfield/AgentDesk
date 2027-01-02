@@ -16,7 +16,7 @@ use super::replay::{
     self, Error, Evidence, Post, Progress, Projection, Replay, SteeredInputs, Transport,
     abandon_image, guarded, post_recorded,
 };
-use super::saved_cards::Shift;
+use super::saved_cards::{Shift, same_card};
 use super::translate::{ThoughtPiece, Translations};
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::dialect::Dialect;
@@ -729,7 +729,9 @@ impl<'a> LiveReplay<'a> {
         let posted = card.is_some_and(|index| live.cards[index].receipt.is_some());
         if let Some(index) = card {
             let old = &live.cards[index];
-            if old.body_offset != activity.body_offset {
+            if old.body_offset != activity.body_offset
+                && !same_card(old, &write.payload, image.as_ref())
+            {
                 return Err(damage("agy activity moved within its turn").into());
             }
             if old.omitted() || old.translated_payload.is_some() {
@@ -1555,8 +1557,9 @@ impl CardChanges {
     pub(super) fn retain(&mut self, card: &mut VisibleCard) -> bool {
         let activity = &card.activity;
         let key = (activity.ordinal, activity.piece);
+        let existed = self.seen.contains_key(&key);
         match publication(
-            self.seen.contains_key(&key) || card.image.is_some(),
+            existed || card.image.is_some(),
             self.hidden_through,
             activity.ordinal,
             card.show,
@@ -1578,7 +1581,7 @@ impl CardChanges {
                     return false;
                 }
                 previous.clone_from(&activity.payload);
-                if activity.piece >= SPEECH_PIECE {
+                if !existed && activity.piece >= SPEECH_PIECE {
                     self.posted.insert(activity.body_offset);
                 }
                 card.show = true;
