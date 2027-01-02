@@ -89,7 +89,7 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
     {
         return reject("부모 채널은 바꿀 수 없어요. 스레드 번호를 지정해 주세요.".into()).await;
     }
-    let agy = data.provider == ProviderKind::Antigravity;
+    let agy = data.provider.stream_only();
     let Some((mode, gate)) = mode.zip(gate) else {
         let old = agy && super::channel_restart::keeps_old(data, channel).await;
         let now = current_mode(&data.provider, channel.get(), old);
