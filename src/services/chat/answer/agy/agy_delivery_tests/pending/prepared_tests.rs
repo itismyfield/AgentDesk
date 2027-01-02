@@ -4662,7 +4662,15 @@ fn screen_watch_missing_dir_warns_once_per_path_pg() {
                 .is_ok()
         );
 
-        (db, authority, pool, shared, gate, Wire::default(), missing_b)
+        (
+            db,
+            authority,
+            pool,
+            shared,
+            gate,
+            Wire::default(),
+            missing_b,
+        )
     });
 
     let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
