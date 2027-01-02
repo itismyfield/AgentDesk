@@ -171,7 +171,7 @@ pub(crate) async fn reconcile_post(
             Err(error) => return error,
         };
         if page.is_empty() {
-            return CardPostReconcile::Ambiguous(
+            return CardPostReconcile::Missing(
                 "empty Discord history cannot disprove task-card POST-then-delete".into(),
             );
         }
@@ -213,7 +213,7 @@ pub(crate) async fn reconcile_post(
         }
         let oldest = page.last().expect("nonempty page checked");
         if oldest.created_at <= post_started_at || page.len() < PAGE_SIZE {
-            return CardPostReconcile::Ambiguous(
+            return CardPostReconcile::Missing(
                 "task-card history reached the attempt boundary without deletion proof".into(),
             );
         }

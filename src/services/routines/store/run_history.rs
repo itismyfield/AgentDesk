@@ -58,11 +58,11 @@ impl RoutineStore {
 
     pub async fn latest_runs(&self, routine_ids: &[String]) -> Result<Vec<RoutineRunSummary>> {
         sqlx::query_as(concat!(
-            "WITH latest AS (SELECT DISTINCT ON (routine_id) id,routine_id,status,action,started_at,result_json
+            "WITH latest AS (SELECT DISTINCT ON (routine_id) id,routine_id,status,action,started_at,result_json,error
                 FROM routine_runs WHERE routine_id=ANY($1) ORDER BY routine_id,started_at DESC,created_at DESC,id DESC)
              SELECT id,routine_id,status,action,started_at,
-                CASE WHEN result_json IS NOT NULL OR stopped.key IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
-                    'reason',result_json->'reason','input_thread_id',result_json->'input_thread_id','restart_key',stopped.key
+                CASE WHEN result_json IS NOT NULL OR (status='failed' AND error IS NOT NULL) OR stopped.key IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+                    'reason',COALESCE(result_json->'reason',CASE WHEN status='failed' THEN to_jsonb(error) END),'input_thread_id',result_json->'input_thread_id','restart_key',stopped.key
                 )) END AS result_json
              FROM latest CROSS JOIN LATERAL (SELECT ",restart_key!("latest.routine_id")," AS key) stopped ORDER BY routine_id"
         ))

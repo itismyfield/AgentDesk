@@ -73,7 +73,9 @@ pub(in crate::services::chat) const MESSENGER: Messenger = Messenger {
     archive_threads: |cache, _| offline(cache, "archive_threads", ()),
     safety_reset: |_| None,
     typing: |cache, _| Box::pin(async move { no_http(cache, "typing") }),
-    open_thread: |cache, _, _, _| Box::pin(async move { no_http(cache, "open_thread") }),
+    open_thread: |cache, _, _, _| {
+        Box::pin(async move { no_http(cache, "open_thread").map_err(|error| (0, error)) })
+    },
     close_thread: |cache, _| Box::pin(async move { no_http(cache, "close_thread") }),
 };
 

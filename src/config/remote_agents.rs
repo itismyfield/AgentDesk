@@ -69,8 +69,12 @@ pub fn is_pull(service: &str) -> bool {
     pull_services().contains(&service)
 }
 
+pub fn is_hourly_pickup(service: &str) -> bool {
+    matches!(service, "gemini" | "duet-2" | "duet-3")
+}
+
 pub fn request_timeout_secs(service: &str, personal: bool) -> i32 {
-    if service == "gemini" {
+    if is_hourly_pickup(service) {
         7200
     } else if personal {
         2400
