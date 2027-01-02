@@ -174,7 +174,7 @@ pub(crate) fn update_private_config(
     Ok(true)
 }
 
-fn publish_private(target: &Path, contents: &str) -> io::Result<()> {
+pub fn publish_private(target: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     #[cfg(unix)]
     let prepared = crate::domain::atomic_write::prepare_with_permissions(
         target,

@@ -2,7 +2,6 @@ use crate::services::session_host::{resolve_session_temp_path, session_temp_path
 use std::{
     collections::HashMap,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
@@ -139,34 +138,17 @@ pub(crate) fn atomic_replace_preserving_permissions(path: &Path, data: &str) -> 
     let permissions = fs::metadata(path)
         .map_err(|error| format!("stat {}: {error}", path.display()))?
         .permissions();
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let temp_path = path.with_file_name(format!(
-        ".{file_name}.{}.continuation.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .map_err(|error| format!("create {}: {error}", temp_path.display()))?;
-        file.write_all(data.as_bytes())
-            .map_err(|error| format!("write {}: {error}", temp_path.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("sync {}: {error}", temp_path.display()))?;
-        fs::set_permissions(&temp_path, permissions)
-            .map_err(|error| format!("chmod {}: {error}", temp_path.display()))?;
-        #[cfg(not(unix))]
-        fs::remove_file(path).map_err(|error| format!("remove {}: {error}", path.display()))?;
-        fs::rename(&temp_path, path).map_err(|error| format!("replace {}: {error}", path.display()))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    result
+    crate::domain::atomic_write::prepare_with_permissions(path, data, permissions)
+        .and_then(|prepared| prepared.publish())
+        .map(drop)
+        .map_err(|failure| {
+            format!(
+                "{} {}: {}",
+                failure.stage.prefix(),
+                path.display(),
+                failure.error
+            )
+        })
 }
 
 fn persist_claude_continuation_session_files(
@@ -554,6 +536,40 @@ mod tests {
                 .unwrap()
                 .contains(&later_session_id)
         );
+    }
+
+    #[test]
+    fn atomic_replace_preserving_permissions_uses_common_atomic_write_and_keeps_original_on_rename_fault()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launch.sh");
+        fs::write(&path, "original\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
+        }
+
+        let fault = crate::domain::atomic_write::rename_fault::Armed::new(&path);
+        let err = atomic_replace_preserving_permissions(&path, "updated\n");
+        assert!(err.is_err(), "rename fault must fail atomic replacement");
+        assert_eq!(fault.evidence().0, 1);
+        drop(fault);
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        atomic_replace_preserving_permissions(&path, "updated\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "updated\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o751
+            );
+        }
     }
 }
 

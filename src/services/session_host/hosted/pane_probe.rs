@@ -69,25 +69,11 @@ impl ProcessOs for HostOs {
         provenance::process_argv(pid)
     }
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
-        #[cfg(unix)]
-        {
-            let pid = i32::try_from(pid)
-                .ok()
-                .filter(|pid| *pid > 0)
-                .ok_or(RestoreUnverified::ProcessUnreadable)?;
-            let result = unsafe { libc::kill(pid, 0) };
-            if result == 0 {
-                return Ok(true);
-            }
-            match std::io::Error::last_os_error().raw_os_error() {
-                Some(libc::ESRCH) => Ok(false),
-                Some(libc::EPERM) => Ok(true),
-                _ => Err(RestoreUnverified::ProcessUnreadable),
-            }
-        }
-        #[cfg(windows)]
-        {
-            Ok(provenance::running_process(pid)?.is_some())
+        use crate::services::process::{ProcessGroupProbe, process_presence};
+        match process_presence(pid) {
+            ProcessGroupProbe::Live => Ok(true),
+            ProcessGroupProbe::Gone => Ok(false),
+            ProcessGroupProbe::ProbeError => Err(RestoreUnverified::ProcessUnreadable),
         }
     }
 
@@ -239,4 +225,44 @@ fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
             .map(PathBuf::from)
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    use std::cell::RefCell;
+
+    #[tokio::test]
+    async fn host_os_exists_maps_live_gone_and_invalid_pid() {
+        assert_eq!(HostOs.exists(std::process::id()), Ok(true));
+        assert_eq!(HostOs.exists(0), Err(RestoreUnverified::ProcessUnreadable));
+        assert_eq!(
+            HostOs.exists(u32::MAX),
+            Err(RestoreUnverified::ProcessUnreadable)
+        );
+
+        let child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit 0"])
+                .spawn()
+                .unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let dead_pid = child.id();
+        let child = RefCell::new(child);
+        poll_within(
+            async || match child.borrow_mut().try_wait() {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err("child has not exited yet".into()),
+                Err(error) => Err(format!("try_wait failed: {error}")),
+            },
+            WAIT_CAP,
+            "reap short-lived child process",
+        )
+        .await
+        .unwrap();
+        assert_eq!(HostOs.exists(dead_pid), Ok(false));
+    }
 }

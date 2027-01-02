@@ -70,7 +70,7 @@ fn preparation_preserves_an_existing_temp_file() {
     let temp = dir.path().join(".state.json.tmp");
     fs::write(&temp, "existing temporary file").unwrap();
 
-    let error = create_temp(&temp).unwrap_err();
+    let error = create_temp(&temp, None).unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(
@@ -103,5 +103,36 @@ fn failed_rename_removes_the_temp_file() {
 
     assert_eq!(error.stage, Stage::Rename);
     assert!(path.is_dir());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn prepare_accepts_non_utf8_bytes_and_applies_permissions_on_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blob.bin");
+    fs::write(&path, [0xffu8, 0x00, 0xfe]).unwrap();
+
+    let next = [0x80u8, 0xff, 0x01, 0x02];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let prepared =
+            prepare_with_permissions(&path, &next, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            prepared.file().metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        prepared.publish().unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        prepare(&path, &next).unwrap().publish().unwrap();
+    }
+
+    assert_eq!(fs::read(&path).unwrap(), next);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

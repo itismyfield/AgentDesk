@@ -17,28 +17,6 @@ fn capture_file_snapshot(path: &Path) -> std::io::Result<FileSnapshot> {
     }
 }
 
-fn temp_write_path(path: &Path) -> PathBuf {
-    let file_name = path
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "settings.tmp".to_string());
-    path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()))
-}
-
-fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temp_path = temp_write_path(path);
-    let result =
-        crate::utils::secret_file::write_secret_file_preserving_parent_mode(&temp_path, bytes)
-            .and_then(|()| fs::rename(&temp_path, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    result
-}
-
 fn restore_file_snapshot(path: &Path, snapshot: &FileSnapshot) -> std::io::Result<()> {
     match snapshot {
         FileSnapshot::Missing | FileSnapshot::NotFile => match fs::metadata(path) {
@@ -47,7 +25,7 @@ fn restore_file_snapshot(path: &Path, snapshot: &FileSnapshot) -> std::io::Resul
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err),
         },
-        FileSnapshot::Bytes(bytes) => write_bytes_atomically(path, bytes),
+        FileSnapshot::Bytes(bytes) => crate::utils::secret_file::publish_private(path, bytes),
     }
 }
 
@@ -177,7 +155,7 @@ fn persist_bot_auth_to_yaml_checked(
 
     let rendered = patch_bot_settings_yaml(&original, config, &bot_name, owner_id_to_set, settings)
         .map_err(|err| config_io_error(&path, err))?;
-    write_bytes_atomically(&path, rendered.as_bytes())?;
+    crate::utils::secret_file::publish_private(&path, rendered.as_bytes())?;
     Ok(true)
 }
 
@@ -235,7 +213,7 @@ fn save_runtime_bot_settings_checked(
         return restore_file_snapshot(path, &FileSnapshot::Missing);
     }
     let rendered = serde_json::to_vec_pretty(&obj).map_err(|err| config_io_error(path, err))?;
-    write_bytes_atomically(path, &rendered)
+    crate::utils::secret_file::publish_private(path, &rendered)
 }
 
 fn try_save_bot_settings(
@@ -822,5 +800,61 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn settings_write_uses_common_atomic_write_and_rolls_back_on_rename_fault() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let yaml_path = crate::runtime_layout::config_file_path(root.path());
+        fs::create_dir_all(yaml_path.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                yaml_path.parent().unwrap(),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        fs::write(&yaml_path, FIXTURE).unwrap();
+        let json_path = bot_settings_path().unwrap();
+        fs::create_dir_all(json_path.parent().unwrap()).unwrap();
+        fs::write(&json_path, "{}").unwrap();
+
+        let mut settings = load_bot_settings(BOT_TOKEN);
+        settings.require_mention_channel_ids = vec![4242];
+        settings
+            .channel_model_overrides
+            .insert("42".into(), "sonnet".into());
+
+        let fault = crate::services::chat::runtime_store::rename_fault::Armed::new(&json_path);
+        let err = settings.try_save_bot_settings(BOT_TOKEN);
+        assert!(err.is_err(), "rename fault on json must fail settings save");
+        assert!(fault.evidence().0 >= 1);
+        drop(fault);
+
+        assert_eq!(fs::read_to_string(&yaml_path).unwrap(), FIXTURE);
+        assert_eq!(fs::read_to_string(&json_path).unwrap(), "{}");
+        let leftover_tmp = fs::read_dir(yaml_path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().contains(".tmp"));
+        assert!(!leftover_tmp, "no temp files should remain after rollback");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&yaml_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(yaml_path.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+        }
     }
 }

@@ -1,4 +1,5 @@
 use crate::services::chat::restart_report::RestartReportContext;
+use crate::services::process::{ProcessGroupProbe, process_presence};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ impl QuickRestartOutcome {
 trait QuickRestartEffects {
     fn monotonic(&self) -> Duration;
     fn sleep(&self, duration: Duration);
-    fn process_alive(&self, pid: u32) -> bool;
+    fn process_presence(&self, pid: u32) -> ProcessGroupProbe;
     fn stdout(&self, line: String);
     fn stderr(&self, line: String);
     fn terminal_proof(&self, root: &Path, nonce: &str) -> RestartTerminalProof;
@@ -68,23 +69,8 @@ impl QuickRestartEffects for ProductionEffects {
         std::thread::sleep(duration);
     }
 
-    fn process_alive(&self, pid: u32) -> bool {
-        #[cfg(unix)]
-        {
-            let status = std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-            matches!(status, Ok(status) if status.success())
-        }
-        #[cfg(not(unix))]
-        {
-            let status = std::process::Command::new("tasklist")
-                .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-                .output();
-            matches!(status, Ok(output) if String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
-        }
+    fn process_presence(&self, pid: u32) -> ProcessGroupProbe {
+        process_presence(pid)
     }
 
     fn stdout(&self, line: String) {
@@ -108,7 +94,7 @@ fn process_is_gone(root: &Path, effects: &impl QuickRestartEffects) -> bool {
     let Ok(pid) = pid_str.trim().parse::<u32>() else {
         return false;
     };
-    !effects.process_alive(pid)
+    effects.process_presence(pid) == ProcessGroupProbe::Gone
 }
 
 fn wait_for_created_marker(
@@ -228,6 +214,8 @@ mod tests {
     #[derive(Debug)]
     enum ProbeAction {
         Alive,
+        ProbeError,
+        Gone,
         PublishPersistedAndGone(std::path::PathBuf, String),
     }
 
@@ -263,12 +251,14 @@ mod tests {
             self.now.set(self.now.get() + self.sleep_advance);
         }
 
-        fn process_alive(&self, _pid: u32) -> bool {
+        fn process_presence(&self, _pid: u32) -> ProcessGroupProbe {
             match std::mem::replace(&mut *self.probe_action.borrow_mut(), ProbeAction::Alive) {
-                ProbeAction::Alive => true,
+                ProbeAction::Alive => ProcessGroupProbe::Live,
+                ProbeAction::ProbeError => ProcessGroupProbe::ProbeError,
+                ProbeAction::Gone => ProcessGroupProbe::Gone,
                 ProbeAction::PublishPersistedAndGone(root, nonce) => {
                     write_terminal(&root, "restart_persisted", &nonce);
-                    false
+                    ProcessGroupProbe::Gone
                 }
             }
         }
@@ -473,5 +463,98 @@ mod tests {
         assert_eq!(result, WaitTermination::TimeoutWithoutProof);
         assert_eq!(fs::read(marker.path()).unwrap(), before);
         assert_eq!(*recorder.sleeps.borrow(), vec![POLL_INTERVAL]);
+    }
+
+    #[test]
+    fn probe_error_keeps_waiting_while_gone_terminates_without_proof() {
+        let root = tempfile::tempdir().unwrap();
+        write_pid(root.path());
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
+
+        let recorder = Recorder::default();
+        *recorder.probe_action.borrow_mut() = ProbeAction::ProbeError;
+        let result = wait_for_created_marker(root.path(), &marker, &recorder);
+        assert_eq!(result, WaitTermination::TimeoutWithoutProof);
+        assert_eq!(*recorder.sleeps.borrow(), vec![POLL_INTERVAL]);
+
+        let gone_recorder = Recorder::default();
+        *gone_recorder.probe_action.borrow_mut() = ProbeAction::Gone;
+        let gone_result = wait_for_created_marker(root.path(), &marker, &gone_recorder);
+        assert_eq!(gone_result, WaitTermination::ProcessGoneWithoutProof);
+    }
+
+    #[tokio::test]
+    async fn production_liveness_probe_does_not_treat_unreadable_or_eperm_pid_as_gone() {
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        let pid_path = runtime.join("dcserver.pid");
+        let effects = ProductionEffects(Instant::now());
+
+        fs::write(&pid_path, format!("{}\n", u32::MAX)).unwrap();
+        assert!(
+            !process_is_gone(root.path(), &effects),
+            "out-of-range unreadable PID must not be reported as gone"
+        );
+
+        #[cfg(unix)]
+        {
+            // SAFETY: signal 0 performs only a kernel existence/permission check on PID 1.
+            let rc = unsafe { libc::kill(1, 0) };
+            if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+                fs::write(&pid_path, "1\n").unwrap();
+                assert!(
+                    !process_is_gone(root.path(), &effects),
+                    "EPERM on live PID must not be reported as gone"
+                );
+            }
+        }
+
+        fs::write(&pid_path, "0\n").unwrap();
+        assert!(
+            !process_is_gone(root.path(), &effects),
+            "zero PID probe error must not be reported as gone"
+        );
+
+        fs::write(&pid_path, format!("{}\n", std::process::id())).unwrap();
+        assert!(
+            !process_is_gone(root.path(), &effects),
+            "current live process must not be reported as gone"
+        );
+
+        let child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit 0"])
+                .spawn()
+                .unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let dead_pid = child.id();
+        let child = RefCell::new(child);
+        poll_within(
+            async || match child.borrow_mut().try_wait() {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err("child has not exited yet".into()),
+                Err(error) => Err(format!("try_wait failed: {error}")),
+            },
+            WAIT_CAP,
+            "reap short-lived child process",
+        )
+        .await
+        .unwrap();
+        fs::write(&pid_path, format!("{dead_pid}\n")).unwrap();
+        assert!(
+            process_is_gone(root.path(), &effects),
+            "reaped child PID must be reported as gone"
+        );
     }
 }

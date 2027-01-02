@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use super::child_group::{ProcessGroupProbe, unix_process_presence};
+use super::child_group::{ProcessGroupProbe, process_presence};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProcessIdentity {
@@ -36,7 +36,7 @@ impl ProcessIdentity {
 
     pub fn probe(&self, pid: u32) -> ProcessIdentityProbe {
         #[cfg(unix)]
-        match unix_process_presence(pid) {
+        match process_presence(pid) {
             ProcessGroupProbe::Gone => return ProcessIdentityProbe::GoneOrReused,
             ProcessGroupProbe::ProbeError => return ProcessIdentityProbe::ProbeError,
             ProcessGroupProbe::Live => {}
