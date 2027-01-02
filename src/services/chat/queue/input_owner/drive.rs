@@ -866,12 +866,6 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
         .map(|(front, timed, _)| (front, timed))
 }
 
-fn routine(item: &PendingQueueItem) -> bool {
-    item.queued_execution().is_some_and(|ctx| {
-        crate::domain::agent_handoff::is_routine_input(ctx["source"].as_str(), ctx.get("metadata"))
-    })
-}
-
 async fn next_grant<'a>(
     lane: &'a Lane,
     drive: &Drive,
@@ -935,15 +929,15 @@ async fn next_grant<'a>(
             let acp = owner
                 .provider()
                 .is_some_and(|provider| uses_relay(&provider, channel));
-            if eligible.is_none()
+            if running
+                && eligible.is_none()
                 && let Some(waiting) = front.as_ref()
-                && (running || routine(&waiting.1))
             {
                 let source = (waiting.1.message_id, waiting.1.queued_generation);
-                let waits = running && (acp || owner.waits_for_turn(0));
+                let waits = acp || owner.waits_for_turn(0);
                 let starting = (acp || !waits) && owner.front_outstanding();
-                let moved = !starting
-                    && owner.prefer_person(waiting, |text| !running || acp || joins_text(text))?;
+                let moved =
+                    !starting && owner.prefer_person(waiting, |text| acp || joins_text(text))?;
                 if waits && (acp || !moved) {
                     return Ok(Err(Some(FrontState {
                         source,

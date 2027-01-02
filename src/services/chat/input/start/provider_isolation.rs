@@ -161,14 +161,9 @@ pub(super) fn has_delivery_options(metadata: Option<&serde_json::Value>) -> bool
     metadata_silent_flag(metadata) || metadata_delivery_bot(metadata).is_some()
 }
 
-pub(in crate::services::chat) fn can_steer(
-    source: Option<&str>,
-    metadata: Option<&serde_json::Value>,
-) -> bool {
-    use crate::domain::agent_handoff::{InterruptPolicy, is_routine_input};
-    !has_delivery_options(metadata)
-        && !InterruptPolicy::waits_for_turn(metadata)
-        && !is_routine_input(source, metadata)
+pub(in crate::services::chat) fn can_steer(metadata: Option<&serde_json::Value>) -> bool {
+    use crate::domain::agent_handoff::InterruptPolicy;
+    !has_delivery_options(metadata) && !InterruptPolicy::waits_for_turn(metadata)
 }
 
 pub fn metadata_silent_flag(metadata: Option<&serde_json::Value>) -> bool {

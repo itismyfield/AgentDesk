@@ -19,30 +19,13 @@ pub(super) struct Request<'a> {
     pub reservation: HeadlessTurnReservation,
 }
 
-fn frame(
-    text: &str,
-    owner: u64,
-    name: &str,
-    source: Option<&str>,
-    metadata: Option<&serde_json::Value>,
-) -> String {
-    let mut metadata = metadata.cloned();
-    if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
-        fields.remove("human_input");
-    }
-    let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
-    let context = build_headless_trigger_context(source, metadata.as_ref());
-    let body = render_input_chunks(&[], context, decision_drain::turn_input(text));
-    super::super::input_payload::steering_frame("http_start", owner, name, &body)
-}
-
 impl Request<'_> {
     pub(super) async fn steer(&self) -> Option<SteeringOffer> {
         use crate::services::chat::input::busy_send::acp_steer;
         if !acp_steer::steerable(&self.shared.provider, self.channel.get()) {
             return None;
         }
-        if !can_steer(self.source, self.metadata) {
+        if !can_steer(self.metadata) {
             return Some(SteeringOffer::Queue);
         }
         acp_steer::offer_body(
@@ -51,28 +34,17 @@ impl Request<'_> {
             self.reservation.user_msg_id().get(),
             self.text,
             async {
-                let frame = frame(
-                    self.text,
-                    self.owner.get(),
+                Some(input_payload::headless_steering(
+                    self.reservation.user_msg_id(),
+                    self.owner,
                     self.owner_name,
+                    self.text,
                     self.source,
                     self.metadata,
-                );
-                Some((frame, self.queued_input()))
+                ))
             },
         )
         .await
-    }
-
-    fn queued_input(&self) -> crate::services::turn_orchestrator::Intervention {
-        crate::services::chat::mailbox_ops::soft_input(
-            self.reservation.user_msg_id(),
-            self.owner,
-            decision_drain::turn_input(self.text),
-            self.metadata,
-            Some("http_start"),
-            build_headless_trigger_context(self.source, self.metadata),
-        )
     }
 
     pub(super) async fn offer_busy(
@@ -94,7 +66,13 @@ impl Request<'_> {
                 "queued input cannot preserve delivery options".into(),
             ));
         }
-        let entry = self.queued_input();
+        let entry = input_payload::headless_input(
+            self.reservation.user_msg_id(),
+            self.owner,
+            self.text,
+            self.source,
+            self.metadata,
+        );
         let outcome =
             mailbox_enqueue_intervention(self.shared, self.provider, self.channel, entry).await;
         if !outcome.enqueued || outcome.persistence_error.is_some() {

@@ -3178,7 +3178,7 @@ fn restarted_turns(restart: Restart) {
                     queue_item(channel, routine, 1, 5, "routine".to_owned()),
                     "routine".into(),
                     json!({"origin":"headless","source":"wake-watch",
-                        "metadata":{"routine_id":"fixture"}}),
+                        "metadata":{"routine_id":"fixture","interrupt_policy":"next_turn"}}),
                 )
                 .await
                 .unwrap();

@@ -1,4 +1,4 @@
-use crate::domain::agent_handoff::InterruptPolicy;
+use crate::services::chat::input::start::provider_isolation::can_steer;
 use crate::services::turn_orchestrator::PendingQueueItem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,10 +29,11 @@ pub(in crate::services::chat) fn joins_text(text: &str) -> bool {
 }
 
 pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
-    item.queued_execution().is_none_or(|context| {
-        InputOrigin::from_context(Some(context)) == InputOrigin::Imessage
-            && !InterruptPolicy::waits_for_turn(context.get("metadata"))
-    }) && !item.author_is_bot
+    let context = item.queued_execution();
+    matches!(
+        InputOrigin::from_context(context),
+        InputOrigin::Discord | InputOrigin::Imessage | InputOrigin::HttpStart
+    ) && can_steer(context.and_then(|ctx| ctx.get("metadata")))
         && item.pending_uploads.is_empty()
         && !item.text.trim().is_empty()
         && joins_text(&item.text)

@@ -66,7 +66,6 @@ pub(super) async fn wait_for_turn(
     use crate::services::chat::agy_delivery::projection::save_steering;
     use crate::services::chat::input::busy_send::acp_steer;
     use crate::services::chat::runtime_store::dispatched;
-    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(false);
     };
@@ -90,27 +89,12 @@ pub(super) async fn wait_for_turn(
         && crate::services::chat::queue::input_owner::origin::steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
         && shared.joins_turn(channel).await
-        && let Some(input) = queued_input(shared, id, item, context).await?
+        && let Some((input, queued)) = queued_input(shared, id, item, context).await?
     {
         let claim = claim_turn(mailbox, item.message_id, front)
             .await?
             .ok_or("front changed")?;
         let target = (channel, seat.as_ref());
-        let queued = match context {
-            None => pending_queue_item_to_intervention(
-                item.clone(),
-                std::time::SystemTime::now(),
-                std::time::Instant::now(),
-            ),
-            Some(context) => crate::services::chat::mailbox_ops::soft_input(
-                item.message_id.into(),
-                item.author_id.into(),
-                item.text.clone(),
-                context.get("metadata"),
-                Some("http_start"),
-                None,
-            ),
-        };
         let saved = save_steering(id, &input, &queued);
         let offer = acp_steer::submit(shared, target, pool, item.message_id, (input, saved)).await;
         if offer == SteeringOffer::Joined {
@@ -173,9 +157,10 @@ async fn queued_input(
     channel: ChannelId,
     item: &PendingQueueItem,
     context: Option<&serde_json::Value>,
-) -> Result<Option<String>, Failure> {
+) -> Result<Option<(String, crate::services::turn_orchestrator::Intervention)>, Failure> {
     use crate::domain::ids::UserId;
     use crate::services::chat::{input::input_payload, queue_dispatch::kickoff::queued_owner_name};
+    use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     if shared
         .core
         .lock()
@@ -191,25 +176,48 @@ async fn queued_input(
             let name = queued_owner_name(shared, channel, UserId::new(item.author_id)).await;
             let body =
                 input_payload::busy_body(channel.get(), item, shared.pg_pool.as_ref()).await?;
-            Ok(Some(input_payload::steering_frame(
-                "discord",
-                item.author_id,
-                &name,
-                &body,
-            )))
+            let frame = input_payload::steering_frame("discord", item.author_id, &name, &body);
+            let queued = pending_queue_item_to_intervention(
+                item.clone(),
+                std::time::SystemTime::now(),
+                std::time::Instant::now(),
+            );
+            Ok(Some((frame, queued)))
         }
-        (InputOrigin::Imessage, Some(source)) => {
+        (InputOrigin::Imessage, Some(ctx)) => {
             if imessage_claim(shared, channel, item, context)
                 .await
                 .is_err()
             {
                 return Ok(None);
             }
-            let source = source["source"].as_str().ok_or("input source missing")?;
+            let source = ctx["source"].as_str().ok_or("input source missing")?;
             let name = format!("{source}:{}", item.author_id);
-            let author = item.author_id;
-            Ok(Some(input_payload::steering_frame(
-                source, author, &name, &item.text,
+            let frame = input_payload::steering_frame(source, item.author_id, &name, &item.text);
+            let queued = crate::services::chat::mailbox_ops::soft_input(
+                item.message_id.into(),
+                item.author_id.into(),
+                item.text.clone(),
+                ctx.get("metadata"),
+                Some("http_start"),
+                None,
+            );
+            Ok(Some((frame, queued)))
+        }
+        (InputOrigin::HttpStart, Some(ctx)) => {
+            let source = ctx["source"].as_str();
+            let name = ctx["request_owner_name"]
+                .as_str()
+                .or(source)
+                .unwrap_or("system");
+            let owner = ctx["request_owner"].as_u64().unwrap_or(item.author_id);
+            Ok(Some(input_payload::headless_steering(
+                item.message_id.into(),
+                owner.into(),
+                name,
+                &item.text,
+                source,
+                ctx.get("metadata"),
             )))
         }
         _ => Ok(None),
