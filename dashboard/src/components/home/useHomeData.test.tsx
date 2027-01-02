@@ -154,6 +154,23 @@ describe("home data", () => {
     await act(async () => root.unmount());
   });
 
+  it("counts the read of a restarted agent toward the gap before the next one", async () => {
+    vi.useFakeTimers();
+    vi.mocked(request).mockClear();
+    vi.mocked(request).mockResolvedValue({ status: "working" });
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe ids={["a"]} />));
+    await act(async () => { emit("agent", "a"); vi.advanceTimersByTime(28_000); });
+    await act(async () => root.render(<Probe ids={[]} />));
+    await act(async () => root.render(<Probe ids={["a"]} />));
+    expect(reads()).toEqual(["a", "a"]);
+    await act(async () => { emit("agent", "a"); vi.advanceTimersByTime(29_000); });
+    expect(reads()).toEqual(["a", "a"]);
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(reads()).toEqual(["a", "a", "a"]);
+    await act(async () => root.unmount());
+  });
+
   it("does not read an agent the surrounding shell is already watching", async () => {
     vi.mocked(request).mockClear();
     const root = createRoot(document.createElement("div"));
