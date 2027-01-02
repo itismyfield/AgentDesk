@@ -7,6 +7,7 @@ use crate::services::chat::cards::receipt::{
     self, At, By, CONTINUE, MISSING_FILES, NOTICE, Opened, Receipt, ResendAttachments, binding,
     bound, bound_agent, continuation_token, menu_token, publish_button, resend_model,
 };
+use crate::services::chat::discord_a2ui;
 use crate::services::chat::input::start::attachments::AttachmentDescriptor;
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
@@ -293,7 +294,7 @@ impl SharedData {
             json!([{"id":"root","component":"Text","text":notice}])
         };
         let card = json!({"version":"1.0","createSurface":{
-            "surfaceId":"resend","catalogId":super::a2ui::CATALOG,"oneShot":true,
+            "surfaceId":"resend","catalogId":crate::services::chat::a2ui::CATALOG,"oneShot":true,
             "dataModel":model.unwrap_or_else(|| json!({})),"components":components
         }});
         publish_card(
@@ -341,10 +342,9 @@ async fn publish_card(
             .await
             .map_err(|_| Code::BAD_GATEWAY)
     };
-    let rendered = surface.card(token, 0, Phase::Live);
+    let rendered = discord_a2ui::card(&surface, token, 0, Phase::Live);
     let fallback = rendered.is_err();
-    let all = surface.unbounded(token, 0).map_err(PostError::Invalid)?;
-    let controls = !all.controls.is_empty();
+    let controls = !surface.controls().map_err(PostError::Invalid)?.is_empty();
     if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
         return Err(PostError::InteractiveBotMismatch);
     }
@@ -381,7 +381,7 @@ async fn publish_card(
             if !keep(message.id.get(), &[]).await {
                 if controls
                     && resend.is_none()
-                    && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
+                    && let Ok(closed) = discord_a2ui::card(&surface, token, 0, Phase::Disabled)
                 {
                     let _ = dispatch_channel_edit(
                         http,
@@ -764,7 +764,7 @@ async fn project(
         _ if card.closed => Phase::Disabled,
         _ => Phase::Live,
     };
-    let Ok(rendered) = surface.card(token, card.revision, phase) else {
+    let Ok(rendered) = discord_a2ui::card(&surface, token, card.revision, phase) else {
         return Ok(cards::displayed(pool, token, shown, View::Hidden).await?);
     };
     let mut body = json!(rendered.message);
@@ -856,14 +856,13 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     let Some(card) = receipt::open(pool, at, data.provider.as_str(), bound).await? else {
         return Ok(None);
     };
-    if card
-        .surface
-        .card(at.token, at.revision, Phase::Live)
-        .is_err()
-    {
+    if discord_a2ui::card(&card.surface, at.token, at.revision, Phase::Live).is_err() {
         return Ok(None);
     }
-    Ok(card.form()?.map(|form| json!({"type":9,"data":form.data})))
+    let id = format!("a2m:{}:{}:{}", at.token, at.revision, at.index);
+    Ok(card
+        .form()?
+        .map(|form| json!({"type":9,"data":discord_a2ui::modal_data(&form.form, &id)})))
 }
 
 async fn submit(m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
