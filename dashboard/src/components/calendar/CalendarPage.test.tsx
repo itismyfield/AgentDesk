@@ -178,7 +178,37 @@ it("closes only the open list or confirmation on Escape and keeps what was typed
   await until(() => expect(document.querySelector("dialog")).toBeNull());
   expect(document.querySelector("textarea")).toBe(notes);
   expect(notes.value).toBe("우유도 사기");
+  for (const keep of [escape, () => press("계속 편집")]) {
+    await escape();
+    await shown("저장하지 않은 내용이 있어요.");
+    await keep();
+    await until(() => expect(document.querySelector("dialog")).toBeNull());
+    expect(document.querySelector("textarea")!.value).toBe("우유도 사기");
+  }
   await escape();
+  await press("버리고 나가기");
+  await until(() => expect(document.querySelector("textarea")).toBeNull());
+  expect(writes).toEqual([]);
+});
+
+it("asks before dropping a record being written, and closes an untouched one at once", async () => {
+  await render("/calendar?day=2026-12-23", calendar);
+  await shown("정기 점검");
+  await press("기록 추가");
+  await press("취소");
+  await until(() => expect(document.querySelector("textarea")).toBeNull());
+  await press("기록 추가");
+  const title = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "치과");
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await press("취소");
+  await shown("저장하지 않은 내용이 있어요.");
+  await press("계속 편집");
+  expect(title.value).toBe("치과");
+  await press("취소");
+  await press("버리고 나가기");
   await until(() => expect(document.querySelector("textarea")).toBeNull());
   expect(writes).toEqual([]);
 });
