@@ -134,3 +134,91 @@ class ProviderNameTests(unittest.TestCase):
                     self.assertEqual([e["code"] for e in errors], ["provider-names-growth"] if count else [])
                     if count:
                         self.assertIn(f"from 0 to {count}", errors[0]["message"])
+
+
+class ChatProviderNameRatchetTests(unittest.TestCase):
+    def _git(self, repo: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=fixture", "-c", "user.email=fixture@example.test", *args],
+            text=True,
+        ).strip()
+
+    def _init_repo(self, repo: Path, files: dict[str, str]) -> dict:
+        self._git(repo, "init", "-q")
+        (repo / "Cargo.toml").write_text('[package]\nname="sample"\nversion="0.1.0"\n')
+        for rel, content in files.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-qm", "base")
+        return analyze(repo, measure_structure=True)["structure"]
+
+    def test_cross_area_laundering_into_chat_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            base = self._init_repo(repo, {
+                "src/lib.rs": "pub mod services { pub mod other; pub mod chat { pub mod alpha; } }\n",
+                "src/services/other.rs": "pub fn branch(x: &str) -> bool { x == \"codex\" }\n",
+                "src/services/chat/alpha.rs": "pub fn branch(_x: &str) -> bool { false }\n",
+            })
+            (repo / "src/services/other.rs").write_text("pub fn branch(_x: &str) -> bool { false }\n")
+            (repo / "src/services/chat/alpha.rs").write_text("pub fn branch(x: &str) -> bool { x == \"codex\" }\n")
+            head = analyze(repo, measure_structure=True)["structure"]
+            errors = compare(base, head)["errors"]
+            self.assertEqual([e["code"] for e in errors], ["chat-provider-names-growth", "chat-provider-name-added"])
+            self.assertEqual(errors[1]["file"], "src/services/chat/alpha.rs")
+
+    def test_intra_chat_file_laundering_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            base = self._init_repo(repo, {
+                "src/lib.rs": "pub mod services { pub mod chat { pub mod alpha; pub mod beta; } }\n",
+                "src/services/chat/alpha.rs": "pub fn branch(x: &str) -> bool { x == \"claude\" || x == \"codex\" }\n",
+                "src/services/chat/beta.rs": "pub fn branch(x: &str) -> bool { x == \"claude\" }\n",
+            })
+            (repo / "src/services/chat/alpha.rs").write_text("pub fn branch(x: &str) -> bool { x == \"claude\" }\n")
+            (repo / "src/services/chat/beta.rs").write_text("pub fn branch(x: &str) -> bool { x == \"claude\" || x == \"codex\" }\n")
+            head = analyze(repo, measure_structure=True)["structure"]
+            errors = compare(base, head)["errors"]
+            self.assertEqual([e["code"] for e in errors], ["chat-provider-name-added"])
+            self.assertEqual(errors[0]["file"], "src/services/chat/beta.rs")
+
+    def test_renamed_chat_file_keeps_limit_and_blocks_equal_total_laundering(self):
+        with TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            alpha_prefix = (
+                "pub fn helper_a(v: usize) -> usize { v + 1 }\n"
+                "pub fn helper_b(v: usize) -> usize { v + 2 }\n"
+                "pub fn helper_c(v: usize) -> usize { v + 3 }\n"
+                "pub fn helper_d(v: usize) -> usize { v + 4 }\n"
+            )
+            base = self._init_repo(repo, {
+                "src/lib.rs": "pub mod services { pub mod chat { pub mod alpha; pub mod gamma; } }\n",
+                "src/services/chat/alpha.rs": (
+                    alpha_prefix + 'pub fn branch(x: &str) -> bool { x == "claude" }\n'
+                ),
+                "src/services/chat/gamma.rs": 'pub fn branch(x: &str) -> bool { x == "claude" || x == "codex" }\n',
+            })
+            self._git(repo, "mv", "src/services/chat/alpha.rs", "src/services/chat/beta.rs")
+            (repo / "src/lib.rs").write_text(
+                "pub mod services { pub mod chat { pub mod beta; pub mod gamma; } }\n"
+            )
+            self._git(repo, "add", "-A")
+            self._git(repo, "commit", "-qm", "rename")
+            head = analyze(repo, measure_structure=True)["structure"]
+            moves = renamed_modules(repo, "HEAD~1", "HEAD", base, head)
+            self.assertEqual(compare(base, head, moves)["errors"], [])
+
+            (repo / "src/services/chat/gamma.rs").write_text('pub fn branch(x: &str) -> bool { x == "claude" }\n')
+            (repo / "src/services/chat/beta.rs").write_text(
+                alpha_prefix + 'pub fn branch(x: &str) -> bool { x == "claude" || x == "codex" }\n'
+            )
+            self._git(repo, "add", "-A")
+            self._git(repo, "commit", "-qm", "launder-into-renamed-file")
+            grown = analyze(repo, measure_structure=True)["structure"]
+            grown_moves = renamed_modules(repo, "HEAD~2", "HEAD", base, grown)
+            errors = compare(base, grown, grown_moves)["errors"]
+            self.assertEqual([e["code"] for e in errors], ["chat-provider-name-added"])
+            self.assertEqual(errors[0]["file"], "src/services/chat/beta.rs")
+            self.assertIn("from 1 to 2", errors[0]["message"])

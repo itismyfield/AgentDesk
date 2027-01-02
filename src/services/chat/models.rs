@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::domain::provider::{ProviderKind, SettingMethod};
+use crate::domain::provider::{ModelCatalogSource, ProviderKind, SettingMethod};
 use crate::services::agy_acp::relay::launch::last_model_options;
 
 pub mod auto;
@@ -165,16 +165,21 @@ pub fn model_hint(provider: &ProviderKind) -> String {
 }
 
 pub fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
-    match provider {
-        ProviderKind::Claude => claude::resolved_models(),
-        ProviderKind::Codex => build_codex_model_catalog(),
-        ProviderKind::Antigravity => crate::config::runtime_root()
+    let Ok(entry) = provider.descriptor() else {
+        return Vec::new();
+    };
+    match entry.model_catalog_source {
+        Some(ModelCatalogSource::CuratedAndGatewayCache) => {
+            claude::resolved_models(entry.curated_models)
+        }
+        Some(ModelCatalogSource::LocalModelsCache) => build_codex_model_catalog(),
+        Some(ModelCatalogSource::AcpRecordedOptions) => crate::config::runtime_root()
             .and_then(|root| last_model_options(&root, None))
             .iter()
             .flat_map(|options| options.listed())
             .map(|(id, name)| ModelCatalogEntry::owned(id.clone(), name.clone(), id.clone()))
             .collect(),
-        ProviderKind::Unsupported(_) => Vec::new(),
+        None => Vec::new(),
     }
 }
 

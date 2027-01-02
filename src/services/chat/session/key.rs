@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::SharedData;
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderCompactionAdapter, ProviderKind};
 use crate::services::observability::turn_lifecycle::provider_session_fingerprint;
 use crate::services::provider::runtime::ProviderRuntimeExt;
 
@@ -446,7 +446,7 @@ pub async fn codex_compact_token_limit(
     provider: &ProviderKind,
     model: Option<&str>,
 ) -> Option<u64> {
-    if *provider != ProviderKind::Codex {
+    if provider.compaction_adapter() != Some(ProviderCompactionAdapter::CodexCli) {
         return None;
     }
     let percent = compact_percent(pg_pool).await.value;

@@ -101,15 +101,23 @@ pub async fn waiting_text(notice: &DelayNotice, channel: u64, hold: &HoldNoticeR
     };
     use crate::services::chat::session_canonical_identity::{lookup_hosted, window_instructions};
     let open = if let (DelayNotice::Discord(shared), Some(nonce)) = (notice, &hold.start_nonce)
-        && shared.provider == ProviderKind::Claude
+        && shared
+            .provider
+            .descriptor()
+            .is_ok_and(|entry| entry.choice_prompt.first_launch_consent_notice)
         && let Some(pool) = &shared.pg_pool
-        && let HostedLookup::Found(row) =
-            lookup_hosted(pool, &shared.token_hash, "claude", &channel.to_string()).await
+        && let HostedLookup::Found(row) = lookup_hosted(
+            pool,
+            &shared.token_hash,
+            shared.provider.as_str(),
+            &channel.to_string(),
+        )
+        .await
         && let HostedRecord::Known(run) = row.record
         && run.state == HostedState::Pending
         && run.execution_nonce == *nonce
     {
-        Some(window_instructions(&run))
+        Some((shared.provider.display_name(), window_instructions(&run)))
     } else {
         None
     };
@@ -119,8 +127,8 @@ pub async fn waiting_text(notice: &DelayNotice, channel: u64, hold: &HoldNoticeR
         _ => ("2분째", " 기다리기 어려우면 이 글을 취소해 주세요."),
     };
     let guide = match open {
-        Some(open) => format!(
-            "이 컴퓨터에서 Claude를 처음 켜면 동의 창이 뜰 수 있어요. {open} 화면의 안내를 확인해 주세요."
+        Some((provider, open)) => format!(
+            "이 컴퓨터에서 {provider}를 처음 켜면 동의 창이 뜰 수 있어요. {open} 화면의 안내를 확인해 주세요."
         ),
         None => "준비되면 자동으로 전달해요.".into(),
     };

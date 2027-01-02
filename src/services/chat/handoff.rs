@@ -12,7 +12,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::channel::ChannelInfo;
 use crate::domain::ids::ChannelId;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, provider_for_channel_suffix};
 use crate::services::agents::delegation::{DelegationTerms, RequestStage};
 use crate::services::chat::command_audit::CommandActor;
 use crate::services::session_host::surface_policy::VerifiedSurface;
@@ -284,10 +284,8 @@ impl AgentHandoffTurnResponse {
 }
 
 fn provider_for_channel_kind(channel_kind: AgentHandoffChannelKind) -> ProviderKind {
-    match channel_kind {
-        AgentHandoffChannelKind::Cc => ProviderKind::Claude,
-        AgentHandoffChannelKind::Cdx => ProviderKind::Codex,
-    }
+    provider_for_channel_suffix(channel_kind.as_str())
+        .expect("handoff channel kind must match a catalog channel suffix")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

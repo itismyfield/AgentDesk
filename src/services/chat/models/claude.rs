@@ -6,6 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use super::entry::{ModelCatalogEntry, is_safe_model_selector};
+use crate::domain::provider::{
+    CuratedModelAlias, ModelCatalogSource, curated_model_aliases_for_source,
+};
 use crate::services::chat::runtime_store;
 
 const GATEWAY_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -19,46 +22,9 @@ static OBSERVATION_WRITE: Mutex<()> = Mutex::new(());
 
 type Observations = BTreeMap<String, String>;
 
-#[derive(Clone, Copy)]
-struct CuratedAlias {
-    selector: &'static str,
-    label: &'static str,
+fn default_curated_aliases() -> &'static [CuratedModelAlias] {
+    curated_model_aliases_for_source(ModelCatalogSource::CuratedAndGatewayCache)
 }
-
-const CURATED_ALIASES: &[CuratedAlias] = &[
-    CuratedAlias {
-        selector: "fable",
-        label: "Fable",
-    },
-    CuratedAlias {
-        selector: "opus",
-        label: "Opus",
-    },
-    CuratedAlias {
-        selector: "sonnet",
-        label: "Sonnet",
-    },
-    CuratedAlias {
-        selector: "haiku",
-        label: "Haiku",
-    },
-    CuratedAlias {
-        selector: "fable[1m]",
-        label: "Fable (extended context)",
-    },
-    CuratedAlias {
-        selector: "sonnet[1m]",
-        label: "Sonnet (extended context)",
-    },
-    CuratedAlias {
-        selector: "opus[1m]",
-        label: "Opus (extended context)",
-    },
-    CuratedAlias {
-        selector: "opusplan",
-        label: "Opus Plan",
-    },
-];
 
 #[derive(Debug, Deserialize)]
 struct GatewayCache {
@@ -127,25 +93,23 @@ fn observations_path() -> Option<PathBuf> {
     runtime_store::runtime_root().map(|root| root.join("claude_model_observations.json"))
 }
 
-fn observable_pair(selector: &str, model: &str) -> bool {
+fn observable_pair(curated: &[CuratedModelAlias], selector: &str, model: &str) -> bool {
     selector != "opusplan"
-        && CURATED_ALIASES
-            .iter()
-            .any(|alias| alias.selector == selector)
+        && curated.iter().any(|alias| alias.selector == selector)
         && is_safe_model_selector(model)
 }
 
-fn observations_from_raw(raw: &[u8]) -> Observations {
+fn observations_from_raw(curated: &[CuratedModelAlias], raw: &[u8]) -> Observations {
     serde_json::from_slice::<Observations>(raw)
         .unwrap_or_default()
         .into_iter()
-        .filter(|(selector, model)| observable_pair(selector, model))
+        .filter(|(selector, model)| observable_pair(curated, selector, model))
         .collect()
 }
 
-fn read_observations(path: Option<&Path>) -> Observations {
+fn read_observations(curated: &[CuratedModelAlias], path: Option<&Path>) -> Observations {
     path.and_then(read_cache_file)
-        .map(|raw| observations_from_raw(&raw))
+        .map(|raw| observations_from_raw(curated, &raw))
         .unwrap_or_default()
 }
 
@@ -157,16 +121,17 @@ fn record_observation(
     let Some(model) = response["message"]["model"].as_str() else {
         return Ok(());
     };
+    let curated = default_curated_aliases();
     if response["type"] != "assistant"
         || response["isApiErrorMessage"] == true
-        || !observable_pair(selector, model)
+        || !observable_pair(curated, selector, model)
     {
         return Ok(());
     }
     let guard = OBSERVATION_WRITE
         .lock()
         .map_err(|error| error.to_string())?;
-    let mut observations = read_observations(Some(path));
+    let mut observations = read_observations(curated, Some(path));
     if observations.get(selector).is_some_and(|seen| seen == model) {
         return Ok(());
     }
@@ -196,8 +161,11 @@ fn model_entry(id: String, label: String, source: &'static str) -> ModelCatalogE
     )
 }
 
-fn curated_entries(observations: &Observations) -> Vec<ModelCatalogEntry> {
-    CURATED_ALIASES
+fn curated_entries(
+    curated: &[CuratedModelAlias],
+    observations: &Observations,
+) -> Vec<ModelCatalogEntry> {
+    curated
         .iter()
         .map(|alias| {
             let label = observations.get(alias.selector).map_or_else(
@@ -239,6 +207,7 @@ fn gateway_entries_from_raw(raw: &[u8], current_ms: u64) -> Vec<ModelCatalogEntr
 }
 
 fn merge_entries(
+    curated: &[CuratedModelAlias],
     gateway_entries: Vec<ModelCatalogEntry>,
     observations: Observations,
 ) -> Vec<ModelCatalogEntry> {
@@ -247,7 +216,7 @@ fn merge_entries(
         .map(|id| id.to_ascii_lowercase())
         .collect::<HashSet<_>>();
     let mut seen = HashSet::new();
-    let mut entries = curated_entries(&observations)
+    let mut entries = curated_entries(curated, &observations)
         .into_iter()
         .chain(gateway_entries)
         .chain(
@@ -258,10 +227,7 @@ fn merge_entries(
         .filter(|entry| seen.insert(entry.value.to_ascii_lowercase()))
         .collect::<Vec<_>>();
     entries.sort_by_key(|entry| {
-        if CURATED_ALIASES
-            .iter()
-            .any(|alias| alias.selector == entry.value)
-        {
+        if curated.iter().any(|alias| alias.selector == entry.value) {
             0
         } else if observed_ids.contains(&entry.value.to_ascii_lowercase()) {
             1
@@ -273,6 +239,7 @@ fn merge_entries(
 }
 
 fn resolve_models(
+    curated: &[CuratedModelAlias],
     cache: &RwLock<Vec<ModelCatalogEntry>>,
     gateway_path: Option<&Path>,
     observed_path: Option<&Path>,
@@ -291,15 +258,16 @@ fn resolve_models(
         .read()
         .map(|entries| entries.clone())
         .unwrap_or_default();
-    merge_entries(gateway, read_observations(observed_path))
+    merge_entries(curated, gateway, read_observations(curated, observed_path))
 }
 
-pub(super) fn resolved_models() -> Vec<ModelCatalogEntry> {
+pub(super) fn resolved_models(curated: &[CuratedModelAlias]) -> Vec<ModelCatalogEntry> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(entries) = tests::resolve_test_sources() {
+    if let Some(entries) = tests::resolve_test_sources(curated) {
         return entries;
     }
     resolve_models(
+        curated,
         GATEWAY_ENTRIES.get_or_init(|| RwLock::new(Vec::new())),
         gateway_cache_path().as_deref(),
         observations_path().as_deref(),

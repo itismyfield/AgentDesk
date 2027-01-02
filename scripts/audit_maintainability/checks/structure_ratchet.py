@@ -1,3 +1,4 @@
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 import re
@@ -7,6 +8,7 @@ import subprocess
 from ci.rust_test_sources import Inventory
 from generate_inventory_docs import GIANT_FILE_THRESHOLD, split_prod_test_lines
 from rust_sql_inventory import collect_sql, written_tables
+from ..common import USE_TREE, _use_paths
 
 
 HUB_PATHS = (
@@ -22,6 +24,77 @@ PROVIDER_NAME_EXEMPTIONS = {
     "src/domain/provider": "Defines the supported providers and their capabilities.",
     "src/services/agy_acp/dialect.rs": "Translates provider wire dialects at the adapter boundary.",
 }
+CHAT_PREFIX = "src/services/chat/"
+CHAT_PROVIDER_NAME_ALLOWLIST = {
+    "src/services/chat/actions/control.rs": (1, "Claude hosted turn clear guard pending common session interface (#13252)"),
+    "src/services/chat/actions/control/clear_teardown/clear_end_record.rs": (1, "Claude clear end-record owner filter pending common session interface (#13252)"),
+    "src/services/chat/actions/control/clear_teardown/resume_fence.rs": (1, "Claude resume fence check pending common session interface (#13252)"),
+    "src/services/chat/actions/control/native/settlement.rs": (3, "Claude native clear settlement checks pending common session interface (#13252)"),
+    "src/services/chat/actions/effort_restart/recovery.rs": (1, "Claude effort restart recovery path pending common session interface (#13252)"),
+    "src/services/chat/actions/restart_hosted.rs": (5, "Hosted restart branching by Claude/Codex transport pending common session interface (#13252)"),
+    "src/services/chat/actions/session_choices.rs": (4, "Session choice picker transport labels kept separate from PR #13563 pending #13252"),
+    "src/services/chat/actions/tui_passthrough/effort.rs": (1, "Claude TUI passthrough effort save pending common session interface (#13252)"),
+    "src/services/chat/actions/tui_passthrough/hosted_settings.rs": (4, "Claude TUI live hosted settings lookup pending common session interface (#13252)"),
+    "src/services/chat/answer/agy/boot_recovery.rs": (2, "Antigravity answer boot recovery kept separate from PR #13563 pending #13252"),
+    "src/services/chat/answer/agy/producer.rs": (4, "Antigravity answer stream producer kept separate from PR #13563 pending #13252"),
+    "src/services/chat/answer/agy/recovery_ports.rs": (4, "Antigravity answer recovery ports kept separate from PR #13563 pending #13252"),
+    "src/services/chat/answer/agy/replay.rs": (1, "Codex replay branch kept separate from PR #13563 pending #13252"),
+    "src/services/chat/finish/active_supply.rs": (1, "Codex active supply branch pending common session interface (#13252)"),
+    "src/services/chat/finish/native_binding.rs": (3, "Codex native session binding branches pending common session interface (#13252)"),
+    "src/services/chat/finish/native_completion.rs": (6, "Claude/Codex native turn completion branches pending common session interface (#13252)"),
+    "src/services/chat/finish/native_control.rs": (1, "Codex native control settlement filter pending common session interface (#13252)"),
+    "src/services/chat/finish/native_effects.rs": (1, "Claude native effect detection filter pending common session interface (#13252)"),
+    "src/services/chat/finish/native_supply.rs": (2, "Claude/Codex shadow provider supply matching pending common session interface (#13252)"),
+    "src/services/chat/finish/native_terminal.rs": (1, "Claude native terminal owner filter pending common session interface (#13252)"),
+    "src/services/chat/finish/provider_exit.rs": (1, "Codex exit handling branch pending common session interface (#13252)"),
+    "src/services/chat/finish/transcript_lines.rs": (1, "Codex native transcript enablement flag pending common session interface (#13252)"),
+    "src/services/chat/finish/transcript_lines/tool_transcript.rs": (1, "Codex tool transcript provider tag pending common session interface (#13252)"),
+    "src/services/chat/host/liveness/hosted_turn_end.rs": (3, "Codex hosted turn-end liveness checks pending common session interface (#13252)"),
+    "src/services/chat/input/boot.rs": (1, "Antigravity ACP boot gate pending common session interface (#13252)"),
+    "src/services/chat/input/start/headless_turn.rs": (1, "Antigravity headless turn dispatch branch pending common session interface (#13252)"),
+    "src/services/chat/input/start/intake_turn.rs": (3, "Claude/Codex intake turn transport branches pending common session interface (#13252)"),
+    "src/services/chat/input/start/intake_turn/agy_recorded.rs": (4, "Antigravity/Claude recorded intake path pending common session interface (#13252)"),
+    "src/services/chat/input/start/intake_turn/owned_busy.rs": (3, "Claude/Codex owned-busy observation branches pending common session interface (#13252)"),
+    "src/services/chat/input/start/intake_turn/replay_start.rs": (1, "Antigravity replay start filter pending common session interface (#13252)"),
+    "src/services/chat/input/start/intake_turn/session_preparation.rs": (1, "Claude session preparation filter pending common session interface (#13252)"),
+    "src/services/chat/input/start/pre_admission_control.rs": (2, "Codex pre-admission session key guard pending common session interface (#13252)"),
+    "src/services/chat/input/start/provider_dispatch.rs": (2, "Claude/Codex provider dispatch branches pending common session interface (#13252)"),
+    "src/services/chat/input/start/provider_dispatch/owner_input.rs": (1, "Codex owner input frame dispatch pending common session interface (#13252)"),
+    "src/services/chat/input/start/provider_dispatch/owner_input/busy_source.rs": (3, "Claude/Codex busy source pane branches pending common session interface (#13252)"),
+    "src/services/chat/input/start/provider_dispatch/owner_input/pending_attached.rs": (1, "Claude pending-attached attempt filter pending common session interface (#13252)"),
+    "src/services/chat/input/start/provider_dispatch/start_failure.rs": (1, "Claude start-failure recovery branch pending common session interface (#13252)"),
+    "src/services/chat/input/start/unverified_thread_resume.rs": (1, "Claude unverified thread resume guard pending common session interface (#13252)"),
+    "src/services/chat/queue.rs": (1, "Antigravity queue dispatch branch pending common session interface (#13252)"),
+    "src/services/chat/queue/dispatch/canary_workspace.rs": (1, "Codex canary workspace channel check pending #13252"),
+    "src/services/chat/queue/input_owner/claude_handoff.rs": (1, "Claude handoff owner filter pending common session interface (#13252)"),
+    "src/services/chat/queue/input_owner/pending_recovery.rs": (1, "Claude pending recovery filter pending common session interface (#13252)"),
+    "src/services/chat/queue/input_owner/target.rs": (6, "Claude/Codex input owner routing table pending common session interface (#13252)"),
+    "src/services/chat/recovery/hosted_attach.rs": (1, "Codex hosted attach owner check pending common session interface (#13252)"),
+    "src/services/chat/recovery/rotation_selector.rs": (2, "Claude rotation selector lookup pending common session interface (#13252)"),
+    "src/services/chat/recovery/session_reader.rs": (6, "Claude/Codex session reader dispatch pending common session interface (#13252)"),
+    "src/services/chat/session/adopt/binding.rs": (6, "Antigravity/hosted session adoption branches pending common session interface (#13252)"),
+    "src/services/chat/session/official_range.rs": (1, "Claude official transcript range check pending common session interface (#13252)"),
+    "src/services/chat/session/previous.rs": (7, "Claude/Codex previous session lookup branches pending common session interface (#13252)"),
+    "src/services/chat/session/terminate/never_started.rs": (1, "Claude never-started termination filter pending common session interface (#13252)"),
+    "src/services/chat/status.rs": (1, "Antigravity status lookup pending common session interface (#13252)"),
+    "src/services/chat/status/headless_turn.rs": (1, "Antigravity headless turn status branch pending common session interface (#13252)"),
+    "src/services/chat/stop/codex_stop_delivery.rs": (14, "Claude/Codex stop-delivery identity branches pending common session interface (#13252)"),
+    "src/services/chat/stop/codex_stop_verdict.rs": (1, "Codex stop verdict branch pending common session interface (#13252)"),
+    "src/services/chat/stop/judged_stop.rs": (2, "Claude/Codex judged stop branches pending common session interface (#13252)"),
+    "src/services/chat/terminal.rs": (2, "Claude/Codex terminal dispatch branches pending common session interface (#13252)"),
+    "src/services/chat/terminal/claude_idle_runtime.rs": (1, "Claude idle runtime event tag pending common session interface (#13252)"),
+    "src/services/chat/terminal/codex_idle_rollout.rs": (4, "Codex idle rollout discovery pending common session interface (#13252)"),
+    "src/services/chat/terminal/hook_observer.rs": (2, "Claude/Codex hook observer routing pending common session interface (#13252)"),
+    "src/services/chat/terminal/scheduled_prompt.rs": (2, "Claude scheduled prompt delivery filter pending common session interface (#13252)"),
+    "src/services/chat/terminal/source_tick.rs": (4, "Claude source tick rehydration pending common session interface (#13252)"),
+    "src/services/chat/terminal/synthetic_start_wiring.rs": (3, "Claude/Codex synthetic start provider filter pending common session interface (#13252)"),
+    "src/services/chat/terminal/task_notification_prompt.rs": (1, "Claude task notification prompt filter pending common session interface (#13252)"),
+    "src/services/chat/watch/activity.rs": (4, "Claude first-screen activity watch branches pending common session interface (#13252)"),
+    "src/services/chat/watch/activity/choice_window.rs": (6, "Claude choice window screen patterns pending common session interface (#13252)"),
+    "src/services/chat/watch/activity/unbound/binding_metadata.rs": (1, "Codex unbound binding metadata filter pending common session interface (#13252)"),
+    "src/services/chat/watch/activity/unbound/live_scope.rs": (1, "Claude unbound live scope filter pending common session interface (#13252)"),
+    "src/services/chat/watch/supervisor.rs": (1, "Claude watch supervisor branch pending common session interface (#13252)"),
+}
 PROVIDER_VARIANTS = {"Claude", "Codex", "Antigravity"}
 PROVIDER_LITERALS = {variant.lower() for variant in PROVIDER_VARIANTS}
 NAME_EQUALITY = r"\.\s*(?:eq|ne|eq_ignore_ascii_case)\s*\("
@@ -30,6 +103,7 @@ NAME_CONDITION = re.compile(NAME_EQUALITY + r"|[=!]=|=>|\|(?![|=])|if\b")
 NAME_WRAPPER = re.compile(r"(?:^|[^\w!>)\]]|\b[A-Z]\w*)\($")
 TOTALS = {
     "provider-names": "provider names outside the provider table and dialect adapter",
+    "chat-provider-names": "provider names inside src/services/chat",
     "multi-area-tables": "tables written by two or more areas",
     "shared-data-functions": "functions taking SharedData",
     "locked-statics": "global statics holding a lock",
@@ -117,26 +191,81 @@ def provider_name_condition(values, tokens, source, index):
         first, end = opening, tokens[closing - 1].start + 1
 
 
-def observe_state(state, path, modules, tokens, source, bare_names):
-    for module in modules:
-        state["modules"][module].add(path)
+def provider_name_hits(tokens, metadata, provider_imports, used, source):
+    hits = bare_provider_names(tokens, metadata, provider_imports, used)
     values = [token.value for token in tokens]
     code = ["" if token.kind == "string" else token.value for token in tokens]
-    count_names = not any(path == area or path.startswith(area + "/") for area in PROVIDER_NAME_EXEMPTIONS)
-    if count_names:
-        state["provider-names"].update((path, start) for start in bare_names)
     for index, token in enumerate(tokens):
-        if count_names and token.value == "ProviderKind" and token.kind == "ident":
+        if token.value == "ProviderKind" and token.kind == "ident":
             if (values[index + 1:index + 3] == [":", ":"] and index + 3 < len(tokens)
                     and tokens[index + 3].kind == "ident" and values[index + 3] in PROVIDER_VARIANTS):
-                state["provider-names"].add((path, token.start))
-        elif count_names and token.kind == "string" and token.value in PROVIDER_LITERALS and source[token.start] == '"':
+                hits.add(token.start)
+        elif token.kind == "string" and token.value in PROVIDER_LITERALS and source[token.start] == '"':
             left = source[:token.start].rstrip()[-2:]
             right = source[token.start + len(token.value) + 2:].lstrip()[:2]
             if (left in ("==", "!=", "=>") or right in ("==", "!=", "=>")
                     or left.endswith("|") and left != "||" or right.startswith("|") and right not in ("||", "|=")
                     or provider_name_condition(code, tokens, source, index)):
-                state["provider-names"].add((path, token.start))
+                hits.add(token.start)
+    return hits
+
+
+def file_provider_name_hits(tokens, source, path_label=""):
+    if not tokens:
+        return set()
+    values = [token.value for token in tokens]
+    offsets = [token.start for token in tokens]
+    scopes, owners, metadata, openings, module_scopes = [], [()], [], {}, {}
+    parts, end = [], 0
+    for index, token in enumerate(tokens):
+        scope = (path_label, *scopes)
+        metadata.append((owners[-1], scope))
+        module_scopes.setdefault((owners[-1], path_label), scope)
+        if token.kind == "ident" and token.value == "mod" and values[index + 2:index + 3] == ["{"]:
+            openings[index + 2] = owners[-1] + (values[index + 1],)
+        if token.value == "{" and token.kind == "punct":
+            scopes.append(token.start)
+            if index in openings:
+                owners.append(openings[index])
+                module_scopes[(owners[-1], path_label)] = (path_label, *scopes)
+        elif token.value == "}" and token.kind == "punct" and scopes:
+            if module_scopes.get((owners[-1], path_label)) == (path_label, *scopes) and len(owners) > 1:
+                owners.pop()
+            scopes.pop()
+        parts.append(" " * max(0, token.start - end))
+        rendered = token.value if token.kind != "string" else " " * len(token.value)
+        parts.append(rendered)
+        end = token.start + len(rendered)
+    code = "".join(parts)
+    used, provider_imports = set(), []
+    for match in USE_TREE.finditer(code):
+        index = max(0, bisect_right(offsets, match.start("tree")) - 1)
+        owner, scope = metadata[index]
+        for path in _use_paths(code, match.start("tree"), match.end("tree")):
+            if not path:
+                continue
+            names = tuple(part[0] for part in path)
+            leaf = path[-1][1]
+            alias = re.match(r"\s+as\s+((?:r#)?[A-Za-z_]\w*)", code[leaf + len(names[-1]):])
+            local = alias[1].removeprefix("r#") if alias else names[-1]
+            if local == "self" and len(names) > 1:
+                local = names[-2]
+            if names[-2:-1] == ("ProviderKind",) and not alias:
+                provider_imports.append((owner, scope, local))
+        lo, hi = bisect_right(offsets, match.start()) - 1, bisect_right(offsets, match.end() - 1)
+        used.update(range(max(0, lo), hi))
+    return provider_name_hits(tokens, metadata, provider_imports, used, source)
+
+
+def observe_state(state, path, modules, tokens, source, metadata, provider_imports, used):
+    for module in modules:
+        state["modules"][module].add(path)
+    values = [token.value for token in tokens]
+    count_names = not any(path == area or path.startswith(area + "/") for area in PROVIDER_NAME_EXEMPTIONS)
+    if count_names:
+        hits = provider_name_hits(tokens, metadata, provider_imports, used, source)
+        state["provider-names"].update((path, start) for start in hits)
+    for index, token in enumerate(tokens):
         if token.kind != "ident" or index + 1 >= len(tokens) or tokens[index + 1].kind != "ident":
             continue
         if token.value == "fn" and "SharedData" in _parameters(values, tokens, source, index + 2):
@@ -164,14 +293,17 @@ def measure_state(graph, state, repo, *, cache_parent=None):
             counts.append(len(near) - 1)
             lines.append(sum(sizes[path] for path in files(near)))
     cycles = [component for component in graph["sccs"] if len(component) > 1]
+    chat_counts = Counter(path for path, _start in state["provider-names"] if path.startswith(CHAT_PREFIX))
     return {
         "totals": {
             "provider-names": len(state["provider-names"]),
+            "chat-provider-names": sum(chat_counts.values()),
             "multi-area-tables": sum(len(areas) > 1 for areas in tables.values()),
             "shared-data-functions": len(state["functions"]),
             "locked-statics": len(state["statics"]),
             "largest-cycle-files": max((len(files(component)) for component in cycles), default=0),
         },
+        "chat_provider_names": dict(sorted(chat_counts.items())),
         "tables": {table: sorted(areas) for table, areas in sorted(tables.items()) if len(areas) > 1},
         "largest_cycle_modules": max(map(len, cycles), default=0),
         "module_files": {node: sorted(paths) for node, paths in modules.items()},
@@ -301,6 +433,28 @@ def renamed_modules(repo, base_sha, head_sha, base, head):
             if len(choices) == 1 and inverse[next(iter(choices))] == 1}
 
 
+def _renamed_chat_files(base, head, moves):
+    base_files = base.get("module_files", {})
+    head_files = head.get("module_files", {})
+    base_chat = base.get("chat_provider_names", {})
+    head_chat = head.get("chat_provider_names", {})
+    candidates = defaultdict(set)
+    for old_node, new_node in (moves or {}).items():
+        old_paths = base_files.get(old_node, ())
+        new_paths = head_files.get(new_node, ())
+        if len(old_paths) == 1 and len(new_paths) == 1:
+            old_path, new_path = old_paths[0], new_paths[0]
+            if old_path != new_path and old_path.startswith(CHAT_PREFIX) and new_path.startswith(CHAT_PREFIX):
+                candidates[new_path].add(old_path)
+    inverse = Counter(old_path for choices in candidates.values() for old_path in choices)
+    return {
+        new_path: next(iter(choices))
+        for new_path, choices in candidates.items()
+        if len(choices) == 1 and inverse[next(iter(choices))] == 1
+        and new_path not in base_chat and next(iter(choices)) not in head_chat
+    }
+
+
 def compare(base, head, moves=None):
     errors, warnings = [], []
     moves = moves or {}
@@ -315,6 +469,14 @@ def compare(base, head, moves=None):
         if current > limit:
             errors.append({"code": f"{metric}-growth", "section": "structure",
                            "message": f"{TOTALS[metric]} grew from {limit} to {current}"})
+    base_chat = base.get("chat_provider_names", {})
+    head_chat = head.get("chat_provider_names", {})
+    file_origins = _renamed_chat_files(base, head, moves)
+    for path, current in sorted(head_chat.items()):
+        limit = base_chat.get(file_origins.get(path, path), 0)
+        if current > limit:
+            errors.append({"code": "chat-provider-name-added", "section": "structure", "file": path,
+                           "message": f"{path} provider names grew from {limit} to {current}"})
     for hub, current in head["hubs"].items():
         accepted = base["hubs"].get(hub, {})
         growth = defaultdict(list)

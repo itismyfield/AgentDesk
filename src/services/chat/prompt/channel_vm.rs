@@ -1,7 +1,7 @@
 use crate::domain::ids::ChannelId;
 
 use super::runtime_guide::{Bindings, Rendered, render_section};
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, descriptor_by_canonical_id};
 use crate::services::channel_roles::config_projection::{
     channel_has_agent_binding, known_thread_parent,
 };
@@ -48,25 +48,33 @@ impl From<&str> for ChannelContext {
 }
 
 fn question_forms(provider: Option<&str>, channel: ChannelId) -> bool {
+    let Some(entry) = provider.and_then(descriptor_by_canonical_id) else {
+        return false;
+    };
+    let Some(kind) = entry.kind() else {
+        return false;
+    };
     let bound = match relation(channel.get()) {
         Relation::Child { parent } => ChannelId::new(parent),
         _ => channel,
     };
     cfg!(unix)
-        && [ProviderKind::Claude, ProviderKind::Codex]
-            .iter()
-            .any(|kind| provider == Some(kind.as_str()) && uses_relay(kind, channel.get()))
+        && entry.choice_prompt.supports_question_forms
+        && uses_relay(&kind, channel.get())
         && channel_has_agent_binding(bound, None)
 }
 
 fn session_choices(provider: Option<&str>, channel: ChannelId) -> bool {
-    if provider != Some(ProviderKind::Claude.as_str()) {
+    let Some(entry) = provider.and_then(descriptor_by_canonical_id) else {
+        return false;
+    };
+    if !entry.choice_prompt.supports_hosted_session_choices {
         return false;
     }
     let PolicyHost::Hosted {
         endpoint,
         via_parent,
-    } = parent_policy_for(channel.get(), "claude")
+    } = parent_policy_for(channel.get(), entry.id)
     else {
         return false;
     };

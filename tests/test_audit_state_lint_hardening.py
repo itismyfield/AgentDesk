@@ -572,6 +572,65 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             })
             self.assertEqual(set(sdk_declarations(root)), set())
 
+    def test_chat_provider_names_guard_blocks_unlisted_and_cap_excess(self) -> None:
+        with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
+            from audit_maintainability.checks import structure_ratchet
+            from audit_maintainability.checks.module_layers import sdk_declarations
+
+        unlisted_enum = "src/services/chat/models.rs"
+        unlisted_literal = "src/services/chat/actions/probe.rs"
+        unlisted_bare = "src/services/chat/settings/bare.rs"
+        allowed_file = "src/services/chat/actions/control.rs"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write(root, {
+                unlisted_enum: "fn f(p: ProviderKind) -> bool { matches!(p, ProviderKind::Codex) }\n",
+                unlisted_literal: 'fn f(x: &str) -> bool { matches!(x, "claude") }\n',
+                unlisted_bare: "use ProviderKind::Antigravity;\nfn f(p: ProviderKind) -> bool { p == Antigravity }\n",
+                allowed_file: (
+                    "fn f(p: ProviderKind) -> bool {\n"
+                    "    p == ProviderKind::Claude || p == ProviderKind::Codex\n"
+                    "}\n"
+                ),
+                "src/services/chat/models/inline_tests_only.rs": (
+                    "#[cfg(test)]\nmod tests {\n    fn f(p: ProviderKind) -> bool { p == ProviderKind::Codex }\n}\n"
+                ),
+                "src/services/chat/models/unit_tests.rs": (
+                    "fn f(p: ProviderKind) -> bool { p == ProviderKind::Antigravity }\n"
+                ),
+            })
+            findings = dict(sdk_declarations(root))
+            self.assertEqual(
+                set(findings),
+                {unlisted_enum, unlisted_literal, unlisted_bare, allowed_file},
+            )
+            self.assertIn("allowlist cap 0", findings[unlisted_enum])
+            self.assertIn("allowlist cap 0", findings[unlisted_literal])
+            self.assertIn("allowlist cap 0", findings[unlisted_bare])
+            self.assertIn("allowlist cap 1", findings[allowed_file])
+
+            self.write(root, {
+                unlisted_enum: "fn f() {}\n",
+                unlisted_literal: "fn f() {}\n",
+                unlisted_bare: "fn f() {}\n",
+                allowed_file: "fn f(p: ProviderKind) -> bool { p == ProviderKind::Claude }\n",
+            })
+            self.assertEqual(set(sdk_declarations(root)), set())
+
+            with patch.dict(
+                structure_ratchet.CHAT_PROVIDER_NAME_ALLOWLIST,
+                {
+                    "src/services/other.rs": (1, "outside chat"),
+                    "src/services/chat/bad_cap.rs": (0, "nonpositive cap"),
+                    "src/services/chat/todo_reason.rs": (1, "TODO: explain later"),
+                },
+                clear=True,
+            ):
+                bad = dict(sdk_declarations(root))
+                self.assertIn("src/services/other.rs", bad)
+                self.assertIn("src/services/chat/bad_cap.rs", bad)
+                self.assertIn("src/services/chat/todo_reason.rs", bad)
+
     def test_raw_discord_http_outside_discord_crate_is_rejected(self) -> None:
         source = (
             "pub async fn probe() {\n"

@@ -57,7 +57,7 @@ pub fn load_bot_settings(token: &str) -> DiscordBotSettings {
 
     DiscordBotSettings {
         agent,
-        provider: provider.unwrap_or(ProviderKind::Claude),
+        provider: provider.unwrap_or_else(crate::domain::provider::default_channel_provider),
         allowed_tools: auth
             .allowed_tools
             .map(normalize_allowed_tools)
@@ -91,7 +91,9 @@ pub fn load_discord_bot_launch_configs(
         .map(|bot| DiscordBotLaunchConfig {
             hash_key: discord_token_hash(&bot.token),
             token: bot.token,
-            provider: bot.provider.unwrap_or(ProviderKind::Claude),
+            provider: bot
+                .provider
+                .unwrap_or_else(crate::domain::provider::default_channel_provider),
         })
         .collect::<Vec<_>>();
     configs.sort_by(|left, right| left.hash_key.cmp(&right.hash_key));

@@ -137,6 +137,19 @@ pub mod fixture {
                 middle: &[],
                 highest: &[],
             },
+            curated_models: &[],
+            model_catalog_source: None,
+            model_catalog_excludes_unknown: false,
+            effort_spec: crate::domain::provider::EffortSpec {
+                static_levels: &[],
+                supports_ultra_probe: false,
+                verify_on_model_change: false,
+            },
+            choice_prompt: crate::domain::provider::ChoicePromptSpec::NONE,
+            archives_replaced_session_threads: false,
+            quota_scope: crate::domain::provider::QuotaScope::PerAuthProfile,
+            login_check_argv: None,
+            doctor_check_id: "provider_limited_cli",
         }
     }
     pub const fn registration(descriptor: &'static ProviderDescriptor) -> ProviderRegistryEntry {

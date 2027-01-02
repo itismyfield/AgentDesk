@@ -17,15 +17,19 @@ pub fn check_saved_model(
     (model, cwd): (Option<&str>, Option<&std::path::Path>),
     resetting: bool,
 ) -> io::Result<bool> {
+    let entry = provider.descriptor().ok();
     if !resetting
-        && matches!(provider, ProviderKind::Codex)
+        && entry.is_some_and(|entry| entry.model_catalog_excludes_unknown)
         && let Some(model) = model
-        && let Ok(home) = super::effort_capability::codex_home(channel)
+        && let Ok(home) = super::effort_capability::launch_home(provider, channel)
         && crate::services::chat::models::effort::codex_excludes(model, home.as_deref())
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "이 계정의 Codex 목록에 없는 모델이에요. /model에서 다시 골라 주세요.",
+            format!(
+                "이 계정의 {} 목록에 없는 모델이에요. /model에서 다시 골라 주세요.",
+                provider.display_name()
+            ),
         ));
     }
     let Some(level) = settings
@@ -39,7 +43,7 @@ pub fn check_saved_model(
     if resetting {
         return Ok(matches!(capability.compatible(level), Ok(false)));
     }
-    if level == "ultra" || matches!(provider, ProviderKind::Codex) {
+    if level == "ultra" || entry.is_some_and(|entry| entry.effort_spec.verify_on_model_change) {
         capability.supports(level).map_err(|reason| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,

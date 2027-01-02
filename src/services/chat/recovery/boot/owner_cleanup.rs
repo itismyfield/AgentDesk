@@ -97,7 +97,11 @@ pub(in crate::services::chat) fn spawn(
                         config,
                     );
                     if let Some(bot) = bots.into_iter().find(|bot| {
-                        bot.provider.as_ref().unwrap_or(&ProviderKind::Claude) == &shared.provider
+                        bot.provider
+                            .as_ref()
+                            .cloned()
+                            .unwrap_or_else(crate::domain::provider::default_channel_provider)
+                            == shared.provider
                             && crate::utils::discord::discord_token_hash(&bot.token)
                                 == shared.token_hash
                     }) {

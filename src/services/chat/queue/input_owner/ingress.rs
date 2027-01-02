@@ -792,7 +792,7 @@ fn bot_removed(provider: &ProviderKind) -> bool {
                 .provider
                 .as_deref()
                 .and_then(ProviderKind::from_str)
-                .unwrap_or(ProviderKind::Claude);
+                .unwrap_or_else(crate::domain::provider::default_channel_provider);
             names.contains(name) && configured == *provider
         })
     })

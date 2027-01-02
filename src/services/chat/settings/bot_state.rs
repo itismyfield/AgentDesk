@@ -22,7 +22,7 @@ impl Default for DiscordBotSettings {
     fn default() -> Self {
         Self {
             agent: None,
-            provider: ProviderKind::Claude,
+            provider: crate::domain::provider::default_channel_provider(),
             allowed_tools: DEFAULT_ALLOWED_TOOLS
                 .iter()
                 .map(|s| s.to_string())
