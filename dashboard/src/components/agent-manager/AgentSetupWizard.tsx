@@ -3,7 +3,7 @@ import type { CliProvider } from "../../types";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { useEffect, useState, type ReactNode } from "react";
 import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
-import { DiscardEditsDialog } from "./DiscardEditsDialog";
+import { DiscardEditsDialog } from "../common/DiscardEditsDialog";
 import { StatusDot, cn } from "../common/KitPrimitives";
 import { Button } from "../../kit/free/button-clean";
 import { Select } from "../../kit/free/select-clean";
