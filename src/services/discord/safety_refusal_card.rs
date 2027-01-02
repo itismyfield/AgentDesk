@@ -9,7 +9,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    a2ui::DiscordMessage,
+    discord_a2ui::DiscordMessage,
     http::{dispatch_channel_card, dispatch_channel_edit},
 };
 

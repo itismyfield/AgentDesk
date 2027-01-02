@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::channel_roles::config_projection::remember_thread_parent;
-use crate::services::chat::a2ui::DiscordMessage;
+use crate::services::chat::discord_a2ui::DiscordMessage;
 use crate::services::chat::outbound::channel::timed_channel_read;
 use crate::services::chat::subagent_events::{
     Batch, Event, Runs, read_events, relay_dir, terminal_status,
