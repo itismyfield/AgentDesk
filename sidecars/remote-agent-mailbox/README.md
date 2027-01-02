@@ -92,7 +92,7 @@ POST /pickle/reply 에 {"request_id":"받은 번호 그대로","text":"답과 �
 
 ### MCP connectors
 
-1. In Pocket ID, create a separate public OAuth client for each account (for example, `duet-2` and `duet-3`). Require PKCE S256, register `https://claude.ai/api/mcp/auth_callback` and enable refresh with `offline_access`. Grant only `pickup:read` and `pickup:reply` for the mailbox resource. Exclude `work:*` (including `work:submit`) and `mailbox:*`.
+1. In Pocket ID, create a separate public OAuth client for each account (for example, `duet-2` and `duet-3`). Require PKCE S256, register `https://claude.ai/api/mcp/auth_callback` and enable refresh with `offline_access`. Grant only `pickup:read` and `pickup:reply` for the mailbox resource. Exclude `work:*` (including `work:submit`) and `mailbox:*`. Set `accessTokenDurationMinutes` to 10 for each connector. The sidecar verifies RS256 `at+jwt` tokens locally using the issuer’s JWKS. Revoked access tokens may remain usable until expiry.
 2. Set `ADK_MAILBOX_<ACCOUNT>_PULL=1` and `ADK_MAILBOX_<ACCOUNT>_MCP_CLIENT` to that client's ID. Use `DUET_2` and `DUET_3` for the example accounts. Set `ADK_MAILBOX_<ACCOUNT>_MCP_SUBJECT` if the authorized subject differs from `ADK_MAILBOX_OWNER`. Keep Gemini on its existing work client. Restart the sidecar. MCP accounts ignore digest files and cannot use the key routes below.
 3. Connect each account to the existing `/mcp` URL and approve access separately. Check that each connector lists only `pickup_request` and `reply_request`, then verify a question and answer in each [bound channel](../../docs/remote-agent-mailbox.md#personal-channels).
 
@@ -129,7 +129,7 @@ Register a separate subject and a dedicated OAuth client with your identity prov
 
 Allow only `work:submit` and `work:read` for this subject and client. Request both scopes and the exact `ADK_MAILBOX_RESOURCE` URI. Set the access token lifetime to **10 minutes** for this app alone (`accessTokenDurationMinutes` in Pocket ID). Keep Dot's lifetime and introspection credentials unchanged.
 
-Only a token whose `client_id` matches `ADK_MAILBOX_WORK_CLIENT` selects local signature verification. The sidecar obtains the HTTPS `jwks_uri` from the configured issuer’s `/.well-known/openid-configuration` and accepts only RS256 `at+jwt` access tokens. It checks the signed issuer, audience, issue time, optional not-before time, expiry, subject, client ID and scopes. Key lookups are shared for 30 seconds, including failures. A newly rotated key may take that long to become usable.
+Gemini (`ADK_MAILBOX_WORK_CLIENT`) and [MCP pickup clients](#mcp-connectors) share local signature verification. Each client ID must match its own configured subject. The sidecar obtains the HTTPS `jwks_uri` from the configured issuer’s `/.well-known/openid-configuration` and accepts only RS256 `at+jwt` access tokens. It checks the signed issuer, audience, issue time, optional not-before time, expiry, subject, client ID and scopes. Key lookups are shared for 30 seconds, including failures. A newly rotated key may take that long to become usable.
 
 Revoking the app at the issuer can leave an issued token usable until expiry. To block new work submissions, remove the principal from the home allowlist. This does not disable mailbox pickup. To disable pickup, set `ADK_MAILBOX_GEMINI_PULL=0` and restart the sidecar. To disable the whole connection, also remove the three work settings.
 

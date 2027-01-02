@@ -1199,6 +1199,32 @@ test('signed work access survives renewal but never crosses clients or outlives 
   const off = config({ ...f.env, ADK_MAILBOX_WORK_SUBJECT: undefined })
   await f.restart(off, liveHooks(off))
   assert.equal(await status(valid), 401)
+
+  offline = false
+  const env = {
+    ...f.env, ADK_MAILBOX_DUET_2_PULL: '1', ADK_MAILBOX_DUET_2_MCP_CLIENT: 'second',
+    ADK_MAILBOX_DUET_3_PULL: '1', ADK_MAILBOX_DUET_3_MCP_CLIENT: 'third', ADK_MAILBOX_DUET_3_MCP_SUBJECT: 'other',
+  }
+  const duet = { client_id: 'second', sub: f.cfg.owner, scope: 'pickup:read pickup:reply' }
+  const second = await jwt(duet)
+  const third = await jwt({ ...duet, client_id: 'third', sub: 'other' })
+  const both = config(env)
+  await f.restart(both, liveHooks(both))
+  assert.equal(await status(second), 200)
+  offline = true
+  assert.deepEqual(await list(third), ['pickup_request', 'reply_request'])
+  assert.equal(await status(valid), 200)
+  assert.equal(await status(await jwt({ ...duet, sub: 'other' })), 401)
+  assert.equal(await status(await jwt(duet, {}, other.privateKey)), 401)
+  assert.equal(await status(await jwt({ ...duet, scope: 'work:submit mailbox:read' })), 403)
+  offline = false
+  const pickupOnly = config({ ...env, ADK_MAILBOX_WORK_SUBJECT: undefined })
+  await f.restart(pickupOnly, liveHooks(pickupOnly))
+  assert.deepEqual(await list(second), ['pickup_request', 'reply_request'])
+  assert.doesNotThrow(() => config({
+    ...f.env, ADK_MAILBOX_DUET_2_MCP_CLIENT: undefined, ADK_MAILBOX_DUET_2_MCP_SUBJECT: undefined,
+  }))
+  assert.throws(() => config({ ...f.env, ADK_MAILBOX_DUET_2_MCP_CLIENT: 'second' }))
 })
 
 test('Gemini may only submit and collect work, even with all Dot scopes', async (t) => {

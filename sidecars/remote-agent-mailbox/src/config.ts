@@ -61,7 +61,7 @@ export function config(env: NodeJS.ProcessEnv) {
   const accounts = new Set(['pickle', 'pickle-b', 'muse', 'gemini'])
   for (const variable of Object.keys(env)) {
     const binding = /^(ADK_MAILBOX_.+)_MCP_(CLIENT|SUBJECT)$/.exec(variable)
-    if (binding) demand(env[binding[1] + '_PULL'] !== undefined)
+    if (binding && env[variable] !== undefined) demand(env[binding[1] + '_PULL'] !== undefined)
     if (!variable.startsWith('ADK_MAILBOX_') || !variable.endsWith('_PULL')) continue
     const raw = variable.slice('ADK_MAILBOX_'.length, -'_PULL'.length)
     demand(/^[A-Z][A-Z0-9_]{0,63}$/.test(raw))
