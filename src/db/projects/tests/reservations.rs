@@ -1465,6 +1465,7 @@ async fn external_issue_wait_releases_only_on_completion_and_survives_restart_pg
                     status: ProjectStatus::Active,
                     ..ProjectInput::default()
                 },
+                None,
                 &lab.pipelines["reviewed"],
                 ME,
                 &lab.workspaces,

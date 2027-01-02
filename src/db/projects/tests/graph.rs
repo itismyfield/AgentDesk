@@ -691,7 +691,7 @@ async fn a_raised_shared_stage_reaches_a_running_item_only_through_a_repin_pg() 
         ..ProjectInput::default()
     };
     let first = shared(&lab, 1).await;
-    create(&lab.pool, &input, first, ME, &lab.workspaces)
+    create(&lab.pool, &input, None, first, ME, &lab.workspaces)
         .await
         .unwrap();
     let uid = lab.add("doc", "a", &[]).await.unwrap().uid;

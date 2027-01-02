@@ -474,13 +474,8 @@ impl OStore {
         #[cfg(any(test, feature = "test-support"))]
         durable::fault::strike(&dir, durable::fault::Step::SpoolRecovery)
             .map_err(StoreError::from)?;
-        let started = std::time::Instant::now();
-        let (sources, spool_records) = spool::recover_sources(&dir, &init, &ledger)?;
-        let recovery = RecoveryCosts {
-            ledger: ledger_elapsed,
-            spool: started.elapsed(),
-            spool_records,
-        };
+        let (sources, mut recovery) = spool::recover_sources(&dir, &init, &ledger)?;
+        recovery.ledger = ledger_elapsed;
         let (segment_max, spool_cap) = (spool::SEGMENT_MAX_BYTES, spool::SPOOL_CAP_BYTES);
         Ok(Some(ChannelStore {
             dir,
@@ -497,11 +492,12 @@ impl OStore {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RecoveryCosts {
     pub ledger: std::time::Duration,
     pub spool: std::time::Duration,
     pub spool_records: u64,
+    pub segments: spool::RecoverySegments,
 }
 
 pub struct ChannelStore {

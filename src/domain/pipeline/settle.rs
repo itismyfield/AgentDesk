@@ -45,7 +45,29 @@ impl Case {
                 if let Some(code) = refused(&report.question, &report.options) {
                     return Err(Refusal::new(code, report.question));
                 }
-                run.input.ask = Some(Ask::new(report.question, report.options));
+                let ask = Ask::new(report.question, report.options);
+                let previous = self.runs[..index].iter().rev().filter(|by| by.beside(&run));
+                if let Some(answered) = previous
+                    .filter(|by| !by.voided())
+                    .take_while(|by| {
+                        by.input_digest == run.input_digest
+                            && by.pipeline_revision_id == run.pipeline_revision_id
+                            && by.revoked_at.is_none()
+                            && by.evidence["manual_redo"] != true
+                            && (by.kind == Kind::Ask || by.ended(Outcome::NeedsDecision))
+                    })
+                    .find(|by| by.answered() && by.input.ask.as_ref() == Some(&ask))
+                {
+                    let answer = answered.stop_reason().unwrap_or_default();
+                    return Err(Refusal::new(
+                        "already_answered",
+                        format!("같은 질문에 이미 답했어요. 이 답으로 계속하세요. {answer}"),
+                    ));
+                }
+                if report.owner_device == Some(true) {
+                    run.evidence["owner_device"] = json!(true);
+                }
+                run.input.ask = Some(ask);
                 if kind == Kind::Triage {
                     run.executor = Executor::Decision;
                     run.state = State::Reserved;
@@ -167,6 +189,39 @@ impl Case {
             watched.evidence["exception"] = Value::Null;
         }
         !stale
+    }
+
+    pub fn answer_device(
+        &mut self,
+        run: &Run,
+        choice: Option<&str>,
+        outcome: Outcome,
+    ) -> Result<bool, Refusal> {
+        let options = run.input.ask.iter().flat_map(|ask| &ask.options);
+        let keys = options.map(|by| by.key.as_ref().unwrap_or(&by.label).as_str());
+        let resume = |key: &str| {
+            matches!(
+                key,
+                "go" | "unlock"
+                    | "unlocked"
+                    | "continue"
+                    | "resume"
+                    | "retry"
+                    | "ready"
+                    | "yes"
+                    | "풀었어요"
+                    | "계속"
+            )
+        };
+        let answer = choice.and_then(|key| {
+            keys.clone()
+                .find(|k| *k == key)
+                .or_else(|| keys.clone().find(|k| resume(key) && resume(k)))
+        });
+        match answer {
+            Some(key) => self.choose(run.id, key, Some("같은 기기에 대한 답을 반영했어요.")),
+            None => self.end(run.id, outcome, "기기 잠금 해제를 확인하지 못했어요."),
+        }
     }
 
     pub fn choose(&mut self, id: Uuid, choice: &str, note: Option<&str>) -> Result<bool, Refusal> {

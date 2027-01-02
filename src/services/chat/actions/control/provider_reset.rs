@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use super::super::provider_settings::feature_settings_parent;
 use crate::domain::ids::ChannelId;
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, SettingMethod, TuiSetting};
 use crate::services::chat::shared_state::TurnIo;
 use crate::services::chat::{
     DiscordBotSettings, SharedData, adk_session, admin_host_guard::host_decision_of,
@@ -62,7 +62,8 @@ pub async fn reset_provider_session_if_pending(
         let settings = shared.settings.read().await;
         (
             settings.fast_reset_pending(fast_mode_channel_id, Some(provider)),
-            *provider == ProviderKind::Claude
+            provider.session_feature(|f| f.effort)
+                == Ok(SettingMethod::Hosted(TuiSetting::LiveTui))
                 && settings
                     .channel_relaunch_pending
                     .contains(&channel_id.to_string()),
@@ -79,8 +80,7 @@ pub async fn reset_provider_session_if_pending(
         .is_some()
     {
         use super::super::channel_settings::notices::{KEEP_CHAT, NEXT_SESSION};
-        let applied_now =
-            *provider != ProviderKind::Antigravity && uses_relay(provider, channel_id.get());
+        let applied_now = provider.supports_tui_hosting() && uses_relay(provider, channel_id.get());
         if defer_session_settings(shared, provider, channel_id, fast_mode_channel_id).await
             && !applied_now
             && let Err(error) = shared
@@ -141,7 +141,9 @@ async fn defer_session_settings(
         .model_session_reset_pending
         .remove(&channel_id)
         .is_some();
-    let relaunch = (*provider == ProviderKind::Claude).then_some(channel_id);
+    let relaunch = (provider.session_feature(|f| f.effort)
+        == Ok(SettingMethod::Hosted(TuiSetting::LiveTui)))
+    .then_some(channel_id);
     consume_saved_settings(
         shared,
         &mut settings,
