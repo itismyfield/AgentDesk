@@ -451,7 +451,7 @@ impl CommandBot {
             Interaction::Component(c) => {
                 let channel = ids::channel_id(c.channel_id);
                 let id = &c.data.custom_id;
-                let name = if let Some(name) = crate::services::chat::a2ui::command::route(id) {
+                let name = if let Some(name) = crate::a2ui::command::route(id) {
                     name
                 } else if message_menu::target(id).is_some() {
                     message_menu::NAME

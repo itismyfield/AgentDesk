@@ -144,7 +144,14 @@ mod tests {
     fn unread_and_closed_channel_quotes_end_once_before_the_request() -> Result<()> {
         let mut recent = ChannelRecentContextManifestInput::disabled("channel_history");
         let rows = History::from([(7, (false, "> 사용자 #7\n> unread text\n".into()))]);
-        recent.rendered_context = quoted(&rows, 22, "55", false, Some(&[]));
+        recent.rendered_context = quoted(
+            &rows,
+            22,
+            Some(55),
+            crate::services::chat::messenger::post_url,
+            false,
+            Some(&[]),
+        );
         let old = ClosedChannelPrompt {
             channel_id: "11".into(),
             lookup_turn: "before".into(),

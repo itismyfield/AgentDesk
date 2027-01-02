@@ -29,7 +29,7 @@ export default function ProjectOrder({ project, ...shared }: Shared & { project:
         <span className="min-w-0 text-[var(--warn)] [overflow-wrap:anywhere]">
           {tr(`${taskName(task)} 뒤에 ${behind.size}개가 기다려요`, `${behind.size} waiting behind ${taskName(task)}`)}
         </span>
-        <Cap className="ml-auto">
+        <Cap className={cn("ml-auto", !open && "max-[899px]:hidden")}>
           {tr(`이어진 일감 ${order.linked.size}개 · 따로 가는 일감 ${order.alone}개`, `${order.linked.size} linked · ${order.alone} independent`)}
         </Cap>
       </div>

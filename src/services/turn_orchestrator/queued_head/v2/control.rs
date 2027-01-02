@@ -327,7 +327,15 @@ impl Owner {
     }
 
     pub fn transfer_claimed(&mut self, claimed: (&Front, u64)) -> Result<(), BeforeEffect> {
-        self.take_claimed(claimed, 0, ClaimEnd::Transfer)
+        self.transfer_claimed_inputs(claimed, 0)
+    }
+
+    pub fn transfer_claimed_inputs(
+        &mut self,
+        claimed: (&Front, u64),
+        followers: usize,
+    ) -> Result<(), BeforeEffect> {
+        self.take_claimed(claimed, followers, ClaimEnd::Transfer)
     }
 
     pub fn joined_claimed(
@@ -361,7 +369,10 @@ impl Owner {
             Terminal(outcome) => next.owe_queued(0..taken, outcome, at),
             ClaimEnd::HandOff | ClaimEnd::Transfer | ClaimEnd::Joined(_) => {
                 if matches!(end, ClaimEnd::Transfer | ClaimEnd::Joined(true)) {
-                    for bind in &next.items[0].entry.binds {
+                    for bind in next.items[..taken]
+                        .iter()
+                        .flat_map(|item| &item.entry.binds)
+                    {
                         next.admission_receipts.retain(|r| r != &bind.receipt);
                     }
                 } else {

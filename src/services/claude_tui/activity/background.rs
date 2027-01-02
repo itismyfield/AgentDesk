@@ -375,11 +375,6 @@ impl Children {
             Background::Unknown("overflow")
         } else if self.unread {
             Background::Unknown("unread")
-        } else if self.stops.iter().any(|stop| match stop {
-            Stop::Agent(..) => true,
-            Stop::Task { .. } => false,
-        }) {
-            Background::Unknown("unmatched_stop")
         } else {
             match open.filter_map(|s| s.child.at).min() {
                 None => Background::Clear,

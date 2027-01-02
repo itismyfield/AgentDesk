@@ -78,6 +78,7 @@ fn router_with_capture(
         creation_root,
         backend,
         cards: Default::default(),
+        opening: Default::default(),
     });
     let mut recovery = tokio::task::JoinSet::new();
     let wake = state
@@ -200,23 +201,10 @@ fn marker_present(path: &FsPath) -> Result<bool, HandoffError> {
     }
 }
 
-fn deployment_open(
+fn deploy_lock_open(
     root: &FsPath,
     configured_lock: Option<&FsPath>,
 ) -> Result<Option<std::fs::File>, HandoffError> {
-    use crate::services::chat::restart_terminal_proof::{
-        RestartTerminalProof, file_nonce, terminal_proof,
-    };
-    let pending = root.join("restart_pending");
-    if marker_present(&pending)?
-        && !(std::fs::symlink_metadata(&pending)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 65536)
-            && file_nonce(&pending).is_some_and(|nonce| {
-                terminal_proof(root, &nonce) == RestartTerminalProof::Cancelled
-            }))
-    {
-        return Err(HandoffError::Restarting);
-    }
     let default_lock = root.join("runtime/deploy-release.lock");
     let path = configured_lock.unwrap_or(&default_lock);
     let mut directory = path.as_os_str().to_os_string();
@@ -243,23 +231,42 @@ fn deployment_open(
     }
 }
 
-async fn permit_creation(
+async fn permit_open<'a>(
     state: &AppState,
-    sessions: &Sessions,
-) -> Result<Option<std::fs::File>, HandoffError> {
+    sessions: &'a Sessions,
+) -> Result<&'a FsPath, HandoffError> {
+    use crate::services::chat::restart_terminal_proof::{
+        RestartTerminalProof, file_nonce, terminal_proof,
+    };
     if let Some(registry) = state.health_registry.as_ref()
         && registry.restart_in_progress().await
     {
         return Err(HandoffError::Restarting);
     }
-    deployment_open(
-        sessions
-            .desktop
-            .creation_root
-            .as_deref()
-            .ok_or(HandoffError::Restarting)?,
-        sessions.deploy_lock.as_deref(),
-    )
+    let root = sessions
+        .desktop
+        .creation_root
+        .as_deref()
+        .ok_or(HandoffError::Restarting)?;
+    let pending = root.join("restart_pending");
+    if marker_present(&pending)?
+        && !(std::fs::symlink_metadata(&pending)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 65536)
+            && file_nonce(&pending).is_some_and(|nonce| {
+                terminal_proof(root, &nonce) == RestartTerminalProof::Cancelled
+            }))
+    {
+        return Err(HandoffError::Restarting);
+    }
+    Ok(root)
+}
+
+async fn permit_creation(
+    state: &AppState,
+    sessions: &Sessions,
+) -> Result<Option<std::fs::File>, HandoffError> {
+    let root = permit_open(state, sessions).await?;
+    deploy_lock_open(root, sessions.deploy_lock.as_deref())
 }
 
 const HUMAN_ONLY: [(&str, &str); 4] = [
@@ -564,8 +571,46 @@ async fn create(
         .into_response())
 }
 
-async fn active(Extension(sessions): Extension<Sessions>) -> Json<Value> {
-    Json(json!({"active": sessions.live().len()}))
+async fn active_remote_cards(state: &AppState, desktop: &driver::Desktop) -> usize {
+    let Ok(dir) = desktop.path(driver::CARDS) else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut hashes = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(hash) = name.to_str() else {
+            continue;
+        };
+        if hash.len() == 64 && hex::decode_to_slice(hash, &mut [0; 32]).is_ok() {
+            hashes.push(hash.to_owned());
+        }
+    }
+    let Some(pool) = state.pg_pool_ref() else {
+        return hashes.len();
+    };
+    let mut count = 0;
+    for hash in hashes {
+        if !matches!(shared_config::remote_handoff(pool, &hash).await, Ok(None)) {
+            count += 1;
+        }
+    }
+    count
+}
+
+async fn active(
+    State(state): State<AppState>,
+    Extension(sessions): Extension<Sessions>,
+) -> Json<Value> {
+    let local = sessions.live().len();
+    let remote = active_remote_cards(&state, &sessions.desktop).await;
+    let viewing = usize::from(remote == 0 && sessions.desktop.viewing_active().await);
+    Json(json!({"active": local + remote.max(viewing)}))
 }
 
 fn link_origin(state: &AppState) -> Option<reqwest::Url> {
@@ -688,7 +733,9 @@ async fn open_screen(
 async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
     let asked = Instant::now();
     let limit = asked + forwarding::SCREEN_OPEN_TIMEOUT - std::time::Duration::from_secs(3);
+    let opening_guard = sessions.desktop.begin_open();
     let opening = async move {
+        let _opening = opening_guard;
         let waited = tokio::time::timeout_at(limit, sessions.desktop.cards.lock()).await;
         let mut cards = waited.map_err(|_| driver::still_preparing())?;
         if let Some(same) = cards
@@ -701,7 +748,7 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
         if asked.elapsed().as_secs() >= 10 {
             return Err(driver::still_preparing());
         }
-        let _deployment = permit_creation(&state, &sessions)
+        permit_open(&state, &sessions)
             .await
             .map_err(HandoffError::reply)?;
         let pool = state.pg_pool_ref().ok_or(Unavailable.reply())?;
@@ -716,6 +763,9 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
         if let Some(at) = connecting.map(|o| o.at) {
             tokio::time::sleep_until(at + std::time::Duration::from_secs(5)).await;
         }
+        permit_open(&state, &sessions)
+            .await
+            .map_err(HandoffError::reply)?;
         let result = sessions.desktop.open(&hash, limit, &mut cards).await;
         cards.last = Some(driver::Opened {
             hash,
@@ -746,7 +796,13 @@ async fn ask_to_prepare(state: &AppState, card: &Value, failure: &Value) -> bool
     let raw = payload.to_string().into();
     let caller = HumanInputCaller::CompletedHandoff;
     let target = Path(agent.to_owned());
-    let sent = deliver_turn_input(caller, State(state.clone()), target, HeaderMap::new(), raw);
+    let sent = deliver_turn_input(
+        caller.into(),
+        State(state.clone()),
+        target,
+        HeaderMap::new(),
+        raw,
+    );
     resume_status(sent.await, &payload["channel_id"]).0 == "delivered"
 }
 
@@ -957,7 +1013,8 @@ async fn complete(
                 let headers = HeaderMap::new();
                 let raw = payload.to_string().into();
                 let send =
-                    deliver_turn_input(caller, State(state.clone()), target, headers, raw).await;
+                    deliver_turn_input(caller.into(), State(state.clone()), target, headers, raw)
+                        .await;
                 let retryable = send.0.is_server_error();
                 let outcome = resume_status(send, &payload["channel_id"]);
                 if retryable && outcome.0 == "failed" {

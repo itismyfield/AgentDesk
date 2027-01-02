@@ -8,7 +8,7 @@ import re
 import subprocess
 import tomllib
 
-from ci.rust_test_sources import attribute_span, crate_roots, rust_tokens, walk, workspace_lib_roots, workspace_packages
+from ci.rust_test_sources import attribute_span, crate_roots, production_tokens, rust_tokens, walk, workspace_lib_roots, workspace_packages
 from .. import common
 from ..common import USE_TREE, Finding, _use_paths, is_test_rs, read_text
 from . import CheckSpec
@@ -21,6 +21,9 @@ SDK_PACKAGES = {"serenity", "poise", "adk-discord"}
 SDK_MANIFESTS = {"Cargo.toml", "crates/adk-chat/Cargo.toml", "crates/adk-discord/Cargo.toml"}
 CARD_ANSWER_ROUTE = re.compile(r"src/server/routes/(?:mobile|agents_turn_deliver)(?:/.+)?\.rs")
 CARD_ANSWER_FORBIDDEN = ("adk_discord", "services::discord", "chat::button_cards", "chat::session_choice")
+COMMON_CARD_FORBIDDEN = ("DiscordMessage", "discord_a2ui", "adk_discord", "services::discord",
+                         "poise", "serenity", "serenity_prelude")
+CARD_ADAPTER_SOURCE = re.compile(r"(?:^|/)discord/a2ui/(?:mod|command)\.rs$")
 COMMON_INPUT_POLICIES = {
     "src/services/chat/input/admission.rs",
     "src/services/chat/input/queue_effects.rs",
@@ -652,6 +655,8 @@ def sdk_declarations(repo):
                         yield relative, f"Discord SDK `{package}` declared in {section} as `{name}`"
     yield from _card_answer_reaches(repo)
     yield from _common_input_reaches(repo)
+    yield from _common_card_reaches(repo)
+    yield from _common_outbound_reaches(repo)
 
 
 def _written_paths(tokens):
@@ -662,19 +667,19 @@ def _written_paths(tokens):
     return paths
 
 
-def _mounts_receive_adapter(tokens):
+def _mounts_adapter(tokens, source_pattern):
     for index, token in enumerate(tokens):
         span = attribute_span(tokens, index)
         if span is not None:
             for at in range(span[0] + 1, span[1] - 2):
                 name, equals, path = tokens[at:at + 3]
                 if name.kind == "ident" and name.value == "path" and equals.value == "=" and path.kind == "string":
-                    if RECEIVE_ADAPTER_SOURCE.search(path.value):
+                    if source_pattern.search(path.value):
                         return True
         if token.kind == "ident" and token.value == "include" and [t.value for t in tokens[index + 1:index + 3]] == ["!", "("]:
             depth = 1
             for item in tokens[index + 3:]:
-                if item.kind == "string" and RECEIVE_ADAPTER_SOURCE.search(item.value):
+                if item.kind == "string" and source_pattern.search(item.value):
                     return True
                 if item.kind == "punct":
                     depth += (item.value == "(") - (item.value == ")")
@@ -698,8 +703,47 @@ def _common_input_reaches(repo):
             for forbidden in INPUT_POLICY_FORBIDDEN:
                 if any(f"::{forbidden}::" in f"::{path}::" for path in paths):
                     yield relative, f"common input policy reaches Discord code: `{forbidden}`"
-        if _mounts_receive_adapter(tokens):
+        if _mounts_adapter(tokens, RECEIVE_ADAPTER_SOURCE):
             yield relative, "common chat remounts Discord receive adapter"
+
+
+def _common_card_reaches(repo):
+    sources = [source for directory in ("a2ui", "cards")
+               for source in sorted((repo / "src/services/chat" / directory).rglob("*.rs"))]
+    for source in sources:
+        if is_test_rs(source):
+            continue
+        tokens = production_tokens(source)
+        if tokens is None:
+            continue
+        relative = source.relative_to(repo).as_posix()
+        paths = _written_paths(tokens)
+        for forbidden in COMMON_CARD_FORBIDDEN:
+            if any(f"::{forbidden}::" in f"::{path}::" for path in paths):
+                yield relative, f"common card parser reaches Discord code: `{forbidden}`"
+        if _mounts_adapter(tokens, CARD_ADAPTER_SOURCE):
+            yield relative, "common chat remounts Discord card interpreter or command"
+    chat_root = repo / "src/adk_chat_lib.rs"
+    if chat_root.is_file() and _mounts_adapter(production_tokens(chat_root) or [], CARD_ADAPTER_SOURCE):
+        yield chat_root.relative_to(repo).as_posix(), "common chat remounts Discord card interpreter or command"
+
+
+def _common_outbound_reaches(repo):
+    forbidden = {"DiscordOutboundPolicy", "DISCORD_MESSAGE_HARD_LIMIT_CHARS",
+                 "discord_error_code", "embed", "notice_embed", "NOTICE_COLOR"}
+    sources = [repo / "src/domain/outbound.rs", *sorted((repo / "src/domain/outbound").rglob("*.rs"))]
+    for source in sources:
+        if not source.is_file() or is_test_rs(source):
+            continue
+        tokens = production_tokens(source) or []
+        if any(t.kind == "ident" and t.value in forbidden for t in tokens) or "serde_json::Value" in _written_paths(tokens):
+            yield source.relative_to(repo).as_posix(), "common outbound uses Discord payload or names"
+    for source in sorted((repo / "src/services/chat").rglob("*.rs")):
+        if is_test_rs(source) or "discord.com/channels/" not in read_text(source):
+            continue
+        tokens = production_tokens(source) or []
+        if any(t.kind == "string" and "discord.com/channels/" in t.value for t in tokens):
+            yield source.relative_to(repo).as_posix(), "common chat constructs Discord post URL"
 
 
 def _card_answer_reaches(repo):

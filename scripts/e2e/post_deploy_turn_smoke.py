@@ -436,7 +436,10 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
         # E-1 must read observations made after !clear, rather than its earlier API probes.
         for output, path in ((args.health_detail_output, "/api/health/detail"), (args.sessions_output, "/api/sessions")):
             if output and relay["status"] == "ready":
-                _, payload = cell_driver._read_api_json(args.base_url, path)  # noqa: SLF001
+                if path == "/api/health/detail":
+                    payload = cell_driver._read_health_detail(args.base_url, ready_deadline_s=args.deadline_s)  # noqa: SLF001
+                else:
+                    _, payload = cell_driver._read_api_json(args.base_url, path)  # noqa: SLF001
                 Path(output).write_text(json.dumps(payload), encoding="utf-8")
                 print(f"cell-reset snapshot refreshed: {path}", flush=True)
     except Exception as error:  # noqa: BLE001 - unreadable relay observations block only the relay cell
@@ -510,6 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     pre.add_argument("--channel-id", required=True)
     pre.add_argument("--queue-runtime-root", required=True)
     pre.add_argument("--reset-state")
+    pre.add_argument("--deadline-s", type=float, default=0.0)
     pre.add_argument("--require-writer-ready", action="store_true",
                      help="require exactly one accepting writer for the target channel")
     pre.add_argument("--failure-json", action="store_true")
@@ -571,10 +575,14 @@ def main(argv: list[str] | None = None) -> int:
         detail = None
         http_status = None
         try:
-            http_status, detail = cell_driver._read_api_json(args.base_url, "/api/health/detail")
-            if http_status != 200 or not isinstance(detail, dict):
-                return _preflight_failed(args, 2, f"health detail unavailable HTTP {http_status}",
-                                         stage="detail_readiness", detail=detail, http_status=http_status)
+            if args.deadline_s > 0:
+                detail = cell_driver._read_health_detail(args.base_url, ready_deadline_s=args.deadline_s)  # noqa: SLF001
+                http_status = 200
+            else:
+                http_status, detail = cell_driver._read_api_json(args.base_url, "/api/health/detail")
+                if http_status != 200 or not isinstance(detail, dict):
+                    return _preflight_failed(args, 2, f"health detail unavailable HTTP {http_status}",
+                                             stage="detail_readiness", detail=detail, http_status=http_status)
             provider = cell_driver.cell_provider(args.cell)
             if args.cell in cell_driver.SMOKE_CELLS and channel_reset.target_writer_rows(
                     detail, provider=provider, channel_id=args.channel_id):
@@ -595,6 +603,13 @@ def main(argv: list[str] | None = None) -> int:
             return _preflight_failed(args, 3, str(error), stage="busy", detail=detail, http_status=http_status)
         except StuckTurn as error:
             return _preflight_failed(args, 4, str(error), stage="preflight", detail=detail, http_status=http_status)
+        except cell_driver.HarnessEvidenceError as error:
+            if detail is None and error.http_status == 503:
+                return _preflight_failed(args, 2, f"health detail unavailable HTTP 503: {error}",
+                                         stage="detail_readiness", detail=detail, http_status=503)
+            return _preflight_failed(args, 4 if args.cell in cell_driver.SMOKE_CELLS else 2, f"unreadable: {type(error).__name__}: {error}",
+                                     stage="health_read" if detail is None else "preflight", detail=detail,
+                                     http_status=http_status)
         except Exception as error:  # noqa: BLE001 - any unreadable snapshot is "not proven idle"
             return _preflight_failed(args, 4 if args.cell in cell_driver.SMOKE_CELLS else 2, f"unreadable: {type(error).__name__}: {error}",
                                      stage="health_read" if detail is None else "preflight", detail=detail,

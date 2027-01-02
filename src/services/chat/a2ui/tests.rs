@@ -1,4 +1,5 @@
 use super::{CATALOG, Control, Phase, Surface, SurfaceError};
+use crate::services::chat::discord_a2ui::{card as render_card, modal_data, render, unbounded};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
@@ -10,7 +11,7 @@ fn fixture_id(id: &str) -> String {
 }
 
 fn fixture_click(surface: &mut Surface, input: &Value) -> Result<Value, SurfaceError> {
-    let mut controls = surface.render(fixture_id)?.controls;
+    let mut controls = render(surface, fixture_id)?.controls;
     let id = super::text(&input["custom_id"])?;
     match controls.remove(id) {
         Some(control @ Control::Button { .. }) if input["component_type"] == 2 => control
@@ -46,9 +47,8 @@ fn upstream_surface_wire_contract() {
             let at = format!("{name}, step {} ({op})", index + 1);
             match op {
                 "message" => {
-                    let rendered = surface
-                        .render(fixture_id)
-                        .unwrap_or_else(|err| panic!("{at}: {err}"));
+                    let rendered =
+                        render(&surface, fixture_id).unwrap_or_else(|err| panic!("{at}: {err}"));
                     assert_eq!(
                         serde_json::to_value(rendered.message).unwrap(),
                         step[1],
@@ -105,7 +105,7 @@ fn discord_text_budget_counts_utf16_and_rejects_updates_atomically() {
     }}))
     .unwrap();
     let before = surface.snapshot();
-    let message = serde_json::to_value(surface.render(fixture_id).unwrap().message).unwrap();
+    let message = serde_json::to_value(render(&surface, fixture_id).unwrap().message).unwrap();
     assert_eq!(message["components"][0]["components"][1]["content"], text);
     let update = json!({"version": "1.0", "updateDataModel": {
         "surfaceId": "unicode", "path": "/tail", "value": format!("{text}x"),
@@ -155,7 +155,7 @@ fn card_fold_preserves_content_at_discord_limits() {
         let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
             "surfaceId":"limits","catalogId":super::OPENUI,"components":nodes}}))
         .unwrap();
-        let card = surface.card("test", 0, Phase::Live);
+        let card = render_card(&surface, "test", 0, Phase::Live);
         assert_eq!(card.is_ok(), fits, "{items} {choices} {size} {extra}");
         if fits {
             let body = json!(card.unwrap().message);
@@ -211,11 +211,11 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
     let surface = Surface::new(&cases[0]["create"]).unwrap();
     for (length, accepted) in [(0, false), (1, true), (100, true), (101, false)] {
         assert_eq!(
-            surface.render(|id| id[..1].repeat(length)).is_ok(),
+            render(&surface, |id| id[..1].repeat(length)).is_ok(),
             accepted
         );
     }
-    assert!(surface.render(|_| "duplicate".into()).is_err());
+    assert!(render(&surface, |_| "duplicate".into()).is_err());
     for (links, accepted) in [(2, true), (3, false)] {
         let mut nodes = Vec::new();
         let mut children = Vec::new();
@@ -232,7 +232,7 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
         envelope["createSurface"]["catalogId"] = json!(super::OPENUI);
         envelope["createSurface"]["components"] = json!(nodes);
         let card = Surface::publication(&envelope).unwrap();
-        let result = card.render(|_| panic!("passive components have no custom ID"));
+        let result = render(&card, |_| panic!("passive components have no custom ID"));
         assert_eq!(result.is_ok(), accepted);
         assert!(
             card.fallback()
@@ -268,7 +268,7 @@ fn oversize_surface_posts_fallback() {
         assert!(Surface::new(&envelope).is_err());
         let card = Surface::posted(&envelope).unwrap();
         let chunks = card.fallback().unwrap();
-        assert!(card.render(fixture_id).is_err());
+        assert!(render(&card, fixture_id).is_err());
         assert!(chunks.concat().contains(last));
         assert!(
             chunks.iter().all(
@@ -297,12 +297,19 @@ fn oversize_surface_posts_fallback() {
     envelope["createSurface"] = json!({"surfaceId":"form","catalogId":super::OPENUI,
         "components":[{"id":"root","component":"Modal","title":"설문","label":"작성","fields":fields}]});
     let card = Surface::posted(&envelope).unwrap();
-    assert!(card.card("test", 0, Phase::Live).is_err());
+    assert!(render_card(&card, "test", 0, Phase::Live).is_err());
     assert!(card.fallback().unwrap().concat().contains("작성"));
-    let controls = card.unbounded("test", 0).unwrap().controls;
-    let Control::Modal { data, numbers, .. } = &controls["a2m:test:0:0"] else {
+    let controls = unbounded(&card, "test", 0).unwrap().controls;
+    let Control::Modal { form, .. } = &controls["a2m:test:0:0"] else {
         panic!("app control must keep the form");
     };
+    let data = modal_data(form, "a2m:test:0:0");
+    let numbers: Vec<_> = form
+        .fields
+        .iter()
+        .filter(|f| f.number)
+        .map(|f| f.id.clone())
+        .collect();
     assert_eq!(data["components"].as_array().unwrap().len(), 6);
     assert_eq!(numbers.as_slice(), &["field0".to_string()]);
     for invalid in [
@@ -325,8 +332,8 @@ fn oversize_surface_posts_fallback() {
             .collect::<Vec<_>>()
     );
     let mut choices = Surface::posted(&envelope).unwrap();
-    assert!(choices.card("test", 0, Phase::Live).is_err());
-    assert_eq!(choices.unbounded("test", 0).unwrap().controls.len(), 6);
+    assert!(render_card(&choices, "test", 0, Phase::Live).is_err());
+    assert_eq!(unbounded(&choices, "test", 0).unwrap().controls.len(), 6);
     assert!(
         choices
             .activate(5, Some(&["1".to_string()]))
@@ -340,7 +347,7 @@ fn oversize_surface_posts_fallback() {
         "labels":["a","b"],"series":[{"name":"score","values":[1,2]}]
     }]);
     let chart = Surface::posted(&envelope).unwrap();
-    assert_eq!(chart.unbounded("test", 0).unwrap().charts.len(), 1);
+    assert_eq!(unbounded(&chart, "test", 0).unwrap().charts.len(), 1);
     envelope["createSurface"]["components"][0]["labels"] = json!(["a"]);
     assert!(Surface::posted(&envelope).is_err());
 
@@ -353,7 +360,7 @@ fn oversize_surface_posts_fallback() {
     assert!(Surface::posted(&envelope).is_err());
     envelope["createSurface"]["components"][2]["action"]["event"]["context"] = json!({"answer":1});
     let mut interactive = Surface::posted(&envelope).unwrap();
-    assert!(interactive.card("test", 0, Phase::Live).is_err());
+    assert!(render_card(&interactive, "test", 0, Phase::Live).is_err());
     let (action, _) = interactive.activate(0, None).unwrap();
     assert_eq!(action.unwrap()["action"]["context"], json!({"answer":1}));
 
@@ -418,11 +425,11 @@ fn answer_blocks_smoke() {
 fn korean_two_column_table_uses_mobile_labels() {
     let card=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":super::OPENUI,
         "components":[{"id":"root","component":"Table","headers":["ID","상태"],"rows":[["A","완료"],["항목","OK"]]}]}})).unwrap();
-    let rendered = card.card("t", 0, Phase::Live).unwrap();
+    let rendered = render_card(&card, "t", 0, Phase::Live).unwrap();
     let two = super::text(&rendered.message.components[0]["components"][0]["content"]).unwrap();
     let rows = json!([["A**\nB", "a", "", "b"], ["C", "c", "d\ne", "f"]]);
     let headers = json!(["구분", "명령", "설명", "시점"]);
-    let four = super::render::table(&headers, &rows).unwrap();
+    let four = super::table::table(&headers, &rows).unwrap();
     let check = |body: &str, title: &str| {
         assert!(body.starts_with(&format!("-# {title}\n")));
         for label in title.split(" · ") {
@@ -439,7 +446,7 @@ fn korean_two_column_table_uses_mobile_labels() {
         ("**강조**", "**강조**"),
     ] {
         let body =
-            super::render::markdown_table(&headers, &json!([["항목", value, "내용", "오늘"]]))
+            super::table::markdown_table(&headers, &json!([["항목", value, "내용", "오늘"]]))
                 .unwrap();
         assert!(
             body.ends_with(&format!("\n{expected} · 내용 · 오늘")),
@@ -466,7 +473,7 @@ fn modal_card(fields: Value, parent: Value) -> Result<Surface, SurfaceError> {
     }
     let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
         "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}))?;
-    surface.card("t", 0, Phase::Live)?;
+    render_card(&surface, "t", 0, Phase::Live)?;
     Surface::publication(&surface.snapshot())
 }
 
@@ -481,7 +488,7 @@ fn select(id: &str, count: usize) -> Value {
 fn modal_select_fields_become_card_menus() {
     let comment = json!({"id":"comment","label":"내용"});
     let kinds = |surface: &Surface| {
-        let card = surface.card("t", 0, Phase::Live).unwrap();
+        let card = render_card(surface, "t", 0, Phase::Live).unwrap();
         let mut kinds = Vec::new();
         for part in card.message.components[0]["components"].as_array().unwrap() {
             let inner = part["components"].as_array().into_iter().flatten();
@@ -502,12 +509,13 @@ fn modal_select_fields_become_card_menus() {
     ] {
         let form = modal_card(json!([select("reason", 2), comment]), parent.clone()).unwrap();
         assert_eq!(kinds(&form), mixed);
-        let controls = form.card("t", 0, Phase::Live).unwrap().controls;
+        let controls = render_card(&form, "t", 0, Phase::Live).unwrap().controls;
         let modal = controls.values().find_map(|control| match control {
-            Control::Modal { data, .. } => Some(data),
+            Control::Modal { form, .. } => Some(modal_data(form, "a2m:t:0:1")),
             _ => None,
         });
-        let rows = modal.unwrap()["components"].as_array().unwrap();
+        let modal = modal.unwrap();
+        let rows = modal["components"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["components"][0]["custom_id"], "comment");
 
@@ -543,7 +551,9 @@ fn modal_select_rejects_invalid_forms() {
         let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
             "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}));
         assert!(
-            surface.and_then(|s| s.card("t", 0, Phase::Live)).is_err(),
+            surface
+                .and_then(|s| render_card(&s, "t", 0, Phase::Live))
+                .is_err(),
             "{component}"
         );
     }
@@ -560,7 +570,7 @@ fn modal_select_choices_reach_submission() {
         json!({"many":[],"one":null}),
         json!({"many":["0","2"],"one":null}),
     ] {
-        let controls = form.card("t", 0, Phase::Live).unwrap().controls;
+        let controls = render_card(&form, "t", 0, Phase::Live).unwrap().controls;
         assert!(controls.values().any(|control| matches!(control,
             Control::Modal { selections, ready: true, .. } if json!(selections) == expected)));
         form.activate(0, Some(&["0".to_owned(), "2".to_owned()]))
@@ -640,7 +650,7 @@ fn choice_card(control: Value) -> (Surface, String) {
             {"id":"ab","component":"Select","value":{"@path":"/ab"},"options":[{"label":"대전","value":"v"}]},
             {"id":"label","component":"Text","text":"보내기"},control]}}))
     .unwrap();
-    let sent = card.card("t", 1, Phase::Pressed("보냄", 2)).unwrap();
+    let sent = render_card(&card, "t", 1, Phase::Pressed("보냄", 2)).unwrap();
     let parts = sent.message.components[0]["components"].as_array().unwrap();
     let line = parts.last().unwrap()["content"]
         .as_str()
@@ -683,4 +693,99 @@ fn scalar_selection_context_keeps_the_sent_label() {
         assert_eq!(action.unwrap()["action"]["context"], json!({"city":value}));
         assert_eq!(line, sent);
     }
+}
+
+#[test]
+fn copy_button_preserves_hidden_text_without_action_and_shares_card_index() {
+    let raw = format!("  첫 줄\n`markdown`\r\n{}  ", "😀".repeat(2500));
+    let envelope = json!({"version":"1.0","createSurface":{
+        "surfaceId":"copy","catalogId":super::OPENUI,"oneShot":true,
+        "components":[
+            {"id":"root","component":"Card","children":["copy","submit"]},
+            {"id":"copy","component":"CopyButton","label":"복사","text":{"@path":"/payload"},"variant":"primary"},
+            {"id":"submit","component":"Button","child":"label","action":{"event":{"name":"send"}}},
+            {"id":"label","component":"Text","text":"보내기"}
+        ],
+        "dataModel":{"payload":raw}
+    }});
+    let mut surface = Surface::posted(&envelope).unwrap();
+    let before = surface.snapshot();
+    let rendered = render_card(&surface, "sample", 4, Phase::Live).unwrap();
+    let message = serde_json::to_value(rendered.message).unwrap();
+    let copy = &message["components"][0]["components"][0]["components"][0];
+    assert_eq!(
+        *copy,
+        json!({"type":2,"style":1,"label":"복사","custom_id":"a2y:sample:4:0"})
+    );
+    let controls = rendered.controls;
+    assert!(matches!(&controls["a2y:sample:4:0"], Control::Copy { text } if text == &raw));
+    assert!(matches!(
+        &controls["a2c:sample:4:1"],
+        Control::Button { .. }
+    ));
+    assert_eq!(surface.index_of("copy"), Some(0));
+    assert_eq!(surface.index_of("submit"), Some(1));
+    for selection in [None, Some(&["x".to_owned()][..])] {
+        assert!(surface.activate(0, selection).is_err());
+        assert_eq!(surface.snapshot(), before);
+    }
+    let (action, closed) = surface.activate(1, None).unwrap();
+    assert!(closed);
+    assert_eq!(action.unwrap()["action"]["sourceComponentId"], "submit");
+    assert!(!message.to_string().contains("markdown"));
+    assert!(!surface.fallback().unwrap().join("\n").contains("markdown"));
+
+    for (field, value) in [
+        ("text", json!("")),
+        ("text", json!(42)),
+        ("action", json!({"event":{"name":"leak"}})),
+        ("oneShot", json!(false)),
+        ("style", json!("unknown")),
+        ("label", json!("")),
+    ] {
+        let mut invalid = envelope.clone();
+        invalid["createSurface"]["components"][1][field] = value;
+        assert!(Surface::posted(&invalid).is_err());
+    }
+    for wrapper in [
+        json!({"id":"root","component":"Row","children":["copy","submit"]}),
+        json!({"id":"root","component":"List","items":[{"text":"항목","action":"copy"},{"text":"다음","action":"submit"}]}),
+        json!({"id":"root","component":"Overflow","options":["copy","submit"]}),
+    ] {
+        let mut grouped = envelope.clone();
+        grouped["createSurface"]["components"][0] = wrapper;
+        let grouped = Surface::posted(&grouped).unwrap();
+        let rendered = render_card(&grouped, "sample", 4, Phase::Live).unwrap();
+        assert!(
+            matches!(&rendered.controls["a2y:sample:4:0"], Control::Copy { text } if text == &raw)
+        );
+        assert!(matches!(
+            &rendered.controls["a2c:sample:4:1"],
+            Control::Button { .. }
+        ));
+        let rendered = serde_json::to_value(rendered.message).unwrap().to_string();
+        assert!(rendered.contains("a2y:sample:4:0") && !rendered.contains("markdown"));
+    }
+    let mut missing = envelope.clone();
+    missing["createSurface"]["components"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("text");
+    assert!(Surface::posted(&missing).is_err());
+    let mut too_large = envelope.clone();
+    too_large["createSurface"]["dataModel"]["payload"] = json!("x".repeat(super::CARD_BYTES));
+    assert!(Surface::posted(&too_large).is_err());
+    assert!(Surface::publication(&too_large).is_err());
+    let snapshot = surface.snapshot();
+    assert!(
+        surface
+            .apply(&json!({"version":"1.0","updateDataModel":{
+                "surfaceId":"copy","path":"/payload","value":"x".repeat(super::CARD_BYTES)
+            }}))
+            .is_err()
+    );
+    assert_eq!(surface.snapshot(), snapshot);
+    let mut wrong_catalog = envelope;
+    wrong_catalog["createSurface"]["catalogId"] = json!(CATALOG);
+    assert!(Surface::posted(&wrong_catalog).is_err());
 }

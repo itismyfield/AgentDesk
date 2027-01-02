@@ -2,6 +2,8 @@ use super::*;
 use crate::db::decisions::requests;
 use crate::services::routines::action::checkpoint;
 
+const START_RETRY_SECS: [i64; 3] = [30, 60, 120];
+
 #[derive(sqlx::FromRow)]
 struct ClosingRun {
     routine_id: String,
@@ -14,6 +16,10 @@ struct ClosingRun {
     one_shot: bool,
     current_one_shot: bool,
     scheduled_start: bool,
+    retry_count: i32,
+    occurrence: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+    observed: DateTime<Utc>,
     expired: bool,
 }
 
@@ -21,7 +27,7 @@ impl RoutineStore {
     pub(super) async fn close_run_guarded(
         &self,
         run_id: &str,
-        close: CloseRun<'_>,
+        mut close: CloseRun<'_>,
         expected_claim: Option<bool>,
         only_if_expired: bool,
     ) -> Result<CloseOutcome> {
@@ -61,6 +67,8 @@ impl RoutineStore {
             WITH locked AS (SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at,
                    r.checkpoint, r.expires_at, r.pause_reason, r.one_shot AS current_one_shot,
                    COALESCE(rr.run_spec->>'scheduled_start' = 'true', FALSE) AS scheduled_start,
+                   rr.retry_count,
+                   CASE WHEN rr.retry_count > 0 THEN to_timestamp((rr.run_spec->>'scheduled_for')::double precision) END AS occurrence,
                    COALESCE(rr.run_spec->>'one_shot' = 'true', FALSE) AS one_shot,
                    COALESCE(rr.run_spec->>'source' = 'hook', FALSE) AS from_hook
             FROM routine_runs rr
@@ -71,7 +79,7 @@ impl RoutineStore {
               AND ($2::boolean IS NULL OR (rr.lease_expires_at > clock_timestamp()
                    AND CASE WHEN $2 THEN rr.action = 'agent' ELSE rr.action IS NULL END))
             FOR UPDATE OF rr, r)
-            SELECT locked.*, COALESCE(expires_at <= clock_timestamp(), FALSE) AS expired FROM locked
+            SELECT locked.*, clock_timestamp() AS observed, COALESCE(expires_at <= clock_timestamp(), FALSE) AS expired FROM locked
             "#,
         )
         .bind(run_id)
@@ -111,14 +119,52 @@ impl RoutineStore {
         } else {
             None
         };
+        let due_started = run.next_due_at.is_some_and(|due| due <= run.started_at);
+        let start_failed = close.retry_start
+            && terminal.is_none()
+            && run.scheduled_start
+            && !run.from_hook
+            && due_started;
+        let anchor = run.occurrence.or(run.next_due_at);
+        let mut retry_at = None;
+        let mut start_due = None;
+        if start_failed {
+            let regular = match run.schedule.as_deref() {
+                Some(schedule) => Some(next_due(
+                    schedule,
+                    &self.default_timezone,
+                    anchor,
+                    run.observed,
+                )?),
+                None => None,
+            };
+            retry_at = usize::try_from(run.retry_count)
+                .ok()
+                .and_then(|count| START_RETRY_SECS.get(count))
+                .map(|secs| run.observed + chrono::Duration::seconds(*secs))
+                .filter(|at| {
+                    regular.is_none_or(|due| *at < due)
+                        && run.expires_at.is_none_or(|end| *at < end)
+                });
+            close.preserve_due = false;
+            close.consume_failed_due = retry_at.is_none();
+            start_due = retry_at.or(regular);
+        }
+        if close.retry_start && (start_due.is_some() || close.preserve_due) {
+            close.pause_routine = false;
+            close.pause_reason = None;
+            close.next_due_at = None;
+        }
         let scheduled_next_due_at = if run.from_hook || terminal.is_some() || close.preserve_due {
             None
+        } else if start_due.is_some() {
+            start_due
         } else if let Some(next_due_at) = close.next_due_at {
             next_due_at
         } else if let Some(schedule) = run.schedule.as_deref()
             && run.next_due_at.is_none_or(|due| due <= run.started_at)
         {
-            let due = next_due_on(&mut *tx, schedule, &self.default_timezone, run.next_due_at);
+            let due = next_due_on(&mut *tx, schedule, &self.default_timezone, anchor);
             Some(due.await?)
         } else {
             None
@@ -132,12 +178,13 @@ impl RoutineStore {
         let consumed_due = run.scheduled_start
             && (close.consume_failed_due || (run_status == "succeeded" && !run.current_one_shot))
             && run.schedule.is_none()
-            && run.next_due_at.is_some_and(|due| due <= run.started_at)
+            && due_started
             && close.next_due_at.is_none();
         let keep_manual = run.pause_reason.as_deref() == Some(PAUSE_REASON_MANUAL)
             && (close.consume_failed_due || close.pause_reason == Some(PAUSE_REASON_FAILURE));
         let should_update_next_due_at = terminal.is_some()
             || answered_once
+            || retry_at.is_some()
             || (!keep_manual
                 && !run.from_hook
                 && (consumed_due
@@ -215,7 +262,7 @@ impl RoutineStore {
                 END,
                 finished_at = NOW(),
                 lease_expires_at = NULL,
-                next_retry_at = NULL,
+                next_retry_at = $8,
                 decision_request_id = $7,
                 updated_at = NOW()
             WHERE id = $1
@@ -229,6 +276,7 @@ impl RoutineStore {
         .bind(if expired { None } else { error })
         .bind(result_json.as_ref().filter(|_| accepting_input).and_then(|result| result["turn_id"].as_str()))
         .bind(asked)
+        .bind(retry_at)
         .execute(&mut *tx)
         .await
         .map_err(|e| anyhow!("close run {run_id}: update run: {e}"))?;

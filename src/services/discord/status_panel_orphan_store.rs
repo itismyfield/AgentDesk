@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::a2ui::DiscordMessage;
+use crate::services::chat::discord_a2ui::DiscordMessage;
 use crate::services::chat::runtime_store;
 use crate::services::chat::runtime_store::channel_store_path::{
     channel_file_path_in_root, provider_dir_in_root,
@@ -298,6 +298,8 @@ pub fn subagent_message(
         "진행 중" => 0x3498DB,
         "완료" => 0x2ECC71,
         "실패" => 0xE74C3C,
+        "머지" => 5_763_719,
+        "멈춤" => 16_705_372,
         _ => 0x95A5A6,
     };
     let text = json!({"type": 10, "content": text});

@@ -1,5 +1,7 @@
-use super::{Surface, Value, json, render};
+use super::surface::{COMPONENT_LIMIT, Surface, TEXT_LIMIT};
+use super::table::markdown_table;
 use pulldown_cmark::{Event, Options, Parser, Tag};
+use serde_json::{Value, json};
 
 impl Surface {
     pub(crate) fn tables(&self) -> Vec<Value> {
@@ -87,7 +89,7 @@ pub(crate) fn answer_blocks(text: &str, shown: &[Value]) -> String {
     let mut tasks = false;
     let mut count = 0;
     let options = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    if text.encode_utf16().count() > render::TEXT_LIMIT {
+    if text.encode_utf16().count() > TEXT_LIMIT {
         return text.to_owned();
     }
     for (event, span) in Parser::new_ext(text, options).into_offset_iter() {
@@ -108,8 +110,7 @@ pub(crate) fn answer_blocks(text: &str, shown: &[Value]) -> String {
                     let display = if shown.contains(&grid) {
                         String::new()
                     } else {
-                        let Ok(display) = render::markdown_table(&grid["headers"], &grid["rows"])
-                        else {
+                        let Ok(display) = markdown_table(&grid["headers"], &grid["rows"]) else {
                             continue;
                         };
                         display
@@ -149,7 +150,7 @@ pub(crate) fn answer_blocks(text: &str, shown: &[Value]) -> String {
         }
     }
     output.push_str(&text[copied..]);
-    if count > render::COMPONENT_LIMIT || output.encode_utf16().count() > render::TEXT_LIMIT {
+    if count > COMPONENT_LIMIT || output.encode_utf16().count() > TEXT_LIMIT {
         return text.to_owned();
     }
     output

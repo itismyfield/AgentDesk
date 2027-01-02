@@ -33,6 +33,13 @@ stateDiagram-v2
   Following --> Following: 보낸 글의 번호와 원문 보관
   Following --> Following: 단건 원문 또는 LF로 이은 미처리 원문 전체 일치 시 각 번호 한 번 처리
   Following --> Following: 실행 중 명령을 호출 순번과 작업 ID로 연결
+  Following --> Following: 도구 없는 완료 답까지 확인된 합류 글 번호 보관
+  Following --> Reading: 재시작 시 메일함 활성화 전에 기록 대조
+  Following --> Reading: 연결 권한이 바뀌어 정산이 끊기면 다음 복구에서 기록 대조
+  Reading --> Following: 진행 중이면 같은 턴의 중지와 합류 재개
+  Reading --> Closed: 최종 답과 모든 입력 확인
+  Reading --> Closed: 답 뒤에 시스템 알림으로 시작한 일이 있고 게시한 카드가 그 답까지면 그 답에서 확정, 이후는 새 턴
+  Following --> Closed: 모든 입력 뒤 최종 답과 휴지 확인, 백그라운드 명령과 독립
   Idle --> Assigned: 위임 접수
   Assigned --> Working: 해당 작업의 출력
   Assigned --> Stopped: 취소 확인
@@ -51,7 +58,7 @@ stateDiagram-v2
   Sent --> Woken: 대기열 접수 또는 입력 소비 확인
   Following --> Foreign: 미처리 글과 다른 터미널 입력
   Foreign --> Closed: 뒤의 답 제외
-  Following --> Closed: 전체 대조 또는 30초 휴지 뒤 누락 안내
+  Following --> Closed: 30초 휴지 뒤 누락 안내
   Following --> Stopping: 중지 요청과 마지막 작업·대기 상태 대조
   Stopping --> Stopping: 종료 알림의 발신자와 작업 ID가 일치하는 명령만 정산
   Stopping --> Stopping: 전경 도구와 중단 뒤 시작한 도구는 결과 대기, 복구 턴은 30초 뒤 키 재요청
@@ -65,4 +72,4 @@ stateDiagram-v2
   Closing --> Stopping: 종료 확인 실패
   Closing --> Cancelled: 소유한 실행 종료 확인
   Closed --> [*]
-  Cancelled --> [*]
+  Cancelled --> [*]: 답을 못 받은 합류 글과 다시 보낸 첫 글에만 미완료 안내

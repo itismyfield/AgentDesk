@@ -1,5 +1,5 @@
 use crate::domain::ids::ChannelId;
-use crate::services::chat::a2ui::DiscordMessage;
+use crate::services::chat::discord_a2ui::DiscordMessage;
 use crate::services::chat::http::{dispatch_channel_card, dispatch_untrusted_channel_text};
 use crate::services::chat::outbound::bot_http::{BotHandles, RuntimeHttpCache};
 use crate::services::chat::outbound::channel::turn_io;
@@ -41,6 +41,7 @@ pub fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
                 super::outbound::ports::create_thread(&http, ChannelId::new(parent), name, open)
                     .await
                     .map(ChannelId::get)
+                    .map_err(super::outbound::ports::thread_error)
             })
         }),
     )

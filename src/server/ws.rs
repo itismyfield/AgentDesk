@@ -52,8 +52,15 @@ pub(crate) async fn ws_handler(
                 .map(str::to_owned)
         });
 
+    let audience = match device {
+        Some(_) => Audience::Device {
+            decisions: access.device_decisions(),
+        },
+        None => Audience::Browser,
+    };
+
     ws.on_upgrade(move |socket| async move {
-        let relay = relay(socket, tx, last_event_id, device.is_some());
+        let relay = relay(socket, tx, last_event_id, audience);
         match device {
             Some(device) => tokio::select! {
                 () = relay => {}
@@ -65,15 +72,21 @@ pub(crate) async fn ws_handler(
     .into_response()
 }
 
+#[derive(Clone, Copy)]
+enum Audience {
+    Browser,
+    Device { decisions: bool },
+}
+
 struct Outlet {
     sender: SplitSink<WebSocket, Message>,
-    to_device: bool,
+    audience: Audience,
 }
 
 impl Outlet {
     async fn send(&mut self, frame: Message) -> bool {
         let sent = self.sender.send(frame);
-        if !self.to_device {
+        if matches!(self.audience, Audience::Browser) {
             return sent.await.is_ok();
         }
         let sent = timeout(DEVICE_SEND_WAIT, sent).await;
@@ -81,20 +94,30 @@ impl Outlet {
     }
 
     fn shows(&self, event: &BroadcastEvent) -> bool {
-        !self.to_device
-            || match event.event.as_str() {
-                DASHBOARD_RESYNC => true,
-                "dashboard_changed" => {
-                    matches!(event.data["topic"].as_str(), Some("turn" | "agent"))
-                }
+        let Audience::Device { decisions } = self.audience else {
+            return true;
+        };
+        match event.event.as_str() {
+            DASHBOARD_RESYNC => true,
+            "dashboard_changed" => match event.data["topic"].as_str() {
+                Some("turn" | "agent") => true,
+                Some("decision") => decisions,
                 _ => false,
-            }
+            },
+            _ => false,
+        }
     }
 }
 
-async fn relay(socket: WebSocket, tx: BroadcastTx, last_event_id: Option<String>, to_device: bool) {
+async fn relay(
+    socket: WebSocket,
+    tx: BroadcastTx,
+    last_event_id: Option<String>,
+    audience: Audience,
+) {
+    let to_device = matches!(audience, Audience::Device { .. });
     let (sender, mut receiver) = socket.split();
-    let mut outlet = Outlet { sender, to_device };
+    let mut outlet = Outlet { sender, audience };
     let mut rx = tx.subscribe();
 
     let connected = json!({"type": "connected"}).to_string();
@@ -460,6 +483,77 @@ mod dashboard_relay_tests {
         let request = ask(&mut pool.acquire().await.unwrap()).await;
         assert_eq!(next(&mut socket).await["data"]["id"], json!(request));
 
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn device_socket_receives_decision_events_only_with_manage_access_pg() {
+        use crate::config::MobileAccess;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let phone = device(&pool).await;
+        let changed = |topic: &str| json!({"topic": topic, "id": topic});
+        for access_level in [
+            MobileAccess::None,
+            MobileAccess::Read,
+            MobileAccess::Talk,
+            MobileAccess::Manage,
+        ] {
+            let bus = new_broadcast();
+            let mut config = crate::config::Config::default();
+            config.mobile.access = access_level;
+            let access = DashboardAccess::new(&config)
+                .with_devices(DashboardState::new(Some(pool.clone()), Some(7)));
+            let app = Router::new()
+                .route("/ws", get(ws_handler))
+                .with_state((bus.clone(), access.clone()));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("ws://{}/ws", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let open = async |since: &str| {
+                let (ticket, _) = access.issue_to_device(phone).unwrap();
+                let url = format!("{base}?ticket={ticket}&since={since}");
+                let (mut socket, _) = await_within(connect_async(url), WAIT_CAP).await.unwrap();
+                assert_eq!(next(&mut socket).await["type"], "connected");
+                socket
+            };
+
+            let mut live = open("").await;
+            emit_event(&bus, "dashboard_changed", changed("agent"));
+            let first = next(&mut live).await;
+            assert_eq!(first["data"], changed("agent"));
+            for (event, data) in [
+                ("dashboard_changed", changed("decision")),
+                ("dashboard_changed", changed("project_item")),
+                ("dispatched_session_update", json!({"cwd": "private"})),
+                ("agent_created", json!({})),
+                ("dashboard_changed", changed("turn")),
+            ] {
+                emit_event(&bus, event, data);
+            }
+            let expected: &[&str] = if access_level == MobileAccess::Manage {
+                &["decision", "turn"]
+            } else {
+                &["turn"]
+            };
+            for topic in expected {
+                assert_eq!(
+                    next(&mut live).await["data"],
+                    changed(topic),
+                    "{access_level:?}"
+                );
+            }
+            let mut replayed = open(first["id"].as_str().unwrap()).await;
+            for topic in expected {
+                assert_eq!(
+                    next(&mut replayed).await["data"],
+                    changed(topic),
+                    "replay {access_level:?}"
+                );
+            }
+        }
         pool.close().await;
         db.drop().await;
     }

@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 
 use crate::domain::outbound::{
-    DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
+    DeliveryResult, OutboundDelivery, OutboundIntent, OutboundPolicy, OutboundTargetKey,
     first_raw_message_id,
 };
 
@@ -62,13 +62,8 @@ pub async fn create_issue_announcement_pg(
     pool: &PgPool,
     input: IssueAnnouncementCreate,
 ) -> Result<Option<IssueAnnouncementCreated>, String> {
-    let Some(channel_id) = resolve_announcement_channel_pg(
-        pool,
-        input.announcement_channel_id.as_deref(),
-        input.agent_id.as_deref(),
-    )
-    .await?
-    else {
+    let asked = input.announcement_channel_id.as_deref();
+    let Some(channel_id) = asked.and_then(trim_non_empty).map(normalize_channel_id) else {
         return Ok(None);
     };
 
@@ -324,28 +319,6 @@ async fn load_open_announcements_for_repo_pg(
         .collect())
 }
 
-async fn resolve_announcement_channel_pg(
-    pool: &PgPool,
-    requested_channel_id: Option<&str>,
-    agent_id: Option<&str>,
-) -> Result<Option<String>, String> {
-    if let Some(channel_id) = requested_channel_id.and_then(trim_non_empty) {
-        return Ok(Some(normalize_channel_id(channel_id)));
-    }
-
-    let Some(agent_id) = agent_id.and_then(trim_non_empty) else {
-        return Ok(None);
-    };
-    let Some(channel_id) =
-        crate::services::agent_channels::resolve_agent_primary_channel_pg(pool, agent_id)
-            .await
-            .map_err(|error| format!("resolve announcement channel for {agent_id}: {error}"))?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(normalize_channel_id(&channel_id)))
-}
-
 async fn load_open_announcement_pg(
     pool: &PgPool,
     repo: &str,
@@ -441,12 +414,12 @@ pub async fn send_issue_announcement_message(
         event_id,
         content,
         OutboundTargetKey::channel(channel_id_num),
-        DiscordOutboundPolicy::review_notification(),
+        OutboundPolicy::review_notification(),
     );
     if let Some(message_id) = edit_message_id {
         let message_id = crate::domain::outbound::result::parse_message_id(message_id.trim())?;
         message.operation = crate::domain::outbound::OutboundOperationKey::Edit { message_id };
-        message.policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
+        message.policy = OutboundPolicy::preserve_inline_content().without_idempotency();
     }
     match client
         .deliver(message.notice(if edit_message_id.is_some() {

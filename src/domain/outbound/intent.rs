@@ -1,5 +1,5 @@
 use super::key::{OutboundDeliveryId, OutboundOperationKey, OutboundTargetKey};
-use super::policy::DiscordOutboundPolicy;
+use super::policy::OutboundPolicy;
 use crate::domain::ids::{ChannelId, MessageId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,8 +10,8 @@ pub struct OutboundIntent {
     pub operation: OutboundOperationKey,
     pub reference: Option<(ChannelId, MessageId)>,
     pub nonce: Option<String>,
-    pub embed: Option<serde_json::Value>,
-    pub policy: DiscordOutboundPolicy,
+    pub notice: Option<NoticeCard>,
+    pub policy: OutboundPolicy,
 }
 
 pub fn notice_links(text: &str, escaped: bool) -> std::borrow::Cow<'_, str> {
@@ -26,14 +26,33 @@ pub fn notice_links(text: &str, escaped: bool) -> std::borrow::Cow<'_, str> {
     })
 }
 
-pub const NOTICE_COLOR: u32 = 0x3498DB;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticeCard {
+    pub title: String,
+    pub footer: Option<String>,
+    pub url: Option<String>,
+}
 
-pub fn notice_embed(title: &str) -> serde_json::Value {
-    serde_json::json!({"title":title,"color":NOTICE_COLOR})
+impl NoticeCard {
+    pub fn new(title: &str) -> Self {
+        Self {
+            title: title.into(),
+            footer: None,
+            url: None,
+        }
+    }
 }
 impl OutboundIntent {
     pub fn notice(mut self, title: &str) -> Self {
-        self.embed = Some(notice_embed(title));
+        self.notice = Some(NoticeCard::new(title));
+        self
+    }
+
+    pub fn notice_with_footer(mut self, title: &str, footer: &str) -> Self {
+        self.notice = Some(NoticeCard {
+            footer: Some(footer.into()),
+            ..NoticeCard::new(title)
+        });
         self
     }
 
@@ -42,7 +61,7 @@ impl OutboundIntent {
         semantic_event_id: impl Into<String>,
         content: impl Into<String>,
         target: OutboundTargetKey,
-        policy: DiscordOutboundPolicy,
+        policy: OutboundPolicy,
     ) -> Self {
         Self {
             idempotency: OutboundDeliveryId::new(correlation_id, semantic_event_id),
@@ -51,7 +70,7 @@ impl OutboundIntent {
             operation: OutboundOperationKey::Send,
             reference: None,
             nonce: None,
-            embed: None,
+            notice: None,
             policy,
         }
     }
@@ -68,6 +87,6 @@ pub fn direct_intent(channel: ChannelId, content: &str, paced: bool) -> Outbound
         "direct",
         content,
         OutboundTargetKey::channel(channel.get()),
-        DiscordOutboundPolicy::direct(paced),
+        OutboundPolicy::direct(paced),
     )
 }

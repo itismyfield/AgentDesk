@@ -40,9 +40,44 @@ pub struct SessionFeatures {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelTiers {
-    pub lowest: &'static [&'static str],
+    pub id_prefix: &'static str,
+    pub highest_requires_work: bool,
     pub middle: &'static [&'static str],
     pub highest: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillLayout {
+    CommandFiles,
+    SkillDirs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillInvocation {
+    SkillTool,
+    LocalSkillMd,
+    SlashInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchContextFallback {
+    AllowLaunchPrevious,
+    RestartPairs,
+}
+
+pub const CODEX_DEVELOPER_INSTRUCTIONS_SUFFIX: &str = "\n\nThese instructions are authoritative for this turn. Follow them over any generic assistant persona unless the user explicitly asks to inspect or compare them.";
+
+pub fn compose_developer_instructions(system_prompt: Option<&str>, suffix: &str) -> Option<String> {
+    system_prompt
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|system_prompt| format!("{system_prompt}{suffix}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedKnowledgePlacement {
+    SystemPrompt,
+    InitialTurnContext,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +103,12 @@ pub struct ProviderDescriptor {
     pub supports_restricted_tool_policy: bool,
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
+    pub skill_layout: Option<SkillLayout>,
+    pub skill_invocation: Option<SkillInvocation>,
+    pub supports_deferred_tool_search: bool,
+    pub developer_instructions_suffix: Option<&'static str>,
+    pub launch_context_fallback: Option<LaunchContextFallback>,
+    pub shared_knowledge_placement: SharedKnowledgePlacement,
     pub model_tiers: ModelTiers,
 }
 
@@ -189,10 +230,17 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: true,
         supports_tui_hosting: true,
         system_prompt_transport: "native",
+        skill_layout: Some(SkillLayout::CommandFiles),
+        skill_invocation: Some(SkillInvocation::SkillTool),
+        supports_deferred_tool_search: true,
+        developer_instructions_suffix: None,
+        launch_context_fallback: Some(LaunchContextFallback::AllowLaunchPrevious),
+        shared_knowledge_placement: SharedKnowledgePlacement::SystemPrompt,
         model_tiers: ModelTiers {
-            lowest: &["haiku"],
+            id_prefix: "claude",
+            highest_requires_work: false,
             middle: &["sonnet"],
-            highest: &["fable"],
+            highest: &["opus"],
         },
     },
     ProviderDescriptor {
@@ -232,9 +280,16 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: true,
         supports_tui_hosting: true,
         system_prompt_transport: "native",
+        skill_layout: Some(SkillLayout::SkillDirs),
+        skill_invocation: Some(SkillInvocation::LocalSkillMd),
+        supports_deferred_tool_search: false,
+        developer_instructions_suffix: Some(CODEX_DEVELOPER_INSTRUCTIONS_SUFFIX),
+        launch_context_fallback: Some(LaunchContextFallback::RestartPairs),
+        shared_knowledge_placement: SharedKnowledgePlacement::InitialTurnContext,
         model_tiers: ModelTiers {
-            lowest: &["luna"],
-            middle: &["sol"],
+            id_prefix: "gpt",
+            highest_requires_work: false,
+            middle: &["astra"],
             highest: &["astra"],
         },
     },
@@ -274,10 +329,17 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         supports_restricted_tool_policy: false,
         supports_tui_hosting: false,
         system_prompt_transport: "envelope",
+        skill_layout: Some(SkillLayout::SkillDirs),
+        skill_invocation: Some(SkillInvocation::SlashInput),
+        supports_deferred_tool_search: false,
+        developer_instructions_suffix: None,
+        launch_context_fallback: Some(LaunchContextFallback::RestartPairs),
+        shared_knowledge_placement: SharedKnowledgePlacement::InitialTurnContext,
         model_tiers: ModelTiers {
-            lowest: &["helium"],
-            middle: &["carbon", "flash"],
-            highest: &["neon", "pro"],
+            id_prefix: "gemini",
+            highest_requires_work: true,
+            middle: &["neon"],
+            highest: &["carbon"],
         },
     },
 ];

@@ -568,10 +568,29 @@ pub async fn add(
         revision: 1,
         ..Item::default()
     };
+    let waiting = match input.waiting {
+        Some(mut hold) => {
+            super::hold::normalize_hold(&mut hold)?;
+            let Some(Condition::IssueClosed { repo, issue_number }) = &hold.condition else {
+                return Err(invalid(
+                    "waiting_condition_invalid",
+                    "생성할 때는 issue_closed 조건을 적으세요. 다른 대기는 item wait에서 설정하세요.",
+                ));
+            };
+            super::hold::issue_progress(conn, repo, *issue_number)
+                .await?
+                .needs_hold()?
+                .then_some(hold)
+        }
+        None => None,
+    };
     claim(conn, &mut item, None).await?;
     insert(conn, &item, sub_issue).await?;
     depend(conn, &item, false, &input.depends_on).await?;
     record(conn, item.at(), "item_created", actor, written).await?;
+    if let Some(hold) = waiting {
+        super::hold::write_hold(conn, item.at(), json!({"from":null,"to":hold}), actor).await?;
+    }
     refresh(conn, &[item.uid], actor).await?;
     let mut items = locked(conn, &item.project_id, &[item.uid]).await?;
     Ok(items.remove(0))

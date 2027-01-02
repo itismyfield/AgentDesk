@@ -26,7 +26,7 @@ use crate::services::routines::provider_choice::{
 use crate::services::routines::store::{
     NewRoutine, RoutineLifecycle, RoutinePatch, RoutineStore, bind_run_turn, run_ai_for_turn,
 };
-use crate::services::routines::test_support::run_due_tick;
+use crate::services::routines::test_support::{elapse_start_retry, run_due_tick};
 use crate::services::routines::{RoutineDiscordLogger, RoutineScriptLoader};
 
 fn store(pool: &PgPool) -> RoutineStore {
@@ -538,13 +538,6 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
     let stored = store.get_routine(&stale).await.unwrap().unwrap();
     logger
         .log_stale_paused(&store, &stored, 86_400, 3_600)
-        .await;
-    logger
-        .log_routine_event_by_id(
-            &store,
-            &stale,
-            crate::services::routines::RoutineLifecycleEvent::Paused,
-        )
         .await;
     let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
         .fetch_one(&pool)
@@ -1147,6 +1140,7 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
             parent: PARENT,
             name: "알림".into(),
             description: None,
+            task_detail: None,
             detection: None,
             started,
             scheduled_for: None,
@@ -1182,6 +1176,315 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
                 .starts_with("### ")
         );
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+fn task_fold(payload: &Value, detection: bool) -> Vec<String> {
+    let components = payload["components"][0]["components"].as_array().unwrap();
+    let folds: Vec<_> = components
+        .iter()
+        .filter(|part| part["type"] == 24)
+        .collect();
+    assert_eq!(folds.len(), 1, "{payload}");
+    let items = folds[0]["items"].as_array().unwrap();
+    assert_eq!(items.len(), if detection { 2 } else { 1 });
+    let labels = ["무엇을 하기로 했나요", "감지 내용"];
+    let mut texts = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        assert_eq!(item["label"], labels[index]);
+        assert_eq!(item["expanded"], false);
+        let parts = item["components"].as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["type"], 10);
+        let body = parts[0]["content"].as_str().unwrap();
+        assert!(!body.is_empty() && body.encode_utf16().count() <= 2400);
+        texts.push(body.to_owned());
+    }
+    assert!(
+        texts
+            .iter()
+            .map(|body| body.encode_utf16().count())
+            .sum::<usize>()
+            <= 3976
+    );
+    let header = components[0]["content"].as_str().unwrap();
+    assert!(
+        header.encode_utf16().count()
+            + texts
+                .iter()
+                .map(|body| body.encode_utf16().count())
+                .sum::<usize>()
+            <= 3976
+    );
+    texts
+}
+
+async fn complete_task_card(pool: &PgPool, mock: &MockDiscord, origin: &str) -> Value {
+    let saved: Value = sqlx::query_scalar(
+        "SELECT detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1",
+    )
+    .bind(origin)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(saved["post"], "posted");
+    let edits = || {
+        mock.requests_for(PARENT)
+            .into_iter()
+            .filter(|line| {
+                line.starts_with(&format!(
+                    "PATCH /api/v10/channels/{PARENT}/messages/900001 "
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    let edits_before = edits().len();
+    let registry = crate::services::chat::outbound::registry::new_registry();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
+    registry.register("claude".into(), shared).await;
+    let _rest = crate::services::chat::state::test_rest::install(mock.http.clone());
+    let terminal = format!("routine-task-detail-{origin}");
+    let finish =
+        chrono::DateTime::<Utc>::from_timestamp(saved["start"].as_i64().unwrap() + 120, 0).unwrap();
+    sqlx::query("INSERT INTO turns(turn_id,session_key,channel_id,agent_id,provider,session_id,
+        started_at,finished_at,duration_ms,input_tokens,consumed_origin_ids,terminal_outcome,terminal_confirmed_at)
+        VALUES($1,$1,$2,'boot-agent','claude',$1,$4::timestamptz-INTERVAL '120 seconds',$4,120000,0,ARRAY[$3]::text[],'completed',$4)")
+        .bind(&terminal).bind(PARENT.to_string()).bind(origin).bind(finish)
+        .execute(pool).await.unwrap();
+    for _ in 0..2 {
+        assert!(
+            !crate::services::chat::delegation_card::refresh_routine_cards(&registry, pool)
+                .await
+                .unwrap()
+        );
+    }
+    let edits = edits();
+    assert_eq!(edits.len(), edits_before + 1);
+    let edited: Value =
+        serde_json::from_str(edits.last().unwrap().splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert!(
+        edited["components"][0]["components"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("끝남")
+    );
+    assert_eq!(posted_messages(mock, PARENT).len(), 1);
+    edited
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn registered_routine_task_detail_stays_folded_across_completion_pg() {
+    use crate::services::routines::builtin_check::prepare;
+    use crate::services::routines::execution_mode::PROMPT;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (script_loader, script_ref) = input_script(temp.path(), "runtime-script-result-marker");
+    let prompt_loader = RoutineScriptLoader::new().unwrap();
+    let registered = "  Registered task\npassword=fixture-fold-nonsecret-value\n다음 줄  ";
+    let source = format!("https://discord.com/channels/1/{PARENT}/42");
+    let long_description = format!("Stored description\n{}", "설😀".repeat(900));
+    for (one_shot, is_prompt, description) in [
+        (true, true, Some("Stored description".to_owned())),
+        (false, true, Some("Other description".to_owned())),
+        (false, false, Some(long_description.clone())),
+        (false, false, None),
+    ] {
+        let script = if is_prompt { PROMPT } else { &script_ref };
+        let loader = if is_prompt {
+            &prompt_loader
+        } else {
+            &script_loader
+        };
+        let mut new = routine(script, "fresh", None);
+        new.description = description.clone();
+        new.schedule = (!one_shot).then(|| "@every 1h".to_owned());
+        new.post_prompt = Some(!one_shot);
+        new.source_message_url = Some(source.clone());
+        new.next_due_at = Some(Utc::now() - Duration::minutes(12));
+        let lifecycle = RoutineLifecycle {
+            one_shot,
+            check_state: if is_prompt {
+                prepare(script, Some(json!({"prompt":registered})), false, one_shot)
+                    .await
+                    .unwrap()
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        let row = store
+            .attach_routine_with_choice(
+                new,
+                Some(&ExecutionDefinition {
+                    mode: RoutineExecutionMode::Channel,
+                    runner: RunnerSpec::quickjs(script),
+                }),
+                3,
+                &Default::default(),
+                None,
+                lifecycle,
+            )
+            .await
+            .unwrap();
+        let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+        assert_eq!(claimed.routine_id, row.id);
+        let mock = input_discord(None).await;
+        let bot = InputBotHttp::new(mock.http.clone());
+        let outcome = crate::services::routines::execute_claimed_script_run(
+            &store,
+            loader,
+            Some(&bot),
+            claimed,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.status, "succeeded");
+        let request = bot.starts.lock().unwrap().pop().unwrap();
+        assert!(request.prompt.contains(&source) && request.prompt.contains("늦게 시작했어요."));
+        assert!(request.prompt.contains(if is_prompt {
+            registered
+        } else {
+            "runtime-script-result-marker"
+        }));
+        let posts = posted_messages(&mock, PARENT);
+        assert_eq!(posts.len(), 1);
+        let posted = &posts[0];
+        let parts = posted["components"][0]["components"].as_array().unwrap();
+        assert!(
+            parts[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("원래 예약 시각")
+        );
+        for marker in [
+            source.as_str(),
+            "runtime-script-result-marker",
+            "fixture-fold-nonsecret-value",
+        ] {
+            assert!(!posted.to_string().contains(marker));
+        }
+        let edited = complete_task_card(&pool, &mock, &request.origin_id).await;
+        if is_prompt || description.is_some() {
+            let before = task_fold(posted, false);
+            assert_eq!(task_fold(&edited, false), before);
+            let text = &before[0];
+            assert!(!text.contains("늦게 시작했어요.") && !text.contains(&source));
+            if is_prompt {
+                assert!(text.starts_with("Registered task\n") && text.ends_with("다음 줄"));
+                assert!(!text.contains("fixture-fold-nonsecret-value"));
+                assert!(!text.contains("description"));
+            } else {
+                assert!(text.starts_with("Stored description\n"));
+                assert!(text.ends_with("…"));
+            }
+        } else {
+            for message in [posted, &edited] {
+                assert!(
+                    !message["components"][0]["components"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|part| part["type"] == 24)
+                );
+            }
+        }
+        if !one_shot {
+            store.stop_routine(&row.id).await.unwrap();
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn task_and_detection_share_one_fold_and_utf16_budget_pg() {
+    use crate::services::chat::delegation_card::post_routine_card;
+    use crate::services::routines::discord_port::RoutineCardNotice;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let mock = input_discord(None).await;
+    let origin = "routine:fold-budget:run:sample";
+    let started = Utc::now().timestamp();
+    let notice = |run_id: &str, task_detail: String| RoutineCardNotice {
+        pool: pool.clone(),
+        run_id: run_id.into(),
+        origin_id: origin.into(),
+        agent_id: "boot-agent".into(),
+        provider: "claude".into(),
+        parent: PARENT,
+        name: "합성 예산".into(),
+        description: Some("기존 미리 보기".into()),
+        task_detail: Some(task_detail),
+        detection: Some(format!("발견한 일\n{}", "글😀".repeat(1600))),
+        started,
+        scheduled_for: None,
+    };
+    let task = format!("등록한 일\n{}", "한😀".repeat(1600));
+    assert_eq!(
+        post_routine_card(&mock.http, PARENT, notice("fold-budget", task))
+            .await
+            .unwrap(),
+        900001
+    );
+    let posts = posted_messages(&mock, PARENT);
+    assert_eq!(posts.len(), 1);
+    let before = task_fold(&posts[0], true);
+    assert!(before[0].starts_with("등록한 일\n"));
+    assert!(before[1].starts_with("발견한 일\n"));
+    assert!(before.iter().all(|text| text.ends_with('…')));
+    let audit = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1",
+        )
+        .bind(origin)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let saved = audit().await;
+    let retry = "바뀐 등록 본문";
+    assert_eq!(
+        post_routine_card(
+            &mock.http,
+            PARENT,
+            notice("fold-budget-retry", retry.into())
+        )
+        .await
+        .unwrap(),
+        900001
+    );
+    let retried = audit().await;
+    assert_eq!(retried["run_id"], "fold-budget-retry");
+    assert_eq!(retried["task_detail"], saved["task_detail"]);
+    assert_eq!(posted_messages(&mock, PARENT).len(), 1);
+    let patches: Vec<_> = mock
+        .requests_for(PARENT)
+        .into_iter()
+        .filter(|line| {
+            line.starts_with(&format!(
+                "PATCH /api/v10/channels/{PARENT}/messages/900001 "
+            ))
+        })
+        .collect();
+    assert_eq!(patches.len(), 1);
+    let retry_message: Value =
+        serde_json::from_str(patches[0].splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert_eq!(task_fold(&retry_message, true), before);
+    assert!(!retry_message.to_string().contains(retry));
+    let edited = complete_task_card(&pool, &mock, origin).await;
+    assert_eq!(task_fold(&edited, true), before);
     pool.close().await;
     db.drop().await;
 }
@@ -2901,6 +3204,326 @@ async fn recurring_web_thread_retry_keeps_its_thread_and_card_pg() {
         assert_eq!(bot.starts.lock().unwrap().pop().unwrap().channel_id, thread);
         assert_eq!(posted_messages(&mock, thread).len(), 1);
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn attach_start_retry(
+    store: &RoutineStore,
+    script: &str,
+    mode: RoutineExecutionMode,
+    schedule: Option<&str>,
+) -> (String, chrono::DateTime<Utc>) {
+    let mut new = routine(script, "fresh", None);
+    new.schedule = schedule.map(str::to_owned);
+    let id = store
+        .attach_routine_with_choice(
+            new,
+            Some(&ExecutionDefinition {
+                mode,
+                runner: RunnerSpec::quickjs(script),
+            }),
+            3,
+            &Default::default(),
+            None,
+            crate::services::routines::store::RoutineLifecycle {
+                one_shot: schedule.is_none(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let due = sqlx::query_scalar(
+        "UPDATE routines SET next_due_at=date_trunc('second', NOW()) - interval '2 seconds' WHERE id=$1 RETURNING next_due_at",
+    )
+    .bind(&id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    (id, due)
+}
+
+async fn start_retry_wait(pool: &PgPool, id: &str) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT ROUND(EXTRACT(EPOCH FROM r.next_due_at - rr.finished_at))::bigint
+         FROM routines r JOIN routine_runs rr ON rr.routine_id=r.id
+         WHERE r.id=$1 ORDER BY rr.started_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn attention_notices(pool: &PgPool, id: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT content FROM message_outbox WHERE session_key LIKE $1 ORDER BY id")
+        .bind(format!("routine:{id}:%"))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), "brief");
+    for (mode, pause) in [
+        (RoutineExecutionMode::Channel, false),
+        (RoutineExecutionMode::Thread, false),
+        (RoutineExecutionMode::Thread, true),
+    ] {
+        let thread = mode == RoutineExecutionMode::Thread;
+        let (id, due) = attach_start_retry(&store(&pool), &script, mode, None).await;
+        let mock = input_discord(None).await;
+        let bot = Arc::new(InputBotHttp::new(mock.http.clone()));
+        bot.reject_start.store(true, Ordering::SeqCst);
+        let mut waits = Vec::new();
+        for attempt in 0..6 {
+            let restarted = db.connect_and_migrate().await;
+            let current = store(&restarted);
+            let logger = RoutineDiscordLogger::new(Arc::new(restarted.clone()), Some(bot.clone()));
+            let tick = async || {
+                run_due_tick(
+                    &current,
+                    &loader,
+                    Some(bot.as_ref()),
+                    Some(&logger),
+                    1,
+                    pause,
+                )
+                .await
+                .unwrap()
+                .0
+            };
+            let claimed = tick().await;
+            assert_eq!(claimed, usize::from(attempt < 4), "attempt {attempt}");
+            if claimed == 0 {
+                restarted.close().await;
+                break;
+            }
+            let last = current
+                .latest_runs(std::slice::from_ref(&id))
+                .await
+                .unwrap();
+            assert_eq!(last[0].status, "failed");
+            assert_eq!(
+                last[0].result_json.as_ref().unwrap()["reason"],
+                "test turn start refused"
+            );
+            assert_eq!(
+                tick().await,
+                0,
+                "a failed start is not claimed again at once"
+            );
+            let notices = attention_notices(&restarted, &id).await;
+            assert_eq!(notices.len(), usize::from(attempt == 3), "{notices:?}");
+            waits.push(start_retry_wait(&restarted, &id).await);
+            elapse_start_retry(&restarted, &id).await;
+            restarted.close().await;
+        }
+        assert_eq!(waits, [Some(30), Some(60), Some(120), None]);
+        assert_eq!(bot.starts.lock().unwrap().len(), 4);
+        let opened = mock
+            .requests_for(PARENT)
+            .iter()
+            .filter(|line| line.contains(&format!("/channels/{PARENT}/threads ")))
+            .count();
+        assert_eq!(opened, usize::from(thread));
+        let room = if thread { FIRST_THREAD } else { PARENT };
+        assert_eq!(posted_messages(&mock, room).len(), 1);
+        for start in bot.starts.lock().unwrap().iter() {
+            assert_eq!(start.channel_id, room);
+            assert_eq!(start.origin_id, format!("routine:{id}:once"));
+        }
+        let runs: Vec<(i32, bool, f64)> = sqlx::query_as(
+            "SELECT retry_count, next_retry_at IS NOT NULL, (run_spec->>'scheduled_for')::float8
+             FROM routine_runs WHERE routine_id=$1 ORDER BY started_at",
+        )
+        .bind(&id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let at = due.timestamp() as f64;
+        assert_eq!(
+            runs,
+            [(0, true, at), (1, true, at), (2, true, at), (3, false, at)]
+        );
+        let ended = store(&pool).get_routine(&id).await.unwrap().unwrap();
+        assert_eq!(ended.status, if pause { "paused" } else { "enabled" });
+        assert_eq!(ended.next_due_at, None);
+        let notices = attention_notices(&pool, &id).await;
+        assert!(notices[0].contains("여러 번 다시 해 봤지만 시작하지 못했어요."));
+        assert!(notices[0].contains("예약 작업이 멈췄어요."));
+    }
+    let (id, _) =
+        attach_start_retry(&store(&pool), &script, RoutineExecutionMode::Thread, None).await;
+    let mock = MockDiscord::start_with(Arc::new(|_, path| {
+        path.ends_with("/threads").then(|| {
+            (
+                403,
+                json!({"code": 50013, "message": "Missing Permissions"}),
+            )
+        })
+    }))
+    .await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+    let (claimed, _) = run_due_tick(&store(&pool), &loader, Some(&bot), Some(&logger), 1, false)
+        .await
+        .unwrap();
+    assert_eq!(claimed, 1);
+    assert_eq!(start_retry_wait(&pool, &id).await, None);
+    assert_eq!(attention_notices(&pool, &id).await.len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn second_start_answers_once_and_recurring_failure_waits_for_the_regular_time_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), "brief");
+    let logger = crate::services::chat::status::routine_ports::build_routine_discord_logger(
+        Arc::new(pool.clone()),
+        None,
+    );
+    for schedule in [None, Some("@every 1h")] {
+        for mode in [RoutineExecutionMode::Channel, RoutineExecutionMode::Thread] {
+            let room = if mode == RoutineExecutionMode::Thread {
+                FIRST_THREAD
+            } else {
+                PARENT
+            };
+            let (id, due) = attach_start_retry(&store, &script, mode, schedule).await;
+            let mock = input_discord(None).await;
+            let bot = InputBotHttp::new(mock.http.clone());
+            let tick = async || {
+                run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, true)
+                    .await
+                    .unwrap()
+                    .1
+                    .pop()
+                    .map(|outcome| outcome.status)
+            };
+            bot.reject_start.store(true, Ordering::SeqCst);
+            assert_eq!(tick().await.as_deref(), Some("failed"));
+            assert_eq!(start_retry_wait(&pool, &id).await, Some(30));
+            elapse_start_retry(&pool, &id).await;
+            bot.reject_start.store(false, Ordering::SeqCst);
+            assert_eq!(tick().await.as_deref(), Some("succeeded"));
+            assert_eq!(tick().await, None);
+            let channels: Vec<u64> = bot
+                .starts
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|s| s.channel_id)
+                .collect();
+            assert_eq!(channels, [room, room]);
+            assert_eq!(posted_messages(&mock, room).len(), 1);
+            assert!(attention_notices(&pool, &id).await.is_empty());
+            let next = store.get_routine(&id).await.unwrap().unwrap().next_due_at;
+            assert_eq!(next, schedule.map(|_| due + Duration::hours(1)));
+            if schedule.is_none() {
+                continue;
+            }
+            elapse_start_retry(&pool, &id).await;
+            let regular = store
+                .get_routine(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .next_due_at
+                .unwrap();
+            bot.reject_start.store(true, Ordering::SeqCst);
+            for wait in [30, 60, 120] {
+                assert_eq!(tick().await.as_deref(), Some("failed"));
+                assert_eq!(start_retry_wait(&pool, &id).await, Some(wait));
+                elapse_start_retry(&pool, &id).await;
+            }
+            assert_eq!(tick().await.as_deref(), Some("failed"));
+            let ended = store.get_routine(&id).await.unwrap().unwrap();
+            assert_eq!(ended.status, "enabled");
+            let off = ended.next_due_at.unwrap() - (regular + Duration::hours(1));
+            assert!(off.num_milliseconds().abs() < 1000, "{off}");
+            let notices = attention_notices(&pool, &id).await;
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(notices[0].contains("예약은 켜져 있고 다음 시각에 다시 해요."));
+            elapse_start_retry(&pool, &id).await;
+            bot.reject_start.store(false, Ordering::SeqCst);
+            assert_eq!(tick().await.as_deref(), Some("succeeded"));
+            let opened = mock
+                .requests_for(PARENT)
+                .iter()
+                .filter(|line| line.contains(&format!("/channels/{PARENT}/threads ")))
+                .count();
+            assert_eq!(opened, if room == PARENT { 0 } else { 3 });
+        }
+    }
+    let (id, _) = attach_start_retry(
+        &store,
+        &script,
+        RoutineExecutionMode::Channel,
+        Some("@every 20s"),
+    )
+    .await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    bot.reject_start.store(true, Ordering::SeqCst);
+    run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, false)
+        .await
+        .unwrap();
+    assert!(start_retry_wait(&pool, &id).await.unwrap() < 20);
+    let waiting: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar("SELECT next_retry_at FROM routine_runs WHERE routine_id=$1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(waiting, None, "the regular time replaces a later retry");
+    sqlx::query("UPDATE routines SET next_due_at=NULL WHERE id=$1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (id, _) = attach_start_retry(
+        &store,
+        &script,
+        RoutineExecutionMode::Channel,
+        Some("@every 1h"),
+    )
+    .await;
+    bot.starts.lock().unwrap().clear();
+    run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    elapse_start_retry(&pool, &id).await;
+    bot.reject_start.store(false, Ordering::SeqCst);
+    bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _ = bot.accepted.notified() => {}
+        outcome = run_due_tick(&store, &loader, Some(&bot), None, 1, false) => panic!("{outcome:?}"),
+    }
+    let origins: Vec<String> = bot
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|start| start.origin_id.clone())
+        .collect();
+    assert_eq!(origins[0], origins[1]);
+    bind_run_turn(&pool, &origins[1], "discord:1:3")
+        .await
+        .unwrap();
+    let ai = run_ai_for_turn(&pool, "discord:1:3").await.unwrap();
+    assert!(ai.is_some(), "retried turn lost its run AI");
     pool.close().await;
     db.drop().await;
 }

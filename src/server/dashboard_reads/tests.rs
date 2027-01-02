@@ -295,7 +295,12 @@ async fn only_committed_changes_of_one_node_reach_the_other_nodes_events_pg() {
         .header("content-type", "application/json")
         .header("x-agent-id", "coord")
         .body(Body::from(
-            json!({"id": "kept", "title": "private"}).to_string(),
+            json!({
+                "id": "kept",
+                "title": "private",
+                "acceptance": [{"id": "done", "text": "된다"}]
+            })
+            .to_string(),
         ))
         .unwrap();
     let made = reply(&app, request).await;

@@ -419,11 +419,9 @@ mod retry {
                     Some(TransientIntake::WriterStarting) => ("대화 준비", STARTING_NOTICE_TEXT),
                     _ => ("연결 대기", NOTICE_TEXT),
                 };
-                let mut message = direct_intent(channel, text, false);
+                let mut message =
+                    direct_intent(channel, text, false).notice_with_footer(title, &marker);
                 message.nonce = Some(marker.clone());
-                let mut embed = crate::domain::outbound::intent::notice_embed(title);
-                embed["footer"] = serde_json::json!({"text":marker});
-                message.embed = Some(embed);
                 match shared.outbound(channel)?.deliver(message).await {
                     DeliveryResult::TransientFailure {
                         reason: error,

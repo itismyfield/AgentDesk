@@ -4,25 +4,103 @@ use uuid::Uuid;
 
 use super::error::Result;
 use super::events::record;
+use super::hold::{Progress, issue_progress, write_hold};
 use super::{
     invalid,
     items::{self, Item},
 };
 use crate::domain::pipeline::{AutomaticWait, Case, Condition, ItemStatus, Outcome, Run};
 
-enum Progress {
-    Pending,
-    Satisfied,
-    Impossible(String),
+pub(super) async fn join_device(
+    conn: &mut PgConnection,
+    item: &Item,
+    run: &mut Run,
+    history: &[Run],
+) -> Result<()> {
+    if run.kind != crate::domain::pipeline::Kind::Ask || run.evidence["hold_review"].is_object() {
+        return Ok(());
+    }
+    let Some(ask) = &run.input.ask else {
+        return Ok(());
+    };
+    let source = history.iter().rev().find(|by| {
+        by.beside(run)
+            && by.ended(Outcome::NeedsDecision)
+            && by.input_digest == run.input_digest
+            && by.input.ask == run.input.ask
+    });
+    let Some(source) = source else {
+        return Ok(());
+    };
+    let resource = source
+        .resource
+        .as_deref()
+        .or_else(|| item.spec.input["resource"].as_str())
+        .filter(|name| !name.trim().is_empty());
+    let text = ask.question.to_lowercase().replace(' ', "");
+    let device = [
+        "기기",
+        "장치",
+        "아이패드",
+        "아이폰",
+        "화면",
+        "device",
+        "ipad",
+        "iphone",
+    ]
+    .iter()
+    .any(|s| text.contains(*s))
+        || resource.is_some_and(|id| text.contains(&id.to_lowercase()));
+    let unlock = ["잠금", "잠겨", "unlock"].iter().any(|s| text.contains(*s));
+    let marked = source.evidence["owner_device"] == true || text.contains("owner_device");
+    if !(marked || device && unlock) {
+        return Ok(());
+    }
+    let group = resource
+        .map(|id| format!("resource:{id}"))
+        .unwrap_or_else(|| format!("project:{}", item.project_id));
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('device_wait:' || $1))")
+        .bind(&group)
+        .execute(&mut *conn)
+        .await?;
+    let lead: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.id FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+         JOIN projects p ON p.id=i.project_id
+         WHERE r.state <> 'settled' AND r.revoked_at IS NULL AND r.item_uid <> $1
+           AND p.control='running' AND p.control_epoch=r.control_epoch
+           AND r.evidence->>'device_group'=$2 ORDER BY r.reserved_at,r.id LIMIT 1",
+    )
+    .bind(item.uid)
+    .bind(&group)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(lead) = lead {
+        run.evidence["device_lead"] = json!(lead);
+        return Ok(());
+    }
+    let held: Option<Value> = sqlx::query_scalar(
+        "SELECT hold_condition FROM project_items
+         WHERE project_id=$1 AND uid <> $2 AND eval IS NULL AND status NOT IN ('done','cancelled','failed')
+           AND (hold_condition->>'kind'='owner_device' OR
+                hold_condition->>'kind'='decision' AND hold_condition->>'owner_device'='true')
+           AND (input->>'resource' IS NULL OR input->>'resource'=$3) ORDER BY uid LIMIT 1"
+    ).bind(&item.project_id).bind(item.uid).bind(resource).fetch_optional(conn).await?;
+    if let Some(condition) = held {
+        run.evidence["device_hold"] = condition;
+    } else {
+        run.evidence["device_group"] = json!(group);
+    }
+    Ok(())
 }
 
-async fn progress(
+pub(super) async fn progress(
     conn: &mut PgConnection,
     project: &str,
     uid: Uuid,
     condition: &Condition,
 ) -> Result<Progress> {
     let result: Option<String> = match condition {
+        Condition::IssueClosed { repo, issue_number } => return issue_progress(conn, repo, *issue_number).await,
         Condition::OwnerDevice {} => {
             let ready = crate::db::user_sessions::owner_device_connected(conn).await?;
             return Ok(if ready { Progress::Satisfied } else { Progress::Pending });
@@ -108,13 +186,7 @@ async fn progress(
             return Ok(Progress::Pending);
         }
     }
-    Ok(match result.as_deref() {
-        Some("ready") => Progress::Satisfied,
-        Some("pending") => Progress::Pending,
-        _ => Progress::Impossible(
-            result.unwrap_or_else(|| "기다리던 조건을 더는 확인할 수 없어요.".to_owned()),
-        ),
-    })
+    Ok(Progress::from_status(result))
 }
 
 pub(super) async fn validate(
@@ -291,7 +363,13 @@ pub(super) async fn release_hold(
             }
         }
     }
-    write_hold(conn, item, json!({"condition":condition,"to":null}), actor).await?;
+    write_hold(
+        conn,
+        item.at(),
+        json!({"condition":condition,"to":null}),
+        actor,
+    )
+    .await?;
     item.hold_condition = None;
     item.revision += 1;
     Ok(false)
@@ -382,12 +460,12 @@ pub(super) async fn apply(
         let mut hold = review["hold"].clone();
         hold["condition"] = json!(item.hold_condition);
         let change = json!({"from":review["hold"],"to":hold,"review":run.id});
-        write_hold(conn, item, change, actor).await?;
+        write_hold(conn, item.at(), change, actor).await?;
         item.revision += 1;
     } else if !keep {
         if let Some(condition) = item.hold_condition.take() {
             let change = json!({"condition":condition,"to":null,"removed":review["needs"],"review":run.id,"blocked":*blocked});
-            write_hold(conn, item, change, actor).await?;
+            write_hold(conn, item.at(), change, actor).await?;
         } else {
             needs.retain(|id| review["needs"].get(id).is_none());
             items::depend(conn, item, true, needs).await?;
@@ -445,23 +523,4 @@ pub(super) async fn person_wait(conn: &mut PgConnection, text: &str) -> Result<b
     .bind(text)
     .fetch_one(conn)
     .await?)
-}
-
-pub(super) async fn write_hold(
-    conn: &mut PgConnection,
-    item: &Item,
-    change: Value,
-    actor: &str,
-) -> Result<()> {
-    sqlx::query(
-        "UPDATE project_items SET hold_reason = $2::jsonb->>'reason', hold_text = $2->>'text', hold_condition=$2->'condition',
-           stage_entered_at = CASE WHEN (hold_reason,hold_condition) IS DISTINCT FROM ($2->>'reason',$2->'condition')
-               THEN NOW() ELSE stage_entered_at END,
-           revision = revision + 1 WHERE uid = $1",
-    )
-    .bind(item.uid)
-    .bind(&change["to"])
-    .execute(&mut *conn)
-    .await?;
-    record(conn, item.at(), "item_waiting", actor, change).await
 }

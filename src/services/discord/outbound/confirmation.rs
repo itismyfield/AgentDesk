@@ -2,7 +2,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 
 use super::delivery::{deliver_outbound, first_raw_message_id};
 use super::{
-    DeliveryResult, DiscordOutboundMessage, DiscordOutboundPolicy, HttpOutboundClient,
+    DeliveryResult, DiscordOutboundMessage, HttpOutboundClient, OutboundPolicy,
     shared_outbound_deduper,
 };
 
@@ -23,7 +23,7 @@ pub async fn send_command_confirmation_message(
         "confirmation-posted",
         content.into(),
         channel_id,
-        DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
+        OutboundPolicy::preserve_inline_content().without_idempotency(),
     );
 
     let raw_message_id = match deliver_outbound(&client, shared_outbound_deduper(), message).await {

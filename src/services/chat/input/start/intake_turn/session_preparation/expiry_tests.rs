@@ -610,6 +610,7 @@ async fn direct_expiry(case: IdleCase) -> anyhow::Result<()> {
         .unwrap()
         .runtime_ports
         .messenger = |_| crate::services::chat::shared_state::Messenger {
+        post_url: crate::services::chat::messenger::post_url,
         archive_threads: |_, _| {},
         ..crate::services::chat::messenger::DISCORD_MESSENGER
     };

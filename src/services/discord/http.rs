@@ -10,6 +10,23 @@ use poise::serenity_prelude as serenity;
 use serenity::http::{LightMethod, Request, Route};
 use serenity::{CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags};
 
+pub(super) const NOTICE_COLOR: u32 = 0x3498DB;
+
+pub(super) fn notice_card_embed(notice: &crate::domain::outbound::NoticeCard) -> serde_json::Value {
+    let mut embed = serde_json::json!({"title":notice.title,"color":NOTICE_COLOR});
+    if let Some(footer) = &notice.footer {
+        embed["footer"] = serde_json::json!({"text":footer});
+    }
+    if let Some(url) = &notice.url {
+        embed["url"] = url.as_str().into();
+    }
+    embed
+}
+
+pub(super) fn notice_embed(title: &str) -> serde_json::Value {
+    notice_card_embed(&crate::domain::outbound::NoticeCard::new(title))
+}
+
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
 
 fn message_is_idle_recap_card(message: &serenity::Message) -> bool {
@@ -252,8 +269,7 @@ pub async fn send_notice(
             message = message.button(resend_button(original.id.get()));
         }
     }
-    let embed = crate::domain::outbound::intent::notice_embed(title);
-    post_embedded(http, channel, message, Some(&embed)).await
+    post_notice(http, channel, message, title).await
 }
 
 pub async fn send_channel_message_reply(
@@ -280,7 +296,7 @@ pub async fn send_channel_message_pinging_only(
     let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged.map(sdk_user)));
-    let embed = title.map(crate::domain::outbound::intent::notice_embed);
+    let embed = title.map(notice_embed);
     post_embedded(http, channel_id, message, embed.as_ref()).await
 }
 
@@ -582,7 +598,7 @@ pub(super) fn notice_bytes(
     title: Option<&str>,
     resend_to: Option<u64>,
 ) -> serde_json::Result<Vec<u8>> {
-    let embed = title.map(crate::domain::outbound::intent::notice_embed);
+    let embed = title.map(notice_embed);
     let mut payload = with_embed(serde_json::to_value(message)?, embed.as_ref());
     if title == Some("답변 확인")
         && let Some(id) = resend_to
@@ -600,7 +616,6 @@ pub(super) fn notice_bytes(
 }
 
 pub(super) fn notice_card(embeds: &[serenity::Embed]) -> Option<&serenity::Embed> {
-    use crate::domain::outbound::intent::NOTICE_COLOR;
     let [card] = embeds else { return None };
     (card.colour == Some(serenity::Colour::new(NOTICE_COLOR))
         && card.title.is_some()
@@ -633,6 +648,16 @@ pub(super) fn with_embed(
         payload["allowed_mentions"] = serde_json::json!({"parse":[],"replied_user":false});
     }
     payload
+}
+
+pub(super) async fn post_notice(
+    http: &serenity::Http,
+    channel: ChannelId,
+    message: CreateMessage,
+    title: &str,
+) -> serenity::Result<Message> {
+    let embed = notice_embed(title);
+    post_embedded(http, channel, message, Some(&embed)).await
 }
 
 pub(super) async fn post_embedded(

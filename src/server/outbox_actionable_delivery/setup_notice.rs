@@ -3,9 +3,8 @@ use crate::db::message_outbox::setup_notice::{CLEAR, POST};
 use crate::domain::channel::{MarkedMessage, NoticeMark};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::{
-    DeliveryResult, DiscordOutboundPolicy, OutboundIntent, OutboundOperationKey, OutboundTargetKey,
-    intent::{direct_intent, notice_embed},
-    key::outbound_fingerprint,
+    DeliveryResult, NoticeCard, OutboundIntent, OutboundOperationKey, OutboundPolicy,
+    OutboundTargetKey, intent::direct_intent, key::outbound_fingerprint,
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::queue::retained_notice::RESEND;
@@ -89,16 +88,13 @@ pub(super) async fn transport(
     if let Some(id) = id {
         return Ok(Some(id));
     }
-    let guild = shared
-        .channel(channel)
-        .await?
-        .map_or_else(|| "@me".to_owned(), |c| c.guild_id.to_string());
-    let path = anchor.map(|id| format!("/{id}")).unwrap_or_default();
-    let mut embed = notice_embed("전달 상태");
-    embed["url"] =
-        format!("https://discord.com/channels/{guild}/{channel}{path}#{fragment}").into();
+    let guild = shared.channel(channel).await?.map(|c| c.guild_id);
+    let url = (shared.messenger(channel).post_url)(guild, channel, anchor);
     let intent = OutboundIntent {
-        embed: Some(embed),
+        notice: Some(NoticeCard {
+            url: Some(format!("{url}#{fragment}")),
+            ..NoticeCard::new("전달 상태")
+        }),
         reference: anchor.map(|a| (channel, a)),
         nonce: Some(nonce),
         ..OutboundIntent::new(
@@ -106,7 +102,7 @@ pub(super) async fn transport(
             fragment,
             row.content.as_str(),
             OutboundTargetKey::channel(channel.get()),
-            DiscordOutboundPolicy::preserve_inline_content(),
+            OutboundPolicy::preserve_inline_content(),
         )
     };
     shared

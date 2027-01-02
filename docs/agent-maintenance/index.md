@@ -17,8 +17,8 @@
 - [`change-surfaces.md`](change-surfaces.md) — change-allowed surfaces, with
   canonical modules, giant-file flags, and `do_not_edit_without_migration_plan`
   list. Use this before adding logic to any new file.
-- [`comment-language-policy.md`](comment-language-policy.md) — authoring policy
-  for the language and review scope of code comments and doc-comments.
+- [`comment-language-policy.md`](comment-language-policy.md) — no-new-comments
+  policy, allowed exceptions, and CI gate.
 - [`prompt-template-exceptions.md`](prompt-template-exceptions.md) — prompt text
   that stays in Rust instead of `prompts/`, and why (#8690).
 - [`test-policy.md`](test-policy.md) — authoring policy for tests: assert

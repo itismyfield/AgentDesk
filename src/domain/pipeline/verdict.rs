@@ -50,6 +50,7 @@ pub(super) struct Report {
     pub handle: Option<Value>,
     #[serde(default)]
     pub question: String,
+    pub owner_device: Option<bool>,
     #[serde(default)]
     pub options: Vec<AskOption>,
     #[serde(default, rename = "risk_tier", deserialize_with = "known_risk_tier")]

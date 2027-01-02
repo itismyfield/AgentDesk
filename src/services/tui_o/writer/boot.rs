@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use super::ReplaySummary;
 use super::pieces::UnitDeriver;
 use crate::services::tui_o::shadow::ShadowProvider;
+use crate::services::tui_o::store::RecoveryCosts;
 use crate::services::tui_o::store::ledger::{LedgerBytes, LedgerState};
 
 #[derive(Clone)]
@@ -23,7 +24,8 @@ struct Run {
 }
 
 mod details {
-    use super::{Duration, LedgerBytes, ReplaySummary};
+    use super::{Duration, LedgerBytes, RecoveryCosts, ReplaySummary};
+    use std::collections::BTreeMap;
 
     #[derive(Clone, Debug, Default)]
     pub struct ResumeReplayCosts {
@@ -35,6 +37,8 @@ mod details {
         pub source_opens: u64,
         pub source_prefix_bytes: u64,
         pub postprocess: Duration,
+        pub replay_branches: BTreeMap<&'static str, (usize, u64)>,
+        pub backfill_branches: BTreeMap<&'static str, usize>,
     }
 
     #[derive(Clone, Debug, Default)]
@@ -47,7 +51,7 @@ mod details {
         pub epoch: u64,
         pub replay: ReplaySummary,
         pub resume_replay: Option<ResumeReplayCosts>,
-        pub(in crate::services::tui_o) recovery: Option<(Duration, Duration, u64)>,
+        pub(in crate::services::tui_o) recovery: Option<RecoveryCosts>,
         pub(in crate::services::tui_o) ledger_bytes: Option<LedgerBytes>,
         pub(in crate::services::tui_o) sealed_bytes: Option<usize>,
     }
@@ -63,10 +67,14 @@ pub(super) struct ResumeReplay {
 }
 
 pub(super) struct Backfill {
+    pub through: u64,
+    pub prefix_hash: String,
     pub source: crate::services::tui_o::shadow::SourceId,
     pub scope: crate::services::tui_o::store::ledger::settlement::ReplayScope,
+    pub replay_ends: Vec<String>,
     pub holes: Vec<std::ops::Range<u64>>,
     pub settled: bool,
+    pub full_replay: bool,
 }
 
 impl ResumeReplay {
@@ -258,9 +266,20 @@ impl Trace {
             source_open_verify_ms = costs.map(|costs| costs.source_open_verify.as_millis() as u64),
             source_opens = costs.map(|costs| costs.source_opens),
             source_prefix_bytes = costs.map(|costs| costs.source_prefix_bytes),
-            ledger_recover_ms = recovery.map(|recovery| recovery.0.as_millis() as u64),
-            spool_recover_ms = recovery.map(|recovery| recovery.1.as_millis() as u64),
-            spool_recover_records = recovery.map(|recovery| recovery.2),
+            ledger_recover_ms = recovery.map(|r| r.ledger.as_millis() as u64),
+            spool_recover_ms = recovery.map(|r| r.spool.as_millis() as u64),
+            spool_recover_records = recovery.map(|r| r.spool_records),
+            spool_verified_segments = recovery.map(|r| r.segments.verified),
+            spool_scanned_segments = recovery.map(|r| r.segments.scanned),
+            spool_no_proof_sources = recovery.map(|r| r.segments.no_proof_sources),
+            spool_ineligible_proof_sources = recovery.map(|r| r.segments.ineligible_proof_sources),
+            spool_manifest_mismatch_sources =
+                recovery.map(|r| r.segments.manifest_mismatch_sources),
+            spool_uncovered_sources = recovery.map(|r| r.segments.uncovered_sources),
+            spool_ledger_blocked_sources = recovery.map(|r| r.segments.ledger_blocked_sources),
+            replay_branch_sources_records =
+                costs.map(|c| tracing::field::debug(&c.replay_branches)),
+            backfill_branch_sources = costs.map(|c| tracing::field::debug(&c.backfill_branches)),
             postprocess_ms = costs.map(|costs| costs.postprocess.as_millis() as u64),
             drain_steps = details.done,
             new_prepared = details.prepared,
@@ -308,11 +327,7 @@ impl Phase {
         self.finish_with(status, Details::default());
     }
 
-    pub(super) fn finish_recover(
-        self,
-        status: &'static str,
-        recovery: Option<(Duration, Duration, u64)>,
-    ) {
+    pub(super) fn finish_recover(self, status: &'static str, recovery: Option<RecoveryCosts>) {
         self.finish_with(
             status,
             Details {

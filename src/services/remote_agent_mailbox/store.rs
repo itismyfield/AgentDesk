@@ -8,7 +8,13 @@ const MAX_QUESTION_UTF16: usize = 32_768;
 const MAX_REGISTRATION_BYTES: usize = 65_536;
 pub const PULL_RECEIPT: &str = "remote_agent.pull_receipt";
 pub const PULL_PROGRESS: &str = "remote_agent.pull_progress";
-const PULL_RECEIPT_PREFIX: &str = "다음에 확인할 때 가져가요(10분마다). 받는 곳: ";
+fn pull_receipt_prefix(service: &str) -> &'static str {
+    if remote_agents::is_hourly_pickup(service) {
+        "다음 정시 확인 때 가져가요. 받는 곳: "
+    } else {
+        "다음에 확인할 때 가져가요(10분마다). 받는 곳: "
+    }
+}
 pub const PICKED_UP: &str = "가져갔어요. 답을 기다리고 있어요.";
 pub(super) const MAX_REPLY_UTF16: usize = 8000;
 const CALL_FIELDS: &str = "request_id,service,reply_text AS reply,deadline_at,
@@ -108,7 +114,7 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
                             && crate::utils::redact::redact_known_secrets(name) == *name
                     })
                     .unwrap_or_else(|| display_name(&row));
-                let notice = format!("{PULL_RECEIPT_PREFIX}{name}");
+                let notice = format!("{}{name}", pull_receipt_prefix(request.service));
                 queue_pull_display(&mut tx, &row, PULL_RECEIPT, &notice).await;
             }
         }
@@ -191,7 +197,7 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
          (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
           accepted_at,deadline_at,state,settled_at,terminal_digest)
          SELECT $1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
-                statement_timestamp()+CASE WHEN $10 THEN INTERVAL '40 minutes' ELSE INTERVAL '600 seconds' END,
+                statement_timestamp()+make_interval(secs=>$10::double precision),
                 CASE WHEN $9 THEN 'registration_failed' ELSE 'registered' END,
                 CASE WHEN $9 THEN statement_timestamp() END, CASE WHEN $9 THEN 'node_offline' END
          WHERE NOT $9 OR NOT EXISTS (SELECT 1 FROM remote_agent_requests
@@ -208,7 +214,10 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
     .bind(&input_digest)
     .bind(WAKE_TARGET)
     .bind(offline)
-    .bind(remote_agents::is_pull(question.service))
+    .bind(f64::from(remote_agents::request_timeout_secs(
+        question.service,
+        remote_agents::is_pull(question.service),
+    )))
     .execute(pool)
     .await?;
     let asked: Asked = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -389,7 +398,7 @@ async fn registered_display_name(
         .bind(row.request_id).bind(PULL_RECEIPT).fetch_optional(&mut **tx).await?;
     Ok(text
         .as_deref()
-        .and_then(|text| text.strip_prefix(PULL_RECEIPT_PREFIX))
+        .and_then(|text| text.strip_prefix(pull_receipt_prefix(&row.service)))
         .unwrap_or_else(|| display_name(row))
         .to_owned())
 }

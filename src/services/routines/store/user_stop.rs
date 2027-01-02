@@ -31,7 +31,7 @@ impl RoutineStore {
         let mut tx = pool.begin().await?;
         let target: Option<String> = sqlx::query_scalar(
             "SELECT rr.id FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
-             WHERE r.id=$1 AND (rr.id=$2 OR ($2::text IS NULL AND rr.run_spec->>'input_origin'=$3))
+             WHERE r.id=$1 AND (rr.id=$2 OR rr.run_spec->>'input_origin'=$3)
              AND rr.status IN ('running','succeeded') AND r.status='enabled' AND rr.action='agent'
              AND NOT r.one_shot AND (r.schedule IS NOT NULL OR r.runner #>> '{$adk,hook,tokenSha256}' IS NOT NULL)
              AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) ORDER BY rr.started_at DESC LIMIT 1 FOR UPDATE OF rr,r",

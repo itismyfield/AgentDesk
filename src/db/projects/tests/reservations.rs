@@ -1408,3 +1408,197 @@ async fn separate_criteria_do_not_add_up_to_two_fixes_pg() {
     lab.start(both.uid, "implement", "").await;
     lab.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn external_issue_wait_releases_only_on_completion_and_survives_restart_pg() {
+    use crate::domain::pipeline::Kind;
+
+    let mut lab = Lab::new().await;
+    sqlx::query("INSERT INTO github_repos(id,sync_enabled) VALUES
+        ('Other/Repo',true),('other/disabled',false),('other/bad/path',true),('local/project',true)")
+        .execute(&lab.pool).await.unwrap();
+    for (mode, offset) in [("create", 0_i64), ("hold", 100_i64)] {
+        sqlx::query(
+            "INSERT INTO github_open_issues(repo_id,issue_number,title,url,observed_at)
+            VALUES('other/repo',$1::bigint+1,'Upstream task','https://example.test/issue',now())",
+        )
+        .bind(offset)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO github_issue_states(repo_id,issue_number,state,state_reason,observed_at)
+            SELECT repo,$1::bigint+n,state,reason,now() FROM (VALUES
+                ('other/repo',2,'OPEN',NULL),
+                ('other/repo',3,'CLOSED','COMPLETED'),
+                ('other/repo',4,'CLOSED',NULL),
+                ('other/repo',5,'CLOSED','NOT_PLANNED'),
+                ('other/disabled',1,'CLOSED','COMPLETED'),
+                ('other/unconnected',1,'CLOSED','COMPLETED'),
+                ('other/bad/path',1,'CLOSED','COMPLETED')
+            ) AS issues(repo,n,state,reason)",
+        )
+        .bind(offset)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+        for (case, repo, number, expected) in [
+            ("completes", "Other/Repo", offset + 1, "completed_later"),
+            ("abandoned", "other/repo", offset + 2, "abandoned_later"),
+            ("completed", "other/repo", offset + 3, "ready"),
+            ("old-completed", "other/repo", offset + 4, "ready"),
+            ("not-planned", "other/repo", offset + 5, "invalid"),
+            ("unknown", "other/repo", offset + 99, "invalid"),
+            ("disabled", "other/disabled", offset + 1, "invalid"),
+            ("unconnected", "other/unconnected", offset + 1, "invalid"),
+            ("malformed", "other/bad/path", offset + 1, "invalid"),
+            ("zero", "other/repo", 0, "invalid"),
+        ] {
+            let project = format!("{mode}-{case}");
+            create(
+                &lab.pool,
+                &ProjectInput {
+                    id: project.clone(),
+                    name: project.clone(),
+                    workspace_id: "lab".into(),
+                    repo: Some("local/project".into()),
+                    status: ProjectStatus::Active,
+                    ..ProjectInput::default()
+                },
+                None,
+                &lab.pipelines["reviewed"],
+                ME,
+                &lab.workspaces,
+            )
+            .await
+            .unwrap();
+            let condition = json!({"kind":"issue_closed","repo":repo,"issue_number":number});
+            let waiting =
+                json!({"reason":"blocked","text":"Upstream changes needed","condition":condition});
+            let result = if mode == "create" {
+                let input = serde_json::from_value(
+                    json!({"id":"target","title":"Local work","priority":"1",
+                    "acceptance":[{"id":"done","text":"된다"}],"waiting":waiting}),
+                )
+                .unwrap();
+                items::create(&lab.pool, &project, input, ME).await
+            } else {
+                let item = lab.add(&project, "target", &[]).await.unwrap();
+                let hold = serde_json::from_value(waiting.clone()).unwrap();
+                match control::hold(
+                    &lab.pool,
+                    &lab.workspaces,
+                    (&project, "target"),
+                    item.revision,
+                    Some(hold),
+                    ME,
+                )
+                .await
+                {
+                    Ok(()) => Ok(lab.view(&project, "target").await.item),
+                    Err(error) => Err(error),
+                }
+            };
+            if expected == "invalid" {
+                assert_eq!(
+                    reason(&result.unwrap_err()),
+                    "waiting_condition_invalid",
+                    "{project}"
+                );
+                let mut conn = lab.pool.acquire().await.unwrap();
+                let cards =
+                    board::items(&mut conn, &project, board::ItemFilter::default(), None, 10)
+                        .await
+                        .unwrap();
+                if mode == "create" {
+                    assert!(cards.is_empty(), "{project}");
+                } else {
+                    assert_eq!(cards.len(), 1);
+                    assert!(json!(cards[0].1)["waiting"].is_null(), "{project}");
+                }
+                continue;
+            }
+            let item = result.unwrap();
+            assert_eq!(item.repo.as_deref(), Some("local/project"));
+            if expected == "ready" {
+                assert!(item.hold_condition.is_none(), "{project}");
+            } else {
+                assert!(item.hold_condition.is_some(), "{project}");
+                let label = format!("{repo}#{number}");
+                assert!(lab.plan(item.uid).await.1.is_empty(), "{project}");
+                assert!(lab.runs(item.uid).await.is_empty(), "{project}");
+                {
+                    let mut conn = lab.pool.acquire().await.unwrap();
+                    let cards =
+                        board::items(&mut conn, &project, board::ItemFilter::default(), None, 10)
+                            .await
+                            .unwrap();
+                    let card = json!(cards[0].1);
+                    let text = card["waiting"]["text"].as_str().unwrap();
+                    assert!(
+                        text.to_lowercase().contains(&label.to_lowercase()),
+                        "{project}: {text}"
+                    );
+                    assert_eq!(card["waiting"]["condition"], condition);
+                    assert_eq!(card["phases"][0]["kind"], "needs");
+                }
+                lab.pool.close().await;
+                lab.pool = lab.db.connect_and_migrate_with_max_connections(8).await;
+                let closed = if expected == "completed_later" {
+                    "COMPLETED"
+                } else {
+                    "NOT_PLANNED"
+                };
+                let mut tx = lab.pool.begin().await.unwrap();
+                sqlx::query(
+                    "DELETE FROM github_open_issues WHERE repo_id='other/repo' AND issue_number=$1",
+                )
+                .bind(number)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                sqlx::query("INSERT INTO github_issue_states(repo_id,issue_number,state,state_reason,observed_at)
+                    VALUES('other/repo',$1,'CLOSED',$2,now()) ON CONFLICT(repo_id,issue_number)
+                    DO UPDATE SET state=EXCLUDED.state,state_reason=EXCLUDED.state_reason,observed_at=EXCLUDED.observed_at")
+                    .bind(number).bind(closed).execute(&mut *tx).await.unwrap();
+                tx.commit().await.unwrap();
+                lab.pool.close().await;
+                lab.pool = lab.db.connect_and_migrate_with_max_connections(8).await;
+            }
+            let (first, second) = tokio::join!(lab.plan(item.uid), lab.plan(item.uid));
+            let runs = lab.runs(item.uid).await;
+            if expected == "abandoned_later" {
+                assert_eq!(runs.len(), 1, "{project}");
+                assert_eq!(runs[0].kind, Kind::Ask);
+                let ask = runs[0].input.ask.as_ref().unwrap();
+                assert!(ask.question.contains("계획에서 빠지며 닫혔어요"));
+                assert!(ask.question.contains(&format!("{repo}#{number}")));
+            } else {
+                assert_eq!(first.1.len() + second.1.len(), 1, "{project}");
+                assert_eq!(runs.len(), 1, "{project}");
+                assert_eq!(runs[0].kind, Kind::Work);
+                assert_eq!(runs[0].stage_id, "make");
+                let (one, two) = tokio::join!(lab.take(runs[0].id), lab.take(runs[0].id));
+                let mut consumed = 0;
+                for result in [one, two] {
+                    match result {
+                        Ok(runs) => consumed += runs.len(),
+                        Err(error) => assert_eq!(reason(&error), "run_not_ready", "{project}"),
+                    }
+                }
+                assert_eq!(consumed, 1, "{project}");
+            }
+            assert!(
+                lab.view(&project, "target")
+                    .await
+                    .item
+                    .hold_condition
+                    .is_none(),
+                "{project}"
+            );
+            assert!(lab.plan(item.uid).await.1.is_empty(), "{project}");
+            assert_eq!(lab.runs(item.uid).await.len(), 1, "{project}");
+        }
+    }
+    lab.close().await;
+}

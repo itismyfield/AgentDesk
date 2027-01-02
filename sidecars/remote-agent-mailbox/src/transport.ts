@@ -152,10 +152,12 @@ async function issuerKeys(issuer: string) {
   return createLocalJWKSet(jwks)
 }
 
-function workVerifier({ issuer, resource, work }: Config) {
-  if (!work) return
+function connectorVerifier({ issuer, resource, work, pulls }: Config) {
+  const subjects = new Map<string, string>()
+  if (work) subjects.set(work.client, work.subject)
+  for (const p of pulls) if (p.mcpClient) subjects.set(p.mcpClient, p.mcpSubject)
   let cache: { until: number; keys: ReturnType<typeof issuerKeys> } | undefined
-  const verify = async (token: string) => {
+  const verify = async (token: string, client: string, subject: string) => {
     if (!cache || cache.until <= Date.now()) {
       cache = { until: Date.now() + 30_000, keys: issuerKeys(issuer) }
     }
@@ -165,13 +167,13 @@ function workVerifier({ issuer, resource, work }: Config) {
         algorithms: ['RS256'],
         issuer,
         audience: resource,
-        subject: work.subject,
+        subject,
         requiredClaims: ['exp', 'iat'],
       })
       const issued = payload.iat ?? NaN
       const active =
         protectedHeader.typ === 'at+jwt' &&
-        payload.client_id === work.client &&
+        payload.client_id === client &&
         Number.isFinite(issued) && issued <= Date.now() / 1000
       return { ...payload, active }
     } catch (e) {
@@ -179,11 +181,11 @@ function workVerifier({ issuer, resource, work }: Config) {
       return { active: false }
     }
   }
-  return { client: work.client, verify }
+  return { subjects, verify }
 }
 
 export function liveHooks(cfg: Config): Hooks {
-  const work = workVerifier(cfg)
+  const { subjects, verify } = connectorVerifier(cfg)
   const entry = async (id: string) => new (await import('@napi-rs/keyring')).AsyncEntry('agentdesk-mailbox', id)
   return {
     now: Date.now,
@@ -194,7 +196,11 @@ export function liveHooks(cfg: Config): Hooks {
       remove: async (id) => (await entry(id)).deleteCredential(AbortSignal.timeout(timeout)),
     },
     introspect: async (token) => {
-      if (work && clientHint(token) === work.client) return work.verify(token)
+      const client = clientHint(token)
+      if (typeof client === 'string') {
+        const subject = subjects.get(client)
+        if (subject !== undefined) return verify(token, client, subject)
+      }
       const u = httpsUrl(cfg.introspection)
       const form = new URLSearchParams({ token, token_type_hint: 'access_token' })
       const formValue = (s: string) => new URLSearchParams({ v: s }).toString().slice(2)

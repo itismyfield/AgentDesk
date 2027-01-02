@@ -98,13 +98,32 @@ mod scenario {
 
     impl DiscordMockState {
         pub(crate) fn visible_texts(&self, channel: u64) -> Vec<String> {
+            fn collect_displays<'a>(node: &'a Value, texts: &mut Vec<&'a str>) {
+                for part in node["components"].as_array().into_iter().flatten() {
+                    if part["type"] == 10
+                        && let Some(text) = part["content"].as_str()
+                    {
+                        texts.push(text);
+                    }
+                    collect_displays(part, texts);
+                }
+            }
+
             let channel = channel.to_string();
             self.history
                 .lock()
                 .unwrap()
                 .iter()
                 .filter(|m| m["channel_id"] == channel && m["author"]["bot"] == true)
-                .map(|m| discord_mock::message_text(m).to_owned())
+                .map(|m| {
+                    let mut texts = Vec::new();
+                    collect_displays(m, &mut texts);
+                    let body = discord_mock::message_text(m);
+                    if !body.is_empty() && !texts.contains(&body) {
+                        texts.insert(0, body);
+                    }
+                    texts.join("\n")
+                })
                 .collect()
         }
     }
@@ -2035,6 +2054,19 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             self.dispatch_input(channel, message)
         }
 
+        pub(crate) fn send_to_as(
+            &self,
+            channel: u64,
+            author_id: u64,
+            author_name: &str,
+            marker: &str,
+        ) -> Value {
+            let mut message =
+                discord_mock::history_message_json(self.mock.message_id(), marker, false);
+            message["author"] = discord_mock::discord_user_json(author_id, author_name, false);
+            self.dispatch_input(channel, message)
+        }
+
         fn dispatch_input(&self, channel: u64, message: Value) -> Value {
             let event = self.seed_input(channel, message);
             self.mock.dispatch.send(event.clone()).unwrap();
@@ -2158,6 +2190,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) async fn auto_gate_fixture(name: &str, enabled: bool, script: Value) -> Self {
+            Self::auto_gate_fixture_with(name, enabled, script, |_| {}, |_| {}).await
+        }
+
+        pub(crate) async fn auto_gate_fixture_with(
+            name: &str,
+            enabled: bool,
+            script: Value,
+            configure_yaml: impl FnOnce(&mut Value),
+            configure_mock: impl FnOnce(&DiscordMockState),
+        ) -> Self {
             let mut test = Self::configured(name, "codex", None, |_| {}).await;
             let r = test.root.path();
             fs::set_permissions(r, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2166,12 +2208,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             config["config_hot_reload"] = json!(false);
             config["agents"][0]["channels"]["codex"]["model"] = json!("gpt-5-codex");
             config["agents"][0]["channels"]["codex"]["reasoning_effort"] = json!("medium");
+            configure_yaml(&mut config);
             fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
 
             let catalog = json!({"models":[
                 {"slug":"gpt-5-codex","display_name":"Fixture usual","visibility":"list",
                     "supported_reasoning_levels":[{"effort":"medium"}]},
-                {"slug":"gpt-6.2-sol","display_name":"Fixture picked","visibility":"list",
+                {"slug":"gpt-6.3-astra","display_name":"Fixture picked","visibility":"list",
                     "supported_reasoning_levels":[{"effort":"high"}]}
             ]});
             for home in [r.join("home/.codex"), r.join("codex-home")] {
@@ -2191,7 +2234,46 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             test.decision_fixture = Some(enabled);
             *test.mock.decision_fixture.lock().unwrap() =
                 Some(discord_mock::DecisionFixture::Answer);
+            configure_mock(&test.mock);
             test
+        }
+
+        pub(crate) async fn wait_channel_ready(&self, channel: u64) {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let channel = channel.to_string();
+            poll_within(
+                async || {
+                    self.assert_handled();
+                    let health = client
+                        .get(format!("{}/detail", self.health_url))
+                        .header(
+                            reqwest::header::ORIGIN,
+                            self.health_url.strip_suffix("/api/health").unwrap(),
+                        )
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .json::<Value>()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let writers = &health["tui_o_writer_readiness"];
+                    if writers.as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["channel_id"] == channel
+                                && row["provider"] == self.provider
+                                && row["accepts"] == true
+                        })
+                    }) {
+                        Ok(())
+                    } else {
+                        Err(format!("waiting for {channel} intake: {writers}"))
+                    }
+                },
+                FAKE_E2E_WAIT_CAP,
+                "channel readiness",
+            )
+            .await
+            .unwrap();
         }
 
         pub(crate) async fn auto_gate_capacity(&self) {
@@ -3207,8 +3289,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) fn count(&self, text: &str) -> usize {
+            self.count_in(self.channel, text)
+        }
+
+        pub(crate) fn count_in(&self, channel: u64, text: &str) -> usize {
             self.mock
-                .visible_texts(self.channel)
+                .visible_texts(channel)
                 .iter()
                 .map(|v| v.matches(text).count())
                 .sum()
@@ -3223,7 +3309,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) async fn visible(&self, text: &str) {
-            self.until(text, || self.count(text) > 0).await;
+            self.visible_in(self.channel, text).await;
+        }
+
+        pub(crate) async fn visible_in(&self, channel: u64, text: &str) {
+            self.until(text, || self.count_in(channel, text) > 0).await;
         }
 
         pub(crate) async fn blocked(&self) {

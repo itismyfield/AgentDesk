@@ -98,12 +98,12 @@ impl AgyProjection {
                 .contains(&author.get());
             input
         };
-        dispatched::return_to_queue(provider, channel, id)?;
-        let arrival = if !prompt.user_stopped() || prompt.declined.contains_key(&message) {
-            Arrival::Queued
-        } else {
-            Arrival::Returned(key.id.get())
-        };
+        let discord = crate::domain::human_input::is_discord_key(message);
+        if discord {
+            dispatched::return_to_queue(provider, channel, id)?;
+        }
+        let resumed = prompt.user_stopped() && !prompt.declined.contains_key(&message);
+        let arrival = Arrival::Returned(resumed.then_some(key.id.get()));
         let leaving =
             shared.mailbox(channel).v2_input_location(message).await? == InputLocation::Queued;
         let outcome = enqueue_ordered(shared, provider, channel, &input, arrival, &mut None)
@@ -119,6 +119,9 @@ impl AgyProjection {
             None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => (),
             Some(SupersededByClear) => return Ok(false),
             Some(refused) => return Err(refused.as_str().into()),
+        }
+        if !discord {
+            dispatched::return_to_queue(provider, channel, id)?;
         }
         let retracted = steering::retract(pool, key, execution, message).await;
         retracted.map(|_| true).map_err(|error| error.to_string())
@@ -178,6 +181,32 @@ async fn completed_turn(
 }
 
 impl Projection for AgyProjection {
+    async fn resume_turn(
+        &self,
+        lease: TurnLease,
+        cancel: Arc<crate::services::provider::CancelToken>,
+    ) -> bool {
+        use crate::domain::ids::UserId;
+        use crate::services::chat::{
+            bot_runtime::increment_global_active, mailbox_finish::mailbox_clear_recovery_marker,
+        };
+        let shared = &self.0;
+        let owner = UserId::new(shared.settings.read().await.owner_user_id.unwrap_or(1));
+        let channel = ChannelId::from(lease.key.destination);
+        let id = Some(lease.key.id.into());
+        let kickoff = shared
+            .mailboxes
+            .with_current_mailbox(channel, |mailbox| async move {
+                mailbox.recovery_kickoff(cancel, owner, id).await
+            })
+            .await;
+        if kickoff.activated_turn() {
+            increment_global_active(shared, "agy_restarted_turn");
+            mailbox_clear_recovery_marker(shared, channel).await;
+        }
+        kickoff.activated_turn()
+    }
+
     #[cfg(unix)]
     fn progressed(&self, channel: u64) {
         crate::services::chat::finish::live_turn::changed(&self.0, channel);
@@ -242,12 +271,12 @@ impl Projection for AgyProjection {
         }
     }
 
-    async fn wait_for_login(&self, lease: TurnLease) -> Result<Option<bool>, String> {
+    async fn wait_for_login(&self, lease: TurnLease, until: u64) -> Result<Option<bool>, String> {
         self.0
             .mailbox(lease.key.destination.into())
             .v2_request(move |slot| {
                 slot.as_mut()
-                    .map_or(Ok(None), |queue| queue.wait_for_login(lease.key.id.get()))
+                    .map_or(Ok(None), |q| q.wait_for_login(lease.key.id.get(), until))
             })
             .await
     }
@@ -395,6 +424,7 @@ impl Projection for AgyProjection {
             confirmed_at,
         };
         let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
+        let answered_inputs = metadata.answered_inputs;
         let events = metadata.events(provider, outcome, body);
         let sourced = match source {
             Some(row) => {
@@ -441,7 +471,7 @@ impl Projection for AgyProjection {
             }
         }
         let resumed = source
-            .filter(|_| stopped)
+            .filter(|_| stopped && answered_inputs.binary_search(&id).is_err())
             .map_or(&[][..], |s| s.resumed.as_slice());
         if !resumed.is_empty()
             || !steered.is_empty()
@@ -453,9 +483,9 @@ impl Projection for AgyProjection {
                 .await
                 .map_err(|error| error.to_string())?;
             let mut failure = None;
-            let joined = originals
-                .into_iter()
-                .filter(|(message, _)| steered.contains(message));
+            let joined = originals.into_iter().filter(|(message, _)| {
+                steered.contains(message) && answered_inputs.binary_search(message).is_err()
+            });
             for (message, saved) in joined.chain(resumed.iter().cloned()) {
                 let (original, _) = original(saved);
                 let (body, input) = if let Some((author, text)) = author_and_body(&original) {

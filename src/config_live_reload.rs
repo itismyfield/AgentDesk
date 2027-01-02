@@ -584,4 +584,72 @@ mod tests {
             vec!["server.auth_token"]
         );
     }
+
+    #[test]
+    fn auto_models_reload_rejects_invalid_values_with_reason_and_keeps_previous() {
+        let _guard = global_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agentdesk.yaml");
+        let yaml =
+            |body: &str| format!("server: {{port: 8791}}\ndiscord: {{auto_models: {{{body}}}}}\n");
+
+        write(&path, "server: {port: 8791}\n");
+        let default_cfg = crate::config::load_from_path(&path).unwrap();
+        assert_eq!(
+            default_cfg.discord.auto_models,
+            crate::config::AutoModelsConfig::default()
+        );
+        install(default_cfg);
+
+        write(
+            &path,
+            &yaml(
+                "providers: {claude: {middle: [sonnet], highest: [opus]}}, difficulties: {극상: {first_company: agy}}, work_agents: [custom-coder], similar_lead: 3.5",
+            ),
+        );
+        assert_eq!(
+            reload_from_path(&path, writer_boot),
+            ReloadOutcome::Applied {
+                restart_required: Vec::new()
+            }
+        );
+        let saved = current().unwrap().discord.auto_models.clone();
+        assert_eq!(saved.similar_lead, Some(3.5));
+
+        for (body, expected) in [
+            ("providers: {openai: {}}", "unknown provider"),
+            ("providers: {gemini: {}}", "unknown provider"),
+            (
+                "providers: {antigravity: {}, agy: {}}",
+                "duplicate provider",
+            ),
+            ("providers: {claude: {id_prefix: ''}}", "id_prefix"),
+            ("providers: {claude: {middle: ['']}}", "model family"),
+            ("providers: {claude: {highest: ['  ']}}", "model family"),
+            ("difficulties: {보통: {tier: middle}}", "unknown difficulty"),
+            ("difficulties: {중: {tier: lowest}}", "invalid tier"),
+            ("difficulties: {중: {effort: turbo}}", "invalid effort"),
+            (
+                "difficulties: {극상: {first_company: openai}}",
+                "unknown provider",
+            ),
+            ("work_agents: ['']", "work_agents"),
+            ("work_agents: ['  ']", "work_agents"),
+            ("similar_lead: .nan", "similar_lead"),
+            ("similar_lead: .inf", "similar_lead"),
+            ("similar_lead: -0.5", "similar_lead"),
+            ("similar_lead: 100.5", "similar_lead"),
+            ("simlar_lead: 5.0", "unknown field"),
+        ] {
+            write(&path, &yaml(body));
+            let ReloadOutcome::Rejected { error } = reload_from_path(&path, writer_boot) else {
+                panic!("expected rejection for {body:?}");
+            };
+            assert!(
+                error.contains(expected),
+                "expected {expected:?} in {error:?} for {body:?}"
+            );
+            assert_eq!(current().unwrap().discord.auto_models, saved);
+        }
+    }
 }

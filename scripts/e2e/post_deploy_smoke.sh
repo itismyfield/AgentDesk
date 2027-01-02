@@ -98,49 +98,51 @@ _post_deploy_smoke_profile_unmounted() {
 }
 
 _post_deploy_smoke_probe_apis() {
-    local endpoint body_path http_code
-    local failed=0
-    POST_DEPLOY_SMOKE_HEALTH_BODY=""
-    POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY=""
-    POST_DEPLOY_SMOKE_SESSIONS_BODY=""
-
+    local endpoint body_path http_code failed=0 budget="${POST_DEPLOY_SMOKE_GATEWAY_READY_S:-0}" interval="${POST_DEPLOY_SMOKE_API_503_INTERVAL_S:-2}" started remaining attempts max_attempts req_timeout
+    case "$budget" in ''|*[!0-9]*) budget=0 ;; esac
+    case "$interval" in ''|*[!0-9]*|0) interval=1 ;; esac
+    POST_DEPLOY_SMOKE_HEALTH_BODY="" POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="" POST_DEPLOY_SMOKE_SESSIONS_BODY=""
     for endpoint in "${POST_DEPLOY_SMOKE_CORE_API_ENDPOINTS[@]}"; do
-        body_path="$POST_DEPLOY_SMOKE_TMP_DIR/${endpoint//\//_}.json"
-        if http_code=$(curl -sS --connect-timeout 2 --max-time 15 \
-            -H "Origin: http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" \
-            -o "$body_path" -w '%{http_code}' \
-            "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}${endpoint}"); then
-            _post_deploy_smoke_note "api endpoint=${endpoint} status=${http_code}" || return 1
-        else
-            _post_deploy_smoke_fail "core API ${endpoint}: curl failed" || true
-            failed=1
-            continue
-        fi
+        body_path="$POST_DEPLOY_SMOKE_TMP_DIR/${endpoint//\//_}.json"; started="$SECONDS"; attempts=0; max_attempts=$((budget / interval + 2))
+        while :; do
+            attempts=$((attempts + 1)); req_timeout=15
+            if [ "$attempts" -gt 1 ]; then
+                remaining=$((budget - (SECONDS - started))); [ "$remaining" -gt 0 ] || remaining=1; [ "$remaining" -ge "$req_timeout" ] || req_timeout="$remaining"
+            fi
+            if ! http_code=$(curl -sS --connect-timeout 2 --max-time "$req_timeout" -H "Origin: http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" -o "$body_path" -w '%{http_code}' "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}${endpoint}"); then
+                _post_deploy_smoke_fail "core API ${endpoint}: curl failed" || true; failed=1; http_code=""; break
+            fi
+            if [ "$http_code" = "503" ] && [ "$budget" -gt 0 ] && [ "$attempts" -lt "$max_attempts" ] && { [ "$endpoint" = "/api/health" ] || [ "$endpoint" = "/api/health/detail" ]; }; then
+                remaining=$((budget - (SECONDS - started)))
+                if [ "$remaining" -gt 0 ]; then
+                    _post_deploy_smoke_note "api endpoint=${endpoint} status=503 transient retry remaining=${remaining}s" || return 1
+                    [ "$remaining" -le "$interval" ] || remaining="$interval"; sleep "$remaining"; continue
+                fi
+            fi
+            _post_deploy_smoke_note "api endpoint=${endpoint} status=${http_code}" || return 1; break
+        done
+        [ -n "$http_code" ] || continue
         if [ "$http_code" != "200" ]; then
             if _post_deploy_smoke_optional_accounts_absent "$endpoint" "$http_code" "$body_path"; then
-                _post_deploy_smoke_note "api endpoint=${endpoint} optional=not_installed; no Claude runtime configured" || return 1
-                continue
+                _post_deploy_smoke_note "api endpoint=${endpoint} optional=not_installed; no Claude runtime configured" || return 1; continue
+            elif _post_deploy_smoke_profile_unmounted "$endpoint" "$http_code"; then
+                _post_deploy_smoke_note "api endpoint=${endpoint} skipped=profile(admin_api=false)" || return 1; continue
+            elif [ "$http_code" = "503" ] && [ "$attempts" -gt 1 ]; then
+                _post_deploy_smoke_fail "core API ${endpoint}: expected HTTP 200, got 503 (transient 503 persisted $((SECONDS - started))s after ${attempts} attempts)" || true
+            else
+                _post_deploy_smoke_fail "core API ${endpoint}: expected HTTP 200, got ${http_code}" || true
             fi
-            if _post_deploy_smoke_profile_unmounted "$endpoint" "$http_code"; then
-                _post_deploy_smoke_note "api endpoint=${endpoint} skipped=profile(admin_api=false)" || return 1
-                continue
-            fi
-            _post_deploy_smoke_fail "core API ${endpoint}: expected HTTP 200, got ${http_code}" || true
             failed=1
         elif [ ! -s "$body_path" ]; then
-            _post_deploy_smoke_fail "core API ${endpoint}: HTTP 200 body was empty" || true
-            failed=1
+            _post_deploy_smoke_fail "core API ${endpoint}: HTTP 200 body was empty" || true; failed=1
         else
-            if [ "$endpoint" = "/api/health" ]; then
-                POST_DEPLOY_SMOKE_HEALTH_BODY="$body_path"
-            elif [ "$endpoint" = "/api/health/detail" ]; then
-                POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$body_path"
-            elif [ "$endpoint" = "/api/sessions" ]; then
-                POST_DEPLOY_SMOKE_SESSIONS_BODY="$body_path"
-            fi
+            case "$endpoint" in
+                /api/health) POST_DEPLOY_SMOKE_HEALTH_BODY="$body_path" ;;
+                /api/health/detail) POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$body_path" ;;
+                /api/sessions) POST_DEPLOY_SMOKE_SESSIONS_BODY="$body_path" ;;
+            esac
         fi
     done
-
     [ "$failed" -eq 0 ]
 }
 
@@ -385,7 +387,8 @@ post_deploy_smoke_run_driver() (
         --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
         --filter "$scenario" "$@" \
         --output "$output" --queue-runtime-root "$ADK_REL/runtime" \
-        --required-agent-mode real_live --required-coverage-class live
+        --required-agent-mode real_live --required-coverage-class live \
+        --health-ready-deadline-s "$POST_DEPLOY_SMOKE_GATEWAY_READY_S"
 )
 
 _post_deploy_smoke_cell_result() {
@@ -625,7 +628,7 @@ _post_deploy_smoke_turn_attempt() {
     config_path="$(_release_config_path)" || return 1
     idle=$(cd "$REPO" && AGENTDESK_CONFIG="$config_path" python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1) || rc=$?
+        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --deadline-s "$POST_DEPLOY_SMOKE_GATEWAY_READY_S" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1) || rc=$?
     if [ "$rc" -eq 3 ]; then
         "${result[@]}" skipped "$idle" "$idle" "채널 점유"
         return $?

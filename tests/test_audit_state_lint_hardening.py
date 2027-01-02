@@ -480,6 +480,98 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             self.write(root, files)
             self.assertEqual(set(sdk_declarations(root)), expected)
 
+    def test_common_outbound_rejects_discord_payload_and_links(self) -> None:
+        with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
+            from audit_maintainability.checks.module_layers import sdk_declarations
+
+        intent = "src/domain/outbound/intent.rs"
+        policy = "src/domain/outbound/policy.rs"
+        port = "src/domain/outbound/port.rs"
+        assembly = "src/domain/outbound.rs"
+        queue = "src/services/chat/queue/retained.rs"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write(root, {
+                intent: "pub struct Intent { pub embed: Option<serde_json::Value> }",
+                policy: "pub struct DiscordOutboundPolicy;",
+                port: "fn discord_error_code() {}",
+                assembly: "pub use policy::DiscordOutboundPolicy;",
+                queue: 'fn url() { format!("https://discord.com/channels/{guild}/{channel}"); }',
+                "src/services/discord/http.rs": 'fn url() { format!("https://discord.com/channels/{guild}/{channel}"); }',
+                "src/services/chat/queue/retained_tests.rs": 'const URL: &str = "https://discord.com/channels/1/2";',
+                "src/services/chat/queue/neutral.rs": '#[cfg(test)] mod tests { const URL: &str = "https://discord.com/channels/1/2"; }',
+            })
+            self.assertEqual(set(sdk_declarations(root)), {
+                *((file, "common outbound uses Discord payload or names")
+                  for file in (intent, policy, port, assembly)),
+                (queue, "common chat constructs Discord post URL"),
+            })
+            self.write(root, {
+                intent: "pub struct Intent { pub notice: Option<NoticeCard>, pub policy: OutboundPolicy }",
+                policy: "pub struct OutboundPolicy;",
+                port: "fn platform_error_code() {}",
+                assembly: "pub use policy::OutboundPolicy;",
+                queue: "fn url() { post_url(guild, channel, None); }",
+            })
+            self.assertEqual(set(sdk_declarations(root)), set())
+
+    def test_common_card_parser_reaching_discord_is_rejected(self) -> None:
+        with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
+            from audit_maintainability.checks.module_layers import sdk_declarations
+
+        parser = "src/services/chat/a2ui/mod.rs"
+        receipt = "src/services/chat/cards/receipt/app.rs"
+        chat_root = "src/adk_chat_lib.rs"
+        files = {
+            parser: (
+                "use crate::services::{discord::events, chat::a2ui::Surface};\n"
+                "use crate::discord_a2ui::DiscordMessage;\n"
+                "fn probe() { let _ = poise::serenity_prelude::Message::default(); }\n"
+            ),
+            receipt: (
+                "use adk_discord::connect::Command;\n"
+                "use serenity::{model::channel::Message};\n"
+                "use crate::services::chat::a2ui::Control;\n"
+            ),
+            chat_root: (
+                'mod chat { #[path = "../discord/a2ui/mod.rs"] mod a2ui; }\n'
+                '#[cfg_attr(unix, path = "services/discord/a2ui/command.rs")] mod command;\n'
+                '#[path = "services/discord/a2ui/render.rs"] mod discord_a2ui;\n'
+            ),
+            "src/services/chat/a2ui/portable.rs": (
+                'const NOTE: &str = "DiscordMessage discord_a2ui services::discord poise serenity";\n'
+                "#[cfg(test)] mod tests { use adk_discord::test_support; }\n"
+            ),
+            "src/services/chat/cards/receipt_tests.rs": "use poise::serenity_prelude::Message;\n",
+            "src/services/discord/a2ui/render.rs": "use crate::services::chat::a2ui::Surface;\n",
+        }
+        expected = {
+            (source, f"common card parser reaches Discord code: `{path}`")
+            for source, paths in {
+                parser: ("services::discord", "discord_a2ui", "DiscordMessage", "poise", "serenity_prelude"),
+                receipt: ("adk_discord", "serenity"),
+            }.items()
+            for path in paths
+        }
+        expected.add((chat_root, "common chat remounts Discord card interpreter or command"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write(root, files)
+            self.assertEqual(set(sdk_declarations(root)), expected)
+            self.write(root, {
+                parser: "pub struct Surface;\n",
+                receipt: "use crate::services::chat::a2ui::Surface;\n",
+            })
+            for mounted in ("mod", "command"):
+                self.write(root, {chat_root: f'#[path = "services/discord/a2ui/{mounted}.rs"] mod adapter;\n'})
+                self.assertEqual(set(sdk_declarations(root)), {
+                    (chat_root, "common chat remounts Discord card interpreter or command"),
+                })
+            self.write(root, {
+                chat_root: '#[path = "services/discord/a2ui/render.rs"] mod discord_a2ui;\n',
+            })
+            self.assertEqual(set(sdk_declarations(root)), set())
+
     def test_raw_discord_http_outside_discord_crate_is_rejected(self) -> None:
         source = (
             "pub async fn probe() {\n"

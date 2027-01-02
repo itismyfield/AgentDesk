@@ -57,6 +57,10 @@ pub(crate) fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bo
     read_home(provider, channel, true)
 }
 
+pub fn site_executor(provider: &str, channel: u64) -> Option<String> {
+    site_home(provider, channel).map(|(_, home, _)| home)
+}
+
 fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
@@ -637,6 +641,17 @@ pub fn local_writer_pending(provider: &str, channel: u64, route: &IntakeRoute) -
         && host::channel_startup_failure(channel).is_none()
         && host::live_writer_can_resume(channel)
             .unwrap_or_else(|| Observed::now(provider, channel).wait().is_some())
+}
+
+pub fn unclaimed_foreign_thread(provider: &str, channel: u64, parent: u64) -> bool {
+    super::with_boot_channels(|boot| {
+        boot.is_some_and(|boot| {
+            boot.writer_policy_channel(channel) == parent
+                && !boot.child_dormant(channel)
+                && boot.execution_for(channel, provider).is_none()
+                && remote_in(boot, provider, channel).is_some()
+        })
+    }) && host::channel_startup_failure(channel).is_none()
 }
 
 pub fn startup_failed(provider: &str, channel: u64) -> bool {

@@ -1,7 +1,7 @@
 use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
-pub use super::recovery::RecoveryScope;
 use super::recovery::{Recovery, RelayAccess, ScreenRecovery, recover, screen_record, screen_turn};
+pub use super::recovery::{RecoveryScope, restart_token};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
