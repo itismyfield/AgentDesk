@@ -587,6 +587,7 @@ async fn verify_steered_transcript_case(
     let data = Arc::get_mut(&mut shared).unwrap();
     data.provider = dialect.provider();
     data.set_token_hash_for_test(&owner.discord_token_hash);
+    data.receiver_gate = crate::services::tui_o::ownership::gate(dialect.id());
     let gate = data.receiver_gate.clone();
     let epoch = gate.acquired();
     crate::services::chat::finish::native_prepare::fixtures::activate(&shared, root);
