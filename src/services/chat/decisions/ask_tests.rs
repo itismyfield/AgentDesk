@@ -3727,6 +3727,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn blocking_decision_alert_is_once_only_for_an_unanswered_authorized_recipient_pg() {
         let rig = Rig::with_env_lock().await;
+        let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let mut config = crate::config::Config::default();
         config.data.dir = rig._root.path().join("data");
         config.discord.decisions.quiet_categories = vec![CATEGORY.to_string()];
@@ -3993,6 +3994,7 @@ sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[a
                 assert!(a.is_none() && b.is_none(), "{name}");
             }
         }
+        drop(live);
         rig.close().await;
     }
 

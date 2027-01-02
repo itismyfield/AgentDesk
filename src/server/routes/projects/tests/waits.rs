@@ -960,7 +960,7 @@ async fn a_person_decides_a_judging_stage_pg() {
 #[tokio::test]
 async fn project_blocking_alert_stops_when_the_bound_stage_is_answered_or_cancelled_pg() {
     use crate::db::decisions::{discussion, requests};
-    let mut world = World::open().await;
+    let world = World::open().await;
     world.project("code", headless()).await;
     let cases = ["answered", "cancelled"];
     for item in cases {

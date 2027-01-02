@@ -233,7 +233,7 @@ pub async fn remind_unanswered(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     Ok(created)
 }
 
-pub(crate) fn blocking_payload(request: &requests::RequestRow) -> Option<String> {
+pub fn blocking_payload(request: &requests::RequestRow) -> Option<String> {
     let id = |id: &Option<String>| id.as_ref()?.parse::<u64>().ok().filter(|n| *n != 0);
     let (guild, channel, message) = if request.place == "dm" {
         (
@@ -261,7 +261,7 @@ pub(crate) fn blocking_payload(request: &requests::RequestRow) -> Option<String>
 
 type SendResult = (&'static str, &'static str);
 
-pub(crate) async fn dispatch_blocking<F>(
+pub async fn dispatch_blocking<F>(
     pool: &PgPool,
     (request, claim): (Uuid, Uuid),
     place: &str,
@@ -284,7 +284,7 @@ where
     Ok(())
 }
 
-pub(crate) async fn send_blocking_imessage(
+pub async fn send_blocking_imessage(
     config: Option<&crate::config::decisions::BlockingImessage>,
     recipient: Option<discord::UserId>,
     body: Option<&str>,
