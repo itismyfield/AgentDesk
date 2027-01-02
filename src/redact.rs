@@ -376,6 +376,7 @@ const ENV_SUFFIX: &str =
     r#"(?:pass|pwd|auth(?:orization)?|cred|credentials?)(?:_[a-z0-9_]+)?['"]?[ \t]*=[ \t]*"#;
 const SPACED_SUFFIX: &str = r"(?:_authToken|secret_access_key)[ \t]+";
 const BARE_KEY: &str = r"(?:api[_-]?key|basic)[ \t]+";
+const VALUE_LINKS: &str = r"(?:(?:is\b|was\b|[:=])[ \t]*)*";
 struct CredentialPattern {
     key: Regex,
     pair: Regex,
@@ -396,9 +397,9 @@ static USERPASS: LazyLock<CredentialPattern> = LazyLock::new(|| {
 static ENV_VALUE: LazyLock<CredentialPattern> =
     LazyLock::new(|| CredentialPattern::new(&format!(r"\b[a-z0-9_]*{ENV_SUFFIX}")));
 static PROSE: LazyLock<CredentialPattern> = LazyLock::new(|| {
-    CredentialPattern::new(
-        r#"(?:\b(?:password|passwd|secret|token|passphrase)\b(?:[ \t]+|[ \t]*[:=][ \t]*)|\b(?:pw|api[ _-]?key)\b(?:[ \t]*[:=][ \t]*|[ \t]+(?:is|was)\b[ \t]*)|(?:비밀번호|비번)[ \t]*[는은:=][ \t]*|(?:비밀값|암호|인증키|토큰)[ \t]*[:=][ \t]*)(?:(?:is\b|was\b|[:=])[ \t]*)*"#,
-    )
+    CredentialPattern::new(&format!(
+        r#"(?:\b(?:password|passwd|secret|token|passphrase)\b(?:[ \t]+|[ \t]*[:=][ \t]*)|\b(?:pw|api[ _-]?key)\b(?:[ \t]*[:=][ \t]*|[ \t]+(?:is|was)\b[ \t]*)|(?:비밀번호|비번)[ \t]*[는은:=][ \t]*|(?:비밀값|암호|인증키|토큰)[ \t]*[:=][ \t]*){VALUE_LINKS}"#,
+    ))
 });
 static FLAGS: LazyLock<CredentialPattern> = LazyLock::new(|| {
     CredentialPattern::new(
@@ -663,8 +664,11 @@ fn options(text: &str, masks: &mut Masks) {
     }
 }
 
-static BARE: LazyLock<CredentialPattern> =
-    LazyLock::new(|| CredentialPattern::new(&format!(r"\b{BARE_KEY}")));
+static BARE: LazyLock<CredentialPattern> = LazyLock::new(|| {
+    CredentialPattern::new(&format!(
+        r"\b(?:api[_-]?key[ \t]+{VALUE_LINKS}|basic[ \t]+)"
+    ))
+});
 
 type Rule = (&'static str, fn(&str, &mut Masks));
 const RULES: &[Rule] = &[

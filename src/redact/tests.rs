@@ -295,6 +295,14 @@ curl --cookie 'session='adjacent-four https://four.test"#,
         verify(&input.replace("{key}", &["s", "k-"].concat()), expected);
     }
     for (input, expected) in [
+        ("API_KEY = 'fixture words'", "API_KEY = ***"),
+        ("api-key\t:\tfixture next", "api-key\t:\t*** next"),
+        ("ApiKey =fixture next", "ApiKey =*** next"),
+        ("api_key fixture next", "api_key *** next"),
+        ("secret api_key fixture next", "secret *** *** next"),
+        ("api-key is fixture next", "api-key is *** next"),
+        ("API key was fixture next", "API key was *** next"),
+        ("Basic fixture-value", "Basic ***"),
         (
             r#"["postgres://u:one@h/d","postgres://u:two@h/d\npostgres://u:six@h/d"]"#,
             r#"["postgres://u:***@h/d","postgres://u:***@h/d\npostgres://u:***@h/d"]"#,
@@ -392,6 +400,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
         ),
         "ordinary words and short_hex_123 task-specific ask-user",
         "Which auth: Bearer token or API key?",
+        "Which API key format?",
         "1. Bearer token",
         "2. Bearer JWT",
         "find . -path ./x -print",
