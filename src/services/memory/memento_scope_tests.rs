@@ -220,7 +220,7 @@ async fn memory_group_api_shape_explicit_shared_agent_id_stays_default() {
 
 #[tokio::test]
 async fn global_remember_sends_empty_workspace_with_default_agent() {
-    let calls = scoped_calls_with_global(Some("cookingheart"), None, Some("default"), true).await;
+    let calls = scoped_calls_with_global(Some("cookingheart"), None, None, true).await;
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["name"], "remember");
     assert_eq!(calls[0]["arguments"].get("workspace"), Some(&json!("")));
