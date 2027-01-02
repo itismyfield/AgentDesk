@@ -55,6 +55,7 @@
 python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex --timeout 180
 ```
 
+- **Antigravity 화면 모드 강제 종료·중지 정산 확인**: 화면 방식(`!tuimode on`)에서 합류한 글 중 일부가 이미 답변된 뒤 추가 미응답 글이 남은 상태에서 `!stop` 또는 작업 창 강제 종료(서버 재시작 복구 포함)가 일어나면, 기응답 글(중지 중 실제 게시된 마지막 완료 응답에 포함된 글 포함)에는 미완료 안내가 0건이고 실제 미응답 글에만 실패 카드(`이 글에 대한 답을 마치지 못했어요.`)가 1회씩 게시되는지, 정산 뒤 후속 입력이 정상 처리되는지 확인한다.
 - **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
 - **무인 프로젝트의 거절 안내**는 아래 `projects-board`의 쓰기 요청으로 Claude·Codex·Antigravity(agy)에서 한 번씩 확인한다. 각 AI가 거절된 요청의 내용과 거절 사유, 실제 작업 폴더 경로를 전달받고 같은 대화에서 그 폴더 안의 작업을 끝내는지 본다.
 - **실행 복구 후**에도 같은 프로젝트의 권한 요청이 즉시 거절되고 같은 대화에서 작업이 이어지는지 확인한다.
@@ -89,6 +90,7 @@ PY
 ```
 
 - **볼 것**: `!tuimode`가 현재 모드(`공식 통신 방식 (기본값)` 또는 화면 방식)를 답하고, `!terminal hc`가 현재 터미널 엔진 상태를 답하는지 본다. Codex 채널에서는 `select_parent("codex")`와 `bots["codex"]`로 `!tuimode on` 답장을 확인한다.
+- **Antigravity 중지·강제 종료 구별 확인**: Antigravity 화면 모드에서 `!stop`과 작업 창 강제 종료 각각에서 완료·취소·실패 상태와 입력 해제가 정확히 구별되고, 이미 답변된 글의 입력은 미완료 안내 대상으로 되돌아오지 않는지 확인한다.
 - **자주 틀리는 점**: `client.select_parent(...)`를 호출하지 않고 `send_prompt`를 부르면 `unselected input target refused`로 거절된다. `Reconcile complete — intake open` 전에 전환 명령을 보내면 복구 중으로 거절된다.
 
 ### 3. `projects-board` — 프로젝트 보드·일감·단계 (`/projects`)
@@ -181,6 +183,7 @@ PY
 - **볼 것**: API 응답이 `ok: true`, `fallback: false`이고 `message_ids`가 돌아오는지, Discord 메시지에 Components V2 플래그(`flags`에 `32768` 포함)와 컨테이너(`type: 17`)·텍스트(`type: 10`)·버튼(`type: 2`, `custom_id: a2c:...`)이 들어 있는지 확인한다.
 - **권한 카드**는 무인 프로젝트에서 0건이어야 한다. 사람이 직접 쓰는 시험 채널에서는 같은 요청에 기존 권한 카드가 뜨고, 10분 동안 누르지 않으면 요청이 자동 거절되고 안내가 표시되는지 확인한다.
 - **CopyButton 확인**: 위 카드에 복사 단추(`type: 2`, `custom_id: a2y:...`)도 함께 나타난다. 시험 채널에서 복사 단추를 두 번 누르면 각각 누른 사람에게만 `echo hello`가 그대로 보이고, 카드가 닫히거나 에이전트 턴이 시작되지 않아야 한다. 24시간이 지난 단추는 거절하는지 별도로 확인한다. 긴 글은 정확히 2,000 UTF-16 단위 이하씩 최대 다섯 메시지, 그보다 길면 `copy.txt`로 돌려주는지 확인한다.
+- **미완료 실패 카드 대상 확인**: Antigravity 화면 모드 턴이 `!stop`이나 작업 창 강제 종료로 끝날 때 합류한 글 중 이미 답변된 글에는 실패 카드가 0건이고, 실제 미응답 글에만 `이 글에 대한 답을 마치지 못했어요.` 카드가 1회씩 게시되는지 확인한다.
 - **자주 틀리는 점**: 컴포넌트 수가 40개를 넘거나 접힌 본문을 합쳐 UTF-16 4,000자를 넘기면 `fallback: true`가 되어 버튼 없는 일반 글로 내려간다. `accentColor`를 문자열(`"#5865F2"`)로 적으면 거부되므로 정수(`5793266`)로 넘겨야 한다.
 
 ### 6. `routines-schedule` — 루틴·예약 카드 (`/routines`·Discord 예약)

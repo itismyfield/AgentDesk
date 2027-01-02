@@ -983,30 +983,55 @@ fn request(content: &str) -> Option<&str> {
     Some(body.rsplit_once("</USER_REQUEST>")?.0)
 }
 
+fn match_inputs(
+    words: &[&str],
+    pending: &[(u64, Vec<&str>)],
+    used: &mut [bool],
+    matched: &mut Vec<u64>,
+) -> bool {
+    if words.is_empty() {
+        return !matched.is_empty();
+    }
+    let mut tried = Vec::new();
+    for (index, (id, tokens)) in pending.iter().enumerate() {
+        if used[index] || !words.starts_with(tokens) || tried.contains(&tokens.as_slice()) {
+            continue;
+        }
+        tried.push(tokens.as_slice());
+        used[index] = true;
+        matched.push(*id);
+        if match_inputs(&words[tokens.len()..], pending, used, matched) {
+            return true;
+        }
+        matched.pop();
+        used[index] = false;
+    }
+    false
+}
+
 impl ScreenTurn {
     fn consume(&self, content: &str, steered: &mut BTreeSet<u64>) -> bool {
         let Some(body) = request(content) else {
             return false;
         };
-        let mut rest = body;
-        let mut matched = Vec::new();
-        for (id, wanted) in self.inputs.iter().filter(|(id, _)| !steered.contains(id)) {
-            let Some(tail) = rest
-                .strip_prefix('\n')
-                .and_then(|s| s.strip_prefix(wanted.as_str()))
-            else {
-                break;
-            };
-            matched.push(*id);
-            if tail == "\n" {
-                steered.extend(matched);
-                return true;
-            }
-            rest = tail;
+        let words: Vec<&str> = body.split_whitespace().collect();
+        if words.is_empty() {
+            return false;
         }
-        self.inputs.iter().any(|(id, wanted)| {
-            body.split_whitespace().eq(wanted.split_whitespace()) && steered.insert(*id)
-        })
+        let pending: Vec<(u64, Vec<&str>)> = self
+            .inputs
+            .iter()
+            .filter(|(id, _)| !steered.contains(id))
+            .map(|(id, wanted)| (*id, wanted.split_whitespace().collect::<Vec<_>>()))
+            .filter(|(_, tokens)| !tokens.is_empty())
+            .collect();
+        let mut used = vec![false; pending.len()];
+        let mut matched = Vec::new();
+        if match_inputs(&words, &pending, &mut used, &mut matched) {
+            steered.extend(matched);
+            return true;
+        }
+        false
     }
 
     fn restore_notices(&mut self, answer: &mut output::TurnOutput) {
@@ -1072,11 +1097,12 @@ impl ScreenTurn {
                 if step.status != "DONE" {
                     return;
                 }
-                if let Some(stop) = &mut self.stopping {
+                let spoken = if let Some(stop) = &mut self.stopping {
                     stop.during_tool |= !step.tool_calls.is_empty();
                     if !stop.during_tool {
                         say(answer, &step.content, false);
                     }
+                    !stop.during_tool
                 } else {
                     if let Some(thought) = step.thinking.filter(|s| !s.trim().is_empty()) {
                         answer
@@ -1084,13 +1110,15 @@ impl ScreenTurn {
                             .push((answer.body.len(), output::Activity::Thought(thought)));
                     }
                     say(answer, &step.content, !self.answered);
-                    if self.answered
-                        && !step.content.trim().is_empty()
-                        && !crate::utils::format::is_no_reply_only(&step.content)
-                    {
-                        answer.opening_answered = true;
-                        answer.answered_inputs.clone_from(steered);
-                    }
+                    true
+                };
+                if spoken
+                    && self.answered
+                    && !step.content.trim().is_empty()
+                    && !crate::utils::format::is_no_reply_only(&step.content)
+                {
+                    answer.opening_answered = true;
+                    answer.answered_inputs.clone_from(steered);
                 }
                 for (index, call) in step.tool_calls.iter().enumerate() {
                     let id = format!("{}:{index}", step.step_index);
