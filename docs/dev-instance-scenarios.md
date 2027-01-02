@@ -233,6 +233,9 @@ EOF
 ```
 
 - **볼 것**: `POST /api/decisions`가 `201`과 `forum_thread_id`·`forum_message_id`를 돌려주고, `/decisions`의 `기다리는 결정` 목록에 `시험 화면 결정 카드 · Test Claude · 답을 기다리고 있어요`가 뜨는지 본다.
+- **외부 요청 결과·마감 확인**: `remote_agents.inbound`에 호출자 주체와 시험 에이전트를 허용한 뒤 내부 응답 소켓 `POST /work`(`action.tool: "submit_work"`)로 외부 요청을 올리고, Discord 결정 포럼 카드에서 소유자가 **시작**을 눌러 승인한다(대시보드 선택·텍스트 답장으로는 승인되지 않는다).
+  - **승인 후 완료(성공·실패)**: 승인된 턴이 공개 가능한 답으로 끝나면 성공, 취소되거나 비공개 경로·내부 주소 등 차단 대상이 포함되면 실패로 정산된다. Discord 결정 글에 멘션 없는 결과 답글 한 줄(`이렇게 처리했어요: 외부 요청을 처리했어요.` 또는 `이렇게 처리했어요: 외부 요청을 처리하지 못했어요.`)만 달리고 스레드가 보관·잠금되며, `/decisions`와 `GET /api/decision-inbox?status=all`에 같은 결론과 마감 상태가 보이는지 확인한다.
+  - **실행 전 권한 회수**: **시작** 승인 직후 턴 실행이 시작되기 전에 `remote_agents.inbound`에서 해당 주체를 제거하고 재기동해 설정을 반영한다. 정산 뒤 별도 답글 없이 Discord 시작 카드에 실패 결론(`외부 요청을 처리하지 못했어요.`)이 표시되고 스레드가 보관·잠금되는지 확인한다.
 - **자주 틀리는 점**: 목록 API는 `GET /api/decisions`(405)가 아니라 `GET /api/decision-inbox?status=all`이다. `POST /api/decisions`에 `X-AgentDesk-Decision-Owner`(64자리 16진수) 헤더가 빠지면 `400 decision_owner_required`, `ref`가 빠지면 `422`가 난다. 시험 때 세션을 깨우지 않으려면 `record_only: true`를 넣는다.
 
 ### 8. `home-mobile-shell` — 홈·내 작업·모바일 셸 (`/home`·`/my-tasks`)

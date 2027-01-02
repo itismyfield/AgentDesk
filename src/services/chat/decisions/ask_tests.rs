@@ -3294,6 +3294,24 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .await
                 .unwrap();
                 assert_eq!(*deliveries.lock().unwrap(), prior);
+                if case == "revoked" {
+                    let closed = rig.read(request.request_id).await;
+                    assert!(closed.closed_at.is_some());
+                    assert_eq!(
+                        closed.conclusion.as_deref(),
+                        Some("외부 요청을 처리하지 못했어요.")
+                    );
+                    let followups: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM message_outbox WHERE source = 'decision_followup'",
+                    )
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(followups, 0);
+                    assert!(rig.starter().0.contains("외부 요청을 처리하지 못했어요."));
+                    let forum = rig.mock.lock().unwrap();
+                    assert!(forum.archived && forum.locked);
+                }
                 assert_eq!(
                     get(&owner, "work_result").await.unwrap(),
                     json!({"state":"failed"})
@@ -3332,6 +3350,32 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 chat::decision_drain::carrying(Some(event.clone()), async { frame.build() });
             assert_eq!(prompt.await, expected);
             let message = chat::decision_drain::message_of(CHANNEL, event.origin());
+            if case == "start" {
+                rig.settle_as(request.request_id, "selection", "delivered")
+                    .await;
+                rig.sweep().await;
+                rig.age_selection(request.request_id).await;
+                let aged = rig.read(request.request_id).await;
+                let bot = aged.provider_bot_id.as_deref().unwrap().parse().unwrap();
+                let app = aged
+                    .provider_application_id
+                    .as_deref()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert!(!store::result_due(pool, request.request_id).await.unwrap());
+                assert!(
+                    !store::live_requests(pool, bot, app)
+                        .await
+                        .unwrap()
+                        .contains(&request.request_id)
+                );
+                assert!(
+                    !followup::remind_result(pool, request.request_id)
+                        .await
+                        .unwrap()
+                );
+            }
             if case == "interrupt" {
                 use crate::domain::ids::{ChannelId, MessageId, UserId};
                 use crate::services::provider::CancelToken;
@@ -3534,6 +3578,28 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 }
                 assert!(matches!(send().await, Err(Error::Busy)));
                 assert!(matches!(get(&owner, "work_status").await, Err(Error::Busy)));
+                let closed = rig.read(request.request_id).await;
+                assert!(closed.closed_at.is_some());
+                assert_eq!(
+                    closed.conclusion.as_deref(),
+                    Some("외부 요청을 처리했어요.")
+                );
+                let sent = rig.drain().await;
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0].0, "200 OK");
+                rig.sweep().await;
+                {
+                    let forum = rig.mock.lock().unwrap();
+                    assert_eq!(forum.last_send_target, Some(800));
+                    assert!(
+                        forum.last_send["content"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("이렇게 처리했어요: 외부 요청을 처리했어요.")
+                    );
+                    assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+                    assert!(forum.archived && forum.locked);
+                }
             }
         }
         let prior = deliveries.lock().unwrap().clone();
@@ -3791,171 +3857,6 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             discussion::select(&listed, &rig.shared).await.unwrap(),
             discussion::Selection::Refused
         );
-        rig.close().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn external_work_settlement_records_one_result_and_never_triggers_overdue_notice_pg() {
-        use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
-        use adk_runtime::services::remote_agent_mailbox::work;
-
-        const PROBE: &str = "ADK_TEST_WORK_DECISION_RESULT";
-        let Ok(case) = std::env::var(PROBE) else {
-            let name = format!(
-                "{}::external_work_settlement_records_one_result_and_never_triggers_overdue_notice_pg",
-                module_path!()
-            );
-            let (_, name) = name.split_once("::").unwrap();
-            for case in ["succeeded", "revoked"] {
-                let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-                    .env(PROBE, case)
-                    .args([name, "--exact", "--nocapture"])
-                    .kill_on_drop(true)
-                    .output()
-                    .await
-                    .unwrap();
-                assert!(
-                    output.status.success()
-                        && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                    "{case}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            return;
-        };
-        let rig = Rig::new().await;
-        let pool = &rig.pool;
-        let owner = "c".repeat(64);
-        let mut cfg = crate::config::Config::default();
-        cfg.data.dir = rig._root.path().join("data");
-        cfg.remote_agents
-            .inbound
-            .insert(owner.clone(), vec!["asker".into()]);
-        cfg.remote_agents.mailbox = serde_json::from_value(
-            json!({"home_node":"single-node","register":"127.0.0.1:1","replies":"127.0.0.1:2"}),
-        )
-        .unwrap();
-        crate::config_live_reload::install(cfg.clone());
-        let work_id = Uuid::new_v4();
-        work::handle(
-            pool,
-            serde_json::from_value(json!({
-                "principal": owner,
-                "action": {"tool": "submit_work", "request_id": work_id, "agent": "asker", "text": "요약을 정리해 주세요."}
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        rig.sweep().await;
-        let request = requests::of_thread(pool, 800).await.unwrap().unwrap();
-        let id = request.request_id;
-        let start = click(&request, OWNER, &request.button_handles[0], 800);
-        assert_eq!(
-            discussion::select(&start, &rig.shared).await.unwrap(),
-            discussion::Selection::Recorded
-        );
-        if case == "revoked" {
-            let mut revoked = cfg.clone();
-            revoked.remote_agents.inbound.remove(&owner);
-            crate::config_live_reload::install(revoked);
-            super::super::work_result::settle(pool).await.unwrap();
-            let closed = rig.read(id).await;
-            assert!(closed.closed_at.is_some());
-            assert_eq!(
-                closed.conclusion.as_deref(),
-                Some("외부 요청을 처리하지 못했어요.")
-            );
-            let followups: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM message_outbox WHERE source = 'decision_followup'",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            assert_eq!(followups, 0);
-            rig.sweep().await;
-            assert!(rig.starter().0.contains("외부 요청을 처리하지 못했어요."));
-            let forum = rig.mock.lock().unwrap();
-            assert!(forum.archived && forum.locked);
-            drop(forum);
-            rig.close().await;
-            return;
-        }
-        let selected = store::pending(pool, id).await.unwrap();
-        let event = decisions::load_event(pool, selected[0].0)
-            .await
-            .unwrap()
-            .unwrap();
-        rig.registry
-            .decision_deliveries
-            .get_or_init(Default::default);
-        rig.sweep().await;
-        rig.settle_as(id, "selection", "delivered").await;
-        rig.sweep().await;
-        rig.age_selection(id).await;
-        let aged = rig.read(id).await;
-        let bot = aged.provider_bot_id.as_deref().unwrap().parse().unwrap();
-        let app = aged
-            .provider_application_id
-            .as_deref()
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert!(!store::result_due(pool, id).await.unwrap());
-        assert!(
-            !store::live_requests(pool, bot, app)
-                .await
-                .unwrap()
-                .contains(&id)
-        );
-        assert!(!followup::remind_result(pool, id).await.unwrap());
-
-        let message = chat::decision_drain::message_of(CHANNEL, event.origin());
-        let channel = CHANNEL.to_string();
-        let turn = format!("discord:{channel}:{message}");
-        let origins = vec![event.origin().to_string()];
-        let receipt = TurnReceipt {
-            turn_id: &turn,
-            channel_id: &channel,
-            agent_id: Some("asker"),
-            provider: "claude",
-            session_key: None,
-            started_at: None,
-            consumed_origin_ids: &origins,
-            outcome: TerminalOutcome::Completed,
-            confirmed_at: chrono::Utc::now(),
-        };
-        record_turn_receipt(pool, &receipt).await.unwrap();
-        sqlx::query("INSERT INTO session_transcripts(turn_id,channel_id,provider,events_json) VALUES ($1,$2,'claude',$3)")
-            .bind(&turn)
-            .bind(&channel)
-            .bind(json!([{"kind":"assistant","status":"success","content":"정리를 마쳤습니다."}]))
-            .execute(pool)
-            .await
-            .unwrap();
-        super::super::work_result::settle(pool).await.unwrap();
-        let closed = rig.read(id).await;
-        assert!(closed.closed_at.is_some());
-        assert_eq!(
-            closed.conclusion.as_deref(),
-            Some("외부 요청을 처리했어요.")
-        );
-        let sent = rig.drain().await;
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0, "200 OK");
-        rig.sweep().await;
-        {
-            let forum = rig.mock.lock().unwrap();
-            assert_eq!(forum.last_send_target, Some(800));
-            assert!(
-                forum.last_send["content"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("이렇게 처리했어요: 외부 요청을 처리했어요.")
-            );
-            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
-            assert!(forum.archived && forum.locked);
-        }
         rig.close().await;
     }
 
