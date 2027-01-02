@@ -3,6 +3,8 @@ use std::sync::OnceLock;
 
 use crate::domain::outbound::alert_origin::{encode_origin_marker, strip_operational_alert_origin};
 
+use crate::domain::ids::{ChannelId, MessageId, UserId};
+
 const MONITOR_AUTO_TURN_ORIGIN_LITERAL: &str = "[origin=monitor_auto_turn]";
 
 fn hidden_monitor_auto_turn_origin_marker() -> &'static str {
@@ -67,6 +69,123 @@ fn is_legacy_announce_issue_card(text: &str) -> bool {
         }
     }
     false
+}
+
+#[derive(Debug)]
+pub enum TurnMessageRejection {
+    SystemKind,
+    SelfAuthored,
+    RegisteredSlash,
+    HumanMention { single_target: bool },
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TurnBotIds<'a> {
+    pub allowed: &'a [u64],
+    pub command: Option<u64>,
+    pub notify: Option<u64>,
+}
+
+impl TurnBotIds<'_> {
+    pub fn is_known_sender(self, id: u64) -> bool {
+        self.allowed.contains(&id) || self.command == Some(id)
+    }
+
+    fn is_known_target(self, id: u64) -> bool {
+        self.is_known_sender(id) || self.notify == Some(id)
+    }
+}
+
+pub struct TurnMessage<'a> {
+    pub channel: ChannelId,
+    pub message: MessageId,
+    pub author: UserId,
+    pub author_is_bot: bool,
+    pub ordinary_or_reply: bool,
+    pub interaction_response: bool,
+    pub human_origin: bool,
+    pub forwarded: bool,
+    pub has_attachments: bool,
+    pub content: &'a str,
+    pub people: Vec<(u64, bool)>,
+}
+
+pub fn turn_message_rejection(
+    message: &TurnMessage<'_>,
+    current_bot_id: Option<u64>,
+    known_slash_commands: Option<&std::collections::HashSet<String>>,
+    bot_ids: TurnBotIds<'_>,
+) -> Option<TurnMessageRejection> {
+    if !message.ordinary_or_reply
+        || (message.interaction_response && bot_ids.command == Some(message.author.get()))
+    {
+        return Some(TurnMessageRejection::SystemKind);
+    }
+    if Some(message.author.get()) == current_bot_id {
+        return Some(TurnMessageRejection::SelfAuthored);
+    }
+    if should_skip_registered_slash_message(message.content, known_slash_commands) {
+        return Some(TurnMessageRejection::RegisteredSlash);
+    }
+    let mut people = message.people.iter().copied().filter(|&(id, bot)| {
+        !bot && id != message.author.get()
+            && Some(id) != current_bot_id
+            && !bot_ids.is_known_target(id)
+    });
+    let (first, _) = people.next()?;
+    Some(TurnMessageRejection::HumanMention {
+        single_target: people.all(|(id, _)| id == first),
+    })
+}
+
+pub fn should_skip_for_missing_required_mention(
+    required_channel_ids: &[u64],
+    effective_channel_id: ChannelId,
+    explicitly_mentioned: bool,
+) -> bool {
+    required_channel_ids
+        .iter()
+        .any(|&id| id == 0 || id == effective_channel_id.get())
+        && !explicitly_mentioned
+}
+
+pub fn should_admit_turn_message(bot_ids: TurnBotIds<'_>, message: &TurnMessage<'_>) -> bool {
+    let text = message.content.trim();
+    is_allowed_turn_sender(
+        bot_ids.allowed,
+        bot_ids.command,
+        message.author.get(),
+        message.author_is_bot,
+        text,
+    ) && !has_non_turn_provenance(text)
+}
+
+pub fn tracks_live_position(
+    in_group: bool,
+    forwarded: bool,
+    content: &str,
+    known_slash_commands: Option<&std::collections::HashSet<String>>,
+    text_command: bool,
+) -> bool {
+    in_group
+        && !should_skip_registered_slash_message(content, known_slash_commands)
+        && (forwarded || !text_command)
+}
+
+pub fn should_skip_registered_slash_message(
+    content: &str,
+    known_slash_commands: Option<&std::collections::HashSet<String>>,
+) -> bool {
+    if !content.starts_with('/') {
+        return false;
+    }
+
+    let command_name = content[1..].split_whitespace().next().unwrap_or("");
+    if command_name.is_empty() {
+        return false;
+    }
+
+    known_slash_commands.is_some_and(|set| set.contains(command_name))
 }
 
 #[cfg(test)]

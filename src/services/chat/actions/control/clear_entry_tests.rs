@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+#[cfg(test)]
 mod clear_paths;
 
 use crate::services::chat::status::test_support::queued_for_process;
@@ -12,13 +13,15 @@ use poise::serenity_prelude as serenity;
 use serde_json::Value;
 
 use super::super::SESSION_CLEARED_RESPONSE;
+use super::clear_audit::{ClearCommand, failure_reply};
 use super::clear_persist_failure_tests::fail_queue_writes;
 use super::clear_persist_failure_tests::{Trap, trap_boundary_writes};
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::admin_host_guard::tests::Recorder;
 use crate::services::chat::host_defer_gate::tests::{map_channel, postgres};
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::runtime_store::rename_fault;
 use crate::services::chat::terminal::relay_e2e::discord_mock;
+use crate::services::chat::test_fixtures::{GatewayEvent, recorder::Recorder};
 use crate::services::chat::{Data, SharedData};
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
@@ -241,50 +244,19 @@ impl Rig {
 
     async fn clear(&self, entry: Entry, channel: ChannelId) -> Vec<String> {
         self.api.take();
-        let author = UserId::new(OWNER);
-        match entry {
-            Entry::Slash => {
-                let run = super::super::cancel_backstop_tests::invoke_real_slash_action;
-                let command = super::super::text_commands::cmd_clear();
-                let data = &self.data;
-                assert!(run(&self.ctx, data, channel, author, command, "clear").await);
-            }
-            Entry::Text => {
-                let mut message = serenity::Message::default();
-                message.id = serenity::MessageId::new(channel.get() + 3);
-                message.channel_id = crate::services::chat::ids::sdk_channel(channel);
-                message.author.id = crate::services::chat::ids::sdk_user(author);
-                message.author.name = "clear-entry".into();
-                message.content = "!clear".into();
-                let handle = super::super::text_commands::handle_text_command;
-                let handled = handle(&self.ctx, &message, &self.data, channel, "!clear");
-                assert!(Box::pin(handled).await.expect("the text clear is handled"));
-            }
-        }
-        let calls = self.api.take();
-        if entry == Entry::Slash {
-            let callback = calls
-                .iter()
-                .find(|call| call.contains("/callback "))
-                .expect("defer callback");
-            let body = callback
-                .split_once(' ')
-                .unwrap()
-                .1
-                .split_once(' ')
-                .unwrap()
-                .1;
-            let body: Value = serde_json::from_str(body).unwrap();
-            assert_eq!(
-                body["type"], 5,
-                "clear acknowledges before sending its result"
-            );
-            assert!(
-                calls.iter().any(|call| call.contains("/webhooks/")),
-                "the clear result follows the defer: {calls:?}"
-            );
-        }
-        let replies = calls.into_iter().filter_map(|call| {
+        let message = MessageId::new(channel.get() + 3);
+        let command = match entry {
+            Entry::Slash => ClearCommand::Slash(60163003),
+            Entry::Text => ClearCommand::Text(message.get()),
+        };
+        let io = turn_io(&self.ctx.http);
+        let cleared = command.clear_all(&io, &self.data, channel, UserId::new(OWNER), false);
+        let reply = match Box::pin(cleared).await {
+            Ok(report) if entry == Entry::Text => report.excluding(message).reply(),
+            Ok(report) => report.reply(),
+            Err(error) => failure_reply(&error),
+        };
+        let posted = self.api.take().into_iter().filter_map(|call| {
             let (_, body) = call.split_once(' ')?.1.split_once(' ')?;
             let body: Value = serde_json::from_str(body).ok()?;
             let content = body["content"]
@@ -292,7 +264,7 @@ impl Rig {
                 .or(body["data"]["content"].as_str());
             content.map(str::to_owned)
         });
-        replies.collect()
+        posted.chain([reply]).collect()
     }
 
     async fn finish(self) {
@@ -758,8 +730,7 @@ done"#;
     rig.finish().await;
 }
 
-#[tokio::test]
-async fn discord_clear_audits_verified_actor_once_pg() {
+pub async fn discord_clear_audits_verified_actor_once_pg(handle: GatewayEvent) {
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     await_within(
@@ -796,8 +767,7 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                 let event = serenity::FullEvent::Message {
                     new_message: message,
                 };
-                let handle = crate::services::chat::input::handle_event;
-                Box::pin(handle(&rig.ctx, &event, &rig.data))
+                handle(&rig.ctx, &event, &rig.data)
                     .await
                     .expect("route the text clear");
                 let replies = rig.api.take();
@@ -2079,7 +2049,7 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
     rig.finish().await;
 }
 
-mod safety_refusal_choice {
+pub mod safety_refusal_choice {
     use super::*;
     use crate::services::chat::safety_refusal_card::refused;
     use crate::services::provider_hosting::ForcedHosting;
@@ -2119,7 +2089,13 @@ mod safety_refusal_choice {
         [0, 1].map(|at| buttons[at]["custom_id"].as_str().unwrap().to_owned())
     }
 
-    async fn click(rig: &Rig, channel: ChannelId, custom_id: &str, user: u64) -> String {
+    async fn click(
+        rig: &Rig,
+        channel: ChannelId,
+        custom_id: &str,
+        user: u64,
+        handle: GatewayEvent,
+    ) -> String {
         let mut message = discord_mock::user_message(900_001, "card");
         message.channel_id = crate::services::chat::ids::sdk_channel(channel);
         let mut actor = message.author.clone();
@@ -2137,8 +2113,7 @@ mod safety_refusal_choice {
         let application = serenity::ApplicationId::new(discord_mock::BOT_ID);
         rig.ctx.http.set_application_id(application);
         rig.api.take();
-        let handled = crate::services::chat::input::handle_event(&rig.ctx, &event, &rig.data);
-        Box::pin(handled).await.unwrap();
+        handle(&rig.ctx, &event, &rig.data).await.unwrap();
         let calls = rig.api.take();
         let reply = calls.iter().find(|call| call.contains("/webhooks/"));
         let response = body(reply.expect("reply"))["content"]
@@ -2168,8 +2143,7 @@ mod safety_refusal_choice {
         snapshot.v2_queue.map_or(0, |(depth, _)| depth)
     }
 
-    #[tokio::test]
-    async fn owner_choice_controls_the_session_once_pg() {
+    pub async fn owner_choice_controls_the_session_once_pg(handle: GatewayEvent) {
         let mut rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
         let hosting = ForcedHosting::non_terminal("claude");
         let shared = Arc::get_mut(&mut rig.data.shared).unwrap();
@@ -2178,27 +2152,43 @@ mod safety_refusal_choice {
 
         let (kept, _) = rig.channel(45, Fault::Clean).await;
         let [_, proceed] = card(&rig, kept).await;
-        assert!(click(&rig, kept, &proceed, 2).await.contains("소유자만"));
+        assert!(
+            click(&rig, kept, &proceed, 2, handle)
+                .await
+                .contains("소유자만")
+        );
         assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
-        assert!(click(&rig, kept, &proceed, OWNER).await.contains("유지"));
+        assert!(
+            click(&rig, kept, &proceed, OWNER, handle)
+                .await
+                .contains("유지")
+        );
         assert_eq!(WOKEN.swap(0, Ordering::SeqCst), kept.get());
         assert_eq!(rig.stored_selector(kept).await.as_deref(), Some("sid"));
         assert_eq!(queued(&rig, kept).await, 2);
-        assert!(click(&rig, kept, &proceed, OWNER).await.contains("만료"));
+        assert!(
+            click(&rig, kept, &proceed, OWNER, handle)
+                .await
+                .contains("만료")
+        );
         assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
         assert!(refused(kept.get(), "after", Some(rig.api.http.clone())).is_none());
 
         let (cleared, _) = rig.channel(46, Fault::Clean).await;
         let [clear, _] = card(&rig, cleared).await;
-        let reply = click(&rig, cleared, &clear, OWNER).await;
+        let reply = click(&rig, cleared, &clear, OWNER, handle).await;
         assert!(reply.contains(SESSION_CLEARED_RESPONSE), "{reply}");
         assert_eq!(rig.stored_selector(cleared).await, None);
         assert_eq!(queued(&rig, cleared).await, 0);
-        assert!(click(&rig, cleared, &clear, OWNER).await.contains("만료"));
+        assert!(
+            click(&rig, cleared, &clear, OWNER, handle)
+                .await
+                .contains("만료")
+        );
 
         let (failed, _) = rig.channel(47, Fault::Publish(2)).await;
         let [clear, _] = card(&rig, failed).await;
-        let reply = click(&rig, failed, &clear, OWNER).await;
+        let reply = click(&rig, failed, &clear, OWNER, handle).await;
         assert!(reply.contains("직접 `/clear`"), "{reply}");
         drop(hosting);
         rig.finish().await;
@@ -2275,8 +2265,7 @@ mod safety_refusal_choice {
         assert_eq!(posts[2]["components"][0]["type"], 17);
     }
 
-    #[tokio::test]
-    async fn only_a_confirmed_slash_clear_forgets_refusals_pg() {
+    pub async fn only_a_confirmed_slash_clear_forgets_refusals_pg(handle: GatewayEvent) {
         let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
         let hosting = ForcedHosting::non_terminal("claude");
         for (n, fault, forgets) in [(48, Fault::Clean, true), (49, Fault::Publish(2), false)] {
@@ -2284,7 +2273,7 @@ mod safety_refusal_choice {
             let [_, proceed] = card(&rig, channel).await;
             let replies = rig.clear(Entry::Slash, channel).await;
             assert_eq!(!replies[0].contains(FAILED), forgets, "{replies:?}");
-            let reply = click(&rig, channel, &proceed, OWNER).await;
+            let reply = click(&rig, channel, &proceed, OWNER, handle).await;
             assert_eq!(reply.contains("만료"), forgets, "{reply}");
             assert!(refused(channel.get(), "after", Some(rig.api.http.clone())).is_none());
         }
@@ -2324,20 +2313,15 @@ async fn slash_and_text_clear_refuse_foreign_owner_before_discard_pg() {
     rig.finish().await;
 }
 
-async fn invoke_text_stop(rig: &Rig, channel: ChannelId) {
-    let mut message = serenity::Message::default();
-    message.id = serenity::MessageId::new(channel.get() + 3);
-    message.channel_id = crate::services::chat::ids::sdk_channel(channel);
-    message.author.id = serenity::UserId::new(OWNER);
-    message.author.name = "stop-entry".into();
-    message.content = "!stop".into();
-    assert!(
-        crate::services::chat::actions::handle_text_command(
-            &rig.ctx, &message, &rig.data, channel, "!stop"
-        )
-        .await
-        .unwrap()
-    );
+async fn invoke_text_stop(rig: &Rig, channel: ChannelId) -> Vec<String> {
+    let mut replies = Vec::new();
+    let send = |text| {
+        replies.push(text);
+        std::future::ready(())
+    };
+    let event = channel.get() + 3;
+    super::super::stop::text_stop(&rig.data, channel, OWNER.into(), event, send).await;
+    replies
 }
 
 #[tokio::test]
@@ -2346,18 +2330,10 @@ async fn text_stop_without_local_turn_reaches_remote_owner_lookup_pg() {
     let channel = ChannelId::new(104_571);
     sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id, instance_id, last_heartbeat) VALUES ('remote-stop-fixture', $1, 'turn_active', $2, 'unavailable-stop-owner', NOW())")
         .bind(rig.data.provider.as_str()).bind(channel.to_string()).execute(&rig.pool).await.unwrap();
-    invoke_text_stop(&rig, channel).await;
-    let calls = rig.api.take();
-    let path = format!("/channels/{channel}/messages ");
-    let replies: Vec<_> = calls
-        .iter()
-        .filter_map(|call| call.strip_prefix("POST ")?.split_once(&path))
-        .map(|(_, body)| serde_json::from_str::<serde_json::Value>(body).unwrap())
-        .collect();
-    assert_eq!(replies.len(), 1, "{calls:?}");
+    let replies = invoke_text_stop(&rig, channel).await;
     assert_eq!(
-        replies[0]["content"],
-        "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요."
+        replies,
+        ["담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요."]
     );
     rig.finish().await;
 }
@@ -2502,17 +2478,8 @@ async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
         ),
     );
     let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
-    invoke_text_stop(&rig, channel).await;
-    let calls = rig.api.take();
-    let replies: Vec<_> = calls
-        .iter()
-        .filter(|call| call.starts_with("POST ") && call.contains("/messages "))
-        .collect();
-    assert_eq!(replies.len(), 1, "{calls:?}");
-    assert!(
-        replies[0].contains(crate::services::chat::stop::STOPPING_RESPONSE),
-        "{calls:?}"
-    );
+    let replies = invoke_text_stop(&rig, channel).await;
+    assert_eq!(replies, [crate::services::chat::stop::STOPPING_RESPONSE]);
     assert_eq!(received.load(Ordering::SeqCst), 1);
     server.abort();
     drop(_live);
@@ -2822,20 +2789,18 @@ async fn first_mode(parent: u64, moved: bool) {
     use crate::services::chat::runtime_store::channel_prefs::surfaces;
     use session_host::terminal_choice::Mode;
     let (rig, thread, _guards) = fresh_thread(parent, ProviderKind::Codex, moved).await;
-    let invoke = super::super::cancel_backstop_tests::invoke_real_slash_action_with_options;
-    let command = super::super::tuimode::cmd_tuimode();
-    let on = serde_json::json!([{"name":"mode", "type":4, "value":0}]);
-    let action = invoke(
-        &rig.ctx,
-        &rig.data,
-        thread,
-        OWNER.into(),
-        command,
-        "tuimode",
-        on,
-    );
-    assert!(action.await);
-    let calls = rig.api.take();
+    use crate::services::chat::actions::mode_switch::{TuiMode, answer};
+    let replies = std::sync::Mutex::new(Vec::new());
+    let say = |text| {
+        replies.lock().unwrap().push(text);
+        std::future::ready(Ok(()))
+    };
+    let at = (turn_io(&rig.ctx.http), thread, OWNER.into(), "clear-entry");
+    let ready = std::future::ready(Ok(()));
+    answer(&rig.data, at, 60163003, Some(TuiMode::On), ready, say)
+        .await
+        .unwrap();
+    let calls = replies.into_inner().unwrap();
     let saved = surfaces(&rig.pool).await.unwrap();
     rig.finish().await;
     let next = "다음 글부터 화면 모드로 답해요.";

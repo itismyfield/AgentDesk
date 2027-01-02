@@ -46,7 +46,7 @@ async fn invoke_as(
     replies
 }
 
-pub(in crate::services::chat) async fn slash_clear_for_test(
+async fn slash_clear(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
@@ -140,6 +140,30 @@ fn unauthorized_slash_clear_keeps_selector_and_fence_unchanged_pg() {
                 .unwrap();
         assert_eq!(selected.as_deref(), Some(OLD_SELECTOR));
         assert!(!shared.core.lock().await.sessions[&channel].cleared);
+        drop(shared);
+        pool.close().await;
+        db.drop().await;
+    }));
+}
+
+#[test]
+fn authorized_slash_clear_defers_once_and_fences_the_old_session_pg() {
+    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("slash-clear-node"),
+        &[(channel.get(), "slash-clear-node")],
+    );
+    current_thread().block_on(Box::pin(async {
+        let (db, pool) = postgres().await;
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                pool.clone(),
+            ));
+        let key = seed_legacy(&shared, &pool, channel).await;
+        slash_clear(shared.clone(), ProviderKind::Claude, channel).await;
+        let fence = provider_resume_fence::load_by_resolved_key_pg(&pool, &key);
+        assert!(fence.await.unwrap().is_some());
+        assert!(shared.core.lock().await.sessions[&channel].cleared);
         drop(shared);
         pool.close().await;
         db.drop().await;

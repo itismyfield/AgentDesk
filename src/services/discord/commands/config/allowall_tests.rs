@@ -1,9 +1,9 @@
-use crate::domain::ids::{ChannelId, UserId};
-use crate::domain::provider::ProviderKind;
-use crate::services::chat::actions::cancel_backstop_tests::{
+use crate::commands::cancel_backstop_tests::{
     ActionTransport, invoke_real_slash_action_with_options,
 };
-use crate::services::chat::actions::registration::slash_commands;
+use crate::commands::registration::slash_commands;
+use crate::domain::ids::{ChannelId, UserId};
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::terminal::relay_e2e::discord_mock;
 
 const MANAGED_CONFIG: &[u8] = b"server: {}\ndiscord:\n  bots:\n    main:\n      token: test-token\n      provider: claude\n      auth: {allow_all_users: true}\n";
@@ -112,7 +112,7 @@ fn allowall_preserves_inherited_external_config_bytes() {
     std::fs::write(&sentinel, before).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
-            "services::chat::actions::config::allowall_tests::allowall_status_reports_without_changing_public_access",
+            "commands::config::allowall_tests::allowall_status_reports_without_changing_public_access",
             "--exact",
         ])
         .current_dir(cwd.path())

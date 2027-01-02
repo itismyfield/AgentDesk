@@ -3,8 +3,8 @@ use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude as serenity;
 
-use super::RelayE2eHarness;
 use super::stop_command_catch_up_e2e::{assert_no_unhandled, recent_snowflake_base};
+use super::{GatewayEvent, RelayE2eHarness};
 use crate::domain::bot_role::UtilityBotRole;
 
 const ANNOUNCE_ID: u64 = 940_487_400_000_021;
@@ -19,13 +19,13 @@ async fn harness_with_announce() -> RelayE2eHarness {
     harness
 }
 
-async fn from_announce(harness: &RelayE2eHarness, message: u64, text: &str) {
+async fn from_announce(harness: &RelayE2eHarness, message: u64, text: &str, receive: GatewayEvent) {
     let mut arrival = super::discord_mock::user_message(message, text);
     arrival.author.id = serenity::UserId::new(ANNOUNCE_ID);
     arrival.author.name = "announce-bot".to_string();
     arrival.author.bot = true;
     harness
-        .spawn_message(arrival)
+        .spawn_message(arrival, receive)
         .await
         .expect("intake task")
         .expect("intake result");
@@ -46,13 +46,12 @@ fn replies_to(harness: &RelayE2eHarness, message: u64) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn announce_bot_stop_interrupts_the_active_turn() {
+pub async fn announce_bot_stop_interrupts_the_active_turn(receive: GatewayEvent) {
     let harness = harness_with_announce().await;
     let base = recent_snowflake_base();
     let token = harness.hold_turn(base | 1).await;
 
-    from_announce(&harness, base | 2, "!stop").await;
+    from_announce(&harness, base | 2, "!stop", receive).await;
 
     assert!(
         token.cancelled.load(Ordering::SeqCst),
@@ -61,14 +60,13 @@ async fn announce_bot_stop_interrupts_the_active_turn() {
     assert_no_unhandled(&harness);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_clear_stays_a_command_and_never_reaches_chat() {
+pub async fn a_clear_stays_a_command_and_never_reaches_chat(receive: GatewayEvent) {
     let harness = harness_with_announce().await;
     let clear = recent_snowflake_base() | 1;
     let text = format!("<@{}> !clear", super::discord_mock::BOT_ID);
 
     harness
-        .deliver_user_message(clear, &text)
+        .deliver_user_message(clear, &text, receive)
         .await
         .expect("live intake handles the command");
 

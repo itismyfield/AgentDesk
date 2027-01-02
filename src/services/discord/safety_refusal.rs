@@ -4,7 +4,7 @@ use poise::serenity_prelude as serenity;
 
 use super::{Data, Error, check_owner, ids, safety_refusal_card};
 
-pub(super) async fn component(
+pub async fn component(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,

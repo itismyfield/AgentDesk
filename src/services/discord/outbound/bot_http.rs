@@ -254,7 +254,7 @@ pub fn test_outbound(http: Arc<Http>) -> Arc<dyn crate::domain::outbound::Outbou
     Arc::new(super::SerenityOutboundClient::new(http, Arc::default()))
 }
 
-pub(crate) fn channel_cache(cache: &Arc<serenity::Cache>) -> ChannelCache {
+pub fn channel_cache(cache: &Arc<serenity::Cache>) -> ChannelCache {
     let (category, cache) = (cache.clone(), cache.clone());
     ChannelCache {
         category: Arc::new(move |guild, parent| {

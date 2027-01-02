@@ -3,8 +3,9 @@ use crate::config_live_reload::current as live_config;
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::db::{chat_cards, intake_outbox, my_tasks};
 use crate::domain::human_input::resend_token;
-use crate::domain::ids::ChannelId;
+use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::message_split::byte_index_at_discord_message_units;
+use crate::inbound::{original_input, receive};
 use crate::services::channel_roles::config_projection::{
     channel_name, find_channel_binding, known_thread_parent,
 };
@@ -12,8 +13,10 @@ use crate::services::chat::bot_runtime::UPLOAD_MAX_AGE;
 use crate::services::chat::button_cards;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
-use crate::services::chat::input::receive::forwarded_message;
+use crate::services::chat::input::start::attachments::AttachmentDescriptor;
 use crate::services::chat::local_api::{self, IntakeFailure};
+use crate::services::chat::outbound::bot_http::bot;
+use crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE;
 use crate::services::chat::queue::waiting_inputs::load_waiting_queue;
 use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
 use chrono::{DateTime, Days, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc};
@@ -521,21 +524,21 @@ impl Press {
         )
     }
 
-    fn original(&self) -> serenity::Message {
-        forwarded_message(&self.message).map_or_else(|| self.message.clone(), |message| *message)
+    fn place(&self) -> (ChannelId, MessageId) {
+        (self.channel(), ids::message_id(self.message.id))
     }
 
-    fn attachments(&self) -> Vec<serenity::Attachment> {
-        self.original().attachments
+    fn attachments(&self) -> Vec<AttachmentDescriptor> {
+        receive(&self.message).attachments
     }
 
     fn text(&self) -> String {
-        let original = self.original();
-        let content = original.content.trim();
+        let received = receive(&self.message);
+        let content = received.text.trim();
         if !content.is_empty() {
             return content.to_owned();
         }
-        let embeds = original.embeds.iter();
+        let embeds = self.message.embeds.iter();
         embeds
             .flat_map(|embed| [embed.title.as_deref(), embed.description.as_deref()])
             .flatten()
@@ -619,9 +622,8 @@ impl Press {
         if !self.attachments().is_empty() && due > Utc::now() + kept {
             return "첨부 파일은 사흘까지만 보관해요. 첨부가 있는 글은 더 가까운 시각으로 예약해 주세요.".into();
         }
-        let original = self.original();
-        let prompt =
-            button_cards::stored_prompt(data, self.channel(), &original, self.request("")).await;
+        let (at, files) = (self.place(), self.attachments());
+        let prompt = button_cards::stored_prompt(data, at, &files, self.request("")).await;
         let prompt = match prompt {
             Ok(prompt) => prompt,
             Err(reason) => return reason.into(),
@@ -658,10 +660,11 @@ impl Press {
             return UNBOUND.into();
         };
         let prompt = self.request(note);
-        let resend = if self.attachments().is_empty() {
+        let files = self.attachments();
+        let resend = if files.is_empty() {
             None
         } else {
-            match button_cards::stored_files(data, &self.original(), prompt.clone()).await {
+            match button_cards::stored_files(data, self.place(), &files, prompt.clone()).await {
                 Ok(files) => Some(files),
                 Err(reason) => return reason.into(),
             }
@@ -714,9 +717,13 @@ impl Press {
             }
         };
         let answer = match Box::pin(held_back(data, pool, channel, message)).await {
-            Ok(None) => {
-                button_cards::resend_pressed(data, id, &self.message, self.user, parent).await
-            }
+            Ok(None) => match bot(&data.shared.http) {
+                Some(http) => {
+                    let original = original_input(&http, &self.message).await;
+                    button_cards::resend_pressed(data, id, self.place(), original, parent).await
+                }
+                None => UNCONFIRMED_NOTICE.into(),
+            },
             Ok(Some(reason)) => reason.into(),
             Err(error) => {
                 tracing::warn!(%error, "message menu queue lookup failed");

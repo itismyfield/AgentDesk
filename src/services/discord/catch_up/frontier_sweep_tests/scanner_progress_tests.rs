@@ -3,6 +3,8 @@ use crate::services::chat::catch_up::boot_catch_up_with_api;
 use crate::services::chat::catch_up::scan_progress::{self as progress};
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::recovery::boot::queued::register_candidates;
+#[cfg(unix)]
+use crate::services::chat::test_fixtures::GatewayEvent;
 
 #[tokio::test(flavor = "current_thread")]
 async fn restart_after_provider_change_resumes_at_the_channels_last_read_message() {
@@ -512,8 +514,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn restart_forwards_registered_thread_history_once_in_order_pg() {
+pub async fn restart_forwards_registered_thread_history_once_in_order_pg(handle: GatewayEvent) {
     use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
     use crate::db::intake_outbox as outbox;
     use crate::domain::channel::ChannelInfo;
@@ -635,7 +636,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
                 let mut new_message = human(channel, message);
                 new_message.guild_id = Some(serenity::GuildId::new(42));
                 let event = serenity::FullEvent::Message { new_message };
-                let send = Box::pin(chat::input::handle_event(&ctx, &event, &data));
+                let send = handle(&ctx, &event, &data);
                 tokio::time::timeout(Duration::from_secs(5), send)
                     .await
                     .expect("a standalone bound thread has no parent starter to wait for")
