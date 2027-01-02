@@ -1865,6 +1865,66 @@ impl Site {
         let path = format!("/projects/{id}/pipeline");
         self.done("PUT", &path, save).await;
     }
+
+    async fn hide_base(&self) {
+        self.sql("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#123456', 'member', '82')")
+            .await;
+        self.sql("UPDATE projects SET private = true, owner_user_id = 'u_other' WHERE id = 'base'")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn private_origin_is_indistinguishable_from_missing_project_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    site.hide_base().await;
+    site.sql("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'doc'")
+        .await;
+    site.project("own", "checked").await;
+    let ask = async |entry: Value, reason: &str| {
+        let save = json!({"definition": with_shared(entry), "expected_revision": 1,
+            "reason": "확인", "dry_run": true});
+        let refused = site.send("PUT", "/projects/own/pipeline", save).await;
+        refused.refused(422, reason).to_string()
+    };
+    let missing = ask(shared_check("nobody", 1), "shared_stage_missing").await;
+    let private = ask(shared_check("base", 1), "shared_stage_missing").await;
+    assert_eq!(private.replace("base", "nobody"), missing);
+    let mut nested = shared_check("doc", 1);
+    nested["use"]["bind"] = json!({"write": "write"});
+    let nested = ask(nested, "shared_stage_nested").await;
+    assert!(!nested.contains("base"), "{nested}");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn use_and_detach_save_replies_include_expanded_definition_and_uses_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let mut base = pipeline("checked");
+    base["stages"][1]["pass"][0]["value"] = json!(8);
+    site.save_pipeline("base", 1, &base).await;
+    let plain = site.get(path).await["pipeline"]["definition"].take();
+    let mut save = json!({"definition": with_shared(shared_check("base", 2)),
+        "expected_revision": 1, "reason": "올리기", "dry_run": true});
+    let raised = site.done("PUT", path, save.clone()).await;
+    let gate = &raised["definition"]["stages"][1]["pass"][0];
+    assert_eq!(
+        (&gate["value"], &raised["uses"][0]["revision"]),
+        (&json!(8), &json!(2))
+    );
+    save["definition"] = plain.clone();
+    let kept = site.done("PUT", path, save.clone()).await;
+    assert!(kept.get("definition").is_none() && kept.get("uses").is_none());
+    save["detach"] = json!(["검사 묶음"]);
+    let detached = site.done("PUT", path, save).await;
+    assert_eq!(
+        (&detached["definition"], &detached["uses"]),
+        (&plain, &json!([]))
+    );
+    site.close().await;
 }
 
 #[tokio::test]
@@ -1899,7 +1959,7 @@ async fn shared_stages_are_stored_plain_with_their_origin_and_refused_alike_in_a
         ("doc", unknown, "shared_stage_missing"),
         ("doc", shared_check("doc", 1), "shared_stage_self"),
         ("base", nested, "shared_stage_nested"),
-        ("doc", shared_check("secret", 1), "shared_stage_private"),
+        ("doc", shared_check("secret", 1), "shared_stage_missing"),
     ];
     for (id, entry, reason) in refusals {
         for dry_run in [true, false] {

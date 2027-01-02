@@ -1391,7 +1391,8 @@ async fn a_rule_proposal_for_a_shared_stage_is_declined_with_its_origin_pg() {
         "pipeline": definition});
     world.site.done("POST", "/projects", base).await;
     definition["stages"][1] = json!({"use": {
-        "project": "base", "revision": 1, "name": "검사 묶음", "stages": ["check"]}});
+        "project": "base", "revision": 1, "name": "검사 묶음", "stages": ["check"],
+        "bind": {"make": "make"}}});
     world.site.save_pipeline("code", 1, &definition).await;
     world.add("code", "one", "첫째").await;
     for doc in ["a", "b"] {
@@ -1410,8 +1411,11 @@ async fn a_rule_proposal_for_a_shared_stage_is_declined_with_its_origin_pg() {
         .unwrap();
     assert_eq!(declined.len(), 1);
     assert_eq!(declined[0].payload["origin"]["project"], "base");
-    let reason = declined[0].payload["reason"].as_str().unwrap();
-    assert!(reason.contains("base") && reason.contains("더 엄하게"));
+    world.site.hide_base().await;
+    let shown = world.site.get(&format!("{PIPE}/revisions")).await;
+    let latest = &shown["revisions"][0];
+    assert!(latest["reason"].as_str().unwrap().contains("더 엄하게"));
+    assert!(!shown.to_string().contains("base"), "{shown}");
     assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 2);
     world.site.close().await;
 }

@@ -387,12 +387,6 @@ fn shared_stages_join_another_definition_under_their_bound_names() {
         problems(&game(&shared), "agentdesk")
     };
     let at = |place: &str, code: &str| (place.to_owned(), code.to_owned());
-    let unbound = found(&|by| drop(by.bind.remove("implement")));
-    let judges = [
-        at("stages.precheck.judges", "unknown_name"),
-        at("stages.review.judges", "unknown_name"),
-    ];
-    assert_eq!(unbound, judges);
     let twice = found(&|by| drop(by.bind.insert("review".into(), "art_review".into())));
     assert!(twice.contains(&at("stages.art_review", "duplicate_name")));
     let splits = found(&|by| by.stages.insert(0, "design".into()));
@@ -406,7 +400,9 @@ fn a_shared_stage_keeps_its_candidates_digest_and_every_bound_reference() {
     let own = json!([{"agent": "project-agentdesk", "provider": "antigravity"}]);
     source["stages"][5]["run"]["candidates"] = own.clone();
     let mut shared = checks();
-    shared.bind.clear();
+    shared.bind = ["implement", "pre_devverify"]
+        .map(|id| (id.into(), id.into()))
+        .into();
     let digest = |stage: &Value| {
         let alone = json!({"pipeline": "alone", "stages": [stage]});
         Definition::parse(&alone).unwrap().stages.remove(0).digest
@@ -422,10 +418,29 @@ fn a_shared_stage_keeps_its_candidates_digest_and_every_bound_reference() {
         {"id": "b", "each": "a.b", "on_fail": "a"}]});
     (shared.stages, shared.bind) = (
         vec!["a".into(), "b".into()],
-        BTreeMap::from([("a".into(), "b".into()), ("b".into(), "z".into())]),
+        [("a", "b"), ("b", "z"), ("c", "c")]
+            .map(|(from, to)| (from.into(), to.into()))
+            .into(),
     );
     let bound = json!([
         {"id": "b", "judges": "z", "needs": ["z", "c"], "on_fail": {"default": "z", "x": "b"}},
         {"id": "z", "each": "b.b", "on_fail": "b"}]);
     assert_eq!(json!(shared.expand(&written).unwrap()), bound);
+}
+
+#[test]
+fn use_expand_refuses_unbound_external_reference_and_unused_bind_key() {
+    let source = json!({"stages": [
+        {"id": "make"}, {"id": "lint"},
+        {"id": "check", "judges": "make", "needs": ["lint"], "on_fail": {"default": "make"}, "each": "make.list"}
+    ]});
+    let refused = |bind: Value| {
+        let shared = json!({"project": "base", "revision": 1, "name": "묶음", "stages": ["check"], "bind": bind});
+        let shared: Use = serde_json::from_value(shared).unwrap();
+        format!("{:?}", shared.expand(&source).unwrap_err())
+    };
+    let unbound = refused(json!({"make": "write"}));
+    assert!(unbound.contains("stages.check.needs"), "{unbound}");
+    let unused = refused(json!({"make": "write", "lint": "ed", "ghost": "x"}));
+    assert!(unused.contains("ghost"), "{unused}");
 }

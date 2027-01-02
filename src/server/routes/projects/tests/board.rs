@@ -139,7 +139,7 @@ impl Site {
         self.done("POST", "/projects", body).await;
     }
 
-    async fn sql(&self, change: &'static str) -> u64 {
+    pub(super) async fn sql(&self, change: &'static str) -> u64 {
         let changed = sqlx::query(change).execute(&self.pool).await.unwrap();
         changed.rows_affected()
     }
@@ -2515,13 +2515,19 @@ async fn a_shared_column_is_named_and_only_a_changed_source_stage_offers_an_upda
         5
     );
 
-    site.sql("UPDATE projects SET private = true WHERE id = 'base'")
-        .await;
-    site.sql("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#123456', 'member', '82')")
-        .await;
-    site.sql("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'base'")
-        .await;
-    assert!(site.get(path).await.get("updates").is_none());
+    site.hide_base().await;
+    for read in ["", "/revisions", "/revisions/1"] {
+        let shown = site.get(&format!("{path}{read}")).await;
+        assert!(shown.get("updates").is_none());
+        assert!(shown.to_string().contains("검사 묶음"));
+        assert!(!shown.to_string().contains("base"), "{shown}");
+    }
+    let mut own = offered["pipeline"]["definition"].clone();
+    own["stages"][1]["pass"][0]["value"] = json!(1);
+    let save = json!({"definition": own, "expected_revision": 1, "reason": "합격선"});
+    let refused = site.send("PUT", path, save).await;
+    let refused = refused.refused(422, "shared_stage_changed");
+    assert!(!refused.to_string().contains("base"), "{refused}");
     site.sql("UPDATE projects SET private = false WHERE id = 'base'")
         .await;
 

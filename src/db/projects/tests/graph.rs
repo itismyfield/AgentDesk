@@ -672,7 +672,8 @@ async fn a_split_item_still_asks_about_a_lost_item_outside_the_split_pg() {
 async fn shared(lab: &Lab, revision: i64) -> pipelines::Draft {
     let mut source = lab.pipelines["checked"].clone();
     source["stages"][1] = json!({"use": {
-        "project": "base", "revision": revision, "name": "검사 묶음", "stages": ["check"]}});
+        "project": "base", "revision": revision, "name": "검사 묶음", "stages": ["check"],
+        "bind": {"make": "make"}}});
     let mut conn = lab.pool.acquire().await.unwrap();
     let draft = pipelines::expand(&mut conn, ("doc", "u_owner"), &source, Vec::new()).await;
     draft.unwrap()
