@@ -56,6 +56,7 @@ mod collection;
 mod replay;
 mod retention;
 pub(super) use replay::rekey_segment_header;
+pub(in crate::services::tui_o) use replay::{BackfillDecision, ReplayDecision};
 use replay::{BodyCopy, CursorDocument, SpoolTip, StoredCursor};
 pub use retention::{
     ExecutionEnd, RetentionBasisV1, RetentionClaimV1, RetentionEvidenceV1, TransitionCleanup,
@@ -352,13 +353,24 @@ fn verify_tail(cursor: &Cursor, tail: &[SpoolFrame], end: u64) -> io::Result<Opt
     Ok(same.then(|| hex::encode(hasher.finalize())))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::services::tui_o) struct RecoverySegments {
+    pub verified: u64,
+    pub scanned: u64,
+    pub no_proof_sources: u64,
+    pub ineligible_proof_sources: u64,
+    pub manifest_mismatch_sources: u64,
+    pub uncovered_sources: u64,
+    pub ledger_blocked_sources: u64,
+}
+
 fn recover_source(
     dir: &Path,
     key: &str,
     stored: StoredCursor,
     origin: u64,
     ledger: &LedgerState,
-    read_records: &mut u64,
+    costs: &mut super::RecoveryCosts,
     mut paths: Vec<(u64, PathBuf)>,
 ) -> Result<SourceSpool, StoreError> {
     let StoredCursor {
@@ -370,15 +382,21 @@ fn recover_source(
         ledger.gc_segments(&cursor.source),
         ledger.violation().is_some(),
     );
-    let proof = (!violated)
-        .then(|| {
-            replay::selected(
-                &cursor,
-                settled_replay.as_ref(),
-                ledger.settled_replay(&cursor.source),
-            )
-        })
-        .flatten();
+    let raw = [
+        settled_replay.as_ref(),
+        ledger.settled_replay(&cursor.source),
+    ];
+    let proofs = raw.map(|p| p.filter(|p| !violated && replay::eligible(&cursor, p)));
+    if !paths.is_empty() {
+        if violated {
+            costs.segments.ledger_blocked_sources += 1;
+        } else if raw.iter().all(Option::is_none) {
+            costs.segments.no_proof_sources += 1;
+        } else if proofs.iter().all(Option::is_none) {
+            costs.segments.ineligible_proof_sources += 1;
+        }
+    }
+    let (mut mismatch, mut uncovered) = (false, false);
     paths.sort();
     if gc.first().is_some_and(|&(start, _)| start != origin) {
         return Err(damage(format!(
@@ -394,54 +412,54 @@ fn recover_source(
     let mut stable_tip = None;
     for (index, (start, path)) in paths.into_iter().enumerate() {
         let stamp = (index == last).then(|| stat::path(&path)).transpose()?;
-        let mut certified = match proof {
-            Some(proof) => proof.probe_segment(&cursor.source, start, &path)?,
-            None => None,
-        };
+        let manifests = proofs.map(|p| p.and_then(|p| p.manifest(start)));
+        let mut certified = None;
+        for manifest in manifests.into_iter().flatten() {
+            certified = manifest.probe_segment(&cursor.source, &path)?;
+            if certified.is_some() {
+                break;
+            }
+        }
         let mut anchored_base = None;
         if certified.is_none()
             && index == last
             && let Some(tip) = spool_tip.as_ref().filter(|tip| tip.manifest.end == through)
-            && proof
-                .and_then(|proof| proof.manifest(start))
-                .is_some_and(|old| tip.proves_extension(old))
+            && manifests
+                .into_iter()
+                .flatten()
+                .any(|old| tip.proves_extension(old))
         {
             certified = tip.manifest.probe_segment(&cursor.source, &path)?;
             if certified.is_some() {
                 anchored_base = tip.base;
             }
         }
-        if start < retained && !violated {
-            let end = match &certified {
-                Some(scan) => scan.end,
-                None => {
-                    scan_segment(&path, |frame| {
-                        *read_records += u64::from(matches!(frame, SpoolFrame::Record(_)))
-                    })?
-                    .end
-                }
-            };
-            let span = (start, end);
-            if gc.contains(&span) {
-                durable::unlink_synced(&path, false)?;
-                continue;
-            }
-        }
         let mut bad_skip = false;
         let scan = match certified {
             Some(scan) => {
+                costs.segments.verified += 1;
                 at_boundary |= scan.end == through;
                 scan
             }
-            None => scan_segment(&path, |frame| {
-                *read_records += u64::from(matches!(frame, SpoolFrame::Record(_)));
-                at_boundary |= frame.end() == through;
-                bad_skip |= frame.misplaced_skip(origin);
-                if frame.start() >= through {
-                    tail.push(frame);
-                }
-            })?,
+            None => {
+                costs.segments.scanned += 1;
+                mismatch |= manifests.iter().any(Option::is_some);
+                uncovered |=
+                    proofs.iter().any(Option::is_some) && manifests.iter().all(Option::is_none);
+                scan_segment(&path, |frame| {
+                    costs.spool_records += u64::from(matches!(frame, SpoolFrame::Record(_)));
+                    at_boundary |= frame.end() == through;
+                    bad_skip |= frame.misplaced_skip(origin);
+                    if frame.start() >= through {
+                        tail.push(frame);
+                    }
+                })?
+            }
         };
+        if start < retained && !violated && gc.contains(&(start, scan.end)) {
+            durable::unlink_synced(&path, false)?;
+            continue;
+        }
         let header = &scan.header;
         if !header.continues(&cursor.source, start, newest_version) || bad_skip {
             return Err(damage(format!(
@@ -524,6 +542,8 @@ fn recover_source(
             stable_tip.as_ref(),
         )?;
     }
+    costs.segments.manifest_mismatch_sources += u64::from(mismatch);
+    costs.segments.uncovered_sources += u64::from(uncovered);
     Ok(SourceSpool {
         cursor,
         settled_replay,
@@ -537,12 +557,14 @@ pub(super) fn recover_sources(
     dir: &Path,
     init: &Initialized,
     ledger: &LedgerState,
-) -> Result<(BTreeMap<String, SourceSpool>, u64), StoreError> {
-    let mut records = 0;
+) -> Result<(BTreeMap<String, SourceSpool>, super::RecoveryCosts), StoreError> {
+    let started = std::time::Instant::now();
+    let mut costs = super::RecoveryCosts::default();
     let sources = visit_sources(dir, init, |key, cursor, origin, paths| {
-        recover_source(dir, key, cursor, origin, ledger, &mut records, paths)
+        recover_source(dir, key, cursor, origin, ledger, &mut costs, paths)
     })?;
-    Ok((sources, records))
+    costs.spool = started.elapsed();
+    Ok((sources, costs))
 }
 
 fn visit_sources<T>(
@@ -743,10 +765,6 @@ impl ChannelStore {
                     identity_version: IDENTITY_VERSION,
                 });
             }
-            let old = spool
-                .segments
-                .last()
-                .and_then(|segment| spool.replay_proof(&store.ledger)?.manifest(segment.start));
             let segment = spool
                 .segments
                 .last()
@@ -774,9 +792,18 @@ impl ChannelStore {
                     return Err(damage("spool tip changed before append"));
                 }
             }
-            let base = old
-                .filter(|old| **old == before || prior.is_some_and(|tip| tip.proves_extension(old)))
-                .map(SpoolTip::anchor);
+            let anchors = |proof: &&super::ledger::settlement::SettledReplayProof| {
+                proof.manifest(segment.start).is_some_and(|old| {
+                    *old == before || prior.is_some_and(|tip| tip.proves_extension(old))
+                })
+            };
+            let base = replay::selected(
+                &spool.cursor,
+                spool.settled_replay.as_ref().filter(anchors),
+                store.ledger.settled_replay(&batch.source).filter(anchors),
+            )
+            .and_then(|proof| proof.manifest(segment.start))
+            .map(SpoolTip::anchor);
             let segment = spool
                 .segments
                 .last_mut()
@@ -881,17 +908,27 @@ impl ChannelStore {
     }
 
     pub(in crate::services::tui_o) fn settled_replay_allows_gc(&self, source: &SourceId) -> bool {
-        self.sources.get(&source_key(source)).is_none_or(|spool| {
-            spool.replay_proof(&self.ledger).is_none_or(|proof| {
-                spool.segments.first().is_none_or(|segment| {
-                    segment.end <= proof.captured_through
-                        && !proof
-                            .open_holes
-                            .iter()
-                            .any(|hole| hole.seg_start == segment.start)
-                })
-            })
-        })
+        let Some(spool) = self.sources.get(&source_key(source)) else {
+            return true;
+        };
+        let Some(segment) = spool.segments.first() else {
+            return true;
+        };
+        let mut proofs = replay::governing_proofs(
+            &spool.cursor,
+            spool.settled_replay.as_ref(),
+            self.ledger.settled_replay(source),
+        );
+        let no_hole = |proof: &super::ledger::settlement::SettledReplayProof| {
+            !proof
+                .open_holes
+                .iter()
+                .any(|hole| hole.seg_start == segment.start)
+        };
+        proofs
+            .next()
+            .is_none_or(|proof| segment.end <= proof.captured_through && no_hole(proof))
+            && proofs.all(no_hole)
     }
 
     pub fn gc_oldest_segment(&mut self, source: &SourceId) -> Result<(), StoreError> {
@@ -1140,7 +1177,12 @@ mod tests {
             .unwrap();
         assert_eq!(first, [0, 3, 6]);
         channel
-            .backfill_replay(&fixture.source, (0, 0, 0), std::slice::from_ref(&(3..6)))
+            .backfill_replay(
+                &fixture.source,
+                (0, 0, 0),
+                std::slice::from_ref(&(3..6)),
+                false,
+            )
             .unwrap();
         let old_wire: Cursor =
             serde_json::from_slice(&fs::read(fixture.cursor_path()).unwrap()).unwrap();
@@ -1158,6 +1200,7 @@ mod tests {
                     }
                 )
                 .unwrap()
+                .0
         );
         assert_eq!(sparse, [3]);
         let mut changed_policy = Vec::new();
@@ -1170,6 +1213,7 @@ mod tests {
                     |frame, _, _, _| changed_policy.push(frame.start()),
                 )
                 .unwrap()
+                .0
         );
         assert_eq!(changed_policy, first);
 
@@ -1202,6 +1246,7 @@ mod tests {
                     |frame, _, _, _| sparse.push(frame.start())
                 )
                 .unwrap()
+                .0
         );
         assert_eq!(sparse, [3, 9]);
         assert_eq!(lines(&mut channel, &new), ["L2", "L3", "L4"]);
@@ -1234,7 +1279,9 @@ mod tests {
         };
         let source = &fixture.source;
         assert_ne!(settled(), Some(true));
-        channel.backfill_replay(source, (0, 0, 0), &[0..3]).unwrap();
+        channel
+            .backfill_replay(source, (0, 0, 0), &[0..3], false)
+            .unwrap();
         assert_ne!(settled(), Some(true));
         let mut last = SettledCoord::new(source.clone(), 0..3);
         channel
@@ -1287,7 +1334,7 @@ mod tests {
             channel.append_spool(&batch, &hash).unwrap();
             if proven {
                 channel
-                    .backfill_replay(&fixture.source, (0, 0, 0), &[])
+                    .backfill_replay(&fixture.source, (0, 0, 0), &[], false)
                     .unwrap();
             }
             fixture.grow(format!("{row}\n").as_bytes());
@@ -1404,7 +1451,7 @@ mod tests {
         two_batches(&fixture, &mut channel);
         let source = &fixture.source;
         channel
-            .backfill_replay(source, (0, 0, 0), &[0..3, 3..6])
+            .backfill_replay(source, (0, 0, 0), &[0..3, 3..6], false)
             .unwrap();
         channel
             .append_ledger(exclude(SettledCoord::new(source.clone(), 0..3)))
@@ -1437,7 +1484,9 @@ mod tests {
         channel.append_ledger(exclude(first)).unwrap();
         for retired in [false, true] {
             channel.set_retired(source, retired).unwrap();
-            channel.backfill_replay(source, (0, 0, 0), &[]).unwrap();
+            channel
+                .backfill_replay(source, (0, 0, 0), &[], false)
+                .unwrap();
             assert_eq!(channel.settled_replay_allows_gc(source), retired);
         }
         channel.gc_oldest_segment(source).unwrap();
@@ -1495,7 +1544,8 @@ mod tests {
                         |_, _, _| true,
                         |frame, _, _, _| out.push(frame.start()),
                     )
-                    .unwrap();
+                    .unwrap()
+                    .0;
                 (sparse, out)
             };
             if rewrite {

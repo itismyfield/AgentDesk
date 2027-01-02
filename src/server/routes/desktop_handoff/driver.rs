@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Json;
@@ -24,6 +25,15 @@ pub(super) struct Desktop {
     pub creation_root: Option<PathBuf>,
     pub backend: Arc<dyn CaptureBackend>,
     pub cards: tokio::sync::Mutex<CardOpens>,
+    pub opening: AtomicUsize,
+}
+
+pub(super) struct OpeningGuard(Arc<Desktop>);
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        self.0.opening.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[derive(Default)]
@@ -99,6 +109,27 @@ enum Front {
     SecurityPrompt,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    None,
+    Background,
+    Foreground,
+}
+
+struct ClickTarget {
+    token: Option<String>,
+    point: Option<(f64, f64)>,
+}
+
+impl ClickTarget {
+    fn point(point: (f64, f64)) -> Self {
+        Self {
+            token: None,
+            point: Some(point),
+        }
+    }
+}
+
 pub(super) fn new_session() -> String {
     format!("handoff-{}", uuid::Uuid::new_v4().simple())
 }
@@ -158,6 +189,23 @@ impl Desktop {
             Err(_) if mac => Ok(false),
             result => Ok(!result?.1.is_empty() || !mac),
         }
+    }
+
+    pub fn begin_open(self: &Arc<Self>) -> OpeningGuard {
+        self.opening.fetch_add(1, Ordering::AcqRel);
+        OpeningGuard(Arc::clone(self))
+    }
+
+    pub async fn viewing_active(&self) -> bool {
+        if self.opening.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        if self.arrangement().is_none() {
+            return false;
+        }
+        tail(&self.tailremote, "status")
+            .await
+            .is_ok_and(|status| !status.contains("Sessions: none"))
     }
 
     pub async fn check(&self, args: &Value, space: Option<&mut Space>) -> Result<(), Reply> {
@@ -221,6 +269,31 @@ impl Desktop {
         Ok(plate_gone)
     }
 
+    async fn click_target(
+        &self,
+        args: &Value,
+        target: &ClickTarget,
+        viewport: (u32, u32),
+        prior: Attempt,
+        attempts: &mut u32,
+    ) -> Attempt {
+        let token = target.token.as_deref();
+        if prior == Attempt::None
+            && let Some(click) = click_args(args, token, target.point, viewport, "background")
+        {
+            *attempts += 1;
+            if call(&self.driver_bin, "click", click).await.is_ok() {
+                return Attempt::Background;
+            }
+        }
+        let fg_token = target.point.is_none().then_some(token).flatten();
+        if let Some(click) = click_args(args, fg_token, target.point, viewport, "foreground") {
+            *attempts += 1;
+            let _ = call(&self.driver_bin, "click", click).await;
+        }
+        Attempt::Foreground
+    }
+
     async fn enlarge_space(
         &self,
         args: &Value,
@@ -228,62 +301,97 @@ impl Desktop {
         others: &[String],
         until: Instant,
     ) -> Result<(), Reply> {
-        let mut names = vec![SPACE_LIST_BUTTON, SPACE_HINT, name];
-        names.extend(others.iter().map(String::as_str));
-        let query = names.join("|");
-        let mut tapped = false;
-        let mut named = false;
+        let query = space_query(name, others);
+        let mut tapped = Attempt::None;
+        let mut named = Attempt::None;
+        let mut list_click = Attempt::None;
         let mut last_click: Option<Instant> = None;
+        let mut list_open = false;
+        let mut share = 0.0;
+        let mut small = false;
+        let mut button_found = false;
+        let mut name_found = false;
+        let mut attempts = 0_u32;
         while Instant::now() < until {
             if let Some((view, seen)) = self.plate_view(args, &query).await {
+                list_open = seen.list_open;
+                share = seen.share;
+                small = seen.center.is_some();
                 if seen.share >= 0.25 {
                     return Ok(());
                 }
-                let small = seen.center.is_some();
-                let row = if small || named {
-                    None
-                } else {
-                    lone_name(&view, name, others)
-                };
-                let target = if small {
-                    seen.center.filter(|_| !tapped)
-                } else if row.is_some() {
-                    row
-                } else if last_click.is_some_and(|at| at.elapsed() < 3 * SECOND) {
-                    None
-                } else if seen.list_open {
-                    let mut scroll = args.clone();
-                    scroll["x"] = json!(seen.viewport.0 / 2);
-                    scroll["y"] = json!(seen.viewport.1 / 2);
-                    scroll["direction"] = json!("down");
-                    scroll["by"] = json!("line");
-                    scroll["amount"] = json!(6);
-                    scroll["delivery_mode"] = json!("background");
-                    let mut result = call(&self.driver_bin, "scroll", scroll.clone()).await;
-                    if matches!(result, Err(HandoffError::NoEffect)) {
-                        scroll["delivery_mode"] = json!("foreground");
-                        result = call(&self.driver_bin, "scroll", scroll).await;
+                let found_name = lone_name(&view, name, others);
+                name_found = found_name.is_some();
+                let button = space_list_button(&view);
+                button_found = button.is_some();
+                if small {
+                    if let Some(point) = seen.center.filter(|_| tapped != Attempt::Foreground) {
+                        tapped = self
+                            .click_target(
+                                args,
+                                &ClickTarget::point(point),
+                                seen.viewport,
+                                tapped,
+                                &mut attempts,
+                            )
+                            .await;
+                        last_click = Some(Instant::now());
                     }
-                    if result.is_err() {
-                        break;
-                    }
-                    None
-                } else {
-                    space_list_button(&view)
-                };
-                if let Some((x, y)) = target {
-                    let mut click = args.clone();
-                    click["x"] = json!(x);
-                    click["y"] = json!(y);
-                    click["delivery_mode"] = json!("background");
-                    let clicked = call(&self.driver_bin, "click", click).await.is_ok();
-                    tapped |= clicked && small;
-                    named |= clicked && row.is_some();
+                } else if let Some(point) = found_name.filter(|_| named != Attempt::Foreground) {
+                    named = self
+                        .click_target(
+                            args,
+                            &ClickTarget::point(point),
+                            seen.viewport,
+                            named,
+                            &mut attempts,
+                        )
+                        .await;
                     last_click = Some(Instant::now());
+                } else if let Some(button) = button
+                    .as_ref()
+                    .filter(|_| !seen.list_open && list_click == Attempt::Background)
+                {
+                    list_click = self
+                        .click_target(args, button, seen.viewport, list_click, &mut attempts)
+                        .await;
+                    last_click = Some(Instant::now());
+                } else if last_click.is_none_or(|at| at.elapsed() >= 3 * SECOND) {
+                    if seen.list_open {
+                        let mut scroll = args.clone();
+                        scroll["x"] = json!(seen.viewport.0 / 2);
+                        scroll["y"] = json!(seen.viewport.1 / 2);
+                        scroll["direction"] = json!("down");
+                        scroll["by"] = json!("line");
+                        scroll["amount"] = json!(6);
+                        scroll["delivery_mode"] = json!("background");
+                        let mut result = call(&self.driver_bin, "scroll", scroll.clone()).await;
+                        if matches!(result, Err(HandoffError::NoEffect)) {
+                            scroll["delivery_mode"] = json!("foreground");
+                            result = call(&self.driver_bin, "scroll", scroll).await;
+                        }
+                        if result.is_err() {
+                            break;
+                        }
+                    } else if let Some(button) = button.as_ref() {
+                        list_click = self
+                            .click_target(args, button, seen.viewport, list_click, &mut attempts)
+                            .await;
+                        last_click = Some(Instant::now());
+                    }
                 }
             }
             sleep(SECOND).await;
         }
+        tracing::warn!(
+            list_open,
+            share,
+            small,
+            button_found,
+            name_found,
+            attempts,
+            "ego space enlarge timed out"
+        );
         Err(failed(
             "작업 공간을 크게 열지 못했어요.",
             "Could not open the task space at full size.",
@@ -1050,14 +1158,71 @@ fn middle(rect: &Value) -> Option<(f64, f64)> {
     Some((half("x", "width")?, half("y", "height")?))
 }
 
-fn space_list_button(view: &Value) -> Option<(f64, f64)> {
-    middle(
-        matching_rects(view, |row| {
+fn click_args(
+    args: &Value,
+    token: Option<&str>,
+    point: Option<(f64, f64)>,
+    (width, height): (u32, u32),
+    mode: &str,
+) -> Option<Value> {
+    if let Some(token) = token {
+        return Some(json!({
+            "session": args["session"],
+            "element_token": token,
+            "delivery_mode": mode,
+        }));
+    }
+    let (x, y) = point?;
+    let mut click = args.clone();
+    click["x"] = json!(x);
+    click["y"] = json!(y);
+    if width > 0 && height > 0 {
+        click["coordinate_space"] = json!({"width": width, "height": height});
+    }
+    click["delivery_mode"] = json!(mode);
+    Some(click)
+}
+
+fn space_query(name: &str, others: &[String]) -> String {
+    let mut terms = vec![SPACE_LIST_BUTTON.to_owned(), SPACE_HINT.to_owned()];
+    let mut push = |text: &str| {
+        if !terms.iter().any(|existing| existing == text) {
+            terms.push(text.to_owned());
+        }
+        if text.chars().count() > 4 {
+            let prefix: String = text.chars().take(4).collect();
+            if !terms.contains(&prefix) {
+                terms.push(prefix);
+            }
+        }
+    };
+    push(name);
+    for other in others {
+        push(other);
+    }
+    terms.join("|")
+}
+
+fn row_token(row: &Value) -> Option<String> {
+    row["element_token"]
+        .as_str()
+        .or_else(|| row["token"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn space_list_button(view: &Value) -> Option<ClickTarget> {
+    let tall = view["screenshot_height"].as_f64().unwrap_or(f64::MAX);
+    ["elements", "observations"]
+        .iter()
+        .filter_map(|key| view[*key].as_array())
+        .flatten()
+        .find_map(|row| {
             let mut texts = ["label", "title", "value", "description"]
                 .into_iter()
                 .filter_map(|key| row[key].as_str())
                 .map(str::trim);
-            matches!(row["role"].as_str(), Some("AXButton" | "Button"))
+            let matched = matches!(row["role"].as_str(), Some("AXButton" | "Button"))
                 && !texts
                     .clone()
                     .any(|text| text.starts_with("Open Space in new window"))
@@ -1069,22 +1234,59 @@ fn space_list_button(view: &Value) -> Option<(f64, f64)> {
                             | "Open Space (Alt+S)"
                             | "Open Space list"
                     )
-                })
+                });
+            if !matched {
+                return None;
+            }
+            let token = row_token(row);
+            let point = match picture_rect(view, row) {
+                Some(rect)
+                    if rect["height"]
+                        .as_f64()
+                        .is_some_and(|height| height < tall / 4.) =>
+                {
+                    middle(&rect)
+                }
+                Some(_) => return None,
+                None => None,
+            };
+            (token.is_some() || point.is_some()).then_some(ClickTarget { token, point })
         })
-        .first()?,
-    )
+}
+
+fn ellipsis_prefix(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    let prefix = trimmed
+        .strip_suffix('…')
+        .or_else(|| trimmed.strip_suffix("..."))?
+        .trim_end();
+    (prefix.chars().count() >= 4).then_some(prefix)
 }
 
 fn lone_name(view: &Value, name: &str, others: &[String]) -> Option<(f64, f64)> {
     if view["truncated"] == true || view["observations_truncated"] == true {
         return None;
     }
-    let found = places(view, |text| text == name);
+    let exact = places(view, |text| text == name);
+    let found = if !exact.is_empty() {
+        exact
+    } else {
+        places(view, |text| {
+            ellipsis_prefix(text).is_some_and(|prefix| {
+                name.starts_with(prefix) && !others.iter().any(|other| other.starts_with(prefix))
+            })
+        })
+    };
     let height = |rect: &Value| rect["height"].as_f64().unwrap_or(f64::MAX);
     let spot = found
         .iter()
         .min_by(|a, b| height(a).total_cmp(&height(b)))?;
-    let taken = places(view, |text| others.iter().any(|other| other == text));
+    let taken = places(view, |text| {
+        others.iter().any(|other| other == text)
+            || ellipsis_prefix(text).is_some_and(|prefix| {
+                !name.starts_with(prefix) && others.iter().any(|other| other.starts_with(prefix))
+            })
+    });
     let ambiguous = found.iter().any(|same| !overlaps(same, spot))
         || taken.iter().any(|other| overlaps(other, spot));
     if ambiguous { None } else { middle(spot) }

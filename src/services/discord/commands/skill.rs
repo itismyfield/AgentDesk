@@ -8,7 +8,7 @@ use super::super::input::{SourceDisposition, dispatch::dispatch_skill_intake};
 use super::super::outbound::channel::command_transport;
 use super::super::outbound::confirmation::send_command_confirmation_message;
 use super::super::{Error, auto_restore_session, check_auth, formatting::Context};
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, SkillInvocation};
 
 fn slash_input(skill: &str, args: &str) -> String {
     if args.is_empty() {
@@ -37,8 +37,15 @@ pub(crate) fn build_provider_skill_prompt(
     skill: &str,
     args_str: &str,
 ) -> Result<String, String> {
-    match provider {
-        ProviderKind::Claude => {
+    let unavailable = || {
+        format!(
+            "{}이 설치되어 있지 않아 스킬을 실행할 수 없어요.",
+            provider.as_str()
+        )
+    };
+    let entry = provider.descriptor().map_err(|_| unavailable())?;
+    match entry.skill_invocation.ok_or_else(unavailable)? {
+        SkillInvocation::SkillTool => {
             if args_str.is_empty() {
                 Ok(format!(
                     "Execute the skill `/{skill}` now. \
@@ -53,12 +60,12 @@ pub(crate) fn build_provider_skill_prompt(
                 ))
             }
         }
-        ProviderKind::Codex => Ok(format_local_skill_prompt("Codex", skill, args_str)),
-        ProviderKind::Antigravity => Ok(slash_input(skill, args_str)),
-        ProviderKind::Unsupported(name) => Err(format!(
-            "{}이 설치되어 있지 않아 스킬을 실행할 수 없어요.",
-            name
+        SkillInvocation::LocalSkillMd => Ok(format_local_skill_prompt(
+            entry.display_name,
+            skill,
+            args_str,
         )),
+        SkillInvocation::SlashInput => Ok(slash_input(skill, args_str)),
     }
 }
 
