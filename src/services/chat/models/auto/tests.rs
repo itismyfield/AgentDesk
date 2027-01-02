@@ -2,6 +2,37 @@ use super::*;
 use axum::{Json, Router, routing::post};
 use serde_json::Value;
 
+fn work_channel(agent: &str) -> bool {
+    work_channel_with(&live_auto_models_config(), agent)
+}
+fn readable(agent: &str, opener: &Opener<'_>, allowed: &[String], owner: Option<u64>) -> bool {
+    readable_with(&live_auto_models_config(), agent, opener, allowed, owner)
+}
+fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> {
+    candidates_with(&live_auto_models_config(), channel, providers)
+}
+fn model_for(p: &ProviderKind, a: &str, d: &str, rows: &[Candidate]) -> Option<Candidate> {
+    model_for_with(&live_auto_models_config(), p, a, d, rows)
+}
+fn company(
+    leads: &[(ProviderKind, Option<f64>)],
+    usual: &ProviderKind,
+    d: &str,
+) -> (usize, &'static str) {
+    company_with(&live_auto_models_config(), leads, usual, d)
+}
+async fn judged_difficulty(g: &DecisionGate, ch: (&str, bool), text: &str) -> Option<String> {
+    judged_difficulty_with(&live_auto_models_config(), g, ch, text).await
+}
+async fn difficulty(
+    g: Option<&DecisionGate>,
+    ch: (&str, bool),
+    text: &str,
+    deadline: Instant,
+) -> String {
+    difficulty_with(&live_auto_models_config(), g, ch, text, deadline).await
+}
+
 const MESSAGES: &[(&str, bool)] = &[
     ("key=a2bC", false),
     ("Key: 1234", false),
@@ -166,6 +197,7 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
 
 #[tokio::test]
 async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_offered() {
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -350,6 +382,7 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
 
 #[test]
 fn auto_picks_company_by_weekly_lead_and_hardest_preference() {
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     use ProviderKind::{Antigravity, Claude, Codex};
     let mut wrong = Vec::new();
     for (level, leads, usual, expected) in [
@@ -723,4 +756,202 @@ async fn check_auto_launches(pool: &sqlx::PgPool, parent: ChannelId) -> anyhow::
         }
     }
     Ok(())
+}
+
+#[test]
+fn auto_models_live_reload_changes_picks_and_rejects_invalid() {
+    use super::super::{auto_first_companies, selectable_models, with_test_claude_catalog_sources};
+    use crate::config::load_from_path;
+    use crate::config_live_reload::{ReloadOutcome, install, reload_from_path, test_live_guard};
+    use ProviderKind::{Antigravity, Claude, Codex};
+    use std::collections::HashMap;
+
+    let _guard = test_live_guard(crate::config::test_env_lock::acquire_shared_test_env_lock());
+    assert_eq!(crate::config::AUTO_EFFORT_LEVELS, effort::LEVELS);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agentdesk.yaml");
+    let rows = |entries: &[(&str, &str, &str)]| {
+        entries
+            .iter()
+            .map(|&(p, m, e)| [p, m, e].map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let claude = rows(&[
+        ("claude", "haiku", "low"),
+        ("claude", "haiku", "medium"),
+        ("claude", "sonnet", "low"),
+        ("claude", "sonnet", "medium"),
+        ("claude", "opus", "high"),
+        ("claude", "opus", "xhigh"),
+    ]);
+    let codex = rows(&[
+        ("codex", "gpt-6-sol", "medium"),
+        ("codex", "gpt-6-luna", "medium"),
+        ("codex", "gpt-6.3-astra", "medium"),
+        ("codex", "gpt-6.3-astra", "high"),
+    ]);
+    let agy = rows(&[
+        ("antigravity", "gemini-4-neon-high", "high"),
+        ("antigravity", "gemini-4-carbon-high", "high"),
+    ]);
+    let pick = |p: &ProviderKind, agent, level, list: &[Candidate]| {
+        model_for(p, agent, level, list).map(|[_, m, e]| (m, e))
+    };
+    let pair = |m: &str, e: &str| Some((m.to_owned(), e.to_owned()));
+    let leads = [(Claude, Some(26.0)), (Codex, Some(30.0))];
+    let first_of = |key: &str| auto_first_companies().collect::<HashMap<_, _>>()[key];
+    let applied = ReloadOutcome::Applied {
+        restart_required: Vec::new(),
+    };
+
+    std::fs::write(&path, "server: {port: 8791}\n").unwrap();
+    install(load_from_path(&path).unwrap());
+    assert_eq!(
+        pick(&Claude, "personal-desk", "하", &claude),
+        pair("sonnet", "low")
+    );
+    assert_eq!(
+        pick(&Claude, "personal-desk", "중", &claude),
+        pair("sonnet", "medium")
+    );
+    assert_eq!(
+        pick(&Claude, "personal-desk", "상", &claude),
+        pair("opus", "high")
+    );
+    assert_eq!(
+        pick(&Codex, "personal-desk", "중", &codex),
+        pair("gpt-6.3-astra", "medium")
+    );
+    assert_eq!(
+        pick(&Antigravity, "custom-coder", "상", &agy),
+        pair("gemini-4-neon-high", "high")
+    );
+    assert_eq!(
+        pick(&Antigravity, "project-agentdesk", "상", &agy),
+        pair("gemini-4-carbon-high", "high")
+    );
+    assert_eq!(
+        (work("project-agentdesk"), work("custom-coder")),
+        (true, false)
+    );
+    assert_eq!(
+        (
+            company(&leads, &Claude, "중"),
+            company(&leads, &Claude, "극상"),
+            first_of("극상"),
+            first_of("상")
+        ),
+        ((0, "usual"), (0, "hardest"), Some("claude"), None)
+    );
+
+    std::fs::write(
+        &path,
+        concat!(
+            "server: {port: 8791}\n",
+            "discord:\n  auto_models:\n",
+            "    providers: {claude: {middle: [haiku]}, codex: {middle: [sol]}}\n",
+            "    difficulties: {중: {tier: highest, effort: high}, 극상: {effort: high, first_company: codex}}\n",
+            "    work_agents: [custom-coder]\n",
+            "    similar_lead: 2.0\n",
+        ),
+    )
+    .unwrap();
+    assert_eq!(reload_from_path(&path, || None), applied);
+    assert_eq!(
+        pick(&Claude, "personal-desk", "하", &claude),
+        pair("haiku", "low")
+    );
+    assert_eq!(
+        pick(&Claude, "personal-desk", "중", &claude),
+        pair("opus", "high")
+    );
+    assert_eq!(
+        pick(&Claude, "personal-desk", "극상", &claude),
+        pair("opus", "high")
+    );
+    assert_eq!(
+        pick(&Codex, "personal-desk", "하", &codex),
+        pair("gpt-6-sol", "medium")
+    );
+    assert_eq!(
+        pick(&Codex, "personal-desk", "상", &codex),
+        pair("gpt-6.3-astra", "high")
+    );
+    assert_eq!(
+        pick(&Antigravity, "custom-coder", "상", &agy),
+        pair("gemini-4-carbon-high", "high")
+    );
+    assert_eq!(
+        pick(&Antigravity, "project-agentdesk", "상", &agy),
+        pair("gemini-4-neon-high", "high")
+    );
+    assert_eq!(
+        (work("custom-coder"), work("project-agentdesk")),
+        (true, false)
+    );
+    assert_eq!(
+        (
+            company(&leads, &Claude, "중"),
+            company(&leads, &Claude, "극상"),
+            first_of("극상")
+        ),
+        ((1, "most"), (1, "hardest"), Some("codex"))
+    );
+
+    let catalog = dir.path().join("models");
+    let models =
+        json!({"fetchedAt": chrono::Utc::now().timestamp_millis(), "models": [{"id": "standard"}]});
+    std::fs::write(&catalog, models.to_string()).unwrap();
+    let (manual, auto_choices) =
+        with_test_claude_catalog_sources(catalog, dir.path().join("observations"), || {
+            let manual: Vec<_> = selectable_models(&Claude)
+                .map(|e| e.value.into_owned())
+                .collect();
+            (manual, candidates(ChannelId::new(1), &[Claude]))
+        });
+    assert!(
+        ["sonnet", "fable", "standard"]
+            .iter()
+            .all(|m| manual.iter().any(|x| x == m))
+    );
+    assert!(
+        auto_choices.iter().any(|r| r[1] == "haiku") && auto_choices.iter().any(|r| r[1] == "opus")
+    );
+    assert!(!auto_choices.iter().any(|r| r[1] == "sonnet"));
+
+    std::fs::write(
+        &path,
+        "server: {port: 8791}\ndiscord: {auto_models: {difficulties: {중: {effort: turbo}}}}\n",
+    )
+    .unwrap();
+    let ReloadOutcome::Rejected { error } = reload_from_path(&path, || None) else {
+        panic!("expected rejected reload");
+    };
+    assert!(error.contains("effort"), "{error}");
+    assert_eq!(
+        pick(&Claude, "personal-desk", "하", &claude),
+        pair("haiku", "low")
+    );
+    assert_eq!(
+        (
+            work("custom-coder"),
+            work("project-agentdesk"),
+            first_of("극상")
+        ),
+        (true, false, Some("codex"))
+    );
+
+    std::fs::write(&path, "server: {port: 8791}\ndiscord: {auto_models: {difficulties: {극상: {first_company: null}}}}\n").unwrap();
+    assert_eq!(reload_from_path(&path, || None), applied);
+    assert_eq!(
+        (
+            first_of("극상"),
+            company(
+                &[(Claude, Some(10.0)), (Codex, Some(30.0))],
+                &Claude,
+                "극상"
+            )
+        ),
+        (None, (1, "most"))
+    );
 }

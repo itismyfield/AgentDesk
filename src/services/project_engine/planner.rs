@@ -58,13 +58,24 @@ async fn pick_provider(argv: &[String], item: &str, ask: &PickRequest) -> Option
     let out = pick_order_command(argv, &args).await?;
     let out = String::from_utf8_lossy(&out);
     let mut lines = out.lines();
-    let provider = ProviderKind::from_str(lines.next()?.split_whitespace().next()?)?;
+    let mut tokens = lines.next()?.split_whitespace();
+    let provider = ProviderKind::from_str(tokens.next()?)?;
+    let valid = |token: &&str| {
+        !token.is_empty() && !token.starts_with('-') && !token.contains(char::is_whitespace)
+    };
+    let model = tokens.next().filter(valid).map(str::to_owned);
+    let effort = tokens.next().filter(valid).map(str::to_owned);
     let reason = lines.map(str::trim).find(|line| !line.is_empty());
     let reason = reason.map(|line| {
         let line = crate::utils::redact::redact_known_secrets(line);
         line.chars().take(PICK_REASON_LIMIT).collect()
     });
-    Some(Picked { provider, reason })
+    Some(Picked {
+        provider,
+        model,
+        effort,
+        reason,
+    })
 }
 
 async fn pick_order_command(argv: &[String], request: &[&str]) -> Option<Vec<u8>> {
@@ -527,7 +538,12 @@ impl Room {
             });
         }
         let taken = self.open.iter().filter(|run| !self.parked(run));
-        Ok(taken.filter(|run| run.agent() == Some(by)).count())
+        Ok(taken
+            .filter(|run| {
+                run.agent()
+                    .is_some_and(|other| other.subject() == by.subject())
+            })
+            .count())
     }
 
     fn login(

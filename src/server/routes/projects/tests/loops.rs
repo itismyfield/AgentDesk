@@ -288,7 +288,12 @@ elif sys.argv[-1] == "failed":
     print("agy")
     sys.exit(2)
 elif sys.argv[-1] == "missing":
-    print("codex")
+    print("codex gpt-6.3-astra xhigh")
+elif sys.argv[-1] == "unfixed":
+    print("agy gemini-4-carbon xhigh")
+    print("ROUTE engine=agy why=unfixed")
+elif sys.argv[-1] == "bad-token":
+    print("agy -bad-model --bad-effort")
 else:
     print("agy invented-model invented-effort")
     print("ROUTE engine=agy why=codex_off(limit)")
@@ -296,9 +301,18 @@ else:
     );
     let mut config = (*world.site.config).clone();
     config.projects.pick_order_command = vec!["python3".into(), script, count.clone()];
-    config.projects.max_agent_runs = 8;
+    config.projects.max_agent_runs = 10;
     let ids = [
-        "slow-a", "slow-b", "slow-c", "chosen", "unknown", "failed", "missing", "single",
+        "slow-a",
+        "slow-b",
+        "slow-c",
+        "chosen",
+        "unfixed",
+        "bad-token",
+        "unknown",
+        "failed",
+        "missing",
+        "single",
     ];
     let candidate = thread();
     for (i, id) in ids.into_iter().enumerate() {
@@ -310,6 +324,13 @@ else:
                 }
                 world::commits(body);
                 let agent = &candidate["agent"];
+                if id == "unfixed" {
+                    body["pipeline"]["roles"]["writer"] = json!([
+                        {"agent": agent, "provider": "claude"},
+                        {"agent": agent, "provider": "antigravity"},
+                    ]);
+                    return;
+                }
                 body["pipeline"]["roles"]["writer"] = json!([
                     {"agent": agent, "provider": "claude", "model": format!("claude-{id}")},
                     {"agent": agent, "provider": "antigravity",
@@ -325,6 +346,13 @@ else:
         .await
         .unwrap();
     assert!(start.elapsed() < std::time::Duration::from_secs(12));
+    let exec = |run: &Value| {
+        (
+            run["executor"]["provider"].as_str(),
+            run["executor"]["model"].as_str(),
+            run["executor"]["effort"].as_str(),
+        )
+    };
     for id in ids {
         let item = world.site.get(&format!("/projects/{id}/items/{id}")).await["item"].take();
         let runs = world.runs(&item).await;
@@ -332,12 +360,12 @@ else:
         let run = &runs[0];
         if id == "chosen" {
             assert_eq!(
+                exec(run),
                 (
-                    run["executor"]["provider"].as_str(),
-                    run["executor"]["model"].as_str(),
-                    run["executor"]["effort"].as_str()
-                ),
-                (Some("antigravity"), Some("gemini-chosen"), Some("high"))
+                    Some("antigravity"),
+                    Some("invented-model"),
+                    Some("invented-effort")
+                )
             );
             assert_eq!(
                 run["evidence"]["assignment_reason"],
@@ -347,8 +375,26 @@ else:
                 run["evidence"]["pick_reason"],
                 "ROUTE engine=agy why=codex_off(limit)"
             );
+        } else if id == "unfixed" {
+            assert_eq!(
+                exec(run),
+                (Some("antigravity"), Some("gemini-4-carbon"), Some("xhigh"))
+            );
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                "배정 규칙이 Antigravity를 골랐어요"
+            );
+            assert_eq!(
+                run["evidence"]["pick_reason"],
+                "ROUTE engine=agy why=unfixed"
+            );
+        } else if id == "bad-token" {
+            assert_eq!(
+                exec(run),
+                (Some("antigravity"), Some("gemini-bad-token"), Some("high"))
+            );
         } else if id == "missing" {
-            assert_eq!(run["executor"]["provider"], "claude");
+            assert_eq!(exec(run), (Some("claude"), Some("claude-missing"), None));
             assert_eq!(
                 run["evidence"]["assignment_reason"],
                 "배정 규칙의 Codex가 후보에 없어 목록 순서대로 Claude가 맡았어요"
@@ -389,12 +435,14 @@ else:
     assert_eq!(
         calls,
         [
+            "impl 상 --key bad-token",
             "impl 상 --key chosen",
             "impl 상 --key failed",
             "impl 상 --key missing",
             "impl 상 --key slow-a",
             "impl 상 --key slow-b",
             "impl 상 --key slow-c",
+            "impl 상 --key unfixed",
             "impl 상 --key unknown"
         ]
     );
