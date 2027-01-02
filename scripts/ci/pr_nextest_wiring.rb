@@ -365,7 +365,7 @@ module PrNextestWiring
       "name" => "Script checks runner (#{shard})", "needs" => "changes", "if" => script_gate,
       "runs-on" => SCRIPTS_RUNNER, "timeout-minutes" => timeout,
       "steps" => [
-        {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => "false"}},
+        {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => "false", "filter" => ("blob:none" if depth == "0")}.compact},
         *windows_steps, script_setup_step(shard),
         {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => env},
       ] + evidence_tail + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),
