@@ -14,14 +14,6 @@ pub(crate) use download::download_bounded;
 pub use download::prepare_portable_attachments;
 use download::{BUNDLE_DOWNLOAD_TIMEOUT, download_all};
 
-pub fn describe_attachments(msg: &serenity::Message) -> Vec<AttachmentDescriptor> {
-    let describe = |attachment: &serenity::Attachment| AttachmentDescriptor {
-        filename: attachment.filename.clone(),
-        url: attachment.url.clone(),
-    };
-    msg.attachments.iter().map(describe).collect()
-}
-
 #[derive(Debug)]
 pub(in crate::services::chat::input) struct LocalAttachmentPreparationPermit(());
 
