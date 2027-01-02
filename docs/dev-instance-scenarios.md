@@ -56,6 +56,8 @@ python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex 
 ```
 
 - **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
+- **무인 프로젝트의 거절 안내**는 아래 `projects-board`의 쓰기 요청으로 Claude·Codex·Antigravity(agy)에서 한 번씩 확인한다. 각 AI가 거절된 요청의 내용과 거절 사유, 실제 작업 폴더 경로를 전달받고 같은 대화에서 그 폴더 안의 작업을 끝내는지 본다.
+- **실행 복구 후**에도 같은 프로젝트의 권한 요청이 즉시 거절되고 같은 대화에서 작업이 이어지는지 확인한다.
 - **자주 틀리는 점**: `prepare`에 `--codex-login --codex-slot 1`을 빠뜨리면 Codex 드라이버가 전송 전에 `UNEVALUABLE(codex_login)`으로 거절한다. 기본값이 공식 통신 방식(ACP)이라 `prepare`에 `--acp-agents`를 빼고 실행하면 `BeforeKey(AcpSetup)`에서 입력이 멈춘다. 화면 방식을 시험할 때는 먼저 해당 채널에 `!tuimode on`을 보내 전환해야 한다. Claude 경로까지 같이 돌릴 때는 `prepare`에 `--acp-agents`와 유효한 `--claude-login` 슬롯을 함께 넘긴다. macOS에서 `~/.adk/release/` 하위 작업 나무나 `/tmp` 심볼릭 링크 경로를 넘기면 `prepare`가 거절한다.
 
 ### 2. `session-switch` — Discord AI 전환·세션 제어 (`/switch`·`/clear`·`!tuimode`·`!terminal`)
@@ -120,6 +122,7 @@ EOF
   - `파이프라인` 탭(`/projects?id=<프로젝트 ID>`)이나 `POST /api/projects`·`PUT /api/projects/<id>/pipeline`에서 화면 확인(`screen_check`)이 켜진 정의의 필수 리뷰·시험·확인 단계(`review`·`check`·`confirm`)나 단계 연결(`needs`·`judges`·착지 연결)이 빠진 상태로 저장을 시도한다.
   - 저장이 HTTP `422`로 거절되어 기존 정의가 유지되고, 편집기 상단 경고(`role="alert"`)에 저장 실패 안내(`저장하지 못했어요.`, `context.problems`의 `.screen_check`/`screen_gate_invalid` 안내 `화면 확인에 필요한 필수 리뷰, 시험, 확인 단계와 연결을 지정해 주세요.`)와 API 거절 이유(`screen_gate_missing` 또는 `screen_gate_invalid`)가 반환되는지 확인한다.
   - 작업 공간 `landing_rules.screen_check: true`가 켜진 경우 착지 도구를 쓰는 정의에서 화면 확인 연결이 빠지거나 비분할 정의의 필수 단계에 `optional: true`가 붙어도 동일하게 저장이 거절되는지 확인한다.
+- **무인 프로젝트**의 일감에서 허용된 작업 폴더 밖의 시험용 경로에 파일 쓰기를 시도한다. 추가 권한 요청이 승인이나 카드 대기 없이 즉시 거절되는지 확인하고, 보드에서 일감이 계속 진행되는지 본다.
 - **자주 틀리는 점**: 상세 주소는 `/projects/<id>`가 아니라 `/projects?id=<id>`다. `/projects/<id>`로 들어가면 없는 경로로 판정되어 `/home`으로 돌아간다. `POST /api/projects`는 `X-Agent-Id` 헤더가 없으면 `403 actor_required`가 나고, `pipeline` 정의의 `outputs` 값은 `commit`·`file`·`data`만 허용한다.
 
 ### 4. `agents-console` — 에이전트 목록·대화·스킬 (`/agents`)
@@ -180,6 +183,7 @@ PY
 ```
 
 - **볼 것**: API 응답이 `ok: true`, `fallback: false`이고 `message_ids`가 돌아오는지, Discord 메시지에 Components V2 플래그(`flags`에 `32768` 포함)와 컨테이너(`type: 17`)·텍스트(`type: 10`)·버튼(`type: 2`, `custom_id: a2c:...`)이 들어 있는지 확인한다.
+- **권한 카드**는 무인 프로젝트에서 0건이어야 한다. 사람이 직접 쓰는 시험 채널에서는 같은 요청에 기존 권한 카드가 뜨고, 10분 동안 누르지 않으면 요청이 자동 거절되고 안내가 표시되는지 확인한다.
 - **CopyButton 확인**: 위 카드에 복사 단추(`type: 2`, `custom_id: a2y:...`)도 함께 나타난다. 시험 채널에서 복사 단추를 두 번 누르면 각각 누른 사람에게만 `echo hello`가 그대로 보이고, 카드가 닫히거나 에이전트 턴이 시작되지 않아야 한다. 24시간이 지난 단추는 거절하는지 별도로 확인한다. 긴 글은 정확히 2,000 UTF-16 단위 이하씩 최대 다섯 메시지, 그보다 길면 `copy.txt`로 돌려주는지 확인한다.
 - **자주 틀리는 점**: 컴포넌트 수가 40개를 넘거나 접힌 본문을 합쳐 UTF-16 4,000자를 넘기면 `fallback: true`가 되어 버튼 없는 일반 글로 내려간다. `accentColor`를 문자열(`"#5865F2"`)로 적으면 거부되므로 정수(`5793266`)로 넘겨야 한다.
 
