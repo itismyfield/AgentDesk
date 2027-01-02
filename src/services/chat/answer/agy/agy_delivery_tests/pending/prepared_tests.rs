@@ -4049,6 +4049,62 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
                 }
             };
             if end == ScreenEnd::NonceLost {
+                use crate::db::dispatched_sessions::recorded_turn::RecordedTurn;
+                use crate::services::chat::agy_delivery::recovery::{
+                    self, Recovery, ScreenRecovery,
+                };
+
+                let key = lookup(&rig.owner, SessionIdentityKind::DiscordChannel);
+                let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, key).await
+                else {
+                    panic!("screen session missing before recovery");
+                };
+                let HostedRecord::Known(record) = row.record else {
+                    panic!("screen execution missing before recovery");
+                };
+                let turn = recovery::screen_turn(&rig.root, &record, CHANNEL, None).unwrap();
+                let host = hosted_screen(&record, &rig.gate, None).unwrap();
+                let raw = serde_json::to_value(&record).unwrap();
+                let other = Uuid::new_v4().to_string();
+                assert!(
+                    record
+                        .claim_turn_pg(&rig.pool, &raw, Some(other.clone()))
+                        .await
+                        .unwrap()
+                );
+                let competing = ScreenRecovery {
+                    pool: &rig.pool,
+                    record: &record,
+                    turn,
+                    selector: Some(&session),
+                    host: &host,
+                };
+                let attempt = Box::pin(recovery::recover(
+                    (&rig.root, CHANNEL),
+                    Recovery::Screen(competing),
+                    (&rig.gate, rig.gate.current().epoch().unwrap()),
+                    (None, false),
+                    &rig.wire,
+                    &Delivery,
+                    &AgyProjection(shared.clone()),
+                ))
+                .await;
+                assert!(
+                    matches!(&attempt, Err(crate::services::tui_o::store::StoreError::Rejected(reason))
+                        if reason == "agy screen recovery lost turn ownership"),
+                    "{attempt:?}"
+                );
+                assert!(active(CHANNEL).is_none());
+                assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
+                let owner = &record.owner;
+                RecordedTurn {
+                    channel_id: &owner.channel_id,
+                    discord_token_hash: &owner.discord_token_hash,
+                    turn_nonce: &other,
+                }
+                .settle_pg(&rig.pool, Some(record.execution_nonce.clone()), None, None)
+                .await
+                .unwrap();
                 crate::services::chat::finish::native_prepare::fixtures::activate(
                     &shared, &rig.root,
                 );
@@ -4600,6 +4656,149 @@ async fn stopping_a_second_screen_command_finishes_after_its_cancellation() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn screen_restart_keeps_background_wake_as_a_separate_turn() {
+    use crate::services::agy_acp::relay::launch::ScreenDecision;
+
+    struct Restart {
+        saved: Option<ScreenDecision>,
+        cut: bool,
+    }
+
+    impl RecordedObserver for Restart {
+        fn screen_decision(&self) -> Option<&ScreenDecision> {
+            self.saved.as_ref()
+        }
+        async fn bind(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn discard(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn observed(&mut self, _: &RecordedPrompt) -> Result<(), String> {
+            if self.cut {
+                return Err("restart at record boundary".into());
+            }
+            Ok(())
+        }
+    }
+
+    let rows = screen_rows("QZH8");
+    let user = screen_request(rows[0]);
+    let joined = screen_request(rows[4]);
+    let root = tempfile::tempdir().unwrap();
+    let conversation = Uuid::new_v4();
+    let id = conversation.to_string();
+    let logs = root
+        .path()
+        .join(format!("brain/{id}/.system_generated/logs"));
+    std::fs::create_dir_all(&logs).unwrap();
+    let path = logs.join("transcript_full.jsonl");
+    let nonce = Uuid::new_v4();
+    let header = Header::new(CHANNEL, nonce, "core".into());
+    let gate = Arc::new(OwnershipGate::default());
+    let (host, _config, screen) = screen_host(HostKind::HerdrCore, &gate, nonce);
+    host.world().sessions[0].report("idle");
+    let authority = (&*gate, gate.acquired());
+    let lease = turn_lease(CHANNEL, CHANNEL + 1);
+    let key = lease.key;
+    let read = async |cut: usize, observer: &mut Restart| {
+        std::fs::write(&path, rows[..cut].concat()).unwrap();
+        let inputs = [11, 12]
+            .into_iter()
+            .zip(joined.lines().map(str::to_owned))
+            .collect();
+        await_within(
+            screen.recover(
+                (&header, key),
+                (root.path(), &id, &user, 1),
+                inputs,
+                vec![],
+                (authority, None),
+                observer,
+            ),
+            WAIT_CAP,
+        )
+        .await
+    };
+    let summary = async |answer: RecordedPrompt| {
+        assert!(answer.completed());
+        std::fs::write(&path, rows.concat()).unwrap();
+        let sent = answer.output.screen_inputs.iter().copied().collect();
+        let (_, later) = Screen::typed(
+            (path.clone(), 0),
+            (key.destination, nonce, conversation),
+            &sent,
+            (true, false, false),
+            async { Ok(u64::MAX) },
+        )
+        .await
+        .unwrap();
+        let replies = later
+            .into_iter()
+            .map(|p| (p.followup, p.completed(), p.output.body))
+            .collect::<Vec<_>>();
+        (
+            answer.terminal,
+            answer.output.body,
+            answer.output.answered_inputs,
+            answer.screen_decision.map(|end| end.pending().to_vec()),
+            replies,
+        )
+    };
+    let mut observer = Restart {
+        saved: None,
+        cut: false,
+    };
+    let first = read(6, &mut observer).await.unwrap().unwrap();
+    let decision = first.screen_decision.clone().unwrap();
+    let before_wake = summary(first).await;
+    assert!(before_wake.1.contains("QZH8B OK\nQZH8A OK"));
+    assert_eq!(before_wake.2, [11, 12].into_iter().collect());
+    assert_eq!(before_wake.3, Some(vec![]));
+    assert_eq!(before_wake.4, [(true, true, "QZH8END".to_owned())]);
+    for cut in 0..=rows.len() {
+        if cut != 0 {
+            observer.cut = true;
+            let fault = read(cut, &mut observer).await.err().unwrap();
+            assert_eq!(fault, "restart at record boundary");
+            observer.cut = false;
+        }
+        let resumed = read(rows.len(), &mut observer).await.unwrap().unwrap();
+        assert_eq!(
+            summary(resumed).await,
+            before_wake,
+            "QZH8 restart at row {cut}"
+        );
+    }
+
+    let mut live = LiveReplay::reserve_recorded(
+        root.path(),
+        &gate,
+        authority.1,
+        lease,
+        (nonce, &[], None),
+        None,
+    )
+    .unwrap();
+    live.record_screen_decision(&decision).unwrap();
+    drop(live);
+    let saved = survey(root.path(), CHANNEL)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .live
+        .unwrap()
+        .screen_decision
+        .unwrap();
+    assert_eq!(saved, decision);
+    observer.saved = Some(saved);
+    host.world().sessions[0].report("working");
+    let resumed = read(rows.len(), &mut observer).await.unwrap().unwrap();
+    assert_eq!(resumed.screen_decision.as_ref(), Some(&decision));
+    assert_eq!(summary(resumed).await, before_wake);
+}
+
+#[tokio::test(start_paused = true)]
 async fn recovered_screen_accounts_for_recorded_commands_and_paired_inputs() {
     let mut unfinished = Vec::new();
     for (case, reply) in [
@@ -4607,7 +4806,7 @@ async fn recovered_screen_accounts_for_recorded_commands_and_paired_inputs() {
         ("QZH6", "QZH6A OK\nQZH6A OK"),
         ("QZH8", "QZH8B OK\nQZH8A OK"),
         ("QZR1", "QZR1A OK\nQZR1B OK"),
-        ("QZHC", "QZHC1~QZHC5 5개 명령을 모두 순서대로 완료했습니다."),
+        ("QZHC", "QZHC1 실행 중입니다."),
     ] {
         let rows = screen_rows(case);
         let mut inputs = Vec::new();
@@ -4651,15 +4850,44 @@ async fn recovered_screen_accounts_for_recorded_commands_and_paired_inputs() {
             "{case}"
         );
         let tools = result.output.recorded_tool_spans(None);
-        assert_eq!(tools.len(), if case == "QZHC" { 5 } else { 1 }, "{case}");
-        for tool in tools {
-            if tool.status.as_deref() != Some("completed") || tool.exit_code != Some(0) {
-                unfinished.push((case, tool.call_id, tool.status));
+        assert_eq!(tools.len(), 1, "{case}");
+        if matches!(case, "QZHC" | "QZH8") {
+            let sent = result.output.screen_inputs.iter().copied().collect();
+            let (_, later) = Screen::typed(
+                (logs.join("transcript_full.jsonl"), 0),
+                (
+                    std::num::NonZeroU64::new(CHANNEL).unwrap(),
+                    nonce,
+                    Uuid::parse_str(&id).unwrap(),
+                ),
+                &sent,
+                (true, false, false),
+                async { Ok(u64::MAX) },
+            )
+            .await
+            .unwrap();
+            let (count, last) = if case == "QZHC" {
+                (5, "QZHC1~QZHC5 5개 명령을 모두 순서대로 완료했습니다.")
+            } else {
+                (1, "QZH8END")
+            };
+            assert_eq!(later.len(), count);
+            assert!(later.iter().all(|p| p.followup && p.completed()));
+            assert_eq!(later.last().unwrap().output.body, last);
+            assert_eq!(tools[0].status.as_deref(), Some("in_progress"));
+        } else {
+            for tool in tools {
+                if tool.status.as_deref() != Some("completed") || tool.exit_code != Some(0) {
+                    unfinished.push((case, tool.call_id, tool.status));
+                }
             }
         }
         if case != "QZHC" {
             assert!(result.steered.into_iter().eq([11, 12]), "{case}");
-            assert_eq!(result.screen_pending, Some(vec![]), "{case}");
+            assert!(
+                result.screen_decision.unwrap().pending().is_empty(),
+                "{case}"
+            );
         }
     }
     assert!(unfinished.is_empty(), "{unfinished:?}");

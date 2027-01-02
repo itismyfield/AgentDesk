@@ -284,6 +284,9 @@ impl HostedExecution {
                 .await?;
         }
         tx.commit().await?;
+        if turn_nonce.is_none() {
+            tracing::info!(channel_id = %owner.channel_id, reason = "selector_bound_without_turn", "active_turn_nonce set to NULL");
+        }
         Ok(true)
     }
 

@@ -754,7 +754,7 @@ where
                     if screen_record(&record) {
                         return Ok(None);
                     }
-                    screen = super::producer::screen_at_rest(&record).await;
+                    screen = super::producer::orphaned_screen(&record).await;
                     screen
                 }
                 HostedRecord::Known(record) if scope.owns(&record, channel, node) => {

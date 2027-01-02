@@ -32,7 +32,7 @@ impl BootTurn {
     }
 
     pub async fn settle_pg(self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE sessions SET
                 status=CASE WHEN hosted_execution->>'state'='retired'
                             THEN session_idle_status(sessions, hosted_execution) ELSE 'idle' END,
@@ -43,8 +43,17 @@ impl BootTurn {
         .bind(self.id)
         .bind(self.version)
         .execute(pool)
-        .await
-        .map(drop)
+        .await?;
+        if updated.rows_affected() > 0
+            && self
+                .hosted_execution
+                .as_ref()
+                .and_then(|v| v["state"].as_str())
+                != Some("retired")
+        {
+            tracing::info!(channel_id = %self.channel_id, reason = "boot_settled", "active_turn_nonce set to NULL");
+        }
+        Ok(())
     }
 }
 
@@ -112,6 +121,9 @@ impl RecordedTurn<'_> {
         .bind(local_node)
         .execute(pool)
         .await?;
+        if updated.rows_affected() > 0 {
+            tracing::info!(channel_id = %self.channel_id, reason = "recorded_turn_settled", "active_turn_nonce set to NULL");
+        }
         if updated.rows_affected() == 0
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM sessions WHERE provider='antigravity'

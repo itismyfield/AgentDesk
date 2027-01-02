@@ -489,6 +489,9 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             })?
         };
         if !live.sealed() {
+            if let Some(decision) = &segment.screen_decision {
+                live.record_screen_decision(decision)?;
+            }
             let fresh = fresh.unwrap_or_else(|| {
                 let mut changes = live.changes();
                 let cards = cards(&mut changes);

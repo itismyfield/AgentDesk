@@ -269,6 +269,7 @@ pub(super) async fn recover(
                     follow: matches!(source, Recovery::Relay(.., true)),
                     inputs: &live.inputs,
                     screen: screen.map(|screen| (screen, live.cards.as_slice())),
+                    saved: live.screen_decision.as_ref(),
                     root,
                     channel,
                     changes: activity.changes(),
@@ -336,7 +337,7 @@ pub(super) async fn recover(
                     );
                 }
             } else if let Recovery::Screen(screen) = source {
-                if !screen.host.at_rest().await {
+                if !screen.host.orphaned().await {
                     return Ok(false);
                 }
                 plan = Some(
@@ -523,10 +524,13 @@ impl ScreenRecovery<'_> {
         header.owner_node = Some(record.owner.owner_node.clone());
         let raw = serde_json::to_value(record).map_err(|error| error.to_string())?;
         let claim = record.claim_turn_pg(pool, &raw, Some(key.nonce.to_string()));
-        replay::guarded(authority.0, authority.1, claim, || Ok(()))
+        let claimed = replay::guarded(authority.0, authority.1, claim, || Ok(()))
             .await
             .map_err(|error| format!("{error:?}"))?
             .map_err(failed_read)?;
+        if !claimed {
+            return Err("agy screen recovery lost turn ownership".into());
+        }
         let inputs = steering::screen_inputs(pool, key, execution)
             .await
             .map_err(failed_read)?;
@@ -544,6 +548,7 @@ impl ScreenRecovery<'_> {
 }
 
 enum ResumedStep {
+    Decision(crate::services::agy_acp::relay::launch::ScreenDecision),
     Seen,
     Cards(Vec<VisibleCard>),
     Translated(ThoughtPiece),
@@ -556,6 +561,7 @@ struct ResumedTurn<'a, F> {
     follow: bool,
     inputs: &'a [String],
     screen: Option<(ScreenRecovery<'a>, &'a [Card])>,
+    saved: Option<&'a crate::services::agy_acp::relay::launch::ScreenDecision>,
     root: &'a Path,
     channel: u64,
     changes: CardChanges,
@@ -577,11 +583,8 @@ impl<F: std::future::Future<Output = bool> + Send> RecordedObserver for ResumedT
         self.follow
     }
 
-    fn published_within(&mut self, prompt: &RecordedPrompt) -> bool {
-        self.screen.is_some_and(|(_, cards)| {
-            let verify = (self.changes).verify_screen(self.root, self.channel, prompt, cards);
-            verify.is_ok()
-        })
+    fn screen_decision(&self) -> Option<&crate::services::agy_acp::relay::launch::ScreenDecision> {
+        self.saved
     }
 
     #[cfg(unix)]
@@ -640,6 +643,9 @@ impl<F: std::future::Future<Output = bool> + Send> RecordedObserver for ResumedT
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        if let Some(decision) = &prompt.screen_decision {
+            self.hand_over(ResumedStep::Decision(decision.clone()))?;
+        }
         if let Some(pool) = self.pool {
             super::live::delegation_progress(pool, self.inputs, prompt).await;
             self.tool.announce(pool, prompt).await;
@@ -700,6 +706,7 @@ async fn deliver_resumed(
         let mut next = Some(first);
         while let Some(step) = next {
             match step {
+                ResumedStep::Decision(decision) => live.record_screen_decision(&decision)?,
                 ResumedStep::Seen => progressed(),
                 ResumedStep::Cards(cards) => {
                     live.record(cards)?;

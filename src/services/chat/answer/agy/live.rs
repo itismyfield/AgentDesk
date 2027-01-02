@@ -172,7 +172,7 @@ pub(super) async fn delegation_progress(
     let started = prompt.accepted_ms.is_some() || !prompt.output.screen_inputs.is_empty();
     if started
         && (prompt.terminal.is_none() || prompt.completed())
-        && prompt.screen_pending.is_none()
+        && prompt.screen_decision.is_none()
         && !prompt.followup
     {
         crate::services::agents::delegation::observe_request_stage(
@@ -803,6 +803,24 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
+    pub(super) fn record_screen_decision(
+        &mut self,
+        decision: &crate::services::agy_acp::relay::launch::ScreenDecision,
+    ) -> Result<(), Error> {
+        let live = self
+            .journal
+            .state()
+            .live
+            .as_ref()
+            .ok_or_else(|| damage("missing agy live journal"))?;
+        if live.screen_decision.as_ref() != Some(decision) {
+            self.commit(|state| {
+                state.live.as_mut().unwrap().screen_decision = Some(decision.clone())
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn seal_answer(
         &mut self,
         root: &Path,
@@ -969,9 +987,10 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
+        let decision = prompt.screen_decision.as_ref();
         let silent = prompt.followup
             && failure.is_none()
-            && prompt.output.screen_error.is_none()
+            && decision.is_none_or(|end| end.outcome() == Outcome::Completed)
             && body.trim().is_empty();
         if silent {
             posted = 0;
@@ -982,14 +1001,18 @@ impl<'a> LiveReplay<'a> {
         let interruption = prompt
             .interruption()
             .filter(|_| dialect.streams() && !background && !unconfirmed);
-        let outcome = match (interruption, stop) {
-            (Some(outcome), _) => outcome,
-            _ if silent || completed && answered => Outcome::Completed,
-            (_, StopReason::Other(_)) => {
-                return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
+        let outcome = if let Some(decision) = decision {
+            decision.outcome()
+        } else {
+            match (interruption, stop) {
+                (Some(outcome), _) => outcome,
+                _ if silent || completed && answered => Outcome::Completed,
+                (_, StopReason::Other(_)) => {
+                    return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
+                }
+                (_, StopReason::Cancelled) => Outcome::Cancelled,
+                _ => Outcome::Failed,
             }
-            (_, StopReason::Cancelled) => Outcome::Cancelled,
-            _ => Outcome::Failed,
         };
         let mut footer = prompt.output.summary_footer(
             outcome,
@@ -1002,13 +1025,11 @@ impl<'a> LiveReplay<'a> {
             .claude_model_missing()
             .then_some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
         if interruption.is_none()
-            && let Some(message) = model.or(prompt.output.screen_error)
+            && let Some(message) = model.or_else(|| decision.and_then(|end| end.notice()))
         {
             footer.push('\n');
             footer.push_str(message);
-        } else if outcome == Outcome::Failed
-            && !(prompt.screen_pending.is_some() && matches!(terminal, RecordedTerminal::Refused))
-        {
+        } else if outcome == Outcome::Failed && decision.is_none() {
             footer.push('\n');
             footer.push_str(&failure_notice(
                 failure.map_or(FailureCause::Other, |failure| failure.cause()),
@@ -1046,8 +1067,8 @@ impl<'a> LiveReplay<'a> {
         let done = matches!(&terminal, Terminal::Done { .. });
         let restored = !silent && prompt.recovery_pairs > 0 && (done || !prompt.context_lost);
         let mut members = steering.joined;
-        if cancelled && let Some(pending) = &prompt.screen_pending {
-            members.extend(pending);
+        if let Some(decision) = decision {
+            members.extend(decision.cancelled_inputs());
         }
         let seal = Seal {
             steered: members.into_iter().collect(),

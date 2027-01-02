@@ -49,7 +49,8 @@ impl State {
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
         let last_speech = live.cards.iter().rposition(Card::speech);
-        matches!(self.version, 4..=12)
+        matches!(self.version, 4..=13)
+            && (live.screen_decision.is_some() == (self.version == 13))
             && (live.screen_inputs.is_empty() || self.version >= 11)
             && (self.ended != Some(Stage::Cleared)
                 || (self.version >= 5
@@ -79,7 +80,7 @@ impl State {
                                         true
                                     }
                                     Attempt::Omitted(witness) => {
-                                        self.version == 12
+                                        self.version >= 12
                                             && !card.speech()
                                             && card.image.is_none()
                                             && (self.sealed()
