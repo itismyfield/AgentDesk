@@ -8,7 +8,7 @@ import { decisionPath } from "../decisions/decisionModel";
 import { DONE_STAGE, TODO_STAGE } from "./projectQueries";
 
 export type Tr = (ko: string, en: string) => string;
-export type ProjectView = "board" | "list" | "timeline" | "pipeline";
+export type ProjectView = "board" | "list" | "order" | "timeline" | "pipeline";
 export type BoardStage = NonNullable<Project["board"]>[number];
 
 export const PROJECTS_PATH = "/projects";

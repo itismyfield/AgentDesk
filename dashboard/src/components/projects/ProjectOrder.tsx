@@ -1,4 +1,3 @@
-import { ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Project, ProjectItem } from "../../api/projects";
 import { formatDurationSeconds } from "../../lib/formatDuration";
@@ -6,44 +5,42 @@ import { plainLine } from "../../lib/plainLine";
 import { useNow } from "../../lib/useNow";
 import { Cap, KitCard, StatusDot, cn } from "../common/KitPrimitives";
 import { itemState, personWait, taskName, waitingLine, type Tr } from "./projectView";
-import { TASK_TOGGLE } from "./TaskFilterBar";
+import type { Board } from "./projectQueries";
 import { taskOrder, type OrderedTask } from "./taskOrder";
 
 type Order = ReturnType<typeof taskOrder>;
-type Shared = { items: ProjectItem[]; selectedId: string | null; onOpen: (id: string) => void; isKo: boolean; tr: Tr };
+type Shared = { selectedId: string | null; controls?: string; onOpen: (id: string) => void; tr: Tr };
 
-export default function ProjectOrder({ project, ...shared }: Shared & { project: Project }) {
+export default function ProjectOrder({ project, board, language, ...shared }: Shared & { project: Project; board: Board; language: string }) {
   const { tr } = shared;
-  const [open, setOpen] = useState(false);
-  const order = taskOrder(project.controls?.tasks ?? []);
+  if (!project.controls) return <Cap className="block py-8 text-center">{tr("일감 순서를 확인할 수 없어요.", "The item order is unavailable.")}</Cap>;
+  const order = taskOrder(project.controls.tasks);
   const first = order.columns[0]?.[0];
-  if (!first) return null;
+  if (!first) return <Cap className="block py-8 text-center">{tr("이어진 일감이 없어요. 남은 일감은 서로 기다리지 않아요.", "No linked items. None of the remaining items wait for each other.")}</Cap>;
   const { task, behind } = first;
   return (
     <section aria-label={tr("일감 순서", "Item order")} className="grid min-w-0 gap-2 text-[13px]">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <button type="button" className={TASK_TOGGLE} aria-expanded={open} onClick={() => setOpen(!open)}>
-          <ChevronRight size={14} aria-hidden className={cn("transition-transform motion-reduce:transition-none", open && "rotate-90")} />
-          {tr("일감 순서", "Item order")}
-        </button>
         <span className="min-w-0 text-[var(--warn)] [overflow-wrap:anywhere]">
           {tr(`${taskName(task)} 뒤에 ${behind.size}개가 기다려요`, `${behind.size} waiting behind ${taskName(task)}`)}
         </span>
-        <Cap className={cn("ml-auto", !open && "max-[899px]:hidden")}>
+        <Cap className="min-[900px]:ml-auto">
           {tr(`이어진 일감 ${order.linked.size}개 · 따로 가는 일감 ${order.alone}개`, `${order.linked.size} linked · ${order.alone} independent`)}
         </Cap>
       </div>
-      {open && <OrderColumns order={order} {...shared} />}
+      <OrderColumns order={order} first={task.id} items={board.items} isKo={language === "ko"} {...shared} />
     </section>
   );
 }
 
-function OrderColumns({ order, items, selectedId, onOpen, isKo, tr }: Shared & { order: Order }) {
+function OrderColumns({ order, first, items, selectedId, controls, onOpen, isKo, tr }: Shared & { order: Order; first: string; items: ProjectItem[]; isKo: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [pointed, point] = useState<string | null>(null);
   const focus = order.linked.get(pointed ?? selectedId ?? "");
   const near = focus && new Set([focus.task.id, ...focus.ahead, ...focus.behind]);
-  const lines = near ? order.links.filter(([from, to]) => near.has(from) && near.has(to)) : [];
+  const lead = order.linked.get(first)!;
+  const lit = near ?? new Set([first, ...lead.behind]);
+  const lines = order.links.filter(([from, to]) => lit.has(from) && lit.has(to));
   const last = order.columns.length - 1;
   const heading = (index: number) => index === 0 ? tr("먼저", "First") : index === last && last > 1 ? tr("마지막", "Last")
     : index === 1 ? tr("그다음", "Next") : tr(`${index + 1}번째`, `Step ${index + 1}`);
@@ -64,9 +61,10 @@ function OrderColumns({ order, items, selectedId, onOpen, isKo, tr }: Shared & {
                 <button
                   key={id}
                   type="button"
-                  data-order-id={id}
+                  data-task-id={id}
                   data-near={near ? near.has(id) : undefined}
                   aria-current={id === selectedId || undefined}
+                  aria-controls={controls}
                   onClick={() => onOpen(id)}
                   onPointerEnter={({ pointerType }) => { if (pointerType !== "touch") point(id); }}
                   onPointerLeave={() => point(null)}
@@ -115,7 +113,7 @@ function Links({ box, lines }: { box: RefObject<HTMLDivElement | null>; lines: s
   useEffect(() => {
     const root = box.current;
     if (!root) return;
-    const card = (id: string) => root.querySelector<HTMLElement>(`[data-order-id="${CSS.escape(id)}"]`)!;
+    const card = (id: string) => root.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(id)}"]`)!;
     const draw = () => setPaths((JSON.parse(lines) as [string, string][]).map(([from, to]) => {
       const a = card(from), b = card(to);
       const x1 = a.offsetLeft + a.offsetWidth, y1 = a.offsetTop + a.offsetHeight / 2, x2 = b.offsetLeft, y2 = b.offsetTop + b.offsetHeight / 2;
