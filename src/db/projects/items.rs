@@ -523,7 +523,11 @@ pub(super) async fn valid(
         return Ok(());
     }
     let current = project.definition(conn).await?;
-    let optional = |id: &&String| !current.stage(id).is_some_and(|stage| stage.optional());
+    let optional = |id: &&String| {
+        !current
+            .stage(id)
+            .is_some_and(|stage| stage.optional() && !current.screen_locked(stage))
+    };
     match input.skip.iter().find(optional) {
         Some(stage) => Err(invalid("stage_not_optional", stage)),
         None => Ok(()),

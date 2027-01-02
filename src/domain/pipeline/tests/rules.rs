@@ -956,6 +956,242 @@ fn picked_model_and_effort_apply_when_provider_matches_and_skip_on_fallback() {
     assert_eq!(summary(&fallback_flow, "implement"), ("claude", None, None));
 }
 
+fn screen_flow() -> Flow {
+    let mut flow = Flow::of(screen_code_source(), "agentdesk", 0);
+    flow.case.spec.skip = vec!["design".to_owned()];
+    flow
+}
+
+fn screen_report(flow: &mut Flow, id: Uuid) -> Value {
+    let request = flow.run(id).evidence["screen_request"].clone();
+    let mut report = flow.good(id);
+    let observe = request["mode"] == "observe";
+    let items: Vec<_> = request["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|_| observe)
+        .map(|item| {
+            json!({"id":item["id"], "status":"passed", "observed_at":flow.case.now,
+            "observation":"단계 표시 확인", "evidence":{"kind":"text","text":"화면에 보인 문구"}})
+        })
+        .collect();
+    report["screen_results"] = json!({"version":1, "review_run":request["review_run"],
+        "manifest":request["manifest"], "repo":"owner/repo", "land_run":request["target"]["land_run"],
+        "head":request["target"]["head"], "pr":request["target"]["pr"], "instance":"test-instance",
+        "check_run":request["check_run"], "source":request["source"], "items":items});
+    report
+}
+
+fn screen_landing(flow: &mut Flow, head: &str) {
+    let land = flow.only("land");
+    flow.settle(
+        land,
+        json!({"status":"ok","outputs":{"pr":{"pr":123,"head":head,"repo":"owner/repo"}}}),
+    )
+    .unwrap();
+    flow.plan();
+}
+
+#[test]
+fn landing_waits_for_the_review_list_and_exact_screen_results() {
+    for (empty, fail) in [(false, false), (true, false), (false, true)] {
+        let mut flow = screen_flow();
+        flow.plan();
+        for stage in ["implement", "precheck", "pre_devverify"] {
+            flow.pass(stage);
+        }
+        let first = flow.only("review");
+        assert_eq!(flow.run(first).kind, Kind::Skip);
+        flow.settle(first, json!({"status":"ok","measures":{"skip":true}}))
+            .unwrap();
+        assert_eq!(flow.run(first).outcome, Some(Outcome::NotSkipped));
+        flow.plan();
+        let review = flow.only("review");
+        assert_eq!(flow.run(review).kind, Kind::Work);
+        screen_landing(&mut flow, &"a".repeat(40));
+        flow.pass("ci");
+        assert!(flow.at("merge", "").is_empty() && flow.at("devverify", "").is_empty());
+        let mut report = flow.good(review);
+        assert_eq!(
+            code(flow.settle(review, report.clone())),
+            "screen_check_missing"
+        );
+        report["screen_check"] = if empty {
+            json!([])
+        } else {
+            json!([{"id":"projects-board","check":"단계 표시"}])
+        };
+        flow.settle(review, report).unwrap();
+        flow.plan();
+        let check = flow.only("devverify");
+        let report = screen_report(&mut flow, check);
+        let mut missing = report.clone();
+        missing.as_object_mut().unwrap().remove("screen_results");
+        assert_eq!(code(flow.settle(check, missing)), "screen_evidence_invalid");
+        let mut wrong = report.clone();
+        wrong["screen_results"]["head"] = json!("b".repeat(40));
+        assert_eq!(code(flow.settle(check, wrong)), "screen_evidence_invalid");
+        if !empty {
+            let mut duplicate = report.clone();
+            let items = duplicate["screen_results"]["items"].as_array_mut().unwrap();
+            let first = items[0].clone();
+            items.push(first);
+            assert_eq!(
+                code(flow.settle(check, duplicate)),
+                "screen_results_mismatch"
+            );
+            let mut unverified = report.clone();
+            unverified["screen_results"]["items"][0]["status"] = json!("unverified");
+            assert_eq!(
+                code(flow.settle(check, unverified)),
+                "screen_check_unverified"
+            );
+            let mut artifact = report.clone();
+            artifact["screen_results"]["items"][0]["evidence"] =
+                json!({"kind":"artifact","hash":"missing"});
+            assert_eq!(
+                code(flow.settle(check, artifact)),
+                "screen_evidence_invalid"
+            );
+        }
+        flow.settle(check, report).unwrap();
+        flow.plan();
+        if !empty {
+            assert!(flow.at("merge", "").is_empty());
+            let confirm = flow.only("screen_confirm");
+            let report = screen_report(&mut flow, confirm);
+            let mut wrong = report.clone();
+            wrong["screen_results"]["manifest"] = json!("wrong");
+            assert_eq!(code(flow.settle(confirm, wrong)), "screen_evidence_invalid");
+            if fail {
+                let mut report = report;
+                report["screen_results"]["items"][0]["status"] = json!("failed");
+                flow.settle(confirm, report).unwrap();
+                flow.plan();
+                assert_eq!(flow.run(confirm).outcome, Some(Outcome::Failed));
+                assert!(flow.at("merge", "").is_empty());
+                continue;
+            }
+            flow.settle(confirm, report).unwrap();
+            flow.plan();
+        } else {
+            assert!(flow.at("screen_confirm", "").is_empty());
+        }
+        let merge = flow.only("merge");
+        let rules = serde_json::from_value(json!({"tools":["merge_pr"],"verifier":"devverify","input":"land.pr","screen_check":true})).unwrap();
+        assert!(
+            flow.case
+                .screen_gate_proofs(flow.run(merge), &rules, "owner/repo")
+                .is_some()
+        );
+        assert!(
+            flow.case
+                .screen_gate_proofs(flow.run(merge), &rules, "owner/other")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn a_skipped_review_carries_only_completed_screen_proof_after_restart() {
+    for (complete, new_review) in [(false, false), (true, false), (true, true)] {
+        let mut flow = screen_flow();
+        flow.plan();
+        for stage in ["implement", "precheck", "pre_devverify", "review"] {
+            flow.pass(stage);
+        }
+        let review = flow.only("review");
+        let mut report = flow.good(review);
+        report["screen_check"] = json!([{"id":"projects-board","check":"단계 표시"}]);
+        flow.settle(review, report).unwrap();
+        flow.plan();
+        screen_landing(&mut flow, &"a".repeat(40));
+        flow.pass("ci");
+        let check = flow.only("devverify");
+        let report = screen_report(&mut flow, check);
+        flow.settle(check, report).unwrap();
+        flow.plan();
+        let confirm = flow.only("screen_confirm");
+        if complete {
+            let report = screen_report(&mut flow, confirm);
+            flow.settle(confirm, report).unwrap();
+            flow.plan();
+        }
+        flow.case.runs = serde_json::from_value(json!(flow.case.runs)).unwrap();
+        flow.case.redo("implement", "", "다른 수리").unwrap();
+        let cancelled = flow.plan().cancel;
+        for id in cancelled {
+            flow.case
+                .end(id, Outcome::Cancelled, "앞 커밋 변경")
+                .unwrap();
+        }
+        flow.plan();
+        for stage in ["implement", "precheck", "pre_devverify"] {
+            flow.pass(stage);
+        }
+        let skip = flow.only("review");
+        assert_eq!(flow.run(skip).kind, Kind::Skip);
+        flow.settle(skip, json!({"status":"ok","measures":{"skip":!new_review}}))
+            .unwrap();
+        assert_eq!(
+            flow.run(skip).outcome,
+            Some(if new_review {
+                Outcome::NotSkipped
+            } else {
+                Outcome::Passed
+            })
+        );
+        flow.plan();
+        let root = if new_review {
+            let fresh = flow.only("review");
+            assert_eq!(flow.run(fresh).kind, Kind::Work);
+            let mut report = flow.good(fresh);
+            report["screen_check"] = json!([{"id":"projects-board","check":"단계 표시"}]);
+            flow.settle(fresh, report).unwrap();
+            flow.plan();
+            fresh
+        } else {
+            review
+        };
+        screen_landing(
+            &mut flow,
+            &if new_review {
+                "a".repeat(40)
+            } else {
+                "b".repeat(40)
+            },
+        );
+        flow.pass("ci");
+        let next = flow.only("devverify");
+        let request = &flow.run(next).evidence["screen_request"];
+        assert_eq!(request["root_review_run"], json!(root));
+        assert_eq!(request["items"][0]["id"], "projects-board");
+        assert_eq!(
+            request["mode"],
+            if complete && !new_review {
+                "inherit"
+            } else {
+                "observe"
+            }
+        );
+        if complete && !new_review {
+            assert_eq!(request["source"]["head"], "a".repeat(40));
+            assert_eq!(request["source"]["confirm_run"], json!(confirm));
+        }
+        let report = screen_report(&mut flow, next);
+        flow.settle(next, report).unwrap();
+        flow.plan();
+        if complete && !new_review {
+            flow.only("merge");
+            assert_eq!(flow.works("screen_confirm"), 1);
+        } else {
+            flow.only("screen_confirm");
+            assert!(flow.at("merge", "").iter().all(|run| !run.open()));
+        }
+    }
+}
+
 #[test]
 fn pick_forwards_difficulty_and_clears_legacy_effort_on_two_token_override() {
     use crate::domain::provider::ProviderKind;

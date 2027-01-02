@@ -440,6 +440,24 @@ impl Runner {
         if uncancelled {
             return Ok(None);
         }
+        for (open, run) in opened {
+            let Some(by) = config.workspaces.get(&open.project.workspace_id) else {
+                continue;
+            };
+            let Some(rules) = run.executor.landing_rules(by) else {
+                continue;
+            };
+            if !dispatched(run)
+                && (rules.screen_check || open.case.definition.screen_check.is_some())
+            {
+                let current = runs::open(&mut tx, run.item_uid, false, &config.workspaces).await?;
+                let fresh = current.case.runs.iter().find(|old| old.id == run.id);
+                if fresh.is_none_or(|old| old != run || verify_landing(by, &current, old).is_err())
+                {
+                    return Ok(None);
+                }
+            }
+        }
         remove_file_if_present(answered)?;
         let output = OpenOptions::new()
             .create_new(true)
@@ -545,6 +563,30 @@ fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), St
     let Some(rules) = run.executor.landing_rules(by) else {
         return Ok(());
     };
+    if rules.screen_check || open.case.definition.screen_check.is_some() {
+        if open.case.definition.screen_check.is_none() {
+            return Err("screen_gate_missing".to_owned());
+        }
+        let repo = open.item.repo.as_deref().ok_or("screen_gate_missing")?;
+        let proofs = open
+            .case
+            .screen_gate_proofs(run, rules, repo)
+            .ok_or("screen_gate_not_passed")?;
+        for id in proofs {
+            let proof = open
+                .case
+                .runs
+                .iter()
+                .find(|proof| proof.id == id)
+                .ok_or("screen_gate_not_passed")?;
+            if proof.node_id.is_none()
+                || proof.executor.tool().map(String::as_str) != Some(rules.verifier.as_str())
+                || runs::registered(by, proof).is_none()
+            {
+                return Err("screen_gate_not_passed".to_owned());
+            }
+        }
+    }
     let declared = open.case.spec.input.get("landing_metrics");
     let Some(declared) = declared.filter(|declared| !declared.is_null()) else {
         return Ok(());

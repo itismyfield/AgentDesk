@@ -36,10 +36,11 @@ impl Case {
         if report.started != Some(false) {
             run.started_at = run.started_at.or(Some(self.now));
         }
+        let screen_missed = self.record_screen(&mut run, &report, written)?;
         let skip = report.measures.get("skip") == Some(&Value::Bool(true));
         let outcome = match (run.kind, report.status) {
             (_, Status::Pending) => self.defer(&mut run, &report),
-            (Kind::Skip, Status::Ok) if skip => Some(Outcome::Passed),
+            (Kind::Skip, Status::Ok) if skip && self.screen_skip(&mut run) => Some(Outcome::Passed),
             (Kind::Skip, _) => Some(Outcome::NotSkipped),
             (kind, Status::NeedsDecision) => {
                 if let Some(code) = refused(&report.question, &report.options) {
@@ -89,7 +90,7 @@ impl Case {
                 run.evidence["exception"] = json!(report.reason);
                 None
             }
-            _ => Some(self.read(&mut run, &report)?),
+            _ => Some(self.read(&mut run, &report, screen_missed)?),
         };
         let declined = outcome.is_none() && report.started == Some(false);
         if declined && run.agent().is_none() && run.evidence[TOOL_INTENT] == true {

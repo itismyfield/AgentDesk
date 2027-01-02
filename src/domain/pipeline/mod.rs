@@ -6,6 +6,7 @@ mod merged;
 mod plan;
 mod rehearsal;
 mod run;
+mod screen;
 mod settle;
 #[cfg(test)]
 mod tests;
@@ -14,8 +15,8 @@ mod verdict;
 pub use board::{Board, Case, SPLIT};
 pub use definition::{
     BUDGET_STAGE, Candidate, Catalog, CloudConfig, Criteria, Criterion, Definition, ITEMS,
-    LandingRules, OutputKind, Part, Price, Problem, Stage, Tool, ToolCall, Use, Work,
-    WorkspaceConfig, digest, stage_of,
+    LandingRules, OutputKind, Part, Price, Problem, ScreenCheckConfig, Stage, Tool, ToolCall, Use,
+    Work, WorkspaceConfig, digest, stage_of,
 };
 pub(crate) use plan::WAIT_LABELS;
 pub use plan::{Desk, PickOrder, PickRequest, Picked, Plan, StageView, WaitReason, Waiting};
@@ -23,6 +24,7 @@ pub use run::{
     Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, NODE_STRAINED, Outcome, Ref,
     Returned, Run, Spec, State, TOOL_CALLED_AT, TOOL_INTENT, Verdict,
 };
+pub use screen::screen_report_artifacts;
 pub use verdict::{Refusal, goal_met};
 
 use chrono::{DateTime, Utc};

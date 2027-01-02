@@ -34,6 +34,7 @@ pub(super) struct Slot {
     pub failing: Option<usize>,
     pub exempt: bool,
     pub appeal: Option<BTreeSet<Uuid>>,
+    pub screen: Option<super::run::ScreenRequest>,
 }
 
 #[derive(Default)]
@@ -97,7 +98,9 @@ impl Case {
         let optional = maker.filter(|maker| maker.optional());
         optional.is_some_and(|maker| {
             let handed = || !self.definition.before_split.contains(&maker.id);
-            self.spec.skip.contains(&maker.id) || handed() && self.split().is_some()
+            let manual =
+                self.spec.skip.contains(&maker.id) && !self.definition.screen_locked(maker);
+            manual || handed() && self.split().is_some()
         }) || self.outside_level(stage)
     }
 
@@ -200,7 +203,8 @@ impl Case {
         let judged = stage.judges().and_then(|id| board.made(id, key));
         let mut slot = Slot {
             element: element.cloned(),
-            exempt: judged.is_some_and(|run| self.runs[run].accepted()),
+            exempt: !self.definition.screen_judge(stage)
+                && judged.is_some_and(|run| self.runs[run].accepted()),
             ..Slot::default()
         };
         if slot.exempt {
@@ -210,20 +214,51 @@ impl Case {
         let Some(input) = &slot.input else {
             return slot;
         };
+        if self.screen_needed(stage) {
+            let Some(request) = self.screen_request(board, stage, key, input) else {
+                slot.input = None;
+                return slot;
+            };
+            slot.exempt = self.screen_exempt(stage, &request);
+            slot.screen = Some(request);
+        }
         let (refs, names) = (&input.refs, &input.candidates);
         let refs = refs.iter().map(|r| (&r.stage, &r.key, &r.output, &r.hash));
         let spec = (&self.spec.body, &self.spec.acceptance, &self.spec.input);
         let spec = stage.role().map(|_| digest(&spec));
         slot.digest = digest(&(&stage.digest, refs.collect::<Vec<_>>(), names, spec));
+        if self.definition.screen_judge(stage) || slot.screen.is_some() {
+            slot.digest = digest(&(
+                &slot.digest,
+                self.revision_id,
+                &self.definition.screen_check,
+                &slot.screen,
+                &input.refs,
+            ));
+        }
+        if slot.exempt {
+            slot.input = None;
+            return slot;
+        }
         let reset = self.reset(&stage.id, key);
         let mine = |run: &Run| run.at(&stage.id, key) && run.input_digest == slot.digest;
         for (index, run) in self.runs.iter().enumerate().filter(|(_, run)| mine(run)) {
-            if run.accepted() {
+            if self.definition.screen_judge(stage)
+                && matches!(run.kind, super::run::Kind::Work | super::run::Kind::Skip)
+                && !run.voided()
+            {
+                slot.made = None;
+            }
+            if !self.definition.screen_judge(stage) && run.accepted() {
                 (slot.made, slot.failing) = (Some(index), None);
                 break;
             }
             (slot.made, slot.failing) = match run.outcome {
-                Some(Outcome::Passed) => (Some(index), None),
+                Some(Outcome::Passed)
+                    if !self.definition.screen_judge(stage) || run.revoked_at.is_none() =>
+                {
+                    (Some(index), None)
+                }
                 _ if slot.made.is_some() => continue,
                 Some(Outcome::Failed) if run.attempt > reset => (None, Some(index)),
                 Some(Outcome::Failed | Outcome::Rejected) => (None, None),
@@ -314,7 +349,9 @@ impl Case {
         };
         let made = &self.runs[made];
         let definition = &self.definition;
-        let judges = definition.judges_of(stage).filter(|_| !made.accepted());
+        let judges = definition
+            .judges_of(stage)
+            .filter(|judge| !made.accepted() || definition.screen_judge(judge));
         let early = definition
             .early(stage)
             .filter(|need| stage.maker().is_some() && !self.skipped(need))

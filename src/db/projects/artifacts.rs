@@ -44,7 +44,8 @@ pub async fn forget(pool: &PgPool, days: i32) -> Result<()> {
              FROM projects p JOIN project_items i ON i.project_id = p.id
              LEFT JOIN stage_runs r ON r.item_uid = i.uid
              CROSS JOIN LATERAL jsonb_path_query(
-                 jsonb_build_array(r.outputs, i.input, i.pinned_spec),
+                 jsonb_build_array(r.outputs, i.input, i.pinned_spec,
+                    CASE WHEN r.outcome IN ('passed', 'failed', 'rejected') THEN r.evidence->'screen_results' END),
                  '$.** ? (@ starts with \"sha256:\")') hash
              WHERE p.status <> 'archived')
          DELETE FROM artifacts a WHERE created_at < NOW() - make_interval(days => $1)
