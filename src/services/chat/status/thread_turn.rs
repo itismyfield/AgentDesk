@@ -233,7 +233,8 @@ impl ThreadTurnRuntime {
         let provider = shared.provider.as_str();
         let route = intake_route::route(provider, channel);
         if matches!(route, intake_route::IntakeRoute::Hold(_))
-            && !(self.defer_owner && intake_route::unclaimed_foreign(provider, channel, &route))
+            && !(self.defer_owner
+                && intake_route::unclaimed_foreign_thread(provider, channel, self.parent.get()))
             && !(self.start_name.is_some()
                 && intake_route::local_writer_pending(provider, channel, &route)
                 && matches!(
