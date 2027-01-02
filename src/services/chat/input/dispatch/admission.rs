@@ -297,6 +297,27 @@ pub(super) async fn admit_after_remote_check(
         request.reply_context.clone(),
         matches!(submission.origin, IntakeOrigin::QueuedDrain(_)),
     );
+    let handover = if matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
+        match crate::db::intake_outbox::handed_over_attempt(
+            pool,
+            &channel_id,
+            &user_msg_id,
+            submission.provider.as_str(),
+            &self_instance_id,
+        )
+        .await
+        {
+            Ok(handover) => handover,
+            Err(error) => {
+                return dependency_refusal(IntakeBlockedReason::postgres(
+                    "handover attempt lookup failed",
+                    error,
+                ));
+            }
+        }
+    } else {
+        None
+    };
     let ctx = IntakeRouterContext {
         mode,
         leader_instance_id: &self_instance_id,
@@ -327,6 +348,7 @@ pub(super) async fn admit_after_remote_check(
                 .iter()
                 .any(|upload| upload.is_local()),
         attachment_refs: &attachment_refs,
+        attempt_no: handover.map_or(1, |attempt| attempt.attempt_no),
     };
 
     if !matches!(submission.origin, IntakeOrigin::QueuedDrain(_))
@@ -371,6 +393,11 @@ pub(super) async fn admit_after_remote_check(
             if submission.owner.is_some() && (staged_route || *target_instance_id == self_instance_id) =>
         {
             Some(target_instance_id.clone())
+        }
+        IntakeRouterDecision::SkippedDuplicate { .. }
+            if handover.is_some_and(|attempt| attempt.open) =>
+        {
+            Some(self_instance_id.clone())
         }
         IntakeRouterDecision::DeferredOpenRoute {
             target_instance_id,
