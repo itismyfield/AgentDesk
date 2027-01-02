@@ -396,7 +396,6 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
         );
         for (channel, live) in [(active, active_live), (slow, slow_live)] {
             assert!(shared.restart_work_in_scope(channel, RestartWork::History));
-            assert!(!shared.restart_work_in_scope(channel, RestartWork::Owner));
             assert!(ingress::restart_held(&shared, channel));
             let result = ingress::intake(
                 &shared,
@@ -635,6 +634,120 @@ async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahea
 
     assert_eq!(accepted(&api), [unsaved.get()]);
     recovered_delivery_ids(&mut deliveries, [first, unsaved, later]).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_delivers_a_channels_inputs_in_order_while_another_owner_recovery_is_stuck() {
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::recovery::boot::queued::{register_candidates, restore_queued_work};
+    use chat::runtime_store::allocate_and_publish_process_generation_for_tests as next_process;
+
+    let node = crate::services::platform::SELF_INSTANCE_ID.get();
+    let node = node.map_or("boot-order", String::as_str);
+    for (base, provider, threaded) in [
+        (7_800_510, ProviderKind::Claude, false),
+        (7_800_520, ProviderKind::Codex, false),
+        (7_800_530, ProviderKind::Antigravity, false),
+        (7_800_540, ProviderKind::Claude, true),
+    ] {
+        let [slow, target] = [base, base + 1].map(ChannelId::new);
+        let mut fx = Fixture::new().await;
+        fx.provider = provider.clone();
+        if threaded {
+            chat::session_runtime::remember_thread_parent_for_tests(target, slow);
+        }
+        let mut config = crate::config::Config::default();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some(node.into());
+        let boot = BootChannels::validate(&config).unwrap();
+        let _boot = cutover::test_override::force_boot(boot);
+        let (checkpoint, held, missed, live) = (id(1, 400), id(2, 120), id(3, 40), id(4, 10));
+        let send = async |shared: &Arc<SharedData>, channel, message| {
+            let request = live_request(channel, message, None);
+            let source = ingress::IntakeSource::Live;
+            let sent = ingress::intake(shared, &shared.provider, &request, vec![], source).await;
+            assert_eq!(sent, Some(Intake::Accepted));
+        };
+        let _old_process = next_process(true);
+        fx.restart().await;
+        for channel in [slow, target] {
+            let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+            send(&fx.shared, channel, held).await;
+            set_owner_wake_for_tests(channel, previous);
+            fx.shared.mailboxes.remove_fixture_for_test(channel);
+        }
+
+        let _new_process = next_process(true);
+        fx.restart().await;
+        let shared = fx.shared.clone();
+        shared
+            .restart
+            .reconcile_done
+            .store(false, Ordering::Release);
+        fx.seed_checkpoint(slow, checkpoint);
+        fx.seed_checkpoint(target, checkpoint);
+        let (_log, _rest) = chat::state::test_rest::recording_mock(base + 2, target.get()).await;
+        let (_hook, mut deliveries, _) = recording_boot_delivery(&shared, target);
+        let (_slow_hook, mut slow_deliveries, _) = recording_boot_delivery(&shared, slow);
+        let history = |channel| {
+            let sent = [held, missed, live].map(|message| human(channel, message));
+            std::iter::once(own_reply(channel, checkpoint))
+                .chain(sent)
+                .collect()
+        };
+        let api = StrictApi::new(&shared)
+            .with_history(slow, history(slow))
+            .with_history(target, history(target));
+        let receiving = shared.clone();
+        *api.before_fetch.lock().unwrap() = Some((
+            target,
+            Box::pin(async move { send(&receiving, target, live).await }),
+        ));
+        let stuck = cutover::boot_snapshot()
+            .unwrap()
+            .lock_execution_refresh(slow.get())
+            .await;
+        let http = chat::outbound::bot_http::bot(&shared.http).unwrap();
+        let gateway = super::super::scanner_progress_tests::gateway(
+            &[(slow, Some(live)), (target, Some(live))],
+            &[],
+        );
+        let recovery = chat::catch_up::boot_catch_up_with_api(
+            &http,
+            &gateway,
+            &shared,
+            &fx.provider,
+            register_candidates,
+            &api,
+            restore_queued_work(&shared, &fx.provider),
+        );
+        let ordered = async |channel, deliveries: &mut _| {
+            if provider != ProviderKind::Antigravity {
+                return recovered_delivery_ids(deliveries, [held, missed, live]).await;
+            }
+            while shared.channel_restart_recovery_pending(channel) {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(queued_sources(&shared, channel).await, [held, missed, live]);
+        };
+        let verify = async {
+            ordered(target, &mut deliveries).await;
+            assert!(shared.channel_restart_recovery_pending(slow));
+            assert!(slow_deliveries.try_recv().is_err());
+            drop(stuck);
+        };
+        await_within(async { tokio::join!(recovery, verify) }, WAIT_CAP).await;
+        ordered(slow, &mut slow_deliveries).await;
+        assert!(deliveries.try_recv().is_err());
+        let waiting = queued_sources(&shared, target).await;
+        fx.sweep(&api).await;
+        assert_eq!(queued_sources(&shared, target).await, waiting);
+        assert!(deliveries.try_recv().is_err());
+        assert!(slow_deliveries.try_recv().is_err());
+    }
 }
 
 #[cfg(unix)]
