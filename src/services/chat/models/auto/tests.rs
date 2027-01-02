@@ -230,6 +230,8 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         ("family", Some(7), plain, false),
         ("family", None, plain, true),
         ("family", None, "비번은 a2bC", false),
+        ("ch-family2", Some(8), plain, false),
+        ("ch-lifecycle", Some(8), plain, false),
     ] {
         let opener = actor.map_or(Opener::Routine, |actor| Opener::Person {
             actor: UserId::new(actor),
@@ -414,6 +416,7 @@ fn auto_picks_company_by_weekly_lead_and_hardest_preference() {
         (Antigravity, "personal-desk", gemini, [neon; 4]),
         (Antigravity, "ch-생활", gemini, [neon; 4]),
         (Antigravity, "ch-life", gemini, [neon; 4]),
+        (Antigravity, "ch-family2", gemini, [neon; 4]),
         (
             Antigravity,
             "ch-lifecycle",
