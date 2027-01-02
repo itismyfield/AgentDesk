@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::tool_summary::{mask_prose, output_tail, safe_tool_summary};
+use crate::domain::tool_summary::{output_tail, safe_tool_summary};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::chat::subagent_events::read_complete_lines;
 use crate::services::provider_stream::codex_error_result;
@@ -205,7 +205,8 @@ fn child_answer(
         return Ok(None);
     }
     let id = format!("codex-child:{parent}:{turn}:{child}:{task}");
-    let answer = mask_prose(answer.trim()).replace('@', "@\u{200b}");
+    let answer =
+        adk_base::redact::redact_text_with_identity(answer.trim()).replace('@', "@\u{200b}");
     Ok(Some(BackgroundCompletion::Subagent { id, answer }))
 }
 

@@ -1,0 +1,3 @@
+[
+  {"file": "src/config_live_reload.rs","function": "reload_from_path","signature": "fnreload_from_path(path:&Path,boot:BootWriterReader)->ReloadOutcome","kind": "producer","reason": "Hot-reload producer validates a file candidate before installing it; consumers never call this parser.","tests": ["src/config/poll_watcher_tests.rs::poll_watcher_handles_in_place_rename_rejection_and_same_content"],"apis": {"crate::config::load_from_path": 1},"sha256": "f1ef2d2d2151a77d9b65a9606f4c2455c0d0df05375525426092edc143e29014"}
+]

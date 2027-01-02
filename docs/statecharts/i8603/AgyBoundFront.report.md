@@ -17,7 +17,7 @@
 
 | 입력 경로 | agy | Claude·Codex |
 |---|---|---|
-| Discord `discord/receive.rs:708` | 앞선 접수를 기다린 뒤 일반 글을 전달한다. | 첨부 없는 일반 글은 즉시 전달을 먼저 검토한다. |
+| Discord `discord/receive.rs`의 `handle_event` → `chat/input/queue_effects.rs`의 `finish_live_message` | 앞선 접수를 기다린 뒤 일반 글을 전달한다. | 첨부 없는 일반 글은 즉시 전달을 먼저 검토한다. |
 | HTTP `입력/start/headless_turn/replay_start.rs:35,76` | 출처와 옵션을 확인한다. 대기 글에도 같은 기준을 쓴다. | 기존 출처와 옵션 검사를 유지한다. |
 | iMessage `chat/status/turn_deliver/prepared.rs:230` | 원문과 발신자를 검증한 뒤 일반 글의 순서를 확인한다. | 이 경로를 사용하지 않는다. |
 | 즉시 전달 `입력/busy_send/acp_steer.rs:39` | 앞서 온 일반 글을 대기열 소유자가 보낸 뒤 새 글을 제안한다. | 활성 턴에 바로 제안한다. |

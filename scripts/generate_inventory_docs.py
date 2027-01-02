@@ -126,6 +126,8 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "logging.rs": "Tracing span helpers that stamp dispatch, card, agent, and hook context onto logs.",
     "main.rs": "Binary entry point. Dispatches CLI commands or boots the server runtime.",
     "receipt.rs": "Receipt parsing and workspace attribution helpers.",
+    "redact.rs": "Shared secret detection and redaction for logs, prompts, and user-facing text.",
+    "redact/": "Header parsing, identity masking, card display ranges, and shared redaction tests.",
     "runtime_layout/": "Managed runtime layout, memory-path migration, shared prompt sync, and skill deployment.",
     "server/": "Axum server boot, routes, workers, background loops, and WebSocket broadcast.",
     "services/": "Core runtime services: provider runners, Discord bot, queueing, memory, and platform helpers.",
@@ -316,10 +318,6 @@ def module_path_for_file(path: Path) -> str:
     return "::".join(parts)
 
 
-def format_path_with_line(path: Path, line: int) -> str:
-    return f"`{rel_posix(path)}:{line}`"
-
-
 def strip_wrapping_whitespace(text: str) -> str:
     return " ".join(text.strip().split())
 
@@ -436,6 +434,7 @@ class _InlineModuleContext:
     conditions: tuple[str, ...] = ()
 
 
+_USE_DISK_CACHE = True
 _VIEWS: dict[str, tuple[str, str]] = {}
 
 
@@ -455,7 +454,7 @@ def _active_views(text: str, path: Path | None = None) -> tuple[str, str]:
         def compute():
             return blank_segments(text, {COMMENT, LITERAL}, {COMMENT})
 
-        if path is not None and path.is_relative_to(REPO_ROOT):
+        if _USE_DISK_CACHE and path is not None and path.is_relative_to(REPO_ROOT):
             from ci.rust_test_sources import cached_analysis
             _VIEWS[text] = cached_analysis(_view_cache(REPO_ROOT), b"views", path, REPO_ROOT, text, compute)
         else:
@@ -1300,7 +1299,7 @@ def parse_route_file(
     function: str | None = None,
 ) -> list[RouteEntry]:
     entries: list[RouteEntry] = []
-    for source, decl_line, prefix, args in _route_calls(path, path_prefix, function):
+    for source, _, prefix, args in _route_calls(path, path_prefix, function):
         pieces = split_top_level(args, maxsplit=1)
         if len(pieces) != 2:
             raise ParseError(f"expected route(path, handler) in {source}")
@@ -1315,14 +1314,14 @@ def parse_route_file(
                 resolved = (source, by_file[source][handler])
             if resolved is None:
                 raise ParseError(f"could not resolve handler source for {handler!r}")
-            handler_path, handler_line = resolved
+            handler_path, _ = resolved
             entries.append(
                 RouteEntry(
                     method=method,
                     path=prefix if route_path == "/" and prefix else prefix.rstrip("/") + route_path,
                     handler=f"`{handler}`",
-                    handler_source=format_path_with_line(handler_path, handler_line),
-                    route_decl=format_path_with_line(source, decl_line),
+                    handler_source=f"`{rel_posix(handler_path)}`",
+                    route_decl=f"`{rel_posix(source)}`",
                 )
             )
     return entries
@@ -1485,8 +1484,6 @@ def collect_workers() -> list[WorkerEntry]:
         values = (header[0].split("=>", 1)[1], *header[1:], *sections[1:4])
         body = "\n".join(f"{field}: {value.strip()}," for field, value in zip(fields, values))
         body += "\n" + "".join(sections[4:]) + defaults.group(1)
-        full_offset = array_match.start("body") + match.start()
-        line = offset_to_line(text, full_offset)
         worker = capture(body, r'name:\s*"([^"]+)"', "name")
         target = capture(body, r'target:\s*"([^"]+)"', "target")
         kind = kind_labels[capture(body, r"kind:\s*WorkerKind::([A-Za-z0-9_]+)", "kind")]
@@ -1515,7 +1512,7 @@ def collect_workers() -> list[WorkerEntry]:
                 worker=worker,
                 kind=kind,
                 target=f"`{target}`",
-                source=format_path_with_line(registry_path, line),
+                source=f"`{rel_posix(registry_path)}`",
                 notes=(
                     f"stage={stage}; order={start_order}; restart={restart}; shutdown={shutdown}; "
                     f"owner={owner}; health={health_owner}; responsibility={responsibility}; {notes}"
@@ -1525,7 +1522,6 @@ def collect_workers() -> list[WorkerEntry]:
 
     if len(workers) != int(array_match.group("count")):
         raise ParseError("worker inventory does not cover every registered spec")
-    workers.sort(key=lambda item: int(item.source.rsplit(":", 1)[-1].rstrip("`")))
     return workers
 
 
@@ -1747,37 +1743,39 @@ def generated_documents(*, allow_overdue: bool = False) -> dict[Path, str]:
     }
 
 
-def write_documents(documents: dict[Path, str], check: bool) -> int:
+def write_documents(documents: dict[Path, str], check: bool, output_dir: Path | None = None) -> int:
     stale_paths: list[Path] = []
     wrote_files = False
-    for path, content in documents.items():
+    for source, content in documents.items():
+        relative = rel_posix(source)
+        path = output_dir / relative if output_dir is not None else source
         if check:
             current = path.read_text(encoding="utf-8") if path.exists() else None
             if current != content:
                 stale_paths.append(path)
-                print(f"stale generated doc: {rel_posix(path)}")
+                print(f"stale generated doc: {relative}")
                 if current is not None:
                     diff = difflib.unified_diff(
                         current.splitlines(),
                         content.splitlines(),
-                        fromfile=f"{rel_posix(path)} (current)",
-                        tofile=f"{rel_posix(path)} (expected)",
+                        fromfile=f"{relative} (current)",
+                        tofile=f"{relative} (expected)",
                         lineterm="",
                     )
                     for line in list(diff)[:80]:
                         print(line)
                 continue
-            print(f"up to date: {rel_posix(path)}")
+            print(f"up to date: {relative}")
             continue
 
         path.parent.mkdir(parents=True, exist_ok=True)
         current = path.read_text(encoding="utf-8") if path.exists() else None
         if current != content:
             path.write_text(content, encoding="utf-8")
-            print(f"wrote {rel_posix(path)}")
+            print(f"wrote {relative}")
             wrote_files = True
         else:
-            print(f"unchanged {rel_posix(path)}")
+            print(f"unchanged {relative}")
 
     if stale_paths:
         print("")
@@ -1799,6 +1797,8 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="fail when committed generated docs differ from current source tree",
     )
+    parser.add_argument("--output-dir", type=Path,
+                        help="use this output root for repository-relative document paths")
     parser.add_argument("--review-docs-only", action="store_true",
                         help="write only ARCHITECTURE, route and worker tracked inventories")
     parser.add_argument("--sync-giant-docs", action="store_true",
@@ -1809,13 +1809,15 @@ def parse_args() -> argparse.Namespace:
     view.add_argument("--top-level-map", action="store_true",
                       help="print the current top-level module map to stdout")
     args = parser.parse_args()
-    if (args.src_tree or args.top_level_map) and (args.check or args.review_docs_only or args.sync_giant_docs):
+    if (args.src_tree or args.top_level_map) and (args.check or args.output_dir or args.review_docs_only or args.sync_giant_docs):
         parser.error("--src-tree and --top-level-map cannot be combined with document generation options")
     return args
 
 
 def main() -> int:
+    global _USE_DISK_CACHE
     args = parse_args()
+    _USE_DISK_CACHE = args.output_dir is None
     try:
         if args.src_tree:
             print("\n".join(render_ascii_tree(SRC_ROOT)))
@@ -1830,7 +1832,7 @@ def main() -> int:
         if args.sync_giant_docs:
             path, content = giant_change_surface_document(collect_modules())
             documents[path] = content
-        return write_documents(documents, check=args.check)
+        return write_documents(documents, check=args.check, output_dir=args.output_dir)
     except ParseError as error:
         print(f"inventory generation failed: {error}", file=sys.stderr)
         return 2

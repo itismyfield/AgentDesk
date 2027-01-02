@@ -65,8 +65,7 @@ pub(in crate::services::chat) fn screen_question(
         || status.window_stamp().is_none()
         || run.state != HostedState::Bound
         || run.external().is_some()
-        || !(matches!(provider, "claude" | "codex")
-            || provider == ProviderKind::Antigravity.as_str())
+        || ProviderKind::canonical_short_name(provider).is_none()
         || permission_open(core.execution_nonce())
     {
         return Ok(None);
@@ -129,7 +128,7 @@ fn visible_menu(
         return Ok(None);
     };
     let screen = core.host().visible_screen(core.session())?;
-    let input = if provider == ProviderKind::Antigravity.as_str() {
+    let input = if ProviderKind::stream_only_canonical_id(provider) {
         QuestionInput::CursorAndEnter
     } else {
         QuestionInput::Number
@@ -216,7 +215,7 @@ fn menu(provider: &str, blocked: bool, screen: &str) -> Option<(ChoiceRequest, u
         ))
         .unwrap()
     });
-    let numbered = provider != ProviderKind::Antigravity.as_str();
+    let numbered = !ProviderKind::stream_only_canonical_id(provider);
     let menu = match provider {
         "claude" if blocked => [&LIMIT, &FALLBACK, &PAUSED]
             .into_iter()
@@ -298,7 +297,7 @@ pub struct ChoiceWindow {
 
 impl ChoiceWindow {
     pub fn agy_trust_notice(&self) -> bool {
-        self.owner.provider == ProviderKind::Antigravity.as_str()
+        ProviderKind::stream_only_canonical_id(&self.owner.provider)
             && self.question.is_none()
             && self.record.as_ref().is_some_and(|r| {
                 r.state == Osc7501State::Blocked
@@ -315,7 +314,7 @@ impl ChoiceWindow {
             r.kind == Some(BlockedKind::Permission)
                 && (r.status_id.as_deref() == Some("startup/trust")
                     || (self.owner.provider == "claude"
-                        || self.owner.provider == ProviderKind::Antigravity.as_str())
+                        || ProviderKind::stream_only_canonical_id(&self.owner.provider))
                         && r.status_id.is_none()
                         && r.says("trust this folder"))
         })
@@ -617,7 +616,7 @@ pub async fn admitted_execution(
     channel: ChannelId,
     window: Option<&ChoiceWindow>,
 ) -> Option<HostedExecution> {
-    if *provider != ProviderKind::Antigravity {
+    if !provider.stream_only() {
         let (run, _) = unbound::hosted_bound::read_view(shared, provider, channel).await?;
         let wanted = if window.is_some_and(|w| w.first_screen && w.folder_trust()) {
             HostedState::Pending

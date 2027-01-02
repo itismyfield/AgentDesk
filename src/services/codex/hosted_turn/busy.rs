@@ -1,10 +1,10 @@
 use crate::domain::provider::ProviderKind;
+use crate::services::claude_tui::host_input::{InputRefusal, InputRun};
 use crate::services::claude_tui::owner_input;
 use crate::services::claude_tui::readiness::WaitCause;
 use crate::services::codex_tui::busy_inject::{
     Ledger, Outcome, Request, TIMING, Unconfirmed, Veto, inject_locked_with, inject_with,
 };
-use crate::services::codex_tui::host_input::{InputRefusal, InputRun};
 use crate::services::codex_tui::signal::CodexPane;
 
 pub fn inject(target: &dyn CodexPane, request: &Request<'_>, ledger: &dyn Ledger) -> Outcome {

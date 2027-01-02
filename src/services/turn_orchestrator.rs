@@ -175,6 +175,7 @@ pub struct ChannelMailboxSnapshot {
     pub active_turn_nonce: Option<String>,
     pub active_turn_kind: ActiveTurnKind,
     pub v2_queue: Option<(usize, bool)>,
+    pub owed_setup_cleanup: bool,
     pub queued_message: bool,
     pub v2_front: Option<queued_head::v2_types::FrontState>,
     pub active_absorbed_source_ids: Vec<MessageId>,

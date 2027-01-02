@@ -922,6 +922,12 @@ impl Owner {
         };
         next.take_cancelled(protected + at);
         next.items[protected + at..].rotate_right(1);
+        let replacement = next.items[protected + at].message_id;
+        for notice in &mut next.setup_notices {
+            if !notice.delivered && notice.watching == message {
+                notice.watching = replacement;
+            }
+        }
         true
     }
 

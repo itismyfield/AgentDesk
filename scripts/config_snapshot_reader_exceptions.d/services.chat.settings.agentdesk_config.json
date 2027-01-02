@@ -1,0 +1,3 @@
+[
+  {"file": "src/services/chat/settings/agentdesk_config.rs","function": "load_agentdesk_config","signature": "fnload_agentdesk_config()->Option<Config>","kind": "snapshot-consumer","reason": "Zero disk-reference pin: shared runtime configuration uses the snapshot facade, never the fresh agent-setup editor.","tests": ["src/services/chat/settings/agentdesk_config_snapshot_tests.rs::shared_config_uses_snapshot_and_editor_keeps_fresh_disk"],"apis": {},"sha256": "34e3931ef9df91911494909428f33d45cc7d44b7a0ff4287d073cfb204623b42"}
+]

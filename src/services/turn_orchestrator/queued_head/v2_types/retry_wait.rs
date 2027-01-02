@@ -1,6 +1,14 @@
 use super::RefusedMember;
 pub use crate::domain::retry_wait::RetryCause;
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SetupNotice {
+    pub original: u64,
+    pub watching: u64,
+    pub enqueued: bool,
+    pub delivered: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RetryWait {
     pub(crate) ticket: Option<String>,

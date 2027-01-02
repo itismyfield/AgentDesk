@@ -270,7 +270,7 @@ impl ControlCadence {
 pub async fn refresh_writers(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,
+    config: Option<&crate::config::TuiOConfig>,
 ) -> Option<Settled> {
     let settled =
         super::owner_execution::refresh_on(provider, shared.pg_pool.as_ref(), |channel| {
