@@ -412,6 +412,8 @@ fn auto_picks_company_by_weekly_lead_and_hardest_preference() {
     let opus = "claude-opus-4-5";
     for (provider, agent, models, expected) in [
         (Antigravity, "personal-desk", gemini, [neon; 4]),
+        (Antigravity, "ch-생활", gemini, [neon; 4]),
+        (Antigravity, "ch-life", gemini, [neon; 4]),
         (
             Antigravity,
             "ch-lifecycle",
