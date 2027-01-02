@@ -525,12 +525,13 @@ impl Projection for AgyProjection {
                 return Err(error);
             }
         }
+        let delivers_visible = self.0.provider != ProviderKind::Antigravity
+            || stopped
+            || outcome == crate::db::turns::TerminalOutcome::Completed;
         let messages = std::iter::once(id)
             .chain(steered.iter().copied())
             .filter(|id| {
-                (self.0.provider != ProviderKind::Antigravity
-                    || stopped
-                    || outcome == crate::db::turns::TerminalOutcome::Completed)
+                delivers_visible
                     && crate::domain::human_input::is_real_discord_message_id_value(*id)
             })
             .collect();
@@ -595,11 +596,7 @@ impl Projection for AgyProjection {
             notify(pool, channel, ("deleted", &turn, agent.as_deref())).await;
         }
         let mut visible_ids: Vec<u64> = delivery.messages.iter().copied().collect();
-        if (self.0.provider != ProviderKind::Antigravity
-            || stopped
-            || outcome == crate::db::turns::TerminalOutcome::Completed)
-            && !crate::domain::human_input::is_real_discord_message_id_value(id)
-        {
+        if delivers_visible && !crate::domain::human_input::is_real_discord_message_id_value(id) {
             visible_ids.push(id);
         }
         crate::db::agents::visible(pool, channel, provider, &visible_ids, None)
