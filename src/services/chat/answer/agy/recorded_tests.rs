@@ -279,6 +279,7 @@ async fn steered_inputs_appear_in_live_and_saved_transcripts_with_immediate_orig
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(8).await;
     sqlx::raw_sql(
@@ -301,7 +302,7 @@ async fn steered_inputs_appear_in_live_and_saved_transcripts_with_immediate_orig
         (Dialect::Codex, 940_000_000_013_370, false),
     ] {
         await_within(
-            verify_steered_transcript_case(&pool, dialect, channel, thread),
+            verify_steered_transcript_case(&pool, runtime.path(), dialect, channel, thread),
             WAIT_CAP,
         )
         .await;
@@ -518,6 +519,7 @@ async fn wait_write_results(relay: &TestRelay, min_accepted: usize) {
 #[cfg(unix)]
 async fn verify_steered_transcript_case(
     pool: &sqlx::PgPool,
+    runtime_root: &std::path::Path,
     dialect: crate::services::agy_acp::dialect::Dialect,
     channel: u64,
     thread: bool,
@@ -544,7 +546,7 @@ async fn verify_steered_transcript_case(
     };
     use std::sync::Arc;
 
-    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let runtime = tempfile::tempdir_in(runtime_root).unwrap();
     let _agy_steering =
         (!dialect.streams()).then(crate::services::agy_acp::relay::steering_tests::enable);
     let root = runtime.path();
