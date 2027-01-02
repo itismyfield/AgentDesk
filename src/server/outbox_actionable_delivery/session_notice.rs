@@ -66,7 +66,7 @@ pub(super) async fn deliver(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> Option<ManualDeliveryAttempt> {
-    let raw = match sqlx::query_scalar::<_, Option<serde_json::Value>>(
+    let (mut raw, mut save) = match sqlx::query_scalar::<_, Option<serde_json::Value>>(
         "SELECT session_notice FROM message_outbox WHERE id = $1",
     )
     .bind(row.id)
@@ -87,13 +87,9 @@ pub(super) async fn deliver(
             };
             let mut card = serde_json::json!(card);
             card["by"] = by.into();
-            match patch_card(pg_pool, row.lease(), card).await {
-                Ok(Some(raw)) => raw,
-                Ok(None) => return Some(unavailable("notice card lease changed")),
-                Err(error) => return Some(unavailable(format!("keep notice card: {error}"))),
-            }
+            (card, true)
         }
-        Ok(Some(Some(raw))) => raw,
+        Ok(Some(Some(raw))) => (raw, false),
         Ok(None) => return Some(unavailable("claimed session notice row disappeared")),
         Err(error) => return Some(unavailable(format!("load session notice: {error}"))),
     };
@@ -101,6 +97,34 @@ pub(super) async fn deliver(
         let Some(channel) = channel(row) else {
             return Some(unavailable("notice card requires a channel"));
         };
+        let notify = UtilityBotRole::Notify;
+        if matches!(row.source.as_str(), "retained_input_notice" | "tui_o_alarm")
+            && raw["by"] == notify.alias()
+            && raw["started"].is_null()
+            && raw["message_id"].is_null()
+            && crate::services::chat::outbound::bot_http::clients(registry)
+                .resolve_utility_bot_http(notify)
+                .is_err()
+        {
+            let hint = (row.bot != notify.alias()).then_some(row.bot.as_str());
+            let owner = crate::services::chat::session_notice_delivery::channel_provider(
+                registry, channel, hint,
+            )
+            .await;
+            let owner = match owner {
+                Ok(owner) => owner,
+                Err(error) => return Some(unavailable(error)),
+            };
+            raw["by"] = owner.as_str().into();
+            save = true;
+        }
+        if save {
+            raw = match patch_card(pg_pool, row.lease(), raw).await {
+                Ok(Some(saved)) => saved,
+                Ok(None) => return Some(unavailable("notice card lease changed")),
+                Err(error) => return Some(unavailable(format!("keep notice card: {error}"))),
+            };
+        }
         let tries = (row.retry_count == 0, last_try(row.retry_count));
         let to = (channel, &*row.bot, tries);
         let sent = deliver_notice(registry, pg_pool, row.lease(), to, raw);
