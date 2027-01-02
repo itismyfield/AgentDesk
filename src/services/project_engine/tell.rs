@@ -64,7 +64,14 @@ fn line(project: &str, notice: &Notice) -> String {
         let reason = work::shown(&by.0.reason).unwrap_or_else(|| "이유 표시 생략".into());
         format!(" 마지막으로 되돌아온 이유: ‘{reason}’.")
     });
-    format!("{project} 프로젝트의 ‘{title}’ 일감이 {happened}.{why}{back} 볼 곳: {place}")
+    let failure = notice
+        .failure_reason
+        .as_deref()
+        .map_or_else(String::new, |by| {
+            let reason = work::shown(by).unwrap_or_else(|| "이유 표시 생략".into());
+            format!(" 마지막 실패 이유: ‘{reason}’.")
+        });
+    format!("{project} 프로젝트의 ‘{title}’ 일감이 {happened}.{why}{back}{failure} 볼 곳: {place}")
 }
 
 impl Engine {
