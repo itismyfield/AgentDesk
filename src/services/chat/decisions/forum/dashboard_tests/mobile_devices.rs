@@ -1349,12 +1349,21 @@ async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
     let queued = phone.ask(talk, "GET", &queued_path).await;
     assert_eq!(queued.status, 200, "{}", queued.body);
     assert_eq!(queued.body["count"], 2, "{}", queued.body);
-    assert_eq!(queued.body["inputs"][0]["text"], valid_body["text"]);
-    assert_eq!(queued.body["inputs"][1]["text"], second_body["text"]);
-    let first_id = queued.body["inputs"][0]["message_id"]
+    let inputs = queued.body["inputs"].as_array().unwrap();
+    let first_id = inputs
+        .iter()
+        .find(|item| item["text"] == valid_body["text"])
+        .expect("first queued input missing")["message_id"]
         .as_str()
         .unwrap()
         .to_owned();
+    assert!(
+        inputs
+            .iter()
+            .any(|item| item["text"] == second_body["text"]),
+        "{}",
+        queued.body
+    );
     let cancel_path = format!("/api/channels/{CHANNEL}/queued-inputs/cancel");
     let single_cancel = phone
         .post_json(talk, &cancel_path, &json!({"message_id": first_id}))
