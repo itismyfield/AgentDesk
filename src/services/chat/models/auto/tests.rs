@@ -19,7 +19,31 @@ fn readable_with(
     allowed: &[String],
     owner: Option<u64>,
 ) -> bool {
-    readable_channel(false, settings, agent, opener, allowed, owner)
+    let mut config = Config::default();
+    config.discord.auto_reads_owner_text = allowed.to_vec();
+    let opener = match opener {
+        Opener::Routine => Opener::Routine,
+        Opener::Person {
+            actor,
+            message_id,
+            receiver_epoch,
+        } => Opener::Person {
+            actor: *actor,
+            message_id: *message_id,
+            receiver_epoch: *receiver_epoch,
+        },
+    };
+    let usual = ProviderKind::Claude;
+    let input = ConversationInput {
+        channel: ChannelId::new(100),
+        parent: ChannelId::new(100),
+        usual: &usual,
+        agent,
+        text: "",
+        same_provider_only: false,
+        opener,
+    };
+    conversation_policy(Some(&config), settings, &input, owner).1
 }
 async fn judged_difficulty_with(
     settings: &AutoModelsConfig,
@@ -994,47 +1018,33 @@ async fn daily_personal_and_secretary_channels_never_pick_carbon_and_unlisted_mo
     for coding in ["project-agentdesk", "ch-work", "ch-lifecycle"] {
         assert!(work(coding), "{coding}");
     }
-    assert!(!channel_is_work(
-        Some(&fresh),
-        &defaults,
-        "ch-helper",
-        ChannelId::new(100)
-    ));
-    assert!(!channel_is_work(
-        Some(&fresh),
-        &defaults,
-        "ch-work",
-        ChannelId::new(55501)
-    ));
-    assert!(channel_is_work(
-        Some(&fresh),
-        &defaults,
-        "ch-work",
-        ChannelId::new(100)
-    ));
     let receiver = crate::services::tui_o::ownership::OwnershipGate::default();
-    let person = Opener::Person {
-        actor: UserId::new(7),
-        message_id: 1,
-        receiver_epoch: (&receiver, 1),
+    let usual = Claude;
+    let policy = |config: &Config, agent: &str, channel: u64, parent: u64| {
+        let input = ConversationInput {
+            channel: ChannelId::new(channel),
+            parent: ChannelId::new(parent),
+            usual: &usual,
+            agent,
+            text: "",
+            same_provider_only: false,
+            opener: Opener::Person {
+                actor: UserId::new(7),
+                message_id: 1,
+                receiver_epoch: (&receiver, 1),
+            },
+        };
+        conversation_policy(Some(config), &defaults, &input, Some(7))
     };
-    let is_sec = secretary_channel(Some(&fresh), "ch-helper", ChannelId::new(100));
-    assert!(!readable_channel(
-        is_sec,
-        &defaults,
-        "ch-helper",
-        &person,
-        &[],
-        Some(7)
-    ));
-    assert!(readable_channel(
-        is_sec,
-        &defaults,
-        "ch-helper",
-        &person,
-        &["ch-helper".into()],
-        Some(7)
-    ));
+    assert_eq!(policy(&fresh, "ch-helper", 100, 100), (false, false));
+    assert_eq!(policy(&fresh, "ch-work", 55501, 55501), (false, false));
+    assert_eq!(policy(&fresh, "ch-work", 100, 100), (true, true));
+    let mut allowed_helper = fresh.clone();
+    allowed_helper.discord.auto_reads_owner_text = vec!["ch-helper".into()];
+    assert_eq!(
+        policy(&allowed_helper, "ch-helper", 100, 100),
+        (false, true)
+    );
 
     let gemini_rows = [
         ("antigravity", "gemini-4-carbon-high", "high"),
@@ -1063,8 +1073,8 @@ async fn daily_personal_and_secretary_channels_never_pick_carbon_and_unlisted_mo
         );
     }
     assert_eq!(carbon_hits, 0);
-    for (agent, parent) in [("ch-helper", 100), ("ch-work", 55501)] {
-        let is_work = channel_is_work(Some(&fresh), &defaults, agent, ChannelId::new(parent));
+    for (agent, channel) in [("ch-helper", 100), ("ch-work", 55501)] {
+        let (is_work, _) = policy(&fresh, agent, channel, channel);
         for level in ["상", "극상"] {
             let [_, model, _] =
                 model_for_channel(&defaults, &Antigravity, is_work, level, &gemini_rows).unwrap();
@@ -1153,6 +1163,148 @@ async fn daily_personal_and_secretary_channels_never_pick_carbon_and_unlisted_mo
         ),
         (Claude, "claude-usual-fallback", "medium", "no_candidates")
     );
+}
+
+#[test]
+fn legacy_secretary_applies_to_posted_channel_only() {
+    use ProviderKind::{Antigravity, Claude};
+
+    let receiver = crate::services::tui_o::ownership::OwnershipGate::default();
+    let usual = Claude;
+    let rows = ["gemini-4-neon-high", "gemini-4-carbon-high"]
+        .map(|m| ["antigravity", m, "high"].map(str::to_owned));
+    let input = ConversationInput {
+        channel: ChannelId::new(55502),
+        parent: ChannelId::new(55501),
+        agent: "ch-work",
+        usual: &usual,
+        text: "빌드 오류를 조사해 줘",
+        same_provider_only: false,
+        opener: Opener::Person {
+            actor: UserId::new(7),
+            message_id: 1,
+            receiver_epoch: (&receiver, 1),
+        },
+    };
+    let mut config = Config::default();
+    for (listed, expected_work, expected_readable, expected_model) in [
+        ("55501", true, true, "gemini-4-carbon-high"),
+        ("55502", false, false, "gemini-4-neon-high"),
+    ] {
+        config.discord.secretary_channels = vec![listed.into()];
+        let (is_work, readable) =
+            conversation_policy(Some(&config), &config.discord.auto_models, &input, Some(7));
+        assert_eq!(
+            (is_work, readable),
+            (expected_work, expected_readable),
+            "listed={listed}"
+        );
+        let pick = model_for_channel(
+            &config.discord.auto_models,
+            &Antigravity,
+            is_work,
+            "상",
+            &rows,
+        )
+        .unwrap();
+        assert_eq!(pick[1], expected_model, "listed={listed}");
+    }
+    config.discord.auto_reads_owner_text = vec!["ch-work".into()];
+    assert_eq!(
+        conversation_policy(Some(&config), &config.discord.auto_models, &input, Some(7)),
+        (false, true)
+    );
+}
+
+#[test]
+fn configured_daily_build_coder_keeps_highest_tier() {
+    use crate::config::{AgentChannels, AgentDef, AgentKind};
+    use crate::config_live_reload::{install, test_live_guard};
+    use ProviderKind::{Antigravity, Claude};
+
+    let _guard = test_live_guard(crate::config::test_env_lock::acquire_shared_test_env_lock());
+    let receiver = crate::services::tui_o::ownership::OwnershipGate::default();
+    let usual = Claude;
+    let rows = ["gemini-4-neon-high", "gemini-4-carbon-high"]
+        .map(|m| ["antigravity", m, "high"].map(str::to_owned));
+    let person_input = |agent: &'static str, channel: u64| ConversationInput {
+        channel: ChannelId::new(channel),
+        parent: ChannelId::new(100),
+        agent,
+        usual: &usual,
+        text: "빌드 오류를 조사해 줘",
+        same_provider_only: false,
+        opener: Opener::Person {
+            actor: UserId::new(7),
+            message_id: 1,
+            receiver_epoch: (&receiver, 1),
+        },
+    };
+
+    let mut config = Config::default();
+    config.discord.auto_models.work_agents =
+        Some(vec!["ch-daily-build".into(), "ch-개인화".into()]);
+    install(config.clone());
+    for agent in ["ch-daily-build", "ch-개인화"] {
+        assert!(work(agent), "{agent}");
+        let input = person_input(agent, 100);
+        let (is_work, readable) =
+            conversation_policy(Some(&config), &config.discord.auto_models, &input, Some(7));
+        assert_eq!((is_work, readable), (true, false), "{agent}");
+        for level in ["상", "극상"] {
+            let pick = model_for_channel(
+                &config.discord.auto_models,
+                &Antigravity,
+                is_work,
+                level,
+                &rows,
+            )
+            .unwrap();
+            assert_eq!(pick[1], "gemini-4-carbon-high", "{agent} {level}");
+        }
+    }
+
+    let defaults = AutoModelsConfig::default();
+    let default_input = person_input("ch-daily-build", 100);
+    assert_eq!(
+        conversation_policy(None, &defaults, &default_input, Some(7)),
+        (false, false)
+    );
+
+    config.discord.secretary_channels = vec!["101".into()];
+    config.agents.push(AgentDef {
+        id: "ch-daily-build".into(),
+        kind: Some(AgentKind::Secretary),
+        o_home: None,
+        memory_group: None,
+        name: "Daily Secretary".into(),
+        name_ko: None,
+        provider: "claude".into(),
+        claude: Default::default(),
+        channels: AgentChannels::new(),
+        peer_keywords: Vec::new(),
+        peer_directory: true,
+        link_previews: false,
+        avatar_emoji: None,
+        preferred_intake_node_labels: None,
+    });
+    install(config.clone());
+    assert!(!work("ch-daily-build"));
+    for (agent, channel) in [("ch-daily-build", 100), ("ch-개인화", 101)] {
+        let input = person_input(agent, channel);
+        let (is_work, readable) =
+            conversation_policy(Some(&config), &config.discord.auto_models, &input, Some(7));
+        assert_eq!((is_work, readable), (false, false), "{agent} {channel}");
+        let pick = model_for_channel(
+            &config.discord.auto_models,
+            &Antigravity,
+            is_work,
+            "상",
+            &rows,
+        )
+        .unwrap();
+        assert_eq!(pick[1], "gemini-4-neon-high", "{agent} {channel}");
+    }
 }
 
 #[tokio::test]

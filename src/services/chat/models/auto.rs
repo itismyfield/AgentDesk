@@ -123,37 +123,31 @@ fn work_channel_with(settings: &AutoModelsConfig, agent: &str) -> bool {
         ))
         .unwrap()
     });
-    settings.is_work_agent(agent) && !PRIVATE_WORD.is_match(agent)
+    settings.is_work_agent(agent)
+        && (settings.work_agents.is_some() || !PRIVATE_WORD.is_match(agent))
 }
 
-fn secretary_channel(config: Option<&Config>, agent: &str, parent: ChannelId) -> bool {
-    config.is_some_and(|config| config.secretary_scope(parent.get(), Some(agent)).is_some())
-}
-
-fn channel_is_work(
+fn conversation_policy(
     config: Option<&Config>,
     settings: &AutoModelsConfig,
-    agent: &str,
-    parent: ChannelId,
-) -> bool {
-    !secretary_channel(config, agent, parent) && work_channel_with(settings, agent)
-}
-
-fn readable_channel(
-    secretary: bool,
-    settings: &AutoModelsConfig,
-    agent: &str,
-    opener: &Opener<'_>,
-    allowed: &[String],
+    input: &ConversationInput<'_>,
     owner: Option<u64>,
-) -> bool {
-    match opener {
+) -> (bool, bool) {
+    let secretary = config.is_some_and(|config| {
+        config
+            .secretary_scope(input.channel.get(), Some(input.agent))
+            .is_some()
+    });
+    let allowed = config.map_or(&[][..], |config| &config.discord.auto_reads_owner_text);
+    let is_work = !secretary && work_channel_with(settings, input.agent);
+    let readable = match input.opener {
         Opener::Routine => true,
         Opener::Person { actor, .. } => {
-            !secretary && settings.is_work_agent(agent) && !private(agent)
-                || owner == Some(actor.get()) && allowed.iter().any(|id| id == agent)
+            !secretary && settings.is_work_agent(input.agent) && !private(input.agent)
+                || owner == Some(actor.get()) && allowed.iter().any(|id| id == input.agent)
         }
-    }
+    };
+    (is_work, readable)
 }
 
 fn first_message(readable: bool, text: &str) -> Option<String> {
@@ -539,19 +533,7 @@ async fn choose(
         Some(shared) => shared.settings.read().await.owner_user_id,
         None => None,
     };
-    let allowed = config
-        .as_deref()
-        .map_or(&[][..], |config| &config.discord.auto_reads_owner_text);
-    let secretary = secretary_channel(config.as_deref(), input.agent, input.parent);
-    let is_work = channel_is_work(config.as_deref(), &settings, input.agent, input.parent);
-    let readable = readable_channel(
-        secretary,
-        &settings,
-        input.agent,
-        &input.opener,
-        allowed,
-        owner,
-    );
+    let (is_work, readable) = conversation_policy(config.as_deref(), &settings, input, owner);
     let settle = deadline - SAVE_MARGIN;
     let recheck = futures::future::join_all(verified.into_iter().map(|(p, profile)| async move {
         let current = timeout_at(settle, candidate_profile(registry, input, &p, danger)).await;
