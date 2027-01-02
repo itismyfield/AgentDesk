@@ -1,6 +1,7 @@
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use reqwest::{Method, RequestBuilder};
 use serde::Serialize;
 use serde_json::Value;
@@ -168,17 +169,37 @@ pub async fn schedule_prompt(body: &Value) -> Result<Value, IntakeFailure> {
     submit_intake("/api/routines", |request| request.json(body)).await
 }
 
-pub async fn hand_off(agent: &str, body: &Value) -> Result<Value, IntakeFailure> {
+pub async fn hand_off(
+    agent: &str,
+    body: &Value,
+    pressed_at: DateTime<Utc>,
+) -> Result<Value, IntakeFailure> {
     let agent = crate::services::session_forwarding::encode_path_segment(agent);
     let path = format!("/api/agents/{agent}/handoff");
-    let (name, secret) = human_press();
-    submit_intake(&path, |request| request.header(name, secret).json(body)).await
+    let press = human_press(pressed_at);
+    submit_intake(&path, |request| {
+        request.header(HUMAN_PRESS, press).json(body)
+    })
+    .await
 }
 
-pub fn human_press() -> (&'static str, &'static str) {
+pub const HUMAN_PRESS: &str = "x-agentdesk-human-press";
+
+fn press_secret() -> &'static str {
     static SECRET: OnceLock<String> = OnceLock::new();
-    let secret = SECRET.get_or_init(|| uuid::Uuid::new_v4().simple().to_string());
-    ("x-agentdesk-human-press", secret)
+    SECRET.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
+}
+
+pub fn human_press(at: DateTime<Utc>) -> String {
+    format!("{}.{}", press_secret(), at.timestamp_millis())
+}
+
+pub fn human_pressed_at(press: &str) -> Option<DateTime<Utc>> {
+    let (secret, at) = press.split_once('.')?;
+    if secret != press_secret() {
+        return None;
+    }
+    DateTime::from_timestamp_millis(at.parse().ok()?)
 }
 
 pub async fn stop_automation(id: &str) -> Result<Value, String> {
