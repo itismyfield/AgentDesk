@@ -1072,6 +1072,9 @@ impl Fold {
                             Err(error) if dialect.streams() && rpc::process_exit(&error, raw) => {
                                 RecordedTerminal::Exited
                             }
+                            Err(_) if prompt.explicit_stop == Some(true) && !prompt.cleared => {
+                                RecordedTerminal::Stop(StopReason::Cancelled)
+                            }
                             Err(error) => {
                                 self.media = crate::services::agy_acp::turn_outcome::media_failure(
                                     &error.message,
