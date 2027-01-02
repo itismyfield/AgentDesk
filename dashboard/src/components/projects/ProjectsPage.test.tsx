@@ -45,7 +45,8 @@ const options = () => ({
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
 const sourceUse = (revision = 12): PipelineUse => ({ name: "공통", project: "origin", revision, stages: ["implement", "review"], bind: {} });
-const server = { uses: [] as PipelineUse[], previousUses: [] as PipelineUse[], updates: [] as PipelineUseUpdate[], source: false, sourcePrivate: false, puts: [] as Reply[], stop: null as Project["control"] | null, stopReason: undefined as string | undefined, folders: {} as Record<string, string>, folderDenied: null as string | null, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, tasks: [] as TaskState[], items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
+const pairing = () => ({ pairing_id: "pair-1", display_code: "42", state: "pending", dm_state: "sent" });
+const server = { pairing: pairing(), uses: [] as PipelineUse[], previousUses: [] as PipelineUse[], updates: [] as PipelineUseUpdate[], source: false, sourcePrivate: false, puts: [] as Reply[], stop: null as Project["control"] | null, stopReason: undefined as string | undefined, folders: {} as Record<string, string>, folderDenied: null as string | null, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, tasks: [] as TaskState[], items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -62,6 +63,9 @@ function project(): Project {
 
 async function respond({ method, path, body }: Call): Promise<Reply> {
   const [url, query] = path.split("?");
+  if (url === "/api/user-session/pairings") return [201, { pairing: server.pairing }];
+  if (url.startsWith("/api/user-session/pairings/")) return [200, { pairing: server.pairing }];
+  if (url === "/api/user-session") return [200, { authenticated: true, user: null, expires_at: null }];
   if (server.fails && path.includes(server.fails)) return [400, { error: "bad" }];
   if (url === "/api/project-timeline") {
     const end = Date.parse("2026-12-25T18:00:00Z");
@@ -160,7 +164,7 @@ const show = (connected = true, entry = "/projects?id=p1", language: "ko" | "en"
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { uses: [], previousUses: [], updates: [], source: false, sourcePrivate: false, puts: [], folders: { studio: "/Volumes/Work/trees" }, folderDenied: null, stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, tasks: [], items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
+  Object.assign(server, { pairing: pairing(), uses: [], previousUses: [], updates: [], source: false, sourcePrivate: false, puts: [], folders: { studio: "/Volumes/Work/trees" }, folderDenied: null, stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, tasks: [], items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -1299,4 +1303,39 @@ it("hides newly imported preview content and refuses to save after the source be
   expect(button("저장").disabled).toBe(true);
   expect(calls.filter(c => c.method === "PUT")).toHaveLength(1);
   expect(button("초안 버리기").disabled).toBe(false);
+});
+
+it("connects the device and retries a shared stage preview and save after a session refusal", async () => {
+  const definition = { stages: stages(), roles, release_after: "implement" };
+  server.uses = [{ ...sourceUse(), stages: ["review"] }];
+  server.puts = [
+    [403, { error: "a user session or a registered X-Agent-Id is required", context: { reason: "actor_required" } }],
+    groupReply(definition, []),
+    [403, { error: "a user session is required", context: { reason: "user_session_required" } }],
+    groupReply(definition, [], false, 4),
+  ];
+  await openGraph();
+  calls = [];
+  await click(button("떼어 내기"));
+  await settle();
+  expect(document.querySelector('[data-testid="connect-device"]')).not.toBeNull();
+  expect(document.querySelector('[data-testid="connect-code"]')?.textContent).toBe("42");
+  expect(container.textContent).not.toContain("a user session or a registered X-Agent-Id is required");
+  server.pairing = { ...server.pairing, state: "approved" };
+  await settle(2500);
+  expect(document.querySelector('[data-testid="connect-device"]')).toBeNull();
+  expect(card("review")).not.toBeNull();
+  expect(calls.filter(c => c.method === "PUT").map(c => [c.body.dry_run, c.body.detach])).toEqual([[true, ["공통"]], [true, ["공통"]]]);
+
+  server.pairing = { pairing_id: "pair-2", display_code: "57", state: "pending", dm_state: "sent" };
+  await click(button("저장"));
+  await settle();
+  expect(document.querySelector('[data-testid="connect-code"]')?.textContent).toBe("57");
+  server.pairing = { ...server.pairing, state: "approved" };
+  await settle(2500);
+  expect(document.querySelector('[data-testid="connect-device"]')).toBeNull();
+  expect(server.revision).toBe(4);
+  expect(calls.filter(c => c.method === "PUT").map(c => [c.body.dry_run, c.body.detach])).toEqual([
+    [true, ["공통"]], [true, ["공통"]], [undefined, ["공통"]], [undefined, ["공통"]],
+  ]);
 });
