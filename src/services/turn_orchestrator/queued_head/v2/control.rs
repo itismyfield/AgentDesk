@@ -360,7 +360,10 @@ impl Owner {
             Terminal(outcome) => next.owe_queued(0..taken, outcome, at),
             ClaimEnd::HandOff | ClaimEnd::Transfer => {
                 if matches!(end, ClaimEnd::Transfer) {
-                    for bind in next.items[..taken].iter().flat_map(|item| &item.entry.binds) {
+                    for bind in next.items[..taken]
+                        .iter()
+                        .flat_map(|item| &item.entry.binds)
+                    {
                         next.admission_receipts.retain(|r| r != &bind.receipt);
                     }
                 } else {

@@ -295,8 +295,14 @@ pub async fn history_sweep_for_tests(
 ) -> (MessageId, Vec<MessageId>) {
     let message = message_id_with_age(1, Duration::from_secs(60));
     let text = "missed while the preferred node restarted";
-    let sources =
-        sweep_message_for_tests(root, shared, provider, channel_id, (message, HUMAN_ID, text)).await;
+    let sources = sweep_message_for_tests(
+        root,
+        shared,
+        provider,
+        channel_id,
+        (message, HUMAN_ID, text),
+    )
+    .await;
     (message, sources)
 }
 

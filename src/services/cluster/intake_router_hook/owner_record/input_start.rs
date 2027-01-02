@@ -18,7 +18,9 @@ pub struct StoredDelivery {
 impl StoredDelivery {
     fn checked(stored: Option<Self>) -> Result<Option<Self>, sqlx::Error> {
         if stored.as_ref().is_some_and(|row| !row.matches_input) {
-            return Err(sqlx::Error::Protocol("routed input source or body changed".into()));
+            return Err(sqlx::Error::Protocol(
+                "routed input source or body changed".into(),
+            ));
         }
         Ok(stored)
     }

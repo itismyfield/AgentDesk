@@ -1062,8 +1062,9 @@ async fn remote_login_wait_survives_catch_up_without_local_retry_or_delay_card_p
             "AGENTDESK_ROOT_DIR",
             source_root.path(),
         );
-        let mut source =
-            chat::discord_fixture::make_shared_data_for_tests_with_storage(f.shared.pg_pool.clone());
+        let mut source = chat::discord_fixture::make_shared_data_for_tests_with_storage(
+            f.shared.pg_pool.clone(),
+        );
         let other = Arc::get_mut(&mut source).unwrap();
         other.provider = f.provider.clone();
         other.token_hash = "source".into();
