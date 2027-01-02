@@ -267,11 +267,7 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
             )
         },
     );
-    assert!(
-        choices
-            .iter()
-            .any(|row| row == &["claude", "standard", "low"])
-    );
+    assert!(!choices.iter().any(|row| row[1] == "standard"));
     assert!(choices.iter().all(|row| {
         row[0] == "claude"
             && !["haiku", "luna", "helium", "alias"]
@@ -351,7 +347,7 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
 }
 
 #[test]
-fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
+fn auto_picks_company_by_weekly_lead_and_hardest_preference() {
     use ProviderKind::{Antigravity, Claude, Codex};
     let mut wrong = Vec::new();
     for (level, leads, usual, expected) in [
@@ -409,61 +405,40 @@ fn auto_picks_company_by_weekly_lead_and_model_by_difficulty() {
     assert_eq!(company(&[(Codex, None)], &Claude, "극상"), (0, "only"));
     assert!(wrong.is_empty(), "{wrong:#?}");
 
-    let offer = |provider: &ProviderKind, models: &[&str], levels: &[&str]| -> Vec<Candidate> {
-        models
-            .iter()
-            .flat_map(|model| levels.iter().map(move |level| (model, level)))
-            .map(|(model, level)| [provider.as_str(), *model, *level].map(str::to_owned))
-            .collect()
-    };
-    let claude = offer(&Claude, &["fable", "opus", "sonnet"], &effort::LEVELS[..5]);
-    let codex = offer(
-        &Codex,
-        &["gpt-6-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.2-sol"],
-        &effort::LEVELS,
-    );
-    let agy: Vec<Candidate> = ["neon-low", "neon-high", "neon-xhigh", "carbon-medium"]
-        .map(|name| {
-            let (_, level) = name.rsplit_once('-').unwrap();
-            [
-                "antigravity".into(),
-                format!("gemini-4-{name}"),
-                level.into(),
-            ]
-        })
-        .into();
-    for (provider, rows, expected) in [
+    let neon = "gemini-4-neon-high";
+    let carbon = "gemini-4-carbon-high";
+    let gemini = [carbon, neon, "gemini-4-flash", "gemini-4-pro"];
+    let astra = "gpt-6.3-astra";
+    let opus = "claude-opus-4-5";
+    for (provider, agent, models, expected) in [
+        (Antigravity, "personal-desk", gemini, [neon; 4]),
         (
-            Claude,
-            claude,
-            ["sonnet low", "sonnet medium", "fable high", "fable max"],
+            Antigravity,
+            "ch-lifecycle",
+            gemini,
+            [neon, neon, carbon, carbon],
         ),
         (
             Codex,
-            codex,
-            [
-                "gpt-6.2-sol low",
-                "gpt-6.2-sol medium",
-                "gpt-6.3-astra high",
-                "gpt-6.3-astra ultra",
-            ],
+            "personal-desk",
+            ["gpt-6-sol", "gpt-6-luna", "gpt-6.2-astra", astra],
+            [astra; 4],
         ),
         (
-            Antigravity,
-            agy,
-            [
-                "gemini-4-carbon-medium medium",
-                "gemini-4-carbon-medium medium",
-                "gemini-4-neon-high high",
-                "gemini-4-neon-xhigh xhigh",
-            ],
+            Claude,
+            "personal-desk",
+            ["fable", "haiku", opus, "sonnet"],
+            ["sonnet", "sonnet", opus, opus],
         ),
     ] {
+        let rows = models.map(|model| [provider.as_str(), model, "high"].map(str::to_owned));
         for (level, expected) in ["하", "중", "상", "극상"].into_iter().zip(expected) {
-            let [_, model, effort] = model_for(&provider, level, &rows).unwrap();
-            assert_eq!(format!("{model} {effort}"), expected, "{level}");
+            assert_eq!(
+                model_for(&provider, agent, level, &rows).map(|[_, model, _]| model),
+                Some(expected.to_owned()),
+                "{agent} {level}"
+            );
         }
-        assert!(model_for(&provider, "상", &rows[..1]).is_some());
     }
 }
 

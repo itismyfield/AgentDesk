@@ -1,12 +1,12 @@
 use super::{
     AUTO_DIFFICULTIES, AUTO_USUAL_DIFFICULTY, AutoTier, auto_models, effort, effort_capability,
-    in_auto_tier,
+    in_auto_tier, model_without_effort, named_effort,
 };
 pub use crate::db::agents::ConversationRoute;
 use crate::db::agents::{self, AutoPlan, ChannelAssignment};
 use crate::domain::{
     ids::{ChannelId, UserId},
-    provider::{ProviderKind, SettingMethod},
+    provider::ProviderKind,
 };
 use crate::services::chat::{models::launch::channel_launch_settings, status::HealthRegistry};
 use crate::services::decision_gate::{
@@ -133,13 +133,6 @@ fn first_message(readable: bool, text: &str) -> Option<String> {
 
 type Candidate = [String; 3];
 
-fn named_effort<'a>(provider: &ProviderKind, model: &'a str) -> Option<&'a str> {
-    let named = provider.session_feature(|f| f.effort) == Ok(SettingMethod::AcpOption);
-    named
-        .then(|| crate::services::agy_acp::effort_suffix(model))
-        .flatten()
-}
-
 fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> {
     let mut choices = Vec::new();
     for provider in providers.iter().filter(|p| p.is_supported()) {
@@ -157,7 +150,12 @@ fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> 
     choices
 }
 
-fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> Option<Candidate> {
+fn model_for(
+    provider: &ProviderKind,
+    agent: &str,
+    difficulty: &str,
+    rows: &[Candidate],
+) -> Option<Candidate> {
     let (_, _, tier, strength, _) = AUTO_DIFFICULTIES
         .iter()
         .find(|(name, ..)| *name == difficulty)?;
@@ -168,26 +166,26 @@ fn model_for(provider: &ProviderKind, difficulty: &str, rows: &[Candidate]) -> O
             .collect();
         Reverse((version.is_empty(), version))
     };
-    let named = |tier| {
-        rows.iter()
-            .filter(|[_, model, _]| in_auto_tier(provider, tier, model))
-            .min_by_key(|[_, model, _]| newest(model))
+    let tier = if provider
+        .descriptor()
+        .ok()?
+        .model_tiers
+        .highest_requires_work
+        && !work(agent)
+    {
+        AutoTier::Middle
+    } else {
+        *tier
     };
-    let other = match tier {
-        AutoTier::Highest => AutoTier::Middle,
-        _ => AutoTier::Highest,
-    };
-    let [_, lead, _] = named(*tier).or_else(|| named(other)).or(rows.first())?;
-    let family = |model: &str| {
-        named_effort(provider, model)
-            .and_then(|level| model.strip_suffix(level))
-            .unwrap_or(model)
-            .to_owned()
-    };
+    let [_, lead, _] = rows
+        .iter()
+        .filter(|[_, model, _]| in_auto_tier(provider, tier, model))
+        .min_by_key(|[_, model, _]| newest(model))?;
+    let family = model_without_effort(provider, lead);
     let rank = |level: &str| effort::LEVELS.iter().position(|known| *known == level);
     let wanted = strength.and_then(rank).unwrap_or(effort::LEVELS.len());
     rows.iter()
-        .filter(|[_, model, _]| family(model) == family(lead))
+        .filter(|[_, model, _]| model_without_effort(provider, model) == family)
         .min_by_key(|[_, _, level]| rank(level).unwrap_or(0).abs_diff(wanted))
         .cloned()
 }
@@ -534,7 +532,7 @@ async fn choose(
                 .filter(|[p, model, _]| p == provider.as_str() && !at_limit(&provider, model))
                 .cloned()
                 .collect();
-            let [_, model, effort] = model_for(&provider, &level, &offered)?;
+            let [_, model, effort] = model_for(&provider, input.agent, &level, &offered)?;
             Some((provider, profile, model, effort))
         })
         .collect();
