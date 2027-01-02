@@ -2041,6 +2041,7 @@ async fn a_shared_stage_is_edited_only_after_its_group_is_detached_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn enabling_screen_gate_blocks_legacy_landing_even_without_landing_metrics_pg() {
+    use crate::test_support::wait::await_within;
     let world = world::World::with(|source| {
         source["workspaces"]["lab"]["landing_rules"] =
             json!({"tools":["land"],"verifier":"check","input":"make.doc"});
@@ -2065,7 +2066,7 @@ async fn enabling_screen_gate_blocks_legacy_landing_even_without_landing_metrics
     for _ in 0..8 {
         engine.tick(&config).await.unwrap();
         for task in runner.round(&config).await.unwrap().1 {
-            task.await.unwrap();
+            await_within(task, WAIT_CAP).await.unwrap();
         }
         if item_runs(&world, "screen", "legacy")
             .await

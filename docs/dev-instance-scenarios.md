@@ -116,6 +116,10 @@ EOF
 ```
 
 - **볼 것**: `/projects` 목록에 프로젝트 카드(`화면 확인 샘플`, `1개 중 0개 끝남`)가 보이고, `/projects?id=screen-check-demo`에서 제어 막대(`일감 추가`, `프로젝트 시작`), 보기 탭(`보드`, `목록`, `타임라인`, `파이프라인`), `시작 전 1` 열의 일감 카드가 가로 넘침 없이 보이는지 확인한다.
+- **화면 확인(`screen_check`) 정의 저장 거절 확인**:
+  - `파이프라인` 탭(`/projects?id=<프로젝트 ID>`)이나 `POST /api/projects`·`PUT /api/projects/<id>/pipeline`에서 화면 확인(`screen_check`)이 켜진 정의의 필수 리뷰·시험·확인 단계(`review`·`check`·`confirm`)나 단계 연결(`needs`·`judges`·착지 연결)이 빠진 상태로 저장을 시도한다.
+  - 저장이 HTTP `422`로 거절되어 기존 정의가 유지되고, 편집기 상단 경고(`role="alert"`)에 저장 실패 안내(`저장하지 못했어요.`, `context.problems`의 `.screen_check`/`screen_gate_invalid` 안내 `화면 확인에 필요한 필수 리뷰, 시험, 확인 단계와 연결을 지정해 주세요.`)와 API 거절 이유(`screen_gate_missing` 또는 `screen_gate_invalid`)가 반환되는지 확인한다.
+  - 작업 공간 `landing_rules.screen_check: true`가 켜진 경우 착지 도구를 쓰는 정의에서 화면 확인 연결이 빠지거나 비분할 정의의 필수 단계에 `optional: true`가 붙어도 동일하게 저장이 거절되는지 확인한다.
 - **자주 틀리는 점**: 상세 주소는 `/projects/<id>`가 아니라 `/projects?id=<id>`다. `/projects/<id>`로 들어가면 없는 경로로 판정되어 `/home`으로 돌아간다. `POST /api/projects`는 `X-Agent-Id` 헤더가 없으면 `403 actor_required`가 나고, `pipeline` 정의의 `outputs` 값은 `commit`·`file`·`data`만 허용한다.
 
 ### 4. `agents-console` — 에이전트 목록·대화·스킬 (`/agents`)
