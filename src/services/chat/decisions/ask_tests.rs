@@ -270,6 +270,7 @@ mod forum {
         refuse_dm: bool,
         callbacks: usize,
         edits: Vec<Value>,
+        notices: Vec<Value>,
     }
 
     type Mock = Arc<Mutex<Forum>>;
@@ -726,6 +727,14 @@ mod forum {
                     post(acknowledge),
                 )
                 .route(
+                    "/api/v10/webhooks/{app}/{token}",
+                    post(async |State(mock): State<Mock>, Json(body): Json<Value>| {
+                        assert_ne!(body["flags"].as_u64().unwrap() & 64, 0);
+                        mock.lock().unwrap().notices.push(body);
+                        Json(message_json(1, discord_mock::BOT_ID, ""))
+                    }),
+                )
+                .route(
                     "/api/v10/webhooks/{app}/{token}/messages/@original",
                     axum::routing::patch(edit_answer),
                 )
@@ -785,6 +794,21 @@ mod forum {
                 servers: [server, gateway_server],
                 _root,
             }
+        }
+
+        async fn told(&self, click: &serenity::ComponentInteraction) -> Vec<String> {
+            let data = chat::Data {
+                shared: self.shared.clone(),
+                token: "test-token".into(),
+                provider: ProviderKind::Claude,
+            };
+            let ctx = bot_http::context(&self.shared.http).unwrap();
+            assert!(discussion::component(ctx, click, &data).await.unwrap());
+            let mut mock = self.mock.lock().unwrap();
+            let mut sent = std::mem::take(&mut mock.edits);
+            sent.append(&mut mock.notices);
+            let text = |body: Value| body["content"].as_str().unwrap().to_owned();
+            sent.into_iter().map(text).collect()
         }
 
         async fn ask(&self) -> Uuid {
@@ -2742,7 +2766,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_multi_pick_survives_a_restart_and_is_delivered_once_pg() {
-        use discussion::Selection::{Previous, Recorded, Undecided};
+        use discussion::Selection::{Previous, Recorded};
         let rig = Rig::new().await;
         let options: Vec<_> = (1..=25)
             .map(|n| json!({"label": format!("후보 {n}"), "recommended": n == 2}))
@@ -2772,10 +2796,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         picked.data.kind = serenity::ComponentInteractionDataKind::StringSelect {
             values: vec!["3".into(), "1".into()],
         };
-        for early in [&confirm, &picked] {
-            let answer = discussion::select(early, &rig.shared).await.unwrap();
-            assert_eq!(answer, Undecided);
-        }
+        let early = rig.told(&confirm).await;
+        assert!(
+            matches!(&early[..], [text] if text.starts_with("아직 확정하지 않았어요.")),
+            "{early:?}"
+        );
+        assert!(rig.told(&picked).await.is_empty());
         rig.sweep().await;
         assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
         let (text, _) = rig.starter();
@@ -2852,8 +2878,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 Some(button) => {
                     let handle = button["custom_id"].as_str().unwrap();
                     let pressed = click(&open, OWNER, handle, 800);
-                    let recorded = discussion::select(&pressed, &rig.shared).await.unwrap();
-                    assert_eq!(recorded, discussion::Selection::Recorded);
+                    assert!(rig.told(&pressed).await.is_empty());
+                    let held = format!("이미 {names} 선택을 기록했어요.");
+                    assert_eq!(rig.told(&pressed).await, [held]);
+                    let mut other = pressed.clone();
+                    other.user.id = STRANGER.into();
+                    assert_eq!(rig.told(&other).await, ["지금은 이 선택을 받을 수 없어요."]);
                 }
                 None => {
                     rig.says(OWNER, answer);
