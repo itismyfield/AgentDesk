@@ -149,15 +149,15 @@ impl QueueReleaseWatch {
         }
     }
 
-    pub fn arm(self, reason: &'static str) {
-        self.arm_until(std::future::pending(), reason);
+    pub fn arm(self, reason: &'static str) -> input_owner::refusal::Cause {
+        self.arm_until(std::future::pending(), reason)
     }
 
     pub fn arm_until(
         self,
         released: impl Future<Output = ()> + Send + 'static,
         reason: &'static str,
-    ) {
+    ) -> input_owner::refusal::Cause {
         let Self {
             shared,
             provider,
@@ -166,7 +166,7 @@ impl QueueReleaseWatch {
             mut config,
         } = self;
         let Some(owner) = shared.upgrade() else {
-            return;
+            return input_owner::refusal::Cause::CustodyRetry;
         };
         let slot = owner.restart.queue_release_waits.entry(channel);
         let wait = super::task_supervisor::spawn_observed("queued_gate_release", async move {
@@ -193,6 +193,7 @@ impl QueueReleaseWatch {
             previous.get().abort();
         }
         slot.insert(wait.abort_handle());
+        input_owner::refusal::Cause::CustodyRetry
     }
 }
 

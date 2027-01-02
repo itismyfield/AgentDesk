@@ -191,20 +191,38 @@ pub async fn start_owner_front(
             owner.hold_before_submit("refusal_not_posted").await;
             return Err(held(Cause::FrontChanged, "refusal_not_posted"));
         }
-        IntakeAdmission::ReplayDeferred(_) => {
-            let reason = NoKey::new(Cause::CustodyRetry, "owner_front_not_admitted");
-            owner.hold_before_submit_refusal(reason.clone()).await;
-            release.arm("queued_route_released");
-            return Err(Failure::veto(reason));
-        }
-        _ => {
+        IntakeAdmission::Blocked { reason } if !watched_blocked_reason(&reason) => {
             owner.hold_before_submit("owner_front_not_admitted").await;
-            release.arm("queued_route_released");
             return Err(held(Cause::FrontChanged, "owner_front_not_admitted"));
+        }
+        IntakeAdmission::ReplayDeferred(_)
+        | IntakeAdmission::WriterBlocked { .. }
+        | IntakeAdmission::DeferredOpenRoute { .. }
+        | IntakeAdmission::Blocked { .. } => {
+            let reason = NoKey::new(
+                release.arm("queued_route_released"),
+                "owner_front_not_admitted",
+            );
+            owner.hold_before_submit_refusal(reason.clone()).await;
+            return Err(Failure::veto(reason));
         }
     }
     owner.complete_locally().await;
     Ok(super::super::IntakeExecution::Executed)
+}
+
+fn watched_blocked_reason(
+    reason: &crate::services::cluster::intake_router_hook::IntakeBlockedReason,
+) -> bool {
+    use crate::services::cluster::intake_router_hook::IntakeBlockedReason as Blocked;
+    matches!(
+        reason,
+        Blocked::StaleSessionOwners { .. }
+            | Blocked::ConflictingLiveSessionOwners { .. }
+            | Blocked::OwnerProtocolIncompatible { .. }
+            | Blocked::OverrideUnavailable { .. }
+            | Blocked::RemoteOWriter { .. }
+    )
 }
 
 async fn turn_completed(
