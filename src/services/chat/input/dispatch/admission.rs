@@ -86,6 +86,7 @@ pub(super) async fn turn_mode_uploads(
 pub(super) async fn admit_after_remote_check(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
+    unread: Option<intake_route::RemoteWriter>,
 ) -> IntakeAdmission {
     use replay_admission::{ReplayDefer, ReplayPreflight};
     let self_instance_id =
@@ -102,7 +103,8 @@ pub(super) async fn admit_after_remote_check(
             &request.user_text,
         );
         let lookup = crate::logging::intake_stage::Span::start(message, "routed_source_pg");
-        let front = submission.owner.as_ref().map(|owner| {
+        let front = submission.owner.as_ref().filter(|_| unread.is_none());
+        let front = front.map(|owner| {
             let head = &owner.claim().front().1;
             let queue = &deps.shared.token_hash;
             use crate::services::session_host::surface_policy::uses_relay;
@@ -118,6 +120,15 @@ pub(super) async fn admit_after_remote_check(
             Ok(None) => "missing",
             Err(_) => "unreadable",
         });
+        if submission.owner.is_some()
+            && let Ok(Some(row)) = &stored
+            && row.waiting_on_peer(&self_instance_id)
+        {
+            return IntakeAdmission::HeldOnPeer;
+        }
+        if let Some(remote) = unread {
+            return writer_hold::leave_unread(remote);
+        }
         match stored {
             Ok(Some(stored)) if stored.writer_waiting => {
                 return IntakeAdmission::Transient(TransientIntake::WriterStarting, Vec::new());

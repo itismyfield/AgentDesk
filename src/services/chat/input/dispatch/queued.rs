@@ -164,6 +164,10 @@ pub async fn start_owner_front(
             super::boot_custody::watch_transient(deps, &submission, reason);
             return Err(held(Cause::CustodyRetry, "intake_transient_held"));
         }
+        IntakeAdmission::HeldOnPeer => {
+            owner.release_to_peer().await;
+            return Ok(super::super::IntakeExecution::Executed);
+        }
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate
         | IntakeAdmission::ConsumedToHold => {}
