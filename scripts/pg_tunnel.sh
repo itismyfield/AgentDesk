@@ -19,19 +19,13 @@ SSH_BASE_ARGS=(
     -N
     -T
     -o BatchMode=yes
-    -o ConnectTimeout=10
-    -o ServerAliveInterval=15
-    -o ServerAliveCountMax=3
+    -o ConnectTimeout=5
+    -o ServerAliveInterval=4
+    -o ServerAliveCountMax=2
     -o ExitOnForwardFailure=yes
 )
 EXPECTED_SSH_ARGS=(
-    -N
-    -T
-    -o BatchMode=yes
-    -o ConnectTimeout=10
-    -o ServerAliveInterval=15
-    -o ServerAliveCountMax=3
-    -o ExitOnForwardFailure=yes
+    "${SSH_BASE_ARGS[@]}"
     -L 127.0.0.1:15432:/tmp/.s.PGSQL.5432
 )
 
