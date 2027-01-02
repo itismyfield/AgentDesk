@@ -1,4 +1,4 @@
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -14,7 +14,7 @@ mod pull_requests;
 mod sub_issues;
 
 const ISSUE_JSON_FIELDS: &str =
-    "number,state,title,labels,body,url,closedAt,closedByPullRequestsReferences";
+    "number,state,stateReason,title,labels,body,url,closedAt,closedByPullRequestsReferences";
 const PRIMARY_FETCH_LIMIT: u32 = 100;
 const RECENTLY_CLOSED_FETCH_LIMIT: u32 = 50;
 const RECENTLY_CLOSED_LOOKBACK_DAYS: i64 = 30;
@@ -23,6 +23,8 @@ const RECENTLY_CLOSED_LOOKBACK_DAYS: i64 = 30;
 pub struct GhIssue {
     pub number: i64,
     pub state: String,
+    #[serde(default, rename = "stateReason")]
+    pub state_reason: Option<String>,
     pub title: String,
     #[serde(default)]
     pub labels: Vec<GhLabel>,
@@ -47,19 +49,138 @@ pub struct GhPullRequestReference {
     pub url: Option<String>,
 }
 
-pub async fn fetch_issues(repo: &str) -> Result<Vec<GhIssue>, String> {
-    let cutoff = Utc::now().date_naive() - ChronoDuration::days(RECENTLY_CLOSED_LOOKBACK_DAYS);
+pub struct FetchedIssues {
+    pub issues: Vec<GhIssue>,
+    watched: Vec<GhIssue>,
+    observed_at: DateTime<Utc>,
+}
+
+pub async fn fetch_issues(repo: &str, pool: Option<&PgPool>) -> Result<FetchedIssues, String> {
+    let observed_at = Utc::now();
+    let cutoff = observed_at.date_naive() - ChronoDuration::days(RECENTLY_CLOSED_LOOKBACK_DAYS);
     let search = format!("closed:>{} sort:updated-desc", cutoff.format("%Y-%m-%d"));
+    let waiting: Vec<i64> = if let Some(pool) = pool {
+        sqlx::query_scalar(
+            "SELECT DISTINCT (hold_condition->>'issue_number')::bigint FROM project_items
+             WHERE hold_condition->>'kind' = 'issue_closed'
+             AND lower(hold_condition->>'repo') = lower($1)",
+        )
+        .bind(repo)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("list waiting issues: {error}"))?
+    } else {
+        Vec::new()
+    };
     let mut issues = fetch_issue_batch(repo, "all", PRIMARY_FETCH_LIMIT, None).await?;
-    let recent_closed =
-        fetch_issue_batch(repo, "closed", RECENTLY_CLOSED_FETCH_LIMIT, Some(&search)).await?;
+    let (recent_closed, watched) = if waiting.is_empty() {
+        (
+            fetch_issue_batch(repo, "closed", RECENTLY_CLOSED_FETCH_LIMIT, Some(&search)).await?,
+            Vec::new(),
+        )
+    } else {
+        fetch_closed_with_waiting(repo, &search, &waiting).await?
+    };
     let mut seen: HashSet<i64> = issues.iter().map(|issue| issue.number).collect();
     issues.extend(
         recent_closed
             .into_iter()
             .filter(|issue| seen.insert(issue.number)),
     );
-    Ok(issues)
+    Ok(FetchedIssues {
+        issues,
+        watched,
+        observed_at,
+    })
+}
+
+async fn fetch_closed_with_waiting(
+    repo: &str,
+    search: &str,
+    waiting: &[i64],
+) -> Result<(Vec<GhIssue>, Vec<GhIssue>), String> {
+    let (owner, name) = parse_repo_owner_name(repo)?;
+    let mut query = format!(
+        "query($owner: String!, $name: String!, $search: String!) {{
+         search(type: ISSUE, query: $search, first: {RECENTLY_CLOSED_FETCH_LIMIT}) {{ nodes {{ ...IssueFields }} }}
+         repository(owner: $owner, name: $name) {{"
+    );
+    for number in waiting {
+        query.push_str(&format!(
+            " n{number}: issue(number: {number}) {{ number title state stateReason }}"
+        ));
+    }
+    query.push_str(
+        " } } fragment IssueFields on Issue {
+          number state stateReason title body url closedAt
+          labels(first: 100) { nodes { name } }
+          closedByPullRequestsReferences(first: 100, includeClosedPrs: true) { nodes { number url } }
+         }",
+    );
+    let args = [
+        "api",
+        "graphql",
+        "-f",
+        &format!("query={query}"),
+        "-f",
+        &format!("owner={owner}"),
+        "-f",
+        &format!("name={name}"),
+        "-f",
+        &format!("search=repo:{repo} is:issue is:closed {search}"),
+    ];
+    let output = super::run_gh_output(&args, None).await?;
+    let mut response: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("parse recent closed issues: {error}"))?;
+    let missing_alias = |error: &serde_json::Value| {
+        error["type"] == "NOT_FOUND"
+            && error["path"][0] == "repository"
+            && error["path"][1].as_str().is_some_and(|alias| {
+                alias
+                    .strip_prefix('n')
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .is_some_and(|id| waiting.contains(&id))
+            })
+    };
+    if !response["errors"].is_null()
+        && !response["errors"]
+            .as_array()
+            .is_some_and(|errors| errors.iter().all(missing_alias))
+    {
+        return Err(format!(
+            "read waiting and recent issues: {}",
+            response["errors"]
+        ));
+    }
+    if !output.status.success() && response["errors"].is_null() {
+        return Err(format!("gh exited with {}", output.status));
+    }
+    let mut data = response["data"].take();
+    let parse = |mut issue: serde_json::Value| {
+        for field in ["labels", "closedByPullRequestsReferences"] {
+            issue[field] = issue[field]["nodes"].take();
+        }
+        serde_json::from_value::<GhIssue>(issue).map_err(|error| error.to_string())
+    };
+    let recent = data["search"]["nodes"]
+        .as_array_mut()
+        .ok_or("missing recent closed issues")?
+        .drain(..)
+        .map(parse)
+        .collect::<Result<Vec<_>, _>>()?;
+    let watched = waiting
+        .iter()
+        .filter_map(|number| {
+            let issue = data["repository"][format!("n{number}")].take();
+            (!issue.is_null()).then(|| {
+                serde_json::from_value::<GhIssue>(issue).map_err(|error| error.to_string())
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if watched.len() < waiting.len() {
+        tracing::warn!("[github-sync] {repo}: waiting issue observation unavailable");
+    }
+    Ok((recent, watched))
 }
 
 async fn fetch_issue_batch(
@@ -132,9 +253,18 @@ fn mainline_issue_numbers_for_repo(repo: &str) -> Vec<i64> {
 pub async fn sync_github_issues_for_repo_pg(
     pool: &PgPool,
     repo: &str,
-    issues: &[GhIssue],
+    fetched: &FetchedIssues,
 ) -> Result<crate::db::campaigns::issue_sync::IssueSyncReport, String> {
-    sync_github_issues_for_repo_pg_with_adapter(pool, repo, issues, &GH).await
+    sync_github_issues_for_repo_pg_with_adapter_and_mainline(
+        pool,
+        repo,
+        &fetched.issues,
+        &GH,
+        mainline_issue_numbers_for_repo,
+        fetched.observed_at,
+        &fetched.watched,
+    )
+    .await
 }
 
 pub async fn sync_github_issues_for_repo_pg_with_adapter(
@@ -149,6 +279,8 @@ pub async fn sync_github_issues_for_repo_pg_with_adapter(
         issues,
         adapter,
         mainline_issue_numbers_for_repo,
+        Utc::now(),
+        &[],
     )
     .await
 }
@@ -159,6 +291,8 @@ async fn sync_github_issues_for_repo_pg_with_adapter_and_mainline<F>(
     issues: &[GhIssue],
     adapter: &dyn GitHubAdapter,
     mainline_scanner: F,
+    observed_at: DateTime<Utc>,
+    watched: &[GhIssue],
 ) -> Result<crate::db::campaigns::issue_sync::IssueSyncReport, String>
 where
     F: FnOnce(&str) -> Vec<i64> + Send + 'static,
@@ -181,12 +315,60 @@ where
         .bind(repo)
         .execute(pool)
         .await;
-    if let Err(error) = replace_open_issues(pool, repo, adapter).await {
+    if let Err(error) = replace_open_issues(pool, repo, adapter, issues, watched, observed_at).await
+    {
         tracing::warn!("[github-sync] {repo}: open issue snapshot kept: {error}");
+        let mut conn = pool.acquire().await.map_err(|error| error.to_string())?;
+        save_issue_states(&mut conn, repo, issues, watched, observed_at)
+            .await
+            .map_err(|error| format!("save github issue states: {error}"))?;
     }
     let campaign_nodes = campaign_nodes::sync_campaign_nodes(pool, repo, issues, adapter).await;
     updated.map_err(|error| format!("update last_synced_at: {error}"))?;
     Ok(campaign_nodes)
+}
+
+async fn save_issue_states(
+    conn: &mut sqlx::PgConnection,
+    repo: &str,
+    listed: &[GhIssue],
+    watched: &[GhIssue],
+    observed_at: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    let mut seen = HashSet::new();
+    let issues: Vec<_> = watched
+        .iter()
+        .chain(listed)
+        .filter(|issue| seen.insert(issue.number))
+        .collect();
+    let numbers: Vec<_> = issues.iter().map(|issue| issue.number).collect();
+    let titles: Vec<_> = issues.iter().map(|issue| issue.title.as_str()).collect();
+    let states: Vec<_> = issues
+        .iter()
+        .map(|issue| issue.state.to_uppercase())
+        .collect();
+    let reasons: Vec<_> = issues
+        .iter()
+        .map(|issue| issue.state_reason.as_deref())
+        .collect();
+    sqlx::query(
+        "INSERT INTO github_issue_states (repo_id, issue_number, state, state_reason, title, observed_at)
+         SELECT lower($1), number, state, reason, title, $6
+         FROM UNNEST($2::BIGINT[], $3::TEXT[], $4::TEXT[], $5::TEXT[]) i(number, title, state, reason)
+         ON CONFLICT (repo_id, issue_number) DO UPDATE
+         SET state = EXCLUDED.state, state_reason = EXCLUDED.state_reason, title = EXCLUDED.title,
+             observed_at = EXCLUDED.observed_at
+         WHERE github_issue_states.observed_at <= EXCLUDED.observed_at",
+    )
+    .bind(repo)
+    .bind(&numbers)
+    .bind(&titles)
+    .bind(&states)
+    .bind(&reasons)
+    .bind(observed_at)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 const UNREACHABLE: &str = "github_unreachable";
@@ -320,6 +502,9 @@ async fn replace_open_issues(
     pool: &PgPool,
     repo: &str,
     adapter: &dyn GitHubAdapter,
+    fetched: &[GhIssue],
+    watched: &[GhIssue],
+    observed_at: DateTime<Utc>,
 ) -> Result<(), String> {
     let read_at = Utc::now();
     let args = [
@@ -366,8 +551,14 @@ async fn replace_open_issues(
         .await
         .map_err(db)?
     {
-        return Ok(());
+        save_issue_states(&mut tx, repo, fetched, watched, observed_at)
+            .await
+            .map_err(db)?;
+        return tx.commit().await.map_err(db);
     }
+    save_issue_states(&mut tx, repo, fetched, watched, observed_at)
+        .await
+        .map_err(db)?;
     sqlx::query("DELETE FROM github_open_issues WHERE repo_id = $1 AND issue_number <> ALL($2)")
         .bind(&repo_id)
         .bind(&numbers)
@@ -388,6 +579,19 @@ async fn replace_open_issues(
     .bind(&urls)
     .bind(read_at)
     .bind(&labels)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    sqlx::query(
+        "INSERT INTO github_issue_states (repo_id, issue_number, state, title, observed_at)
+         SELECT repo_id, issue_number, 'OPEN', title, observed_at FROM github_open_issues WHERE repo_id = $1
+         ON CONFLICT (repo_id, issue_number) DO UPDATE
+         SET state = EXCLUDED.state,
+             state_reason = CASE WHEN github_issue_states.state = 'OPEN' THEN github_issue_states.state_reason END,
+             title = EXCLUDED.title, observed_at = EXCLUDED.observed_at
+         WHERE github_issue_states.observed_at <= EXCLUDED.observed_at",
+    )
+    .bind(&repo_id)
     .execute(&mut *tx)
     .await
     .map_err(db)?;

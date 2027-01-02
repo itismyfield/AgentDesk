@@ -114,6 +114,8 @@ pub enum Priority {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ItemInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Hold>,
     pub id: String,
     pub title: String,
     pub body: String,
@@ -235,6 +237,10 @@ pub enum Condition {
         pending: Option<bool>,
     },
     OwnerDevice {},
+    IssueClosed {
+        repo: String,
+        issue_number: i64,
+    },
     ItemReleased {
         uid: Uuid,
         #[serde(default, skip_serializing_if = "Option::is_none")]
