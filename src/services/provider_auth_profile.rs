@@ -385,7 +385,9 @@ pub fn validate_managed_profile_home_at(
     crate::config::test_instance::environment::validate_provider_home(provider.as_str(), home)
         .map_err(AuthProfileError::Io)?;
     validate_profile_id(profile_id)?;
-    let expected = extra_account_home_at(root, provider, profile_id);
+    let expected = instance_env::provider_home(provider.as_str())
+        .map_err(AuthProfileError::Io)?
+        .unwrap_or_else(|| extra_account_home_at(root, provider, profile_id));
     if home != expected {
         return Err(AuthProfileError::UnmanagedHomeForbidden {
             profile_id: profile_id.to_string(),
