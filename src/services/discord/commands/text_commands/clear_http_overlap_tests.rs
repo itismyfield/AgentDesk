@@ -391,6 +391,174 @@ mod channel_clear_api {
     }
 
     #[tokio::test]
+    async fn http_clear_resets_all_open_ais_only_for_an_untargeted_request_pg() {
+        use crate::db::agents::{channel_ai, finish_switch, has_open_session};
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+        };
+        use crate::db::dispatched_sessions::HookSessionUpsert;
+        use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
+        use crate::services::chat::{
+            adk_session, discord_fixture, outbound::registry::new_registry,
+        };
+        use std::sync::Arc;
+
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        config.server.auth_token = Some(AUTH.into());
+        config.agents = serde_json::from_value(json!([{
+            "id":"clear-entry", "name":"Clear", "provider":"claude",
+            "channels":{"claude":{"id":CHANNEL.to_string()}}
+        }]))
+        .unwrap();
+        config.discord.channel_ai_switch = vec!["clear-entry".into()];
+        for p in [Claude, Codex, Antigravity] {
+            config
+                .providers
+                .entry(p.as_str().into())
+                .or_default()
+                .tui_hosting = Some(false);
+        }
+        let _hosting = ForcedHosting::install(&config);
+        crate::config_live_reload::install(config.clone());
+        let channel = ChannelId::new(CHANNEL);
+        let id = channel.to_string();
+        let (posts, _rest) = test_rest::recording_mock(12551, CHANNEL).await;
+
+        enum Scope {
+            Targeted,
+            MissingRuntime,
+            All,
+        }
+        for scope in [Scope::Targeted, Scope::All, Scope::MissingRuntime] {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
+                .await
+                .unwrap();
+            let registry = Arc::new(new_registry());
+            let open = async |p: &str| has_open_session(&pool, CHANNEL, p).await.unwrap();
+            for provider in [Claude, Codex, Antigravity] {
+                let mut shared =
+                    discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+                let runtime = Arc::get_mut(&mut shared).unwrap();
+                runtime.health_registry = Arc::downgrade(&registry);
+                runtime.provider = provider.clone();
+                runtime.settings.get_mut().provider = provider.clone();
+                runtime.settings.get_mut().allowed_channel_ids = vec![CHANNEL];
+                runtime
+                    .http
+                    .cached_bot_token
+                    .set("test-token".into())
+                    .unwrap();
+                map_channel(&shared, channel, "clear-entry").await;
+                let key = adk_session::build_adk_session_key(&shared, channel, &provider, None)
+                    .await
+                    .unwrap();
+                let p = provider.as_str();
+                upsert_hook_session_with_identity_pg(
+                    &pool,
+                    HookSessionUpsert {
+                        session_key: &key,
+                        instance_id: None,
+                        agent_id: Some("clear-entry"),
+                        provider: p,
+                        status: "idle",
+                        session_info: None,
+                        model: None,
+                        tokens: None,
+                        cwd: None,
+                        thread_channel_id: None,
+                        channel_id: Some(&id),
+                        claude_session_id: (provider == Claude).then_some("old-claude"),
+                        raw_provider_session_id: Some("old-session"),
+                        turn_start_nonce: None,
+                        dispatched_origin: false,
+                    },
+                    Some(CanonicalSessionIdentity {
+                        kind: SessionIdentityKind::DiscordChannel,
+                        discord_token_hash: &shared.token_hash,
+                        channel_id: &id,
+                    }),
+                )
+                .await
+                .unwrap();
+                assert!(open(p).await, "{p} session was not opened");
+                if provider != Antigravity || !matches!(scope, Scope::MissingRuntime) {
+                    registry.register(p.into(), shared).await;
+                }
+            }
+            channel_ai(&pool, CHANNEL, CHANNEL, &Claude, Some(&Codex))
+                .await
+                .unwrap();
+            finish_switch(&pool, CHANNEL, &Claude, &Codex)
+                .await
+                .unwrap();
+            let app = crate::server::routes::cancel_route_test_app(
+                config.clone(),
+                Some(pool.clone()),
+                Some(registry.clone()),
+                "node-i12551",
+            );
+            match scope {
+                Scope::Targeted => {
+                    let (status, body) =
+                        post_clear(&app, json!({"reason":"only one","provider":"claude"})).await;
+                    assert_eq!(status, StatusCode::OK, "{body}");
+                    assert!(
+                        !open("claude").await && open("codex").await && open("antigravity").await,
+                        "{body}"
+                    );
+                    let forwarded = registry
+                        .clear_channel(
+                            channel,
+                            Some("codex"),
+                            "42",
+                            "/clear".into(),
+                            Some("/clear"),
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                    assert!(
+                        forwarded.cleared && forwarded.notice_message_id.is_none(),
+                        "{forwarded:?}"
+                    );
+                    assert!(!open("codex").await && open("antigravity").await);
+                }
+                Scope::MissingRuntime => {
+                    let (status, body) =
+                        post_clear(&app, json!({"reason":"missing runtime"})).await;
+                    assert!(
+                        !status.is_success() && body["cleared"] == false,
+                        "unreachable Antigravity must not be reported as cleared: {status} {body}"
+                    );
+                    assert!(open("antigravity").await);
+                }
+                Scope::All => {
+                    let (status, body) =
+                        post_clear(&app, json!({"reason":"reset shared conversation"})).await;
+                    assert_eq!(status, StatusCode::OK, "{body}");
+                    assert_eq!(body["cleared"], true, "{body}");
+                    assert_eq!(body["provider"], "codex", "{body}");
+                    assert_notice_posted(&posts, &body);
+                    for p in ["claude", "codex", "antigravity"] {
+                        assert!(!open(p).await, "{p} is still resumable: {body}");
+                    }
+                    let audits: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM audit_logs WHERE action='reset' AND actor='api:project-agentdesk'
+                         AND detail->>'reason'='reset shared conversation' AND detail->>'command'='POST /api/channels/{id}/clear'"
+                    ).fetch_one(&pool).await.unwrap();
+                    assert_eq!(audits, 3);
+                }
+            }
+            pool.close().await;
+            db.drop().await;
+        }
+    }
+
+    #[tokio::test]
     async fn http_clear_runs_the_text_clear_path_on_running_and_idle_channels_pg() {
         let _hosting = ForcedHosting::non_terminal("claude");
         let db = TestPostgresDb::create().await;
