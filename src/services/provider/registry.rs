@@ -125,7 +125,8 @@ pub mod fixture {
             supports_tui_hosting: false,
             system_prompt_transport: "none",
             model_tiers: crate::domain::provider::ModelTiers {
-                lowest: &[],
+                id_prefix: "",
+                highest_requires_work: false,
                 middle: &[],
                 highest: &[],
             },
