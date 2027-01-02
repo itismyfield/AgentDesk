@@ -424,13 +424,13 @@ async fn resume_inner(
         return Err(HostedResumeError::TransitionBusy);
     }
     use SessionFile::*;
-    let agy = *provider == ProviderKind::Antigravity;
     let method = provider
         .session_feature(|f| f.resume)
         .map_err(|_| resume_refusal())?;
+    let stream_only = !provider.supports_tui_hosting();
     let target = match select(&shared, provider, channel).await {
         Selected::Target(target) => target,
-        Selected::Vacant if agy => return Err(HostedResumeError::NoPreviousSession),
+        Selected::Vacant if stream_only => return Err(HostedResumeError::NoPreviousSession),
         _ => return Err(resume_refusal()),
     };
     if target.dispatch.is_some() {
@@ -451,7 +451,7 @@ async fn resume_inner(
         Some((endpoint, node)) => {
             target.record.location.as_ref().is_some_and(|location| {
                 location.execution_node == *node && location.endpoint_config_key == *endpoint
-            }) || (agy || recorded) && !target.live()
+            }) || (stream_only || recorded) && !target.live()
         }
         None => recorded && target.record.direct,
     };
@@ -463,7 +463,7 @@ async fn resume_inner(
             HostedState::Bound | HostedState::Retired
         )
         || !placed
-        || (agy || recorded)
+        || (stream_only || recorded)
             && crate::services::turn_host::expected_owner(
                 provider,
                 channel.get(),
@@ -477,8 +477,8 @@ async fn resume_inner(
     session_termination::require_resume_idle(&shared, channel, &target.record.execution_nonce)
         .await
         .map_err(resume_close_error)?;
-    match (agy, method) {
-        (true, Conversations) | (false, Projects | Rollouts) if agy || recorded => {
+    match (stream_only, method) {
+        (true, Conversations) | (false, Projects | Rollouts) if stream_only || recorded => {
             return resume_recorded(&shared, &target, &request, &epoch, idle).await;
         }
         (false, Projects | Rollouts) => (),
@@ -1250,7 +1250,7 @@ fn subject(switch: &Option<Switch>) -> Option<&'static str> {
 
 async fn carried(target: &Target, operation: String) -> Result<Option<EffortResume>, String> {
     let record = target.record.clone();
-    if !record.is_recorded() && record.owner.provider != ProviderKind::Antigravity.as_str() {
+    if !record.is_recorded() && !ProviderKind::stream_only_canonical_id(&record.owner.provider) {
         return tokio::task::spawn_blocking(move || moved_conversation(&record, operation))
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
