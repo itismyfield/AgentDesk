@@ -224,6 +224,7 @@ impl Case {
             }
             (slot.made, slot.failing) = match run.outcome {
                 Some(Outcome::Passed) => (Some(index), None),
+                _ if slot.made.is_some() => continue,
                 Some(Outcome::Failed) if run.attempt > reset => (None, Some(index)),
                 Some(Outcome::Failed | Outcome::Rejected) => (None, None),
                 _ => continue,

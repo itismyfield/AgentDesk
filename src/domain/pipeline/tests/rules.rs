@@ -721,6 +721,68 @@ fn a_cancelled_dead_hold_leaves_an_appealed_stage_to_its_appeal() {
     assert_eq!(flow.run(flow.only("compose")).kind, Kind::Limit);
 }
 
+fn merge_sent_back() -> (Flow, Value) {
+    let mut flow = until(Flow::new("code", 0), "land");
+    let landed = json!({"status": "ok", "outputs": {"pr": {"pr": 123}}});
+    flow.settle(flow.only("land"), landed.clone()).unwrap();
+    let mut flow = until(flow, "merge");
+    flow.miss("merge", "default", &[]);
+    (flow, landed)
+}
+
+#[test]
+fn the_same_landing_after_a_failed_merge_counts_only_when_a_new_merge_fails() {
+    let (mut flow, landed) = merge_sent_back();
+    let judged = ["implement", "ci", "devverify"].map(|stage| flow.works(stage));
+    for round in 2..=5 {
+        flow.settle(flow.only("land"), landed.clone()).unwrap();
+        flow.plan();
+        let trace = flow.trace();
+        assert_eq!(flow.works("merge"), round, "{trace:#?}");
+        let back = flow.at("land", "").into_iter();
+        let back = back.filter(|run| run.ended(Outcome::Rejected)).count();
+        assert_eq!((back, flow.asks("land")), (round - 1, 0), "{trace:#?}");
+        flow.miss("merge", "default", &[]);
+    }
+    let asked = flow.run(flow.only("land"));
+    assert_eq!(asked.kind, Kind::Limit, "{:#?}", flow.trace());
+    let again = ["implement", "ci", "devverify"].map(|stage| flow.works(stage));
+    assert_eq!(again, judged);
+}
+
+#[test]
+fn redoing_a_failed_tool_stage_runs_that_stage_alone() {
+    let (mut flow, landed) = merge_sent_back();
+    flow.miss("land", "default", &[]);
+    let relanding = flow.only("land");
+    flow.case.redo("merge", "", "합치기만 다시").unwrap();
+    assert_eq!(flow.plan().cancel, [relanding]);
+    flow.only("merge");
+    assert_eq!(flow.settle(relanding, landed.clone()), Ok(true));
+    flow.miss("merge", "default", &[]);
+    while flow.asks("land") == 0 {
+        flow.settle(flow.only("land"), landed.clone()).unwrap();
+        flow.plan();
+        flow.miss("merge", "default", &[]);
+    }
+    let asked = flow.only("land");
+    let before = ["implement", "land", "ci", "merge"].map(|stage| flow.works(stage));
+    flow.case.redo("merge", "", "합치기만 다시").unwrap();
+    flow.plan();
+    assert_eq!(flow.run(asked).outcome, Some(Outcome::Superseded));
+    flow.pass("merge");
+    flow.only("deploy");
+    let after = ["implement", "land", "ci", "merge"].map(|stage| flow.works(stage));
+    assert_eq!(after, [before[0], before[1], before[2], before[3] + 1]);
+    flow.miss("deploy", "main_red", &[]);
+    flow.case.redo("deploy", "", "배포만 다시").unwrap();
+    flow.plan();
+    flow.only("deploy");
+    assert_eq!((flow.works("implement"), flow.works("deploy")), (2, 2));
+    let again = flow.case.redo("ci", "", "통과한 검사").unwrap_err();
+    assert_eq!(again.code, "nothing_to_redo");
+}
+
 #[test]
 fn a_failed_verification_after_an_ordinary_merge_still_rebuilds() {
     let mut flow = until(Flow::new("code", 0), "verify");
@@ -776,4 +838,24 @@ fn a_cloud_run_keeps_its_deadline_seat_and_stop_boundary() {
     assert_eq!(flow.run(id).check_after, next);
     assert_eq!(flow.run(id).evidence["cancel"], true);
     assert!(flow.run(id).open());
+}
+
+#[test]
+fn a_shared_review_sends_work_back_to_the_bound_maker_and_asks_after_three_misses() {
+    let mut flow = Flow::of(super::definition::shared_game(), "agentdesk", 0);
+    flow.plan();
+    flow.pass("plan");
+    flow.choose("plan_ok", "good");
+    for round in 1..=3 {
+        for place in ["build", "precheck", "editor", "art_review"] {
+            flow.pass(place);
+        }
+        assert_eq!(flow.works("build"), round);
+        let skip = flow.only("review");
+        let judged = json!({"status": "ok", "measures": {"skip": false}});
+        flow.settle(skip, judged).unwrap();
+        flow.plan();
+        flow.miss("review", "default", &[]);
+    }
+    assert_eq!((flow.works("build"), flow.asks("build")), (3, 1));
 }

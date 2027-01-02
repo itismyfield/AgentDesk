@@ -14,11 +14,35 @@ pub(crate) struct AgentTurnStopResponse {
     status: &'static str,
 }
 
+#[derive(Default, serde::Deserialize)]
+struct StopAgentTurnBody {
+    channel_id: Option<String>,
+}
+
 pub async fn stop_agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
     dashboard: Option<axum::Extension<crate::api_caller_observability::DashboardAction>>,
+    body: axum::body::Bytes,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let requested_channel = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        let parsed = match serde_json::from_slice::<StopAgentTurnBody>(&body) {
+            Ok(parsed) => parsed,
+            Err(_) => return respond::error(StatusCode::BAD_REQUEST, "invalid_body"),
+        };
+        match parsed.channel_id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return respond::error(StatusCode::BAD_REQUEST, "invalid_channel_id");
+                }
+                Some(trimmed.to_owned())
+            }
+            None => None,
+        }
+    };
     let Some(pool) = state.pg_pool_ref() else {
         return respond::pool_unavailable();
     };
@@ -34,6 +58,23 @@ pub async fn stop_agent_turn(
         Ok(session) => session,
         Err(error) => return query_error(error),
     };
+    if let Some(requested) = requested_channel.as_deref()
+        && let Some(active) = session.as_ref()
+        && active.runtime_channel_id.as_deref().is_none_or(|channel| {
+            !super::super::agents_turn_target::channel_identifier_matches(channel, requested)
+        })
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "error": "active turn belongs to another channel",
+                "code": "channel_mismatch",
+                "agent_id": id,
+                "channel_id": requested,
+            })),
+        );
+    }
 
     let origins = if dashboard.is_some()
         && let Some(session) = session.as_ref().filter(|s| s.is_working)

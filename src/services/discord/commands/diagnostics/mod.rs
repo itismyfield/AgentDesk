@@ -196,12 +196,11 @@ pub(crate) async fn cmd_status(
 
 pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let (mut text, details) = build_status_report(
-        &ctx.data().shared,
-        &ctx.data().provider,
-        ids::channel_id(ctx.channel_id()),
-    )
-    .await;
+    let channel = ids::channel_id(ctx.channel_id());
+    let (user, name) = (ids::user_id(ctx.author().id), &ctx.author().name);
+    let selected = ctx.data().selected_for_command(channel, user, name).await?;
+    let data = selected.as_ref().unwrap_or(ctx.data());
+    let (mut text, details) = build_status_report(&data.shared, &data.provider, channel).await;
     if let Some(pool) = &ctx.data().shared.pg_pool
         && let Some((next, Some(old))) =
             crate::db::agents::channel_selection(pool, ctx.channel_id().get()).await?

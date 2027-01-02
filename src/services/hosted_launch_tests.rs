@@ -190,6 +190,86 @@ fn hosted_launch_gate_needs_an_owned_ready_channel_with_a_checkpoint_and_changes
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn an_owned_accepting_writer_stays_ready_across_a_checkpoint_publication() {
+    use crate::services::tui_o::cutover::test_override::force_channels;
+    use crate::services::tui_o::store::STORE_DIR_NAME;
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+    use std::os::unix::fs::MetadataExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let (channel, kind) = (7, RuntimeHandoffKind::ClaudeTui);
+    let (store, era) = o_store_for_test(root.path(), &[channel]);
+    store
+        .open_channel(&era, channel)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(5)
+        .unwrap();
+    let ready_at = |path: &Path| {
+        let _owned = force_channels(&[(channel, kind)]);
+        let _accepts = force_writer_accepts(Some(true));
+        o_ready_at(Some(path), channel, kind)
+    };
+    assert!(ready_at(root.path()));
+
+    let dir = root.path().join(STORE_DIR_NAME).join(channel.to_string());
+    let publication = std::fs::File::open(&dir).unwrap();
+    publication.lock().unwrap();
+    let inode = publication.metadata().unwrap().ino().to_string();
+    let pid = std::process::id().to_string();
+    let reader_root = root.path().to_path_buf();
+    let reader = std::thread::spawn(move || {
+        let _owned = force_channels(&[(channel, kind)]);
+        let _accepts = force_writer_accepts(Some(true));
+        o_ready_at(Some(&reader_root), channel, kind)
+    });
+    let started = std::time::Instant::now();
+    let mut timed_out = false;
+    let queued = loop {
+        if std::fs::read_to_string("/proc/locks")
+            .unwrap()
+            .lines()
+            .any(|line| {
+                let tokens: Vec<_> = line.split_whitespace().take(7).collect();
+                matches!(
+                    tokens.as_slice(),
+                    [_, "->", "FLOCK", _, "READ", lock_pid, dev_inode]
+                        if *lock_pid == pid
+                            && matches!(
+                                dev_inode.split(':').collect::<Vec<_>>().as_slice(),
+                                [_, _, lock_inode] if *lock_inode == inode
+                            )
+                )
+            })
+        {
+            break true;
+        }
+        if reader.is_finished() {
+            break false;
+        }
+        if started.elapsed() >= WAIT_CAP {
+            timed_out = true;
+            break false;
+        }
+        std::thread::yield_now();
+    };
+    drop(publication);
+    let ready = join_within(reader, WAIT_CAP);
+    assert!(!timed_out, "no shared waiter for the locked channel");
+    assert!(ready, "the completed publication is still seeded");
+    assert!(
+        queued,
+        "the checkpoint must not be read through an active publication"
+    );
+    std::fs::write(dir.join("source_refresh"), b"{}").unwrap();
+    assert!(
+        !ready_at(root.path()),
+        "an interrupted publication is not ready"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_late_reserved_channel_is_not_o_owned_for_a_hosted_turn() {

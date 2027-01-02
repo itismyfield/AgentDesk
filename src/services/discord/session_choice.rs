@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::decisions::publication::mention;
 use super::http::{
-    dispatch_channel_card, dispatch_channel_edit_as, dispatch_channel_files, is_archived_thread,
+    dispatch_channel_card, dispatch_channel_files, is_archived_thread, patch_message,
 };
 use super::questions::Refused;
 use super::questions::accept::{
@@ -190,7 +190,7 @@ impl Row {
         let pending = card.shown < card.revision;
         if pending && !*archived {
             let (channel, message) = (ChannelId::new(card.channel), MessageId::new(card.message));
-            match dispatch_channel_edit_as::<Value>(http, channel, message, card.body()?).await {
+            match patch_message::<Value>(http, channel, message, card.body()?, None).await {
                 Ok(sent)
                     if card.state == State::Open
                         && card.prompt.choices.contains(&Answer::AllowOnce)

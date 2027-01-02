@@ -153,16 +153,8 @@ impl<B: BindingEvents> Sources<B> {
                 CaptureOutcome::Anomaly(anomaly) => {
                     let (kind, detail) = (anomaly.kind, anomaly.detail);
                     if kind == SourceAnomalyKind::Missing {
-                        return if !deriver.has_unsealed() && self.retire_archived(writer, index)? {
-                            Ok(())
-                        } else if self.reader_config.is_some() {
-                            self.cleanup_missing(writer, index, SystemTime::now())
-                        } else {
-                            Err(WriterAlarm::HaltedMissingSource {
-                                source: self.readers[index].source.clone(),
-                                detail: format!("source {kind:?}: {detail}"),
-                            })
-                        };
+                        let unsealed = deriver.has_unsealed();
+                        return self.settle_missing(writer, index, SystemTime::now(), unsealed);
                     }
                     if matches!(
                         kind,
