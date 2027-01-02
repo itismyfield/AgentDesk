@@ -77,13 +77,25 @@ async fn autocomplete_skill<'a>(
         if !super::autocomplete::authorized(ctx).await {
             return Vec::new();
         }
+        let Ok(selected) = ctx
+            .data()
+            .selected_for_command(
+                ids::channel_id(ctx.channel_id()),
+                ids::user_id(ctx.author().id),
+                &ctx.author().name,
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        let data = selected.as_ref().unwrap_or(ctx.data());
         let builtins = [
             ("health", "서버 상태"),
             ("status", "채널 상태"),
             ("stop", "작업 중지 (진행 중인 작업)"),
             ("help", "명령 안내"),
         ];
-        let skills = ctx.data().shared.skills_cache.read().await;
+        let skills = data.shared.skills_cache.read().await;
         builtins
             .into_iter()
             .map(|(name, description)| (name.to_string(), description.to_string()))
