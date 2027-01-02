@@ -258,6 +258,21 @@ fn command_receivers<'a>(
         .collect()
 }
 
+async fn answer_interaction(
+    ctx: &serenity::Context,
+    event: &Interaction,
+    notice: &str,
+) -> serenity::Result<()> {
+    let reply = if event.as_autocomplete().is_some() {
+        Response::Autocomplete(serenity::CreateAutocompleteResponse::new())
+    } else {
+        Response::Message(text_reply::response().content(notice).ephemeral(true))
+    };
+    ctx.http
+        .create_interaction_response(event.id(), event.token(), &reply, Vec::new())
+        .await
+}
+
 impl CommandBot {
     pub(super) fn new(
         registry: Arc<status::HealthRegistry>,
@@ -486,8 +501,7 @@ impl CommandBot {
                 if tokio::time::timeout_at(deadline.into(), receiving).await != Ok(Ok(false)) {
                     tokio::time::sleep_until(deadline.into()).await;
                 }
-                self.answer_interaction(ctx, event, message_menu::PRESS_AGAIN)
-                    .await;
+                let _ = answer_interaction(ctx, event, message_menu::PRESS_AGAIN).await;
             }
             return;
         }
@@ -534,7 +548,7 @@ impl CommandBot {
             Err(_) => (UNAVAILABLE, "routing_deadline"),
         };
         tracing::warn!(%channel, command = name, component = event.as_message_component().is_some(), reason, "Command interaction refused");
-        self.answer_interaction(ctx, event, notice).await;
+        let _ = answer_interaction(ctx, event, notice).await;
     }
 
     async fn receiving(&self, event: &Interaction, opener: &str) -> Result<bool, String> {
@@ -543,18 +557,6 @@ impl CommandBot {
         Ok(command_receivers(&nodes, event)
             .iter()
             .any(|id| gateway_holder::gateway_instance_tag(id) == opener))
-    }
-
-    async fn answer_interaction(&self, ctx: &serenity::Context, event: &Interaction, notice: &str) {
-        let reply = if event.as_autocomplete().is_some() {
-            Response::Autocomplete(serenity::CreateAutocompleteResponse::new())
-        } else {
-            Response::Message(text_reply::response().content(notice).ephemeral(true))
-        };
-        let _ = ctx
-            .http
-            .create_interaction_response(event.id(), event.token(), &reply, Vec::new())
-            .await;
     }
 
     async fn run(&self, ctx: &serenity::Context, event: &Interaction, data: &Data, name: &str) {

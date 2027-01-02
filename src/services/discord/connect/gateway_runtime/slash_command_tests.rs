@@ -497,9 +497,9 @@ fn failed_event(kind: &str, answered: bool) -> (String, Vec<Value>) {
                 let payload = match kind {
                     "button" => json!({"custom_id":"a2c:private-id:1", "component_type":2}),
                     "select" => json!({"custom_id":"a2c:private-id:2", "component_type":3,
-                        "values":["private-input"]}),
+                        "values":["private-choice"]}),
                     "modal" => json!({"custom_id":"a2m:private-id:3", "components":[
-                        {"type":1,"components":[{"type":4,"custom_id":"comment","value":"private-input"}]}]}),
+                        {"type":1,"components":[{"type":4,"custom_id":"comment","value":"private-note"}]}]}),
                     _ => unreachable!(),
                 };
                 let interaction: Interaction = serde_json::from_value(json!({
@@ -531,6 +531,20 @@ fn failed_event(kind: &str, answered: bool) -> (String, Vec<Value>) {
                     let cause = match event {
                         serenity::FullEvent::Message { new_message } => {
                             anyhow::anyhow!("disk full for {}", new_message.content)
+                        }
+                        serenity::FullEvent::InteractionCreate {
+                            interaction: Interaction::Modal(_),
+                        } => {
+                            anyhow::anyhow!("disk full for private-note")
+                        }
+                        serenity::FullEvent::InteractionCreate {
+                            interaction: Interaction::Component(c),
+                        } if matches!(
+                            c.data.kind,
+                            serenity::ComponentInteractionDataKind::StringSelect { .. }
+                        ) =>
+                        {
+                            anyhow::anyhow!("disk full for private-choice")
                         }
                         _ => anyhow::anyhow!("disk full"),
                     };
