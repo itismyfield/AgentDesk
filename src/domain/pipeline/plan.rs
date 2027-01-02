@@ -321,7 +321,8 @@ impl Case {
         let targets = run.input.ask.as_ref().and_then(|ask| ask.targets.as_ref());
         slots.get(&run.instance_key).is_none_or(|slot| {
             let moved = slot.input.is_some() && !run.fits(&slot.digest);
-            moved || slot.exempt || targets.is_some() && targets != slot.appeal.as_ref()
+            let spare = slot.made.is_some() && slot.appeal.is_none();
+            moved || slot.exempt || spare || targets.is_some() && targets != slot.appeal.as_ref()
         })
     }
 

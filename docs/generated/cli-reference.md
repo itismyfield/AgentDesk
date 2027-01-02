@@ -81,7 +81,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
 | [`agentdesk project artifact put`](#agentdesk-project-artifact-put) | Upload a file and print its hash |  |
 | [`agentdesk project item`](#agentdesk-project-item) | Change one item |  |
-| [`agentdesk project item redo`](#agentdesk-project-item-redo) | Send one finished stage back to be made again |  |
+| [`agentdesk project item redo`](#agentdesk-project-item-redo) | Send one finished stage back to be made again, or run one failed tool stage again |  |
 | [`agentdesk project item wait`](#agentdesk-project-item-wait) | Hold an item until a condition is met, or clear the hold |  |
 | [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 
@@ -759,12 +759,12 @@ Usage: `agentdesk project item <COMMAND>`
 
 Subcommands:
 
-- `redo` — Send one finished stage back to be made again
+- `redo` — Send one finished stage back to be made again, or run one failed tool stage again
 - `wait` — Hold an item until a condition is met, or clear the hold
 
 #### `agentdesk project item redo`
 
-Send one finished stage back to be made again
+Send one finished stage back to be made again, or run one failed tool stage again
 
 Usage: `agentdesk project item redo [OPTIONS] <PROJECT> <ITEM>`
 
@@ -772,7 +772,7 @@ Usage: `agentdesk project item redo [OPTIONS] <PROJECT> <ITEM>`
 |---|---|---|---|
 | `<PROJECT>` | `String` |  |  |
 | `<ITEM>` | `String` |  |  |
-| `--stage <STAGE>` (required) | `String` |  | Stage that made the result |
+| `--stage <STAGE>` (required) | `String` |  | Stage that made the result, or the tool stage that failed |
 | `--key <KEY>` | `String` | `` | Element key of a repeated stage |
 | `--reason <REASON>` (required) | `String` |  | What the next round has to fix |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |

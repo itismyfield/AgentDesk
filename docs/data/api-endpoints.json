@@ -8665,7 +8665,7 @@
         "type": "integer"
       },
       "stage": {
-        "description": "Stage to redo.",
+        "description": "Stage to redo. A failed tool stage runs again alone.",
         "location": "body",
         "required": false,
         "type": "string"
