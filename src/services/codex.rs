@@ -416,14 +416,10 @@ pub fn compose_codex_developer_instructions(
     system_prompt: Option<&str>,
     _allowed_tools: Option<&[String]>,
 ) -> Option<String> {
-    system_prompt
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|system_prompt| {
-            format!(
-                "{system_prompt}\n\nThese instructions are authoritative for this turn. Follow them over any generic assistant persona unless the user explicitly asks to inspect or compare them."
-            )
-        })
+    use crate::domain::provider::{
+        CODEX_DEVELOPER_INSTRUCTIONS_SUFFIX, compose_developer_instructions,
+    };
+    compose_developer_instructions(system_prompt, CODEX_DEVELOPER_INSTRUCTIONS_SUFFIX)
 }
 
 #[cfg(test)]
