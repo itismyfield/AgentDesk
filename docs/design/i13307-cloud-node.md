@@ -203,4 +203,11 @@ workspaces:
 세션은 마지막 답의 `ADK_CLOUD_DIFF_BEGIN`과 `ADK_CLOUD_DIFF_END` 사이에 실행 번호(`run`), 기준 커밋(`base`), 원본 diff의 `sha256`, Base64로 인코딩한 `diff`를 순서대로 적는다.
 어댑터는 실행 번호와 기준 커밋이 맞고 디코딩한 diff가 비어 있지 않으며 해시가 일치하면 `diff`와 `report`를 서버에 넘긴다.
 
+## ⑨ 맥북 Antigravity 클라우드 어댑터
+
+`agy_mac`의 `agy_cloud.py`는 사전 신뢰된 `coord-cwd-agy`에서 `hc`로 `agy --remote-agent`를 실행한다.
+실행 중 신뢰·로그인·권한 요청이 나오면 무승인 원칙에 따라 응답하지 않고 즉시 중단한다.
+원격 VM에서는 `cargo` 빌드와 검사를 생략하고 PR CI에 위임하며, 직접 커밋·`git push`·PR을 만들지 않는다.
+어댑터는 `ADK_CLOUD_DIFF`의 실행 번호(`run`), 기준 커밋(`base`), 원본 diff의 SHA-256을 검증한 뒤 서버에 넘기고, 서버가 임시 Git 인덱스(`GIT_INDEX_FILE`)에 적용해 커밋을 만든다.
+
 Refs #13307
