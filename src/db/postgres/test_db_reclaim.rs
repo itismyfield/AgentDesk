@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use sqlx::{AssertSqlSafe as SafeSql, PgPool};
 
+use super::test_database_template;
 use crate::services::process::{ProcessIdentity, ProcessIdentityProbe};
 
 const MARKER_PREFIX: &str = "agentdesk-test-fixture created_at_unix=";
@@ -568,6 +569,7 @@ async fn list_fixture_rows(admin_pool: &PgPool) -> Result<Vec<FixtureRow>, Strin
         .fetch_all(admin_pool),
     )
     .await?;
+    let now = server_now_unix(admin_pool).await?;
     Ok(rows
         .into_iter()
         .map(|(name, oid, owner_role, comment, is_template)| FixtureRow {
@@ -576,6 +578,11 @@ async fn list_fixture_rows(admin_pool: &PgPool) -> Result<Vec<FixtureRow>, Strin
             owner_role,
             comment,
             is_template,
+        })
+        .filter(|row| {
+            let marker = row.comment.as_deref().and_then(parse_marker);
+            let created_at = marker.map(|(created_at, _)| created_at);
+            !test_database_template::is_kept(&row.name, created_at, now)
         })
         .collect())
 }

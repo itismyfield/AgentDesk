@@ -17,7 +17,7 @@ impl TestPostgresDb {
         let admin_url = format!("{base}/{admin_db}");
         let database_name = format!("agentdesk_idle_selector_{}", uuid::Uuid::new_v4().simple());
         let database_url = format!("{base}/{database_name}");
-        crate::db::postgres::create_test_database(
+        crate::db::postgres::create_migrated_test_database(
             &admin_url,
             &database_name,
             "idle selector tests",

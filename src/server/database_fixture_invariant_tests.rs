@@ -170,7 +170,10 @@ mod tests {
 
     #[test]
     fn fixture_constructor_sources_are_registered() {
-        let constructor = ["create", "test", "database"].join("_");
+        let constructors = [
+            ["create", "test", "database"].join("_"),
+            ["create", "migrated", "test", "database"].join("_"),
+        ];
         let expected: std::collections::BTreeSet<_> = PG_FIXTURE_SOURCES
             .iter()
             .map(|(module, _)| module.to_string())
@@ -206,7 +209,10 @@ mod tests {
                             );
                         }
                     }
-                    if has_named_fixture_call(&source, &constructor) {
+                    if constructors
+                        .iter()
+                        .any(|name| has_named_fixture_call(&source, name))
+                    {
                         actual.insert(module);
                     }
                 }

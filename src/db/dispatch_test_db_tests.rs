@@ -78,7 +78,7 @@ impl DispatchPostgresTestDb {
         let admin_url = format!("{base}/{admin_db}");
         let database_name = format!("{}_{}", prefix, uuid::Uuid::new_v4().simple());
         let database_url = format!("{base}/{database_name}");
-        crate::db::postgres::create_test_database(&admin_url, &database_name, label)
+        crate::db::postgres::create_migrated_test_database(&admin_url, &database_name, label)
             .await
             .unwrap_or_else(|err| panic!("create {label} postgres test db: {err}"));
 

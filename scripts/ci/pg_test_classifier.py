@@ -76,7 +76,7 @@ def strip_rust(source: str) -> str:
 
 SEEDS = (
     "TestPostgresDb", "DispatchPostgresTestDb", "PgRecoveryTestDatabase",
-    "PgPool", "connect_and_migrate", "create_test_database",
+    "PgPool", "connect_and_migrate", "create_test_database", "create_migrated_test_database",
     "connect_test_pool", "PostgresTestLifecycleGuard", "lock_test_lifecycle",
 )
 

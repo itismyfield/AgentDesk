@@ -179,7 +179,7 @@ mod selector_cleanup_tests {
                 uuid::Uuid::new_v4().simple()
             );
             let database_url = format!("{base}/{database_name}");
-            crate::db::postgres::create_test_database(
+            crate::db::postgres::create_migrated_test_database(
                 &admin_url,
                 &database_name,
                 "selector cleanup tests",

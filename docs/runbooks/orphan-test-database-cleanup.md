@@ -67,6 +67,16 @@ session. It drops a database only when all of these hold:
   `$TMPDIR/agentdesk-pg-reclaim-<sysid>.jsonl`) before the DROP, and the
   database still has the same oid, owner role and marker just before it.
 
+Migrated fixtures are clones of one shared template named
+`agentdesk_tpl_<checksums of all migrations>_<uuid>`
+(`src/db/postgres/test_database_template.rs`). It is built under a pending name
+and gets its final name only after every migration ran and connections to it were
+closed off, so an interrupted build stays a pending orphan. The template outlives
+the process that built it on purpose. The sweep leaves out the template of its own
+migrations, and any other template for 24 hours after its creation because another
+checkout may still clone it. After that the rules above apply to it, which means
+that a server that is not opted in keeps it until tier B.
+
 Drops are plain `DROP DATABASE`, oldest first, at most 8 per test process and
 no new DROP after 20 seconds. The cap is per process, not per server: N test
 processes may drop up to 8N databases. Fixture names are never reused; the

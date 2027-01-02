@@ -264,8 +264,8 @@ impl Rig {
         let config_path = crate::runtime_layout::config_file_path(root.path());
         std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
         std::fs::write(config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
-        let db = TestPostgresDb::create().await;
-        let pool = if let Some(version) = version {
+        let (db, pool) = if let Some(version) = version {
+            let db = TestPostgresDb::create_empty().await;
             let pool = crate::db::postgres::connect_test_pool(&db.database_url, "presence upgrade")
                 .await
                 .unwrap();
@@ -273,9 +273,11 @@ impl Rig {
                 .run_to(version, &pool)
                 .await
                 .unwrap();
-            pool
+            (db, pool)
         } else {
-            db.connect_and_migrate().await
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            (db, pool)
         };
         let shared = make(Some(pool));
         let channel = ChannelId::new(id);
