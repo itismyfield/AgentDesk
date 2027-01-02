@@ -29,6 +29,44 @@ pub struct ChannelClearOutcome {
     pub notice_message_id: Option<String>,
 }
 
+impl SharedData {
+    pub(in crate::services::chat) async fn inherited_overrides(
+        &self,
+        channel: ChannelId,
+    ) -> (Option<String>, Option<String>) {
+        use crate::services::channel_roles::config_projection::inherited_settings_parent;
+        use crate::services::chat::{
+            actions::session_owner::remote_clear_owner, e2e_channels::is_e2e_channel,
+        };
+        use crate::services::routines::discord_port::forward_receipt;
+
+        let provider = &self.provider;
+        let read = async {
+            let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
+            let Some(parent) = parent.filter(|parent| !is_e2e_channel(*parent)) else {
+                return Ok((None, None));
+            };
+            if let Some(pool) = &self.pg_pool
+                && let Some(node) = remote_clear_owner(self, pool, provider, parent).await?
+            {
+                let path = format!("/api/channels/{parent}/settings");
+                let view: ChannelSettingsView = forward_receipt(pool, &node, &path).await?;
+                anyhow::ensure!(
+                    view.provider == provider.as_str(),
+                    "parent provider differs"
+                );
+                return Ok((view.model, view.effort));
+            }
+            self.check_settings_owner(provider, parent).await?;
+            Ok(channel_overrides(self, parent).await)
+        };
+        read.await.unwrap_or_else(|error: anyhow::Error| {
+            tracing::warn!(%channel, %error, "parent settings unread");
+            (None, None)
+        })
+    }
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct ChannelSettingsView {
     channel_id: ChannelId,

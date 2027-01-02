@@ -289,9 +289,7 @@ pub async fn update_channel_model_override(
     shared.check_settings_owner(provider, channel_id).await?;
     let (channel_name, cwd) = super::effort::session_facts(shared, channel_id).await;
     let endpoint = session_endpoint(shared, provider, channel_id).await;
-    let inherited = super::super::models::launch::inherited_overrides(shared, channel_id)
-        .await
-        .0;
+    let inherited = shared.inherited_overrides(channel_id).await.0;
     let mut settings = shared.settings.write().await;
     let current = shared
         .overrides
