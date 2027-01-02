@@ -1041,7 +1041,7 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
     registry
         .register_worker("claude".into(), shared.clone())
         .await;
-    let start = async |room: u64, channel: u64| {
+    let attempt = async |room: u64, channel: u64, live: bool| {
         if room == channel {
             map_channel(&shared, ChannelId::new(channel), "ask-cc").await;
         }
@@ -1051,7 +1051,7 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
             .await
             .unwrap();
         let request = RoutineTurnStartRequest {
-            admission: RoutineInputClaim::new(|| Box::pin(async { Ok(true) })),
+            admission: RoutineInputClaim::new(move || Box::pin(async move { Ok(live) })),
             provider: "claude".into(),
             interrupt_policy: None,
             parent_channel_id: room,
@@ -1065,6 +1065,7 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
             .map(|started| started.status)
             .map_err(|error| error.to_string())
     };
+    let start = async |room: u64, channel: u64| attempt(room, channel, true).await;
     let started = start(channel, channel).await;
     let threaded = start(parent, thread).await;
     assert!(
@@ -1090,6 +1091,8 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
             .map(|permit| permit.executor.clone())
     };
     assert_eq!(executor().as_deref(), Some("mac-b"));
+    assert!(attempt(taken, taken, false).await.is_err());
+    assert!(owners(taken).await.is_empty());
 
     let mut tx = pool.begin().await.unwrap();
     let identity = OwnerIdentity::new("claude", &taken.to_string());

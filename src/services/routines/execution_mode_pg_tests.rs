@@ -2976,19 +2976,27 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
         let thread = mode == RoutineExecutionMode::Thread;
         let (id, due) = attach_start_retry(&store(&pool), &script, mode, None).await;
         let mock = input_discord(None).await;
-        let bot = InputBotHttp::new(mock.http.clone());
+        let bot = Arc::new(InputBotHttp::new(mock.http.clone()));
         bot.reject_start.store(true, Ordering::SeqCst);
         let mut waits = Vec::new();
         for attempt in 0..6 {
             let restarted = db.connect_and_migrate().await;
             let current = store(&restarted);
-            let logger = crate::services::chat::status::routine_ports::build_routine_discord_logger(
-                Arc::new(restarted.clone()),
-                None,
-            );
-            let (claimed, _) = run_due_tick(&current, &loader, Some(&bot), Some(&logger), 1, pause)
+            let logger = RoutineDiscordLogger::new(Arc::new(restarted.clone()), Some(bot.clone()));
+            let tick = async || {
+                run_due_tick(
+                    &current,
+                    &loader,
+                    Some(bot.as_ref()),
+                    Some(&logger),
+                    1,
+                    pause,
+                )
                 .await
-                .unwrap();
+                .unwrap()
+                .0
+            };
+            let claimed = tick().await;
             assert_eq!(claimed, usize::from(attempt < 4), "attempt {attempt}");
             if claimed == 0 {
                 restarted.close().await;
@@ -3003,10 +3011,11 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
                 last[0].result_json.as_ref().unwrap()["reason"],
                 "test turn start refused"
             );
-            let (again, _) = run_due_tick(&current, &loader, Some(&bot), Some(&logger), 1, pause)
-                .await
-                .unwrap();
-            assert_eq!(again, 0, "a failed start is not claimed again at once");
+            assert_eq!(
+                tick().await,
+                0,
+                "a failed start is not claimed again at once"
+            );
             let notices = attention_notices(&restarted, &id).await;
             assert_eq!(notices.len(), usize::from(attempt == 3), "{notices:?}");
             waits.push(start_retry_wait(&restarted, &id).await);
@@ -3052,6 +3061,36 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn refused_thread_creation_fails_at_once_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), "brief");
+    let (id, _) = attach_start_retry(&store, &script, RoutineExecutionMode::Thread, None).await;
+    let mock = MockDiscord::start_with(Arc::new(|_, path| {
+        path.ends_with("/threads").then(|| {
+            (
+                403,
+                json!({"code": 50013, "message": "Missing Permissions"}),
+            )
+        })
+    }))
+    .await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+    let (claimed, _) = run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, false)
+        .await
+        .unwrap();
+    assert_eq!(claimed, 1);
+    assert_eq!(start_retry_wait(&pool, &id).await, None);
+    assert_eq!(attention_notices(&pool, &id).await.len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn second_start_answers_once_and_recurring_failure_waits_for_the_regular_time_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -3074,7 +3113,7 @@ async fn second_start_answers_once_and_recurring_failure_waits_for_the_regular_t
             let mock = input_discord(None).await;
             let bot = InputBotHttp::new(mock.http.clone());
             let tick = async || {
-                run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, false)
+                run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, true)
                     .await
                     .unwrap()
                     .1
