@@ -1119,8 +1119,18 @@ impl Engine {
                 MISSING_ADAPTER | NODE_REQUIRED | RESTRICTED_TOOLS
             )
         {
-            if super::settle(&self.pool, config, &run, Outcome::Stopped, &why).await? {
-                let notice = RoutineNotice::Detection(format!("단계를 멈췄어요. {why}"));
+            let review = |open: &mut Open| Ok(open.case.end_for_review(run.id, &why)?);
+            let (changed, _) = runs::change(
+                &self.pool,
+                &config.workspaces,
+                run.item_uid,
+                false,
+                super::ACTOR,
+                review,
+            )
+            .await?;
+            if changed {
+                let notice = RoutineNotice::Detection(format!("담당에게 확인을 요청해요. {why}"));
                 if let Err(error) = target.post_notice(thread, notice).await {
                     tracing::warn!(%error, "project stop notice failed");
                 }

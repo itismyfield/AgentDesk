@@ -75,17 +75,31 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
             format!("[{label}](<{url}>)")
         })
         .collect::<Vec<_>>();
+    let action = match notice.what.as_str() {
+        "failed" => Some("결정 글에서 다음 조치를 선택해 주세요.".to_owned()),
+        "gave_up" => Some("원인을 해결한 뒤 일감에서 다시 시도해 주세요.".to_owned()),
+        _ => None,
+    };
+    let body = action
+        .into_iter()
+        .chain((!body.is_empty()).then(|| body.join(" · ")))
+        .collect::<Vec<_>>()
+        .join("\n");
     let title = work::shown_title(&notice.title);
     let removed = || format!("담당이 순서에서 뺀 앞 일감은 {}예요", removed(notice));
     let shown = |why: &str| work::shown(why).unwrap_or_else(|| "이유 표시 생략".into());
     let returned =
         |by: &Json<Returned>| format!("마지막으로 되돌아온 이유: {}", shown(&by.0.reason));
     let reason = |why: &str| match notice.what.as_str() {
-        "stopped" => shown(why),
+        "paused" => shown(why),
         _ => format!("마지막 실패 이유: {}", shown(why)),
     };
     CardNotice {
-        stage: notice.stage.clone(),
+        stage: if notice.what == "paused" {
+            Some("하지 않기로 했어요".into())
+        } else {
+            notice.stage.clone()
+        },
         count: match &*notice.what {
             "stalled" => Some(IDLE_MINUTES),
             "prestart" => Some(PRESTART_MINUTES.into()),
@@ -95,7 +109,7 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
             .or_else(|| notice.wait_reason.as_ref().map(|by| by.0.label().into()))
             .or_else(|| notice.returned.as_ref().map(returned))
             .or_else(|| notice.reason.as_deref().map(reason)),
-        body: (!body.is_empty()).then(|| body.join(" · ")),
+        body: (!body.is_empty()).then_some(body),
         ..CardNotice::new(&notice.what, title, Some(&project.name), button)
     }
 }
@@ -134,7 +148,12 @@ impl Engine {
         }
         for notice in posts {
             let mut card = card(config, project, notice);
-            if project.wake_owner && !matches!(notice.what.as_str(), "person" | "stopped") {
+            if project.wake_owner
+                && !matches!(
+                    notice.what.as_str(),
+                    "person" | "paused" | "failed" | "gave_up"
+                )
+            {
                 card = blocked(card);
             }
             let mut conn = self.pool.acquire().await?;

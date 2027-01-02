@@ -699,15 +699,16 @@ async fn resume_thread(fault: Option<StartFault>) {
     }
     if matches!(fault, Some(StartFault::Adapter)) {
         let why = crate::services::agy_acp::MISSING_ADAPTER;
-        assert_eq!(runs[1]["outcome"], "stopped");
+        assert_eq!(runs[1]["outcome"], "errored");
         assert_eq!(runs[1]["evidence"]["error"], why);
         assert!(runs[1]["evidence"]["turn_id"].is_null());
         leader.tick(&config).await.unwrap();
         wake_worker(&world).await;
-        let card = world.site.get("/projects/remote/items/design").await;
-        assert_eq!(card["item"]["status"], "failed");
-        assert_eq!(card["item"]["waiting"]["text"], why);
-        assert_eq!(world.runs(&item).await.len(), 2);
+        let runs = world.runs(&item).await;
+        assert_eq!(runs.len(), 3, "{runs:?}");
+        assert_eq!(runs[2]["kind"], "triage");
+        assert_eq!(runs[2]["executor"]["type"], "decision");
+        assert_eq!(runs[2]["target_run_id"], runs[1]["id"]);
         assert!(!root.join("claude.invoked").try_exists().unwrap());
         assert!(!root.join("claude.started").try_exists().unwrap());
         let mailbox = shared.mailbox(child.into());

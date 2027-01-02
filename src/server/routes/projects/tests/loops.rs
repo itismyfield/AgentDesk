@@ -60,6 +60,9 @@ async fn check_lane(provider: &str, output: &str) {
     use crate::services::chat::agy_delivery::TranscriptMetadata;
 
     let mut world = World::open().await;
+    world
+        .auto_limit
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     world.channels(json!({"codex":"4343"})).await;
     let _repo = world.repository();
     let head = world::git(world.tools.path().join("repo"), "rev-parse HEAD");
@@ -201,8 +204,14 @@ async fn check_lane(provider: &str, output: &str) {
     let done = world.until(&path, "run", |r| r["state"] == "settled").await;
     let failed = output == "NO_REPLY" || timeout || denied;
     if failed {
-        let item = world.status("code", "audit", "failed").await;
-        assert_eq!(item["status_reason"]["error"], done["evidence"]["error"]);
+        assert_eq!(done["outcome"], "errored");
+        let review = world.turn().await;
+        assert!(review.origin.starts_with("project-limit:"));
+        assert!(
+            review
+                .prompt
+                .contains(done["evidence"]["error"].as_str().unwrap())
+        );
         assert_eq!(
             done["evidence"]["error"],
             if timeout {
@@ -225,8 +234,7 @@ async fn check_lane(provider: &str, output: &str) {
     drop(server);
     if failed {
         let lines = super::item_lines(&world).await;
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("실패해 멈췄어요"), "{lines:?}");
+        assert!(lines.is_empty(), "{lines:?}");
     }
     assert!(world.quiet());
     world.site.close().await;

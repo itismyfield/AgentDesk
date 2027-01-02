@@ -87,21 +87,9 @@ async fn mark(
 }
 
 async fn end(pool: &PgPool, config: &Config, run: &Run, outcome: Outcome, why: &str) -> Result<()> {
-    settle(pool, config, run, outcome, why).await?;
-    Ok(())
-}
-
-async fn settle(
-    pool: &PgPool,
-    config: &Config,
-    run: &Run,
-    outcome: Outcome,
-    why: &str,
-) -> Result<bool> {
     let change = |open: &mut Open| Ok(open.case.end(run.id, outcome, why)?);
-    let (changed, _) =
-        runs::change(pool, &config.workspaces, run.item_uid, false, ACTOR, change).await?;
-    Ok(changed)
+    runs::change(pool, &config.workspaces, run.item_uid, false, ACTOR, change).await?;
+    Ok(())
 }
 
 async fn cancel(pool: &PgPool, config: &Config, run: &Run) -> Result<()> {

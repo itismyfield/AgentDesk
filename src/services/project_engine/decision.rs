@@ -72,7 +72,7 @@ impl OwnerOnly {
     }
 }
 
-fn tool_reason(case: &Case, run: &Run) -> Option<String> {
+fn failure_reason(case: &Case, run: &Run) -> Option<String> {
     let failed = case.runs.iter().rev().find(|by| match run.target_run_id {
         Some(target) => by.id == target,
         None => {
@@ -362,7 +362,7 @@ impl Engine {
             "재시도를 이미 썼습니다. 제출 없이 이 스레드에 원인과 필요한 조치만 정리하세요."
         };
         let task = if tool {
-            let why = tool_reason(&open.case, run).unwrap_or_else(|| "이유 표시 생략".into());
+            let why = failure_reason(&open.case, run).unwrap_or_else(|| "이유 표시 생략".into());
             let facts = json!({"question":ask.question,"options":ask.options});
             format!(
                 "도구가 거듭 실패했습니다. 사용자에게 묻지 말고 원인과 필요한 조치를 정리하세요. 마지막 실패 이유: ‘{why}’.\n{retry}\n{facts}"
@@ -378,7 +378,15 @@ impl Engine {
             format!("{before}{retry} 실제로 떨어진 회차와 이유는 failed에만 있습니다.\n{facts}")
         } else {
             let show = format!("agentdesk project run show {id}");
-            format!("{retry} `{show}`로 기록을 확인하세요.\n{}", json!(ask))
+            let reason = (run.kind == Kind::Triage)
+                .then(|| failure_reason(&open.case, run))
+                .flatten()
+                .map(|why| format!("마지막 실패 이유: {why}\n"))
+                .unwrap_or_default();
+            format!(
+                "{reason}{retry} `{show}`로 기록을 확인하세요.\n{}",
+                json!(ask)
+            )
         };
         let title = work::short_title(&format!("[판단] {}", work::title(open, run)));
         let turn = (id, who, token);

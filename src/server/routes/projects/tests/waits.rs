@@ -5012,39 +5012,15 @@ async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_p
             .await
             .unwrap();
         let lines = item_lines(&world).await;
-        let told = |words: &str| lines.iter().filter(|line| line.contains(words)).count();
-        let words = ["다시 하고 있어요", "실패해 멈췄어요", "답해 주세요"];
-        let gave_up = usize::from(!wake);
-        assert_eq!(words.map(told), [0, gave_up, 1], "{lines:?}");
-        assert_eq!(lines.len(), 1 + gave_up, "{lines:?}");
-        let woken = if wake { Some(world.turn().await) } else { None };
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("제목이 빠졌습니다"), "{lines:?}");
+        assert!(world.quiet());
         world.decide(&question, Some("stop")).await;
         let stopped = item_lines(&world).await;
         assert_eq!(stopped.len(), lines.len() + 1, "{stopped:?}");
         assert!(stopped.last().unwrap().contains("하지 않기로 했어요"));
         world.status("code", "stuck", "failed").await;
         assert!(world.quiet());
-        if let Some(turn) = woken {
-            assert_eq!((turn.channel, turn.parent), (4242, 4242));
-            assert!(turn.prompt.contains("채널에 글을 쓰지 마세요"));
-            sqlx::query(
-                "UPDATE stage_runs SET verdict = verdict - 'choice' WHERE outcome = 'stopped'",
-            )
-            .execute(&world.site.pool)
-            .await
-            .unwrap();
-            world.leave(&turn).await;
-            assert_eq!(item_lines(&world).await, stopped);
-            long_ended(&world).await;
-            let blocked = item_lines(&world).await;
-            assert_eq!(blocked.len(), stopped.len() + 1, "{blocked:?}");
-            assert!(
-                blocked.last().unwrap().contains("풀어 주세요"),
-                "{blocked:?}"
-            );
-            assert_eq!(item_lines(&world).await, blocked);
-            assert!(world.quiet(), "the failure and the stop share one wake");
-        }
         world.site.close().await;
     }
     for errored in [false, true] {
@@ -5152,6 +5128,7 @@ async fn failed_tool_is_told_once_and_redo_runs_only_that_stage(errored: bool) {
     let mut server = world.serve(SOON);
     world
         .shaped("code", headless(), |body| {
+            body["project"]["wake_owner"] = json!(true);
             body["pipeline"]["stages"][2]["limit"] = json!(2);
         })
         .await;
@@ -5206,16 +5183,7 @@ async fn failed_tool_is_told_once_and_redo_runs_only_that_stage(errored: bool) {
         drop(server);
 
         let lines = item_lines(&world).await;
-        let failed = lines.iter().filter(|line| line.contains(why)).count();
-        assert_eq!(failed, round, "{lines:?}");
-        assert!(
-            lines
-                .iter()
-                .filter(|line| line.contains(why))
-                .all(|line| line.contains("착지") && line.contains("멈췄어요"))
-        );
-        assert!(lines.iter().all(|line| !line.contains("사람의 답을")));
-        assert_eq!(item_lines(&world).await, lines);
+        assert!(lines.is_empty() && world.quiet(), "{lines:?}");
         assert_eq!(asked(&world).await, 0);
         server = world.serve(SOON);
         assert_eq!(item_lines(&world).await, lines);
@@ -5230,12 +5198,6 @@ async fn failed_tool_is_told_once_and_redo_runs_only_that_stage(errored: bool) {
         }
     }
     drop(server);
-    for change in [
-        "UPDATE projects SET wake_owner = true",
-        "DELETE FROM message_outbox",
-    ] {
-        sqlx::query(change).execute(&world.site.pool).await.unwrap();
-    }
     assert!(item_lines(&world).await.is_empty());
     let woken = world.turn().await;
     world.leave(&woken).await;
@@ -5243,7 +5205,17 @@ async fn failed_tool_is_told_once_and_redo_runs_only_that_stage(errored: bool) {
     long_ended(&world).await;
     let blocked = item_lines(&world).await;
     assert_eq!(blocked.len(), 1, "{blocked:?}");
-    assert!(blocked[0].contains("풀어 주세요") && blocked[0].contains(why));
+    assert!(blocked[0].contains("실패해 멈췄어요") && blocked[0].contains(why));
+    let body: String = sqlx::query_scalar(
+        "SELECT session_notice->>'body' FROM message_outbox WHERE reason_code='project_item'",
+    )
+    .fetch_one(&world.site.pool)
+    .await
+    .unwrap();
+    assert!(
+        body.lines().any(|line| line.contains("다시 시도해 주세요")),
+        "{body}"
+    );
     assert_eq!(item_lines(&world).await, blocked);
     assert!(world.quiet());
     server = world.serve(SOON);

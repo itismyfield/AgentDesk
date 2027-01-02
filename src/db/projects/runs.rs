@@ -622,7 +622,7 @@ pub async fn follow_device(
     actor: &str,
 ) -> Result<()> {
     let mut choice = None;
-    let mut outcome = Outcome::Stopped;
+    let mut stopping = false;
     if let Some(id) = run.evidence["device_lead"].as_str() {
         let id = id
             .parse()
@@ -631,10 +631,9 @@ pub async fn follow_device(
         if lead.open() && lead.revoked_at.is_none() {
             return Ok(());
         }
-        if lead.ended(Outcome::Granted) && lead.revoked_at.is_none() {
+        if lead.answered() && lead.revoked_at.is_none() {
+            stopping = lead.ended(Outcome::Stopped);
             choice = lead.verdict.and_then(|v| v.choice);
-        } else if !lead.ended(Outcome::Stopped) {
-            outcome = Outcome::Errored;
         }
     } else {
         let condition = serde_json::from_value(run.evidence["device_hold"].clone())
@@ -649,7 +648,7 @@ pub async fn follow_device(
     }
     change(pool, spaces, item.uid, true, actor, |fresh| {
         if fresh.admits(run) && fresh.case.runs.contains(run) {
-            fresh.case.answer_device(run, choice.as_deref(), outcome)?;
+            fresh.case.answer_device(run, choice.as_deref(), stopping)?;
         }
         Ok(())
     })

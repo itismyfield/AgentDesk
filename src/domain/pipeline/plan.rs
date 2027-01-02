@@ -586,7 +586,11 @@ impl Case {
         let past = past.filter(|run| !moot(run));
         let errors: Vec<_> = past.take_while(|run| errored(run)).collect();
         let triages = errors.iter().filter(|run| run.kind == Kind::Triage).count();
-        let stuck = kind == Kind::Triage || triages > 0 || errors.len() > RETRY_MINUTES.len();
+        let review = errors
+            .iter()
+            .any(|run| run.evidence["needs_review"] == true);
+        let stuck =
+            review || kind == Kind::Triage || triages > 0 || errors.len() > RETRY_MINUTES.len();
         let target = target.filter(|_| ask.is_none() && stuck);
         let (kind, streak) = match target {
             Some(_) => (Kind::Triage, triages),
@@ -601,7 +605,7 @@ impl Case {
             ask,
             target,
             digest: None,
-            people: streak > RETRY_MINUTES.len(),
+            people: review || streak > RETRY_MINUTES.len(),
         })
     }
 

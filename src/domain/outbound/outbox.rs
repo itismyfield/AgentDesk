@@ -61,7 +61,6 @@ impl CardNotice {
     pub fn headline(&self) -> (&'static str, String) {
         let (tone, text) = match &*self.kind {
             "alarm" => ("실패", "{단계}"),
-            "stopped" => ("멈춤", "하지 않기로 했어요"),
             "paused" => ("멈춤", "{단계}"),
             "merges" => ("머지", "{단계}에 {수}개 머지됐어요"),
             "person" => ("멈춤", "{단계}에 답해 주세요"),
@@ -70,7 +69,7 @@ impl CardNotice {
             "decision_result" => ("멈춤", "결론 대기"),
             "released" => ("진행 중", "시작해요"),
             "unordered" => ("멈춤", "남은 앞 일감을 기다려요"),
-            "gave_up" | "stuck" => ("실패", "{단계}에서 실패해 멈췄어요"),
+            "gave_up" => ("실패", "{단계}에서 실패해 멈췄어요"),
             "stalled" => ("멈춤", "{단계}에서 {수}분 넘게 멈춰 있어요"),
             "prestart" => ("멈춤", "{단계} 시작을 {수}분 넘게 기다리고 있어요"),
             "returned" => ("진행 중", "되돌아와 {단계} 단계를 {수}번째로 시작했어요"),

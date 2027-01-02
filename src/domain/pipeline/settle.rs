@@ -195,10 +195,12 @@ impl Case {
         &mut self,
         run: &Run,
         choice: Option<&str>,
-        outcome: Outcome,
+        stopping: bool,
     ) -> Result<bool, Refusal> {
         let options = run.input.ask.iter().flat_map(|ask| &ask.options);
-        let keys = options.map(|by| by.key.as_ref().unwrap_or(&by.label).as_str());
+        let keys = options
+            .filter(|by| by.ends_item == stopping)
+            .map(|by| by.key.as_ref().unwrap_or(&by.label).as_str());
         let resume = |key: &str| {
             matches!(
                 key,
@@ -216,11 +218,15 @@ impl Case {
         let answer = choice.and_then(|key| {
             keys.clone()
                 .find(|k| *k == key)
-                .or_else(|| keys.clone().find(|k| resume(key) && resume(k)))
+                .or_else(|| keys.clone().find(|k| stopping || resume(key) && resume(k)))
         });
         match answer {
             Some(key) => self.choose(run.id, key, Some("같은 기기에 대한 답을 반영했어요.")),
-            None => self.end(run.id, outcome, "기기 잠금 해제를 확인하지 못했어요."),
+            None => self.end(
+                run.id,
+                Outcome::Errored,
+                "기기 잠금 해제를 확인하지 못했어요.",
+            ),
         }
     }
 
@@ -337,17 +343,32 @@ impl Case {
         }
     }
 
+    pub fn end_for_review(&mut self, id: Uuid, reason: &str) -> Result<bool, Refusal> {
+        self.end_run(id, Outcome::Errored, reason, true)
+    }
+
     pub fn end(&mut self, id: Uuid, outcome: Outcome, reason: &str) -> Result<bool, Refusal> {
+        self.end_run(id, outcome, reason, false)
+    }
+
+    fn end_run(
+        &mut self,
+        id: Uuid,
+        outcome: Outcome,
+        reason: &str,
+        review: bool,
+    ) -> Result<bool, Refusal> {
         let index = self.index(id)?;
         let run = &mut self.runs[index];
         let open = run.open() && (outcome != Outcome::NotStarted || run.state == State::Reserved);
         if open {
             run.evidence["error"] = json!(reason);
+            let lane = run.kind == Kind::Work && self.spec.input.get("lane").is_some();
+            if review || lane && outcome == Outcome::Errored {
+                run.evidence["needs_review"] = json!(true);
+            }
             let outcome = match (run.kind, outcome) {
                 (Kind::Skip, Outcome::Errored) => Outcome::NotSkipped,
-                (Kind::Work, Outcome::Errored) if self.spec.input.get("lane").is_some() => {
-                    Outcome::Stopped
-                }
                 _ => outcome,
             };
             self.close(index, outcome);
