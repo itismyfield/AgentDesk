@@ -224,7 +224,8 @@ async fn process_locked(
                             let config = config
                                 .as_ref()
                                 .and_then(|c| c.discord.decisions.blocking_imessage.as_ref());
-                            followup::send_blocking_imessage(config, recipient, body.as_deref()).await
+                            followup::send_blocking_imessage(config, recipient, body.as_deref())
+                                .await
                         };
                         if let Err(error) =
                             followup::dispatch_blocking(&pool, (id, claim), &card.place, send).await

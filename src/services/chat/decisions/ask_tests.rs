@@ -3754,13 +3754,62 @@ sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[a
             ("answered", true, false, 11, "answer", None),
             ("closed", true, false, 11, "close", None),
             ("expired", true, false, 11, "expire", None),
-            ("failed", true, false, 11, "", Some(("failed", "sender_failed"))),
-            ("invalid", true, false, 11, "", Some(("failed", "sender_invalid_input"))),
-            ("unmapped", true, false, 11, "", Some(("failed", "sender_not_configured"))),
-            ("uncertain", true, false, 11, "", Some(("uncertain", "delivery_unconfirmed"))),
-            ("missing-map", true, false, 11, "", Some(("failed", "recipient_not_mapped"))),
-            ("delisted", true, false, 11, "", Some(("failed", "recipient_not_allowed"))),
-            ("resolved-after-claim", true, false, 11, "", Some(("skipped", "decision_no_longer_waiting"))),
+            (
+                "failed",
+                true,
+                false,
+                11,
+                "",
+                Some(("failed", "sender_failed")),
+            ),
+            (
+                "invalid",
+                true,
+                false,
+                11,
+                "",
+                Some(("failed", "sender_invalid_input")),
+            ),
+            (
+                "unmapped",
+                true,
+                false,
+                11,
+                "",
+                Some(("failed", "sender_not_configured")),
+            ),
+            (
+                "uncertain",
+                true,
+                false,
+                11,
+                "",
+                Some(("uncertain", "delivery_unconfirmed")),
+            ),
+            (
+                "missing-map",
+                true,
+                false,
+                11,
+                "",
+                Some(("failed", "recipient_not_mapped")),
+            ),
+            (
+                "delisted",
+                true,
+                false,
+                11,
+                "",
+                Some(("failed", "recipient_not_allowed")),
+            ),
+            (
+                "resolved-after-claim",
+                true,
+                false,
+                11,
+                "",
+                Some(("skipped", "decision_no_longer_waiting")),
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -3797,7 +3846,12 @@ sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[a
             } else {
                 assert!(
                     requests::begin_publication(
-                        &rig.pool, id, FORUM, discord_mock::BOT_ID, discord_mock::BOT_ID, &[],
+                        &rig.pool,
+                        id,
+                        FORUM,
+                        discord_mock::BOT_ID,
+                        discord_mock::BOT_ID,
+                        &[],
                     )
                     .await
                     .unwrap()
@@ -3822,8 +3876,20 @@ sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[a
                 .bind(id).bind(age).execute(&rig.pool).await.unwrap();
             match terminal {
                 "answer" => {
-                    store::admit(&rig.pool, &row, (RECIPIENT, store::Source::Dashboard { idempotency_key: None }), None, "의견")
-                        .await.unwrap();
+                    store::admit(
+                        &rig.pool,
+                        &row,
+                        (
+                            RECIPIENT,
+                            store::Source::Dashboard {
+                                idempotency_key: None,
+                            },
+                        ),
+                        None,
+                        "의견",
+                    )
+                    .await
+                    .unwrap();
                 }
                 "close" => {
                     followup::close(&rig.pool, (id, CAPABILITY), "끝")
@@ -3840,13 +3906,18 @@ sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[a
             assert_eq!(due, expected.is_some(), "{name}");
             let body = followup::blocking_payload(&row).unwrap();
             let expected_link = if dm {
-                format!("배포\nhttps://discord.com/channels/@me/{}/{}",
-                    row.dm_channel_id.as_ref().unwrap(), row.dm_message_id.as_ref().unwrap())
+                format!(
+                    "배포\nhttps://discord.com/channels/@me/{}/{}",
+                    row.dm_channel_id.as_ref().unwrap(),
+                    row.dm_message_id.as_ref().unwrap()
+                )
             } else {
-                format!("배포\nhttps://discord.com/channels/{}/{}/{}",
+                format!(
+                    "배포\nhttps://discord.com/channels/{}/{}/{}",
                     row.publication.guild_id.as_ref().unwrap(),
                     row.publication.forum_thread_id.as_ref().unwrap(),
-                    row.publication.forum_message_id.as_ref().unwrap())
+                    row.publication.forum_message_id.as_ref().unwrap()
+                )
             };
             assert_eq!(body, expected_link);
             let claim = || store::claim_blocking(&rig.pool, id, place, "test-body");
@@ -3860,7 +3931,9 @@ sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[a
                 assert_ne!(a.is_some(), b.is_some(), "{name}");
                 let claim_id = a.or(b).unwrap();
                 if name == "resolved-after-claim" {
-                    followup::close(&rig.pool, (id, CAPABILITY), "끝").await.unwrap();
+                    followup::close(&rig.pool, (id, CAPABILITY), "끝")
+                        .await
+                        .unwrap();
                 }
                 if name == "delisted" {
                     rig.allow(&[]).await;
@@ -3869,8 +3942,13 @@ sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[a
                 let mock_person = if dm { "sent" } else { name };
                 let result = || async {
                     sends.set(sends.get() + 1);
-                    sqlx::query("SELECT 1 FROM decision_requests WHERE request_id=$1 FOR UPDATE NOWAIT")
-                        .bind(id).fetch_one(&rig.pool).await.unwrap();
+                    sqlx::query(
+                        "SELECT 1 FROM decision_requests WHERE request_id=$1 FOR UPDATE NOWAIT",
+                    )
+                    .bind(id)
+                    .fetch_one(&rig.pool)
+                    .await
+                    .unwrap();
                     let people_by_user_id = if name == "missing-map" {
                         Default::default()
                     } else {
@@ -3889,17 +3967,26 @@ sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[a
                     std::fs::remove_file(&receipt).unwrap();
                 }
                 followup::dispatch_blocking(&rig.pool, (id, claim_id), place, result)
-                    .await.unwrap();
+                    .await
+                    .unwrap();
                 assert_eq!(sends.get(), usize::from(name != "resolved-after-claim"));
                 if ["sent", "failed", "invalid", "uncertain", "unmapped"].contains(&mock_person) {
-                    let args: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
-                    assert_eq!(args, json!(["send", "--person", mock_person, "--text", body]));
+                    let args: Value =
+                        serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+                    assert_eq!(
+                        args,
+                        json!(["send", "--person", mock_person, "--text", body])
+                    );
                 } else {
                     assert!(!receipt.exists(), "{name}");
                 }
                 let saved: (String, String) = sqlx::query_as(
                     "SELECT send_status,send_reason FROM decision_followups WHERE followup_id=$1",
-                ).bind(claim_id).fetch_one(&rig.pool).await.unwrap();
+                )
+                .bind(claim_id)
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
                 assert_eq!((saved.0.as_str(), saved.1.as_str()), expected);
                 assert!(claim().await.unwrap().is_none(), "{name}");
             } else {

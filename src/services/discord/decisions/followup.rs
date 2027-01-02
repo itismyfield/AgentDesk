@@ -248,11 +248,14 @@ pub(crate) fn blocking_payload(request: &requests::RequestRow) -> Option<String>
             id(&request.publication.forum_message_id)?,
         )
     };
-    let title = crate::domain::tool_summary::mask_prose(&request.title)
+    let title = crate::utils::redact::redact_text_with_identity(&request.title)
         .replace(char::is_control, " ")
         .replace(['\u{2028}', '\u{2029}'], " ");
     (!title.trim().is_empty()).then(|| {
-        format!("{}\nhttps://discord.com/channels/{guild}/{channel}/{message}", title.trim())
+        format!(
+            "{}\nhttps://discord.com/channels/{guild}/{channel}/{message}",
+            title.trim()
+        )
     })
 }
 
@@ -309,34 +312,37 @@ pub(crate) async fn send_blocking_imessage(
     if !config.script.is_absolute() {
         return ("failed", "imessage_script_not_configured");
     }
-    use crate::services::process;
-    let mut command = tokio::process::Command::new("python3");
+    use crate::services::process::{
+        GroupStop, capture_group_output, configure_child_process_group,
+    };
+    let mut command = std::process::Command::new("python3");
     command
         .arg(&config.script)
         .args(["send", "--person", person.as_str(), "--text", body])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    process::configure_child_process_group(command.as_std_mut());
-    let Ok(mut child) = command.spawn() else {
-        return ("failed", "sender_unavailable");
-    };
-    match tokio::time::timeout(std::time::Duration::from_secs(75), child.wait()).await {
-        Ok(Ok(status)) => match status.code() {
+        .stderr(std::process::Stdio::null());
+    configure_child_process_group(&mut command);
+    let waiting = std::sync::Arc::new(());
+    let waiter = std::sync::Arc::downgrade(&waiting);
+    let outcome = tokio::task::spawn_blocking(move || {
+        let child = command.spawn()?;
+        let limit = std::time::Duration::from_secs(75);
+        capture_group_output(child, limit, 0, || waiter.strong_count() == 0)
+    })
+    .await;
+    drop(waiting);
+    match outcome {
+        Ok(Ok(output)) if output.stop == GroupStop::Exited => match output.status.code() {
             Some(0) => ("sent", "delivered"),
             Some(1) => ("failed", "sender_failed"),
             Some(2) => ("failed", "sender_invalid_input"),
             Some(4) => ("failed", "sender_not_configured"),
             _ => ("uncertain", "delivery_unconfirmed"),
         },
+        Ok(Ok(_)) => ("uncertain", "sender_timeout"),
         Ok(Err(_)) => ("failed", "sender_unavailable"),
-        Err(_) => {
-            if let Some(pid) = child.id() {
-                let _ = tokio::task::spawn_blocking(move || process::kill_pid_tree(pid)).await;
-            }
-            ("uncertain", "sender_timeout")
-        }
+        Err(_) => ("uncertain", "delivery_unconfirmed"),
     }
 }
 

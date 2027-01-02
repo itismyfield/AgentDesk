@@ -172,7 +172,8 @@ pub async fn claim_blocking(
          SELECT $3, r.request_id, p.place, 'imessage', 'blocking-unanswered-1',
                 $4, 'uncertain', 'delivery_unconfirmed'
          FROM decision_requests r JOIN decision_publications p USING (request_id)
-         WHERE r.request_id=$1 AND p.place=$2 AND ", blocking_wait!(),
+         WHERE r.request_id=$1 AND p.place=$2 AND ",
+        blocking_wait!(),
         " ON CONFLICT DO NOTHING RETURNING followup_id"
     ))
     .bind(id)

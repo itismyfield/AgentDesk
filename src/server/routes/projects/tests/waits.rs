@@ -983,7 +983,11 @@ async fn project_blocking_alert_stops_when_the_bound_stage_is_answered_or_cancel
         assert!(request.blocking && request.record_only);
         let pool = &world.site.pool;
         let id = request.request_id;
-        assert!(requests::begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
+        assert!(
+            requests::begin_publication(pool, id, 1, 1, 1, &[])
+                .await
+                .unwrap()
+        );
         assert!(
             requests::settle_publication(
                 pool,
@@ -1004,20 +1008,30 @@ async fn project_blocking_alert_stops_when_the_bound_stage_is_answered_or_cancel
             .unwrap();
         assert!(claim.is_some());
         if item == "answered" {
-            assert!(matches!(world.choose(&run, "stop").await, Admission::Recorded(_)));
+            assert!(matches!(
+                world.choose(&run, "stop").await,
+                Admission::Recorded(_)
+            ));
             tick_engine(&world, Some(world.bots()))
                 .tick(&world.site.config)
                 .await
                 .unwrap();
         } else {
-            world.site.done(
-                "POST",
-                &format!("/projects/code/items/{item}/actions"),
-                json!({"action":"cancel","reason":"그만"}),
-            ).await;
+            world
+                .site
+                .done(
+                    "POST",
+                    &format!("/projects/code/items/{item}/actions"),
+                    json!({"action":"cancel","reason":"그만"}),
+                )
+                .await;
         }
         let mut tx = pool.begin().await.unwrap();
-        assert!(!discussion::lock_blocking(&mut tx, id, "forum").await.unwrap());
+        assert!(
+            !discussion::lock_blocking(&mut tx, id, "forum")
+                .await
+                .unwrap()
+        );
         tx.commit().await.unwrap();
         assert!(
             discussion::claim_blocking(pool, id, "forum", "fixture")

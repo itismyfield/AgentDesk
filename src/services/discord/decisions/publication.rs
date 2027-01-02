@@ -164,7 +164,8 @@ pub async fn publish(
     }
     let title: String = request.title.chars().take(100).collect();
     let channel = discord::ChannelId::new(forum.id);
-    let recipient = if request.blocking || category_allows_ping(category, &config.quiet_categories) {
+    let recipient = if request.blocking || category_allows_ping(category, &config.quiet_categories)
+    {
         audience.notification_recipient(request.blocking)
     } else {
         None
