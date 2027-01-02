@@ -318,7 +318,7 @@ async fn save(
     why: &str,
 ) -> Result<()> {
     let at = (p.pipeline_revision, false);
-    save_locked(tx, p, at, def, change, why, &config.workspaces).await?;
+    save_locked(tx, p, at, &def.into(), change, why, &config.workspaces).await?;
     Ok(())
 }
 
@@ -364,6 +364,18 @@ pub async fn prepare(
             (edit, def, _) = revised.pop().ok_or_else(bad)?;
         }
         if def == base.definition {
+            continue;
+        }
+        let mut uses = base.uses().iter();
+        if let Some(by) = uses.find(|by| base.altered(by, &def).is_some()) {
+            let reason = format!(
+                "묶음 ‘{}’의 단계라 원본 프로젝트에서 고쳐야 해요 · {}",
+                by.name,
+                edit["reason"].as_str().ok_or_else(bad)?
+            );
+            let note =
+                json!({"revision":p.pipeline_revision,"reason":reason,"edit":edit,"origin":by});
+            events::record(tx, p.at(), "rule_declined", "server", note).await?;
             continue;
         }
         check(pool, ws, &config.projects.resources, &def).await?;
