@@ -47,6 +47,21 @@ fn reserved_device_source(source: &str) -> bool {
     )
 }
 
+fn reserved_device_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    [
+        "a2ui:",
+        "a2ui-retained:",
+        "a2ui-modal:",
+        "handoff:",
+        "decision-result:",
+        "dlg-wake:",
+        "project-run:",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
 #[derive(Debug, Deserialize)]
 struct DeliverTurnInputBody {
     text: String,
@@ -191,6 +206,11 @@ async fn deliver(
     if matches!(caller, HumanSender::Device(_)) && origin_id.is_none() {
         return bad_request("origin_id_required");
     }
+    if matches!(caller, HumanSender::Device(_))
+        && origin_id.as_deref().is_some_and(reserved_device_origin)
+    {
+        return bad_request("origin_id_reserved");
+    }
     if origin_id
         .as_ref()
         .is_some_and(|origin| origin.len() > MAX_ORIGIN_ID_LEN)
@@ -285,11 +305,12 @@ async fn deliver(
         channel_name_hint,
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
+    let phone = matches!(caller, HumanSender::Device(_));
     let caller = AuditCaller::direct(
         caller == HumanSender::Local(HumanInputCaller::ServerToken) && !handoff,
         &headers,
     );
-    let audit = audit::DeliveryAudit::new(pool, registry, &target, caller);
+    let audit = audit::DeliveryAudit::new(pool, registry, &target, caller, phone);
     let resend = body
         .resend
         .filter(|_| source == "a2ui_card" && card_parent.is_some());

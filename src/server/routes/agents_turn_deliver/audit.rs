@@ -12,6 +12,7 @@ pub(super) struct DeliveryAudit<'a> {
     pub(super) registry: &'a HealthRegistry,
     pub(super) target: &'a AgentTurnTarget,
     caller: AuditCaller,
+    phone: bool,
 }
 
 impl<'a> DeliveryAudit<'a> {
@@ -20,12 +21,14 @@ impl<'a> DeliveryAudit<'a> {
         registry: &'a HealthRegistry,
         target: &'a AgentTurnTarget,
         caller: AuditCaller,
+        phone: bool,
     ) -> Self {
         Self {
             pool,
             registry,
             target,
             caller,
+            phone,
         }
     }
 
@@ -66,7 +69,11 @@ impl<'a> DeliveryAudit<'a> {
         if let Some(key) = session_key.as_deref() {
             detail["session_key"] = serde_json::json!(key);
         }
-        let actor = self.caller.actor(&mut detail);
+        let actor = if self.phone {
+            "api:phone".to_owned()
+        } else {
+            self.caller.actor(&mut detail)
+        };
         Some(DeliveryAuditEntry {
             entity_type: entity_type.to_owned(),
             entity_id: entity_id.to_owned(),
