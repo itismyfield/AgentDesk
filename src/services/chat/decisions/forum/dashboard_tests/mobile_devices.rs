@@ -1518,6 +1518,18 @@ fn device_port_opens_talk_and_manage_stages_and_shares_decision_admission_pg() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     runtime.block_on(check_device_stages(&rig));
+    let inject_actors: Vec<String> = runtime.block_on(async {
+        sqlx::query_scalar(
+            "SELECT actor FROM audit_logs
+             WHERE action = 'inject' AND detail->>'channel_id' = $1
+             ORDER BY id",
+        )
+        .bind(CHANNEL.to_string())
+        .fetch_all(&rig.pool)
+        .await
+        .unwrap()
+    });
+    assert_eq!(inject_actors, ["api:phone", "api:phone"]);
     drop(dedupe);
     drop(live);
     runtime.block_on(rig.close());
