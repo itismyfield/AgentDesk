@@ -1,5 +1,6 @@
 """Disk-reader guard fixtures exercise references, and narrow exceptions."""
 import copy
+import json
 import os
 import tempfile
 import time
@@ -384,7 +385,14 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
             altered[field] = value
             with self.subTest(field=field, value=value):
                 self.assertTrue(guard.audit({path: code}, [altered], required=())[0])
-        self.assertTrue(guard.audit({path: code}, [entry, entry], required=())[0])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry = root / 'scripts/config_snapshot_reader_exceptions.d'
+            registry.mkdir(parents=True)
+            for module in ('reader', 'other'):
+                (registry / f'{module}.json').write_text(json.dumps([entry]), encoding='utf-8')
+            errors, _ = guard.audit({path: code}, guard.load_registry(root), required=())
+            self.assertTrue(any('duplicate function exception' in error for error in errors), errors)
         self.assertTrue(guard.audit({}, [entry], required=())[0])
         duplicate = code + 'mod inner { fn allowed() { crate::config::load(); } }'
         self.assertTrue(any('expected one function' in error
