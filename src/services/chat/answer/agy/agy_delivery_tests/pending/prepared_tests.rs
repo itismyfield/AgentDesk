@@ -4058,7 +4058,22 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
                 let later = send_people(&shared, CHANNEL, first + 12..first + 13).await;
                 grant(&later[0]).await;
             } else {
-                grant(&waits[0]).await;
+                use crate::services::chat::input::start::provider_dispatch::OwnerTurn;
+                use crate::services::chat::queue::input_owner::drive::claim_turn;
+
+                let (dispatch, routines) = waits.split_last().unwrap();
+                let front = grant(dispatch).await;
+                let claim = claim_turn(&mailbox, dispatch.0, &front)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let (settled, result) = tokio::sync::oneshot::channel();
+                OwnerTurn::local_for_test(mailbox.clone(), claim, settled)
+                    .complete_locally()
+                    .await;
+                result.await.unwrap().unwrap();
+                assert_eq!(queue(&mailbox).await, routines);
+                grant(&routines[0]).await;
             }
         }
         rig.gate.lost();
