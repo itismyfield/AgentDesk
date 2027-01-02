@@ -86,7 +86,7 @@ impl HttpStart {
         }
         let shared = if let Some(thread) = &thread {
             metadata = Some(thread.scope_metadata(metadata));
-            thread.shared.clone()
+            thread.input_runtime().map_err(Internal)?
         } else {
             if let Some(fields) = metadata.as_mut().and_then(serde_json::Value::as_object_mut) {
                 fields.remove("parent_channel_id");

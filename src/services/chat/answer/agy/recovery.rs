@@ -261,6 +261,7 @@ pub(super) async fn recover(
                     changes: activity.changes(),
                     translations: &mut translations,
                     steps,
+                    tool: Default::default(),
                 };
                 let authority = (gate, epoch);
                 let notices = screen.map(|screen| (screen, activity.screen_notices()));
@@ -538,6 +539,7 @@ struct ResumedTurn<'a> {
     changes: CardChanges,
     translations: &'a mut Translations,
     steps: tokio::sync::mpsc::UnboundedSender<ResumedStep>,
+    tool: super::live::ToolNotice,
 }
 
 impl ResumedTurn<'_> {
@@ -617,6 +619,7 @@ impl RecordedObserver for ResumedTurn<'_> {
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         if let Some(pool) = self.pool {
             super::live::delegation_progress(pool, self.inputs, prompt).await;
+            self.tool.announce(pool, prompt).await;
         }
         if let Some((_, cards)) = &mut self.screen {
             self.changes

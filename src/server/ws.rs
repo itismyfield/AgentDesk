@@ -367,6 +367,39 @@ mod dashboard_relay_tests {
             .unwrap();
         assert_eq!(next(&mut socket).await["data"], item);
 
+        for statement in [
+            "INSERT INTO agents (id, name) VALUES ('agent', 'agent')",
+            "INSERT INTO sessions (session_key, provider, status, agent_id, channel_id, active_turn_nonce)
+             VALUES ('key', 'claude', 'idle', 'agent', '42', 'nonce')",
+        ] {
+            sqlx::query(statement).execute(&writer).await.unwrap();
+        }
+        let since = "2027-01-02T00:00:00+00:00".to_owned();
+        crate::db::dispatched_sessions::recorded_turn::announce_tool_pg(
+            &writer,
+            ("42", "nonce"),
+            "discord:42:43",
+            (Some("Bash"), Some(since.clone())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            next(&mut socket).await["data"]["hint"],
+            json!({"agent_id": "agent", "channel_id": "42", "running": true, "session_key": "key",
+                   "tool": {"name": "Bash", "started_at": since}})
+        );
+        for (status, active) in [("turn_active", true), ("idle", false)] {
+            sqlx::query("UPDATE sessions SET status = $1, last_heartbeat = NOW()")
+                .bind(status)
+                .execute(&writer)
+                .await
+                .unwrap();
+            assert_eq!(
+                next(&mut socket).await["data"]["hint"],
+                json!({"working": active, "session": {"key": "key", "active": active}})
+            );
+        }
+
         sqlx::query(
             "INSERT INTO session_transcripts (turn_id, channel_id, agent_id, user_message, assistant_message)
              VALUES ('discord:42:43', '42', 'agent', 'private question', 'private answer')",
