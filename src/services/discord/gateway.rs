@@ -6,7 +6,7 @@ use poise::serenity_prelude as serenity;
 use super::SharedData;
 use super::outbound::delivery::deliver_outbound;
 use super::outbound::message::DiscordOutboundMessage;
-use super::outbound::policy::DiscordOutboundPolicy;
+use super::outbound::policy::OutboundPolicy;
 use super::outbound::{SerenityOutboundClient, shared_outbound_deduper};
 use crate::domain::outbound::key::OutboundOperationKey;
 use crate::domain::outbound::result::DeliveryResult;
@@ -28,7 +28,7 @@ pub(super) fn gateway_outbound_message(
         "gateway:no-idempotency",
         content,
         channel_id,
-        DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
+        OutboundPolicy::preserve_inline_content().without_idempotency(),
     )
 }
 

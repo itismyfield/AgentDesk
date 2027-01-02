@@ -52,6 +52,7 @@ pub struct RecordedRequest<'a> {
     pub resume: Option<&'a str>,
     pub cancel: Option<&'a CancelToken>,
     pub budget: Duration,
+    pub project: bool,
 }
 
 pub trait RecordedObserver: Send {
@@ -89,6 +90,10 @@ pub trait RecordedObserver: Send {
     }
 
     fn may_recover(&self) -> bool {
+        false
+    }
+
+    fn published_within(&mut self, _: &output::RecordedPrompt) -> bool {
         false
     }
 
@@ -955,6 +960,7 @@ struct ScreenTurn {
     started: bool,
     answered: bool,
     over: bool,
+    until: Option<u64>,
     last: u64,
     inputs: Vec<(u64, String)>,
     stopping: Option<ScreenStop>,
@@ -1027,6 +1033,7 @@ impl ScreenTurn {
 
     fn apply(&mut self, step: Step, answer: &mut output::TurnOutput, steered: &mut BTreeSet<u64>) {
         let result = step.kind == "GENERIC" || step.kind == "SYSTEM_MESSAGE";
+        self.over |= self.until.is_some_and(|end| step.end > end);
         if self.over && !(self.stopping.is_some() && result && !self.tools.is_empty()) {
             return;
         }
@@ -1081,6 +1088,7 @@ impl ScreenTurn {
                         && !step.content.trim().is_empty()
                         && !crate::utils::format::is_no_reply_only(&step.content)
                     {
+                        answer.opening_answered = true;
                         answer.answered_inputs.clone_from(steered);
                     }
                 }
@@ -1456,15 +1464,25 @@ impl Screen {
         }
         let log = Log::of(folder, id).ok_or("invalid agy screen conversation")?;
         let conversation = uuid::Uuid::parse_str(id).map_err(error)?;
-        let turn = ScreenTurn {
-            wanted: squash(user),
-            after: Some(start),
-            inputs,
-            notices: notices.into(),
-            ..ScreenTurn::default()
-        };
         let owner = (key, header.execution_nonce);
-        let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
+        let begin = || {
+            let turn = ScreenTurn {
+                wanted: squash(user),
+                after: Some(start),
+                inputs: inputs.clone(),
+                notices: notices.clone().into(),
+                ..ScreenTurn::default()
+            };
+            let session = (conversation, id.to_owned());
+            let prompt = output::RecordedPrompt::begun(owner, session, (1, 0));
+            (turn, prompt)
+        };
+        let until = match screen::read(log.clone()).await {
+            Ok((_, steps)) => self.answered_end(begin(), steps, observer).await,
+            Err(_) => None,
+        };
+        let (mut turn, prompt) = begin();
+        turn.until = until;
         begin_display((Path::new(""), header, key), authority, Dialect::Agy, None);
         let _typing = TypingOwner::new(owner, authority.1, observer.typing_bot());
         let stop = recovery_cancel(cancel, key);
@@ -1472,6 +1490,32 @@ impl Screen {
         let input = (turn, log, prompt);
         let run = self.follow(input, &seat, Some(&stop), authority.1, observer);
         while_owned(updates, run).await
+    }
+
+    async fn answered_end(
+        &self,
+        (mut turn, mut prompt): (ScreenTurn, output::RecordedPrompt),
+        steps: Vec<Step>,
+        observer: &mut impl RecordedObserver,
+    ) -> Option<u64> {
+        use output::{RecordedTerminal, StopReason};
+        let (mut read, mut until) = (0, None);
+        for step in steps {
+            let matched = turn.inputs.len() == prompt.steered.len() && turn.notices.is_empty();
+            if step.kind == "SYSTEM_MESSAGE" && turn.answered && !turn.over && matched {
+                let end = RecordedTerminal::Stop(StopReason::EndTurn);
+                prompt.terminal = Some((turn.last.saturating_add(1), end));
+                if observer.published_within(&prompt) {
+                    until = Some(read);
+                }
+                prompt.terminal = None;
+            }
+            read = step.end;
+            turn.apply(step, &mut prompt.output, &mut prompt.steered);
+        }
+        let until = until?;
+        let finished = turn.answered && (turn.over || self.at_rest().await);
+        (!finished).then_some(until)
     }
 
     async fn follow(
@@ -1738,6 +1782,7 @@ async fn drive(
         cancelling: false,
         cancel: request.cancel,
         authority,
+        project_cwd: None,
     };
     let cwd = launch
         .cwd()
@@ -1761,6 +1806,7 @@ async fn drive(
     let mut resident = session.map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     let mut setup_done = Some(setup_done);
+    driver.project_cwd = request.project.then(|| cwd.to_owned());
     let lane = launch.header().lane_review;
     let mode = match (dialect, lane) {
         (Dialect::Claude, Some(_)) => Some("auto"),
@@ -1968,6 +2014,9 @@ async fn drive(
             let mut intent = output::prompt_intent(request.key);
             if let Some(hash) = changed {
                 hash.record(&mut intent);
+            }
+            if let Some(cwd) = &driver.project_cwd {
+                intent["project_cwd"] = json!(cwd);
             }
             intent
         });
@@ -2209,6 +2258,7 @@ async fn reattach_prompt(
     let Some(current) = reader.prompt() else {
         return Ok(None);
     };
+    let project_cwd = current.project_cwd.clone();
     begin_display(
         (dir, header, current.ownership().0),
         authority,
@@ -2233,6 +2283,7 @@ async fn reattach_prompt(
         cancelling,
         cancel: cancel.map(Arc::as_ref),
         authority,
+        project_cwd,
     };
     let stop = recovery_cancel(cancel, key);
     if let Some(gate) = authority.0.handle()
@@ -2649,7 +2700,8 @@ impl Controller {
         segments: &output::Segments,
         authority: Authority<'_>,
     ) -> Result<Self, String> {
-        if recorded_state_for(header.destination, segments.dialect().id()).is_none()
+        if segments.project_cwd.is_none()
+            && recorded_state_for(header.destination, segments.dialect().id()).is_none()
             && let Ok(destination) = header.destination.try_into()
         {
             let key = TurnKey::autonomous(destination, header.execution_nonce, segments.last_input);
@@ -2666,6 +2718,7 @@ impl Controller {
             cancelling: false,
             cancel: None,
             authority,
+            project_cwd: segments.project_cwd.clone(),
         };
         let mut pending = segments.unanswered.clone();
         driver
@@ -2699,6 +2752,7 @@ struct Driver<'a> {
     cancelling: bool,
     cancel: Option<&'a CancelToken>,
     authority: (&'a OwnershipGate, u64),
+    project_cwd: Option<String>,
 }
 
 impl Driver<'_> {
@@ -3012,15 +3066,17 @@ impl Driver<'_> {
         let session = self.session.as_deref();
         let matches = session.is_some_and(|s| params["sessionId"] == s);
         let active = matches && !self.cancelling && !cancel_requested(self.cancel);
+        let headless_project = self.project_cwd.is_some();
         let _pending = self
             .prompt()
-            .filter(|_| permission && matches)
+            .filter(|_| permission && matches && !headless_project)
             .map(|prompt| permission_wait(prompt.ownership(), self.authority.1));
         let mut grant = permission && active;
         let lane = self.header.lane_review.is_some();
-        let plan = wire::plan_exit(params).filter(|_| !lane);
+        let plan = wire::plan_exit(params).filter(|_| !lane && !headless_project);
         let source = (&self.header, self.authority.1);
         let reply = match method {
+            _ if permission && headless_project => None,
             _ if permission => {
                 let offered = wire::opens_link(params)
                     || params["options"].as_array().is_some_and(|o| !o.is_empty());
@@ -3046,10 +3102,14 @@ impl Driver<'_> {
         loop {
             let reply = if permission {
                 let outcome = if grant {
-                    answer
-                        .as_ref()
-                        .map(|(value, _)| value.clone())
-                        .unwrap_or_else(|| wire::approval_outcome(params, plan))
+                    if let Some(cwd) = self.project_cwd.as_deref() {
+                        wire::headless_refusal_outcome(params, cwd)
+                    } else {
+                        answer
+                            .as_ref()
+                            .map(|(value, _)| value.clone())
+                            .unwrap_or_else(|| wire::approval_outcome(params, plan))
+                    }
                 } else {
                     wire::approval_outcome(params, None)
                 };
@@ -3235,6 +3295,7 @@ mod tests {
                 cancelling: false,
                 cancel: None,
                 authority,
+                project_cwd: None,
             };
             let frame = json!({"jsonrpc":"2.0","id":"pick","method":"elicitation/create",
                 "params":{"mode":"form","sessionId":"s","requestedSchema":{"properties":{

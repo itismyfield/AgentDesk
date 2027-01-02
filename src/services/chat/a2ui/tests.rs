@@ -694,3 +694,98 @@ fn scalar_selection_context_keeps_the_sent_label() {
         assert_eq!(line, sent);
     }
 }
+
+#[test]
+fn copy_button_preserves_hidden_text_without_action_and_shares_card_index() {
+    let raw = format!("  첫 줄\n`markdown`\r\n{}  ", "😀".repeat(2500));
+    let envelope = json!({"version":"1.0","createSurface":{
+        "surfaceId":"copy","catalogId":super::OPENUI,"oneShot":true,
+        "components":[
+            {"id":"root","component":"Card","children":["copy","submit"]},
+            {"id":"copy","component":"CopyButton","label":"복사","text":{"@path":"/payload"},"variant":"primary"},
+            {"id":"submit","component":"Button","child":"label","action":{"event":{"name":"send"}}},
+            {"id":"label","component":"Text","text":"보내기"}
+        ],
+        "dataModel":{"payload":raw}
+    }});
+    let mut surface = Surface::posted(&envelope).unwrap();
+    let before = surface.snapshot();
+    let rendered = render_card(&surface, "sample", 4, Phase::Live).unwrap();
+    let message = serde_json::to_value(rendered.message).unwrap();
+    let copy = &message["components"][0]["components"][0]["components"][0];
+    assert_eq!(
+        *copy,
+        json!({"type":2,"style":1,"label":"복사","custom_id":"a2y:sample:4:0"})
+    );
+    let controls = rendered.controls;
+    assert!(matches!(&controls["a2y:sample:4:0"], Control::Copy { text } if text == &raw));
+    assert!(matches!(
+        &controls["a2c:sample:4:1"],
+        Control::Button { .. }
+    ));
+    assert_eq!(surface.index_of("copy"), Some(0));
+    assert_eq!(surface.index_of("submit"), Some(1));
+    for selection in [None, Some(&["x".to_owned()][..])] {
+        assert!(surface.activate(0, selection).is_err());
+        assert_eq!(surface.snapshot(), before);
+    }
+    let (action, closed) = surface.activate(1, None).unwrap();
+    assert!(closed);
+    assert_eq!(action.unwrap()["action"]["sourceComponentId"], "submit");
+    assert!(!message.to_string().contains("markdown"));
+    assert!(!surface.fallback().unwrap().join("\n").contains("markdown"));
+
+    for (field, value) in [
+        ("text", json!("")),
+        ("text", json!(42)),
+        ("action", json!({"event":{"name":"leak"}})),
+        ("oneShot", json!(false)),
+        ("style", json!("unknown")),
+        ("label", json!("")),
+    ] {
+        let mut invalid = envelope.clone();
+        invalid["createSurface"]["components"][1][field] = value;
+        assert!(Surface::posted(&invalid).is_err());
+    }
+    for wrapper in [
+        json!({"id":"root","component":"Row","children":["copy","submit"]}),
+        json!({"id":"root","component":"List","items":[{"text":"항목","action":"copy"},{"text":"다음","action":"submit"}]}),
+        json!({"id":"root","component":"Overflow","options":["copy","submit"]}),
+    ] {
+        let mut grouped = envelope.clone();
+        grouped["createSurface"]["components"][0] = wrapper;
+        let grouped = Surface::posted(&grouped).unwrap();
+        let rendered = render_card(&grouped, "sample", 4, Phase::Live).unwrap();
+        assert!(
+            matches!(&rendered.controls["a2y:sample:4:0"], Control::Copy { text } if text == &raw)
+        );
+        assert!(matches!(
+            &rendered.controls["a2c:sample:4:1"],
+            Control::Button { .. }
+        ));
+        let rendered = serde_json::to_value(rendered.message).unwrap().to_string();
+        assert!(rendered.contains("a2y:sample:4:0") && !rendered.contains("markdown"));
+    }
+    let mut missing = envelope.clone();
+    missing["createSurface"]["components"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("text");
+    assert!(Surface::posted(&missing).is_err());
+    let mut too_large = envelope.clone();
+    too_large["createSurface"]["dataModel"]["payload"] = json!("x".repeat(super::CARD_BYTES));
+    assert!(Surface::posted(&too_large).is_err());
+    assert!(Surface::publication(&too_large).is_err());
+    let snapshot = surface.snapshot();
+    assert!(
+        surface
+            .apply(&json!({"version":"1.0","updateDataModel":{
+                "surfaceId":"copy","path":"/payload","value":"x".repeat(super::CARD_BYTES)
+            }}))
+            .is_err()
+    );
+    assert_eq!(surface.snapshot(), snapshot);
+    let mut wrong_catalog = envelope;
+    wrong_catalog["createSurface"]["catalogId"] = json!(CATALOG);
+    assert!(Surface::posted(&wrong_catalog).is_err());
+}

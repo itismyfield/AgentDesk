@@ -14,7 +14,7 @@ pub struct DispatchMessagePostError {
     kind: DispatchMessagePostErrorKind,
     detail: String,
     http_status: Option<reqwest::StatusCode>,
-    discord_error_code: Option<i64>,
+    platform_error_code: Option<i64>,
     unsent: bool,
 }
 
@@ -28,7 +28,7 @@ impl DispatchMessagePostError {
             kind,
             detail,
             http_status: None,
-            discord_error_code: None,
+            platform_error_code: None,
             unsent: false,
         }
     }
@@ -41,14 +41,14 @@ impl DispatchMessagePostError {
     pub fn http(
         kind: DispatchMessagePostErrorKind,
         status: reqwest::StatusCode,
-        discord_error_code: Option<i64>,
+        platform_error_code: Option<i64>,
         detail: String,
     ) -> Self {
         Self {
             kind,
             detail,
             http_status: Some(status),
-            discord_error_code,
+            platform_error_code,
             unsent: rejected_status(status.as_u16()),
         }
     }
@@ -61,8 +61,8 @@ impl DispatchMessagePostError {
         self.http_status
     }
 
-    pub fn discord_error_code(&self) -> Option<i64> {
-        self.discord_error_code
+    pub fn platform_error_code(&self) -> Option<i64> {
+        self.platform_error_code
     }
 
     pub fn unsent(&self) -> bool {

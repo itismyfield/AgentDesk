@@ -331,7 +331,7 @@ impl Projection for AgyProjection {
                 refused = true;
             }
         }
-        unread |= !completed && !joined.is_empty() && self.0.provider != ProviderKind::Antigravity;
+        unread |= !completed && !joined.is_empty() && !self.0.provider.stream_only();
         Ok(SteeredInputs {
             joined,
             refused,
@@ -453,7 +453,7 @@ impl Projection for AgyProjection {
             .map(|(message, saved)| (*message, original(saved.clone()).0))
             .collect();
         let resumed = source
-            .filter(|_| stopped)
+            .filter(|_| stopped && answered_inputs.binary_search(&id).is_err())
             .map_or(&[][..], |s| s.resumed.as_slice());
         if !resumed.is_empty()
             || !steered.is_empty()
@@ -507,7 +507,7 @@ impl Projection for AgyProjection {
         let messages = std::iter::once(id)
             .chain(steered.iter().copied())
             .filter(|id| {
-                (self.0.provider != ProviderKind::Antigravity
+                (!self.0.provider.stream_only()
                     || stopped
                     || outcome == crate::db::turns::TerminalOutcome::Completed)
                     && crate::domain::human_input::is_real_discord_message_id_value(*id)

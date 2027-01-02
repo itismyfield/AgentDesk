@@ -316,10 +316,6 @@ def module_path_for_file(path: Path) -> str:
     return "::".join(parts)
 
 
-def format_path_with_line(path: Path, line: int) -> str:
-    return f"`{rel_posix(path)}:{line}`"
-
-
 def strip_wrapping_whitespace(text: str) -> str:
     return " ".join(text.strip().split())
 
@@ -1300,7 +1296,7 @@ def parse_route_file(
     function: str | None = None,
 ) -> list[RouteEntry]:
     entries: list[RouteEntry] = []
-    for source, decl_line, prefix, args in _route_calls(path, path_prefix, function):
+    for source, _, prefix, args in _route_calls(path, path_prefix, function):
         pieces = split_top_level(args, maxsplit=1)
         if len(pieces) != 2:
             raise ParseError(f"expected route(path, handler) in {source}")
@@ -1315,14 +1311,14 @@ def parse_route_file(
                 resolved = (source, by_file[source][handler])
             if resolved is None:
                 raise ParseError(f"could not resolve handler source for {handler!r}")
-            handler_path, handler_line = resolved
+            handler_path, _ = resolved
             entries.append(
                 RouteEntry(
                     method=method,
                     path=prefix if route_path == "/" and prefix else prefix.rstrip("/") + route_path,
                     handler=f"`{handler}`",
-                    handler_source=format_path_with_line(handler_path, handler_line),
-                    route_decl=format_path_with_line(source, decl_line),
+                    handler_source=f"`{rel_posix(handler_path)}`",
+                    route_decl=f"`{rel_posix(source)}`",
                 )
             )
     return entries
@@ -1485,8 +1481,6 @@ def collect_workers() -> list[WorkerEntry]:
         values = (header[0].split("=>", 1)[1], *header[1:], *sections[1:4])
         body = "\n".join(f"{field}: {value.strip()}," for field, value in zip(fields, values))
         body += "\n" + "".join(sections[4:]) + defaults.group(1)
-        full_offset = array_match.start("body") + match.start()
-        line = offset_to_line(text, full_offset)
         worker = capture(body, r'name:\s*"([^"]+)"', "name")
         target = capture(body, r'target:\s*"([^"]+)"', "target")
         kind = kind_labels[capture(body, r"kind:\s*WorkerKind::([A-Za-z0-9_]+)", "kind")]
@@ -1515,7 +1509,7 @@ def collect_workers() -> list[WorkerEntry]:
                 worker=worker,
                 kind=kind,
                 target=f"`{target}`",
-                source=format_path_with_line(registry_path, line),
+                source=f"`{rel_posix(registry_path)}`",
                 notes=(
                     f"stage={stage}; order={start_order}; restart={restart}; shutdown={shutdown}; "
                     f"owner={owner}; health={health_owner}; responsibility={responsibility}; {notes}"
@@ -1525,7 +1519,6 @@ def collect_workers() -> list[WorkerEntry]:
 
     if len(workers) != int(array_match.group("count")):
         raise ParseError("worker inventory does not cover every registered spec")
-    workers.sort(key=lambda item: int(item.source.rsplit(":", 1)[-1].rstrip("`")))
     return workers
 
 

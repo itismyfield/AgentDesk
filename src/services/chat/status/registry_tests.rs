@@ -2158,6 +2158,7 @@ async fn assert_messenger_destinations() {
     }
     fn select(channel: ChannelId) -> Messenger {
         let base = Messenger {
+            post_url: crate::services::chat::messenger::post_url,
             channel: ports::channel,
             ..MESSENGER
         };

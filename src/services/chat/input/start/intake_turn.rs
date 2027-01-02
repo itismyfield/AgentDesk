@@ -1091,7 +1091,10 @@ impl TurnStart<'_> {
                     channel,
                     (if reset { None } else { resume }, &session.path),
                     (message.get(), &turn.source_message_ids),
-                    crate::services::chat::actions::text_command_match::is_text_command,
+                    (
+                        crate::services::chat::actions::text_command_match::is_text_command,
+                        shared.messenger(channel).post_url,
+                    ),
                 )
                 .await
             } else {

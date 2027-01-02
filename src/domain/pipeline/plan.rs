@@ -103,6 +103,8 @@ pub struct PickRequest {
 #[derive(Clone, Debug)]
 pub struct Picked {
     pub provider: ProviderKind,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub reason: Option<String>,
 }
 
@@ -706,9 +708,18 @@ impl Case {
         let mut ranked = Vec::new();
         let mut unavailable: BTreeMap<&str, W> = BTreeMap::new();
         let pool = self.definition.pool(stage, role, self.level.as_deref());
+        let same_candidate = |other: &Candidate, by: &Candidate| {
+            other == by
+                || (other.subject() == by.subject()
+                    && other.level == by.level
+                    && other.rework == by.rework
+                    && (pool.iter().filter(|c| c.subject() == by.subject()).count() == 1
+                        || (by.model.is_none() && by.effort.is_none())))
+        };
         for by in &pool {
             let by = *by;
-            let mine = || past().filter(|run| run.agent() == Some(by));
+            let mine =
+                || past().filter(|run| run.agent().is_some_and(|other| same_candidate(other, by)));
             let full =
                 |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
             let login = |r: &Run| r.provider_wait() == Some(W::ProviderLogin);
@@ -732,7 +743,7 @@ impl Case {
                 continue;
             }
             let failed = |run: &Run| run.ended(Outcome::Errored) && run.input_digest == slot.digest;
-            let other = previous.is_some_and(|previous| previous != by);
+            let other = previous.is_some_and(|previous| !same_candidate(previous, by));
             let near = makers.iter().any(|(_, m)| m.provider == by.provider);
             let why = match (desk.load)(stage, role, by) {
                 Err(blocked) => blocked,
@@ -789,13 +800,11 @@ impl Case {
                 .as_ref()
                 .filter(|levels| levels.len() == 1)
                 .and_then(BTreeSet::first);
-            let difficulty = if matches!(
-                only.or(self.level.as_ref()).map(String::as_str),
-                Some("top" | "극상")
-            ) {
-                "극상"
-            } else {
-                "상"
+            let difficulty = match only.or(self.level.as_ref()).map(String::as_str) {
+                Some("top" | "극상") => "극상",
+                Some("high" | "상") => "상",
+                Some("low" | "small" | "하") => "하",
+                _ => "중",
             };
             Some(pick(PickRequest {
                 revision: self.revision_id,
@@ -846,8 +855,23 @@ impl Case {
             ),
             None => format!("배정 규칙의 답이 없어 담당 목록 순서대로 {actual}가 맡았어요"),
         });
-        let answered = picked.flatten().and_then(|answer| answer.reason);
-        Ok((by.clone(), note.map(|note| (note, answered))))
+        let mut chosen = by.clone();
+        let valid_token = |token: &String| {
+            !token.is_empty() && !token.starts_with('-') && !token.contains(char::is_whitespace)
+        };
+        let answered = picked.flatten().and_then(|answer| {
+            if answer.provider == selected && self.definition.takes_model(role) {
+                let effort = answer.effort.filter(valid_token);
+                if let Some(model) = answer.model.filter(valid_token) {
+                    chosen.model = Some(model);
+                    chosen.effort = effort;
+                } else if let Some(effort) = effort {
+                    chosen.effort = Some(effort);
+                }
+            }
+            answer.reason
+        });
+        Ok((chosen, note.map(|note| (note, answered))))
     }
 
     pub(super) fn reserve(

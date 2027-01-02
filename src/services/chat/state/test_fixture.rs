@@ -43,6 +43,7 @@ pub(in crate::services::chat) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
 };
 
 pub(in crate::services::chat) const MESSENGER: Messenger = Messenger {
+    post_url: crate::services::chat::messenger::post_url,
     fallback_notice: |cache| offline(cache, "fallback_notice", None),
     deliver_card: |_, _, _, _| unexpected_port("deliver_card"),
     draw_card: |cache, _, _, _| Box::pin(async move { offline(cache, "draw_card", Ok(())) }),

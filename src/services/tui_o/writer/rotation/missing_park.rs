@@ -1,6 +1,9 @@
 use super::*;
+use crate::services::tui_o::shadow::SourceBinding;
 use crate::services::tui_o::store::rotation::SettledParkedPrefix;
-use crate::services::tui_o::store::spool::{BackfillDecision, ReplayDecision};
+use crate::services::tui_o::store::spool::{
+    BackfillDecision, ReplayContext, ReplayDecision, ReplayPass,
+};
 use std::collections::btree_map::Entry;
 use std::ops::Range;
 
@@ -10,12 +13,13 @@ use crate::services::tui_o::store::ledger::{
 };
 use crate::services::tui_o::writer::{
     ReplaySummary, boot::Backfill, owed::acked, replay::independent_hole,
+    restart_end::scope_matches,
 };
 
 struct ReplayOwe<'a, O> {
     owed: &'a mut O,
     ledger: &'a LedgerState,
-    original: Range<u64>,
+    original: Option<Range<u64>>,
     holes: &'a mut Option<Vec<Range<u64>>>,
     settled: &'a mut bool,
 }
@@ -36,14 +40,17 @@ impl<O: Owe> Owe for ReplayOwe<'_, O> {
                 !done
             });
             if let Some(first) = pending.next() {
-                if !independent_hole(first)
-                    || pending.any(|item| !independent_hole(item))
-                    || self.original != (record.start..record.end)
-                    || holes.len() >= MAX_HOLES
+                if let Some(original) = &self.original
+                    && *original == (record.start..record.end)
+                    && independent_hole(first)
+                    && pending.all(independent_hole)
+                    && holes.len() < MAX_HOLES
                 {
+                    if holes.last() != Some(original) {
+                        holes.push(original.clone());
+                    }
+                } else {
                     *self.holes = None;
-                } else if holes.last() != Some(&self.original) {
-                    holes.push(self.original.clone());
                 }
             }
         }
@@ -55,7 +62,67 @@ impl<O: Owe> Owe for ReplayOwe<'_, O> {
     }
 }
 
+impl Backfill {
+    fn ready_to_certify(&self, deriver: &mut UnitDeriver) -> bool {
+        if self.replay_ends.is_empty() {
+            return deriver.ready_to_certify(&self.source);
+        }
+        let projection = deriver.restart_projection();
+        if !projection.closed_at(&source_key(&self.source), self.through)
+            || !self
+                .replay_ends
+                .iter()
+                .all(|id| projection.applied.contains(id))
+        {
+            return false;
+        }
+        let restart = std::mem::take(projection);
+        let ready = deriver.ready_to_certify(&self.source);
+        *deriver.restart_projection() = restart;
+        ready
+    }
+}
+
 impl<B: BindingEvents> Sources<B> {
+    fn replay_ends(
+        &self,
+        store: &ChannelStore,
+        deriver: &mut UnitDeriver,
+        source: &SourceId,
+        bindings: Option<&[BindingEvent]>,
+    ) -> Result<Vec<String>, WriterAlarm> {
+        let (Some(cursor), Some(bindings)) = (store.cursor(source), bindings) else {
+            return Ok(Vec::new());
+        };
+        if !deriver
+            .restart_projection()
+            .cuts(source, cursor.captured_through)
+            .is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let binding = SourceBinding {
+            channel_id: self.channel,
+            provider: self.provider,
+            source: source.clone(),
+        };
+        let mut ids = Vec::new();
+        for end in store.durable_restart_ends().map_err(halt)? {
+            if end.provider == self.provider && same_file(&end.source, source) {
+                if end.cutoff > cursor.captured_through
+                    || !bindings
+                        .iter()
+                        .any(|event| scope_matches(&end, event, &binding))
+                {
+                    return Ok(Vec::new());
+                }
+                ids.push(end.end_id);
+            }
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
     pub(in crate::services::tui_o::writer::rotation) fn replay_cursor(
         &mut self,
         store: &mut ChannelStore,
@@ -72,7 +139,12 @@ impl<B: BindingEvents> Sources<B> {
         }
         let projection = deriver.replay_projection();
         let needs_history = deriver.requires_source_history(source.0);
-        let (candidate, scope) = if needs_history {
+        let ends = if needs_history {
+            self.replay_ends(store, deriver, source.0, bindings)?
+        } else {
+            Vec::new()
+        };
+        let (candidate, scope) = if needs_history && ends.is_empty() {
             (None, None)
         } else {
             self.replay_scopes(source.0, projection, Some(store))
@@ -84,7 +156,8 @@ impl<B: BindingEvents> Sources<B> {
         } else {
             "scope_unresolved"
         };
-        if let Some(scope) = scope
+        if !needs_history
+            && let Some(scope) = scope
             && let Some(captured) = store.settled_retired_capture(source.0, scope)
         {
             self.finish_source(store, deriver, owed, source.0, bindings)?;
@@ -100,7 +173,15 @@ impl<B: BindingEvents> Sources<B> {
         let derive = &mut replay.costs.derive;
         replay.costs.spool_calls += 1;
         let route = (self.channel, self.provider);
-        let mut visit = |frame, identity_version, ledger: &LedgerState, skipped_suffix: bool| {
+        let mut restore_ends = !ends.is_empty();
+        let mut visit = |frame, identity_version, ledger: &LedgerState, pass: ReplayPass| {
+            if restore_ends && matches!(pass, ReplayPass::Proof { .. }) {
+                deriver
+                    .restart_projection()
+                    .applied
+                    .extend(ends.iter().cloned());
+                restore_ends = false;
+            }
             let SpoolFrame::Record(record) = frame else {
                 return;
             };
@@ -125,7 +206,7 @@ impl<B: BindingEvents> Sources<B> {
                 let mut output = ReplayOwe {
                     owed: &mut *owed,
                     ledger,
-                    original,
+                    original: Some(original),
                     holes: &mut holes,
                     settled: &mut settled,
                 };
@@ -136,7 +217,12 @@ impl<B: BindingEvents> Sources<B> {
                     &record,
                     (identity_version, bindings),
                 );
-                if skipped_suffix {
+                if matches!(
+                    pass,
+                    ReplayPass::Proof {
+                        skipped_suffix: true
+                    }
+                ) {
                     deriver.close_turn(source.0);
                 }
             });
@@ -145,7 +231,7 @@ impl<B: BindingEvents> Sources<B> {
             Some(scope) => store
                 .for_each_replay_frame(
                     source.0,
-                    scope,
+                    ReplayContext { scope, ends: &ends },
                     |frame, version, in_prefix| match frame {
                         SpoolFrame::Record(record) => {
                             UnitDeriver::independent_replay_tail(route, record, version, in_prefix)
@@ -157,6 +243,11 @@ impl<B: BindingEvents> Sources<B> {
                 .map(|(captured, decision)| {
                     let reason = match decision {
                         ReplayDecision::Proof => "proof_tail",
+                        ReplayDecision::MissingProof | ReplayDecision::IncompatibleProof
+                            if needs_history =>
+                        {
+                            "requires_source_history"
+                        }
                         ReplayDecision::MissingProof => "missing_proof",
                         ReplayDecision::LedgerBlocked => "ledger_blocked",
                         ReplayDecision::IncompatibleProof => "incompatible_proof",
@@ -166,7 +257,7 @@ impl<B: BindingEvents> Sources<B> {
                 }),
             None => store
                 .for_each_frame_with_ledger(source.0, |frame, version, ledger| {
-                    visit(frame, version, ledger, false)
+                    visit(frame, version, ledger, ReplayPass::Full)
                 })
                 .map(|()| (false, false, full_reason)),
         });
@@ -178,7 +269,20 @@ impl<B: BindingEvents> Sources<B> {
             }
         };
         replay.replay_branch(reason, replay.records - before);
-        let finished = self.finish_source(store, deriver, owed, source.0, bindings)?;
+        if skipped && restore_ends {
+            deriver
+                .restart_projection()
+                .applied
+                .extend(ends.iter().cloned());
+        }
+        let mut output = ReplayOwe {
+            owed,
+            ledger: store.ledger(),
+            original: None,
+            holes: &mut holes,
+            settled: &mut settled,
+        };
+        let finished = self.finish_source(store, deriver, &mut output, source.0, bindings)?;
         let rejection = match (candidate, holes, finished, store.cursor(source.0)) {
             (None, _, _, _) => full_reason,
             (_, None, _, _) => "non_independent_holes",
@@ -189,22 +293,26 @@ impl<B: BindingEvents> Sources<B> {
             }
             (_, _, _, _) if !skipped && !captured_any => "empty_replay",
             (_, Some(holes), _, Some(cursor))
-                if skipped && (!cursor.retired || !holes.is_empty()) =>
+                if skipped && ends.is_empty() && (!cursor.retired || !holes.is_empty()) =>
             {
                 "partial_proof"
             }
-            _ if !deriver.ready_to_certify(source.0) => "projection_unready",
             (Some(scope), Some(holes), Some(through), Some(cursor)) => {
-                replay.backfill.push(Backfill {
+                let candidate = Backfill {
                     source: source.0.clone(),
                     scope,
+                    replay_ends: ends,
                     holes,
                     settled,
                     full_replay: !skipped,
                     through,
                     prefix_hash: cursor.prefix_hash.clone(),
-                });
-                return Ok(captured_any || certified_capture);
+                };
+                if candidate.ready_to_certify(deriver) {
+                    replay.backfill.push(candidate);
+                    return Ok(captured_any || certified_capture);
+                }
+                "projection_unready"
             }
         };
         replay.backfill_branch(rejection, 1);
@@ -272,7 +380,7 @@ impl<B: BindingEvents> Sources<B> {
     pub(in crate::services::tui_o::writer::rotation) fn backfill_replayed(
         &self,
         store: &mut ChannelStore,
-        deriver: &UnitDeriver,
+        deriver: &mut UnitDeriver,
         replay: &mut ResumeReplay,
     ) -> Result<(), WriterAlarm> {
         let mut candidates = std::mem::take(&mut replay.backfill);
@@ -308,7 +416,7 @@ impl<B: BindingEvents> Sources<B> {
     fn backfill_candidate(
         &self,
         store: &mut ChannelStore,
-        deriver: &UnitDeriver,
+        deriver: &mut UnitDeriver,
         candidate: Backfill,
     ) -> Result<&'static str, WriterAlarm> {
         let source = &candidate.source;
@@ -317,7 +425,7 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Ok("scope_not_revalidated");
         }
-        if !deriver.ready_to_certify(source) {
+        if !candidate.ready_to_certify(deriver) {
             return Ok("projection_unready");
         }
         let Some(cursor) = store.cursor(source) else {
@@ -332,7 +440,7 @@ impl<B: BindingEvents> Sources<B> {
             || if self.current.historical(source) {
                 deriver.replay_closed_at(&source_key(source), cursor.captured_through)
             } else {
-                candidate.settled
+                candidate.settled || (!candidate.full_replay && !candidate.replay_ends.is_empty())
             };
         if !eligible {
             return Ok("active_unsettled");
@@ -340,7 +448,10 @@ impl<B: BindingEvents> Sources<B> {
         let decision = store
             .backfill_replay(
                 source,
-                candidate.scope,
+                ReplayContext {
+                    scope: candidate.scope,
+                    ends: &candidate.replay_ends,
+                },
                 &candidate.holes,
                 candidate.full_replay,
             )

@@ -835,12 +835,14 @@ pub async fn prepare_recorded(
                 .map_err(problem)?;
         let lane_changed = dialect.streams() && launch.header().lane_review != lane;
         #[cfg(unix)]
-        if (changed || lane_changed)
+        let replacement_core = if (changed || lane_changed)
             && resident.is_some()
             && let RecordedSeat::Core(target) = &seat
         {
-            place.core = Some(relay_core(target.clone()).await.map_err(|_| reconnect())?);
-        }
+            Some(relay_core(target.clone()).await.map_err(|_| reconnect())?)
+        } else {
+            None
+        };
         let ended = if resident.is_some() {
             launch
                 .inspect_resident_setup(selector.as_deref())
@@ -873,6 +875,10 @@ pub async fn prepare_recorded(
         if let Some(retired) = retired {
             current = retired;
             place.execution_nonce = Uuid::new_v4();
+            #[cfg(unix)]
+            if let Some(core) = replacement_core {
+                place.core = Some(core);
+            }
         } else {
             resident_launch = Some(launch);
         }
@@ -1404,7 +1410,7 @@ pub async fn open_recorded(
     let recorded = RecordedRequest {
         prompt: "",
         cancel: Some(cancel),
-        ..recorded_request(key, request, placement.selector.as_deref())
+        ..recorded_request(key, request, placement.selector.as_deref(), &[])
     };
     prompt_on(
         (&placement.launch, screen.as_ref()),
@@ -1419,6 +1425,7 @@ pub(super) fn recorded_request<'a>(
     key: TurnKey,
     request: &'a ProviderTurnRequest,
     resume: Option<&'a str>,
+    inputs: &[String],
 ) -> RecordedRequest<'a> {
     RecordedRequest {
         key,
@@ -1431,6 +1438,7 @@ pub(super) fn recorded_request<'a>(
         resume,
         cancel: None,
         budget: request.timeout,
+        project: crate::services::project_engine::agent::project_input(inputs).is_some(),
     }
 }
 
@@ -1486,6 +1494,7 @@ async fn launch_and_prompt(
             turn.lease.key,
             turn.request,
             turn.placement.selector.as_deref(),
+            turn.inputs,
         )
     };
     prompt_on(

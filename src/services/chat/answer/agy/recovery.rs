@@ -521,6 +521,12 @@ impl ScreenRecovery<'_> {
             location.endpoint_config_key.clone(),
         );
         header.owner_node = Some(record.owner.owner_node.clone());
+        let raw = serde_json::to_value(record).map_err(|error| error.to_string())?;
+        let claim = record.claim_turn_pg(pool, &raw, Some(key.nonce.to_string()));
+        replay::guarded(authority.0, authority.1, claim, || Ok(()))
+            .await
+            .map_err(|error| format!("{error:?}"))?
+            .map_err(failed_read)?;
         let inputs = steering::screen_inputs(pool, key, execution)
             .await
             .map_err(failed_read)?;
@@ -569,6 +575,13 @@ impl<F> ResumedTurn<'_, F> {
 impl<F: std::future::Future<Output = bool> + Send> RecordedObserver for ResumedTurn<'_, F> {
     fn follow_until_terminal(&self) -> bool {
         self.follow
+    }
+
+    fn published_within(&mut self, prompt: &RecordedPrompt) -> bool {
+        self.screen.is_some_and(|(_, cards)| {
+            let verify = (self.changes).verify_screen(self.root, self.channel, prompt, cards);
+            verify.is_ok()
+        })
     }
 
     #[cfg(unix)]
