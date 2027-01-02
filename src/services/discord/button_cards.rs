@@ -804,7 +804,7 @@ async fn project(
         body = json!({"components":[body["components"][0]["components"][0]]});
         if let Some(notice) = &card.restored_notice {
             body["content"] = json!(notice);
-            let embed = crate::domain::outbound::intent::notice_embed("모델 확인");
+            let embed = super::http::notice_embed("모델 확인");
             body = super::http::with_embed(body, Some(&embed));
         }
         if let Some(reason) = &card.refused {
@@ -941,11 +941,87 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     data.shared.deliver_card_answer(pool, &token).await
 }
 
+fn copy_parts(text: &str) -> Option<Vec<&str>> {
+    fn split(mut text: &str, prefer_lines: bool) -> Option<Vec<&str>> {
+        use crate::domain::message_split::{
+            DISCORD_MSG_LIMIT, byte_index_at_discord_message_units, discord_message_units,
+        };
+        let mut parts = Vec::new();
+        while discord_message_units(text) > DISCORD_MSG_LIMIT {
+            if parts.len() == 4 {
+                return None;
+            }
+            let mut end = byte_index_at_discord_message_units(text, DISCORD_MSG_LIMIT);
+            if prefer_lines && let Some(newline) = text[..end].rfind('\n') {
+                end = newline + 1;
+            }
+            let (head, rest) = text.split_at(end);
+            parts.push(head);
+            text = rest;
+        }
+        parts.push(text);
+        Some(parts)
+    }
+    split(text, true).or_else(|| split(text, false))
+}
+
+async fn copy_pressed(i: &ComponentInteraction, data: &Data) -> Result<Option<String>, Error> {
+    if !matches!(i.data.kind, Kind::Button | Kind::Unknown(26)) || !allowed(data, &i.user).await {
+        return Ok(None);
+    }
+    let (channel, message) = (ids::channel_id(i.channel_id), ids::message_id(i.message.id));
+    let Some(at) = pressed_at(&i.data.custom_id, "a2y", channel, message) else {
+        return Ok(None);
+    };
+    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+    let Some(card) = receipt::open_copy(pool, at, data.provider.as_str(), bound).await? else {
+        return Ok(None);
+    };
+    Ok(card.copy_text(at.index)?)
+}
+
+async fn copy_response(ctx: &Context, i: &ComponentInteraction, data: &Data) -> Result<(), Error> {
+    use poise::serenity_prelude::{CreateAllowedMentions, CreateAttachment};
+    i.defer_ephemeral(ctx).await?;
+    let edit = text_reply::edit().allowed_mentions(CreateAllowedMentions::new());
+    let text = match copy_pressed(i, data).await {
+        Ok(Some(text)) => text,
+        Ok(None) | Err(_) => {
+            i.edit_response(ctx, edit.content("지금은 이 글을 불러올 수 없어요."))
+                .await?;
+            return Ok(());
+        }
+    };
+    let Some(parts) = copy_parts(&text) else {
+        i.edit_response(
+            ctx,
+            edit.new_attachment(CreateAttachment::bytes(text.into_bytes(), "copy.txt")),
+        )
+        .await?;
+        return Ok(());
+    };
+    if let Some((first, rest)) = parts.split_first() {
+        i.edit_response(ctx, edit.content(*first)).await?;
+        for part in rest {
+            let reply = text_reply::followup()
+                .ephemeral(true)
+                .allowed_mentions(CreateAllowedMentions::new())
+                .content(*part);
+            i.create_followup(ctx, reply).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn component(
     ctx: &Context,
     i: &ComponentInteraction,
     data: &Data,
 ) -> Result<bool, Error> {
+    if i.data.custom_id.starts_with("a2y:") {
+        copy_response(ctx, i, data).await?;
+        return Ok(true);
+    }
     if i.data.custom_id.starts_with("a2m:") {
         let callback =
             tokio::time::timeout(std::time::Duration::from_millis(2000), open_form(i, data)).await;

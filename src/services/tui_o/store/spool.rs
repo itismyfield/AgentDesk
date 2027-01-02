@@ -56,8 +56,10 @@ mod collection;
 mod replay;
 mod retention;
 pub(super) use replay::rekey_segment_header;
-pub(in crate::services::tui_o) use replay::{BackfillDecision, ReplayDecision};
-use replay::{BodyCopy, CursorDocument, SpoolTip, StoredCursor};
+pub(in crate::services::tui_o) use replay::{
+    BackfillDecision, ReplayContext, ReplayDecision, ReplayPass,
+};
+use replay::{BodyCopy, CursorDocument, SpoolTip, StoredCursor, write_cursor};
 pub use retention::{
     ExecutionEnd, RetentionBasisV1, RetentionClaimV1, RetentionEvidenceV1, TransitionCleanup,
     VerifiedEnd,
@@ -151,6 +153,7 @@ struct Segment {
 pub(in crate::services::tui_o) struct SourceSpool {
     pub(super) cursor: Cursor,
     settled_replay: Option<super::ledger::settlement::SettledReplayProof>,
+    replay_ends: Vec<String>,
     spool_tip: Option<SpoolTip>,
     segments: Vec<Segment>,
     origin: u64,
@@ -176,6 +179,7 @@ impl SourceSpool {
         CursorDocument {
             cursor,
             settled_replay: self.settled_replay.as_ref(),
+            replay_ends: &self.replay_ends,
             spool_tip: self.spool_tip.as_ref(),
         }
     }
@@ -229,26 +233,12 @@ pub(super) fn write_binding_cursor(
         dir,
         key,
         cursor,
-        saved.as_ref().and_then(|old| old.settled_replay.as_ref()),
+        saved.as_ref().and_then(|old| {
+            old.settled_replay
+                .as_ref()
+                .map(|proof| (proof, old.replay_ends.as_slice()))
+        }),
         saved.as_ref().and_then(|old| old.spool_tip.as_ref()),
-    )
-}
-
-fn write_cursor(
-    dir: &Path,
-    key: &str,
-    cursor: &Cursor,
-    settled_replay: Option<&super::ledger::settlement::SettledReplayProof>,
-    spool_tip: Option<&SpoolTip>,
-) -> Result<(), StoreError> {
-    let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
-    durable::replace_json(
-        &path,
-        &CursorDocument {
-            cursor,
-            settled_replay,
-            spool_tip,
-        },
     )
 }
 
@@ -376,6 +366,7 @@ fn recover_source(
     let StoredCursor {
         cursor,
         settled_replay,
+        replay_ends,
         spool_tip,
     } = stored;
     let (gc, violated) = (
@@ -538,7 +529,9 @@ fn recover_source(
             dir,
             key,
             &cursor,
-            settled_replay.as_ref(),
+            settled_replay
+                .as_ref()
+                .map(|proof| (proof, replay_ends.as_slice())),
             stable_tip.as_ref(),
         )?;
     }
@@ -547,6 +540,7 @@ fn recover_source(
     Ok(SourceSpool {
         cursor,
         settled_replay,
+        replay_ends,
         spool_tip: stable_tip,
         segments,
         origin,
@@ -580,6 +574,7 @@ fn visit_sources<T>(
                 StoredCursor {
                     cursor: Cursor::from(source),
                     settled_replay: None,
+                    replay_ends: Vec::new(),
                     spool_tip: None,
                 },
                 source.delivery_start,
@@ -700,6 +695,7 @@ impl ChannelStore {
                 entry.insert(SourceSpool {
                     cursor,
                     settled_replay: None,
+                    replay_ends: Vec::new(),
                     spool_tip: None,
                     segments: Vec::new(),
                     origin: 0,
@@ -826,7 +822,10 @@ impl ChannelStore {
                 &store.dir,
                 &key,
                 &cursor,
-                spool.settled_replay.as_ref(),
+                spool
+                    .settled_replay
+                    .as_ref()
+                    .map(|proof| (proof, spool.replay_ends.as_slice())),
                 Some(&tip),
             )?;
             spool.spool_tip = Some(tip);
@@ -858,7 +857,10 @@ impl ChannelStore {
                 &store.dir,
                 &key,
                 &cursor,
-                spool.settled_replay.as_ref(),
+                spool
+                    .settled_replay
+                    .as_ref()
+                    .map(|proof| (proof, spool.replay_ends.as_slice())),
                 spool.spool_tip.as_ref(),
             )?;
             spool.cursor = cursor;

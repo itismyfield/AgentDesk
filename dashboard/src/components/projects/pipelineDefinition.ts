@@ -1,4 +1,4 @@
-import type { Action, Candidate, Choice, Pipeline, PipelineOptions, Role } from "../../api/projects";
+import type { Action, Candidate, Choice, Pipeline, PipelineOptions, Role, SharedUse } from "../../api/projects";
 import pabcd from "./pabcd.json";
 
 export type Gate = { measure: string; op: string; value: number | boolean | string };
@@ -20,7 +20,30 @@ export type Stage = {
   resource?: string;
 };
 export type Definition = { pipeline?: string; stages: Stage[]; roles?: Record<string, Candidate[]> };
-export type Editable = Pipeline & { options?: PipelineOptions };
+export type { SharedUse } from "../../api/projects";
+export type Editable = Pipeline & { options?: PipelineOptions; updates?: { name: string; revision: number }[] };
+export type SharedRequest = { definition: Omit<Definition, "stages"> & { stages: (Stage | { use: SharedUse })[] }; detach?: string[] };
+
+export const sharedId = (name: string) => "$shared:" + name;
+export const boundStageIds = (group: SharedUse) => group.stages.map(id => group.bind[id] ?? id);
+export const sharedByStage = (uses: SharedUse[]) => new Map(uses.flatMap(group => boundStageIds(group).map(id => [id, group] as const)));
+
+export function sharedRequest(def: Definition, group: SharedUse, previous?: SharedUse): SharedRequest {
+  const remove = new Set(previous ? boundStageIds(previous) : []);
+  const stages: SharedRequest["definition"]["stages"] = [];
+  let inserted = false;
+  for (const stage of def.stages) {
+    if (!remove.has(stage.id)) stages.push(stage);
+    else if (!inserted) { stages.push({ use: group }); inserted = true; }
+  }
+  if (!inserted) stages.push({ use: group });
+  return { definition: { ...def, stages } };
+}
+
+export function stageLinks(stage: Stage) {
+  return [...new Set([...stage.needs ?? [], stage.judges, stage.each?.split(".")[0],
+    ...(typeof stage.on_fail === "string" ? [stage.on_fail] : Object.values(stage.on_fail ?? {}))].filter((id): id is string => !!id))];
+}
 
 export const EMPTY_DRAFT = "$blank";
 export const PABCD_DRAFT = "$pabcd";

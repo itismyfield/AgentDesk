@@ -36,7 +36,7 @@
 
 ## Discord에서 시작한 관리 화면 턴의 완료
 
-[완료 모델](AgyScreenFinish.tla)과 [검사 설정](AgyScreenFinish.cfg)은 같은 턴에 합류한 글 두 개까지를 다룬다. `Reply`는 도구 호출이 없고 게시할 본문이 있는 완료 답이다. `Rest`는 화면 휴지나 다음 독립 입력으로 확인한 경계다. `Read`는 온전한 기록 한 묶음을 읽고 중지 요청까지 대조하는 시점이다. 여기서 `child`는 명령의 백그라운드 작업이다. 번호 0은 앞선 중지로 되돌아왔다가 이 턴을 연 글이다. `later`는 아무도 턴을 따라가지 않는 동안 답 뒤에서 시스템 알림으로 시작한 일이다. 위임 결과를 요청자에게 보내기 위한 별도 조건은 기존 모델의 `WaitForOwnJob`이 다룬다.
+[완료 모델](AgyScreenFinish.tla)과 [검사 설정](AgyScreenFinish.cfg)은 같은 턴에 합류한 글 두 개까지를 다룬다. `Reply`는 도구 호출이 없고 게시할 본문이 있는 완료 답이다. `Rest`는 화면 휴지나 다음 독립 입력으로 확인한 경계다. `Read`는 온전한 기록 한 묶음을 읽고 중지 요청까지 대조하는 시점이다. 여기서 `child`는 명령의 백그라운드 작업이다. 번호 0은 앞선 중지로 되돌아왔다가 이 턴을 연 글이다. `later`는 아무도 턴을 따라가지 않는 동안 답 뒤에서 시스템 알림으로 시작한 일이다. `owned`는 세션 행이 이 턴의 번호를 들고 있는지다. 재시작을 거치며 비워질 수 있다. 위임 결과를 요청자에게 보내기 위한 별도 조건은 기존 모델의 `WaitForOwnJob`이 다룬다.
 
 | 전이 | 구현 | 불변식과 진행 조건 |
 |---|---|---|
@@ -44,10 +44,11 @@
 | Rest, ExitChild, Read | `Screen::follow` | `EndedSeals`, `NoEarlySeal`, `NoChildWait`로 모든 합류 글과 완료 경계를 확인한 뒤 명령 종료를 기다리지 않고 답을 확정하는지 검사한다. |
 | Continue | `ScreenTurn::apply`, `LiveReplay::capture` | 턴을 따라가는 중에 휴지 없이 이어진 일은 같은 턴으로 게시한다. 게시한 카드가 남으므로 복구가 그 앞의 답에서 턴을 끊지 않는다. |
 | LoseAuthority, Crash, Adopt | `prompt_on`, `adopt_restarted_turns`, `ResumedTurn::observed`, `AgyProjection::resume_turn` | 권한 변경으로 정산이 끊긴 턴도 재시작한 턴과 같은 복구를 거친다. `NoRevival`은 기록을 읽기 전에 메일함을 활성화하면 깨진다. |
+| Crash, Adopt, LoseOwner, Expire | `ScreenRecovery::read`, `HostedExecution::claim_turn_pg`, `ResumedTurn::heartbeat`, `Screen::follow` | `OwnerKept`와 `FinishedCloses`는 복구가 비어 있는 턴 번호를 되찾지 않으면 깨진다. 번호 없이 따라가면 소유 확인에서 복구가 끊겨, 답이 끝났고 읽히지 않은 합류 글이 남은 턴을 닫지 못한다. |
 | WakeUnowned, Read | `Screen::answered_end`, `ResumedTurn::published_within`, `ScreenTurn::apply` | `EndedSeals`는 답이 끝난 뒤 시작한 일을 앞 턴의 진행으로 읽으면 깨진다. |
 | Read, Crash, Deliver | `LiveReplay::save_seal`, `Plan::restore`, `AgyProjection::confirm_delivery` | `OnlyUnanswered`는 취소 안내의 대상이 합류 글과 턴을 연 글 가운데 미응답 글과 정확히 일치하는지 검사한다. `Settles`와 `QueueReleased`는 전달이 계속 가능할 때 정산 뒤 대기열과 입력 표시가 풀리는지 검사한다. |
 
-`Fixed = FALSE`로 바꾸면 위임 턴의 명령 대기, 읽기 전 메일함 재활성화, 답 뒤의 일이 끝난 턴에 합쳐지는 문제, 취소 시 전체 글 안내가 재현된다. 실제 전송 실패, 불완전한 파일과 강제 중단의 타이밍은 이 모델에서 제외한다.
+`Fixed = FALSE`로 바꾸면 위임 턴의 명령 대기, 읽기 전 메일함 재활성화, 턴 번호를 잃은 복구의 반복 중단, 답 뒤의 일이 끝난 턴에 합쳐지는 문제, 취소 시 전체 글 안내가 재현된다. 실제 전송 실패, 불완전한 파일과 강제 중단의 타이밍은 이 모델에서 제외한다.
 
 ## 모델 전이와 구현
 

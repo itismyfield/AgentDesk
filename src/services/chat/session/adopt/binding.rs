@@ -368,10 +368,12 @@ pub(super) async fn bind(
     {
         (io.replay.wake)(&place.shared, thread);
     }
-    let guild = place.parent.guild_id;
+    let channel = ChannelId::new(thread);
+    let url =
+        (place.shared.messenger(channel).post_url)(Some(place.parent.guild_id), channel, None);
     Ok(
         json!({"notice":"원래 창을 닫으면 AgentDesk의 다른 세션처럼 권한을 묻지 않고 이어서 실행합니다. 원하지 않으면 닫기 전에 `agentdesk unbind`를 실행하세요.",
-        "ok":true,"thread_id":thread.to_string(),"url":format!("https://discord.com/channels/{guild}/{thread}")}),
+        "ok":true,"thread_id":thread.to_string(),"url":url}),
     )
 }
 

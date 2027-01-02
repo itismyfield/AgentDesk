@@ -84,10 +84,10 @@ fn addressed(
     message(
         surface,
         |node, i| {
-            let prefix = if node["component"] == "Modal" {
-                "a2m"
-            } else {
-                "a2c"
+            let prefix = match node["component"].as_str() {
+                Some("Modal") => "a2m",
+                Some("CopyButton") => "a2y",
+                _ => "a2c",
             };
             format!("{prefix}:{token}:{revision}:{i}")
         },
