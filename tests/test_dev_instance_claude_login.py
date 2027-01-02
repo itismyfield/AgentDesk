@@ -12,26 +12,56 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, validate
 
 
+def answer_claude_prompts(slot):
+    profile, workspace = slot/'profile', slot/'workspace'
+    for directory in (slot, profile, workspace):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = profile/'.claude.json'
+    state = json.loads(path.read_text()) if path.exists() else {}
+    path.write_text(json.dumps({**state, 'projects': {str(workspace): {'hasTrustDialogAccepted': True}}}))
+    (profile/'settings.json').write_text(json.dumps({'skipDangerousModePermissionPrompt': True}))
+    return profile
+
+
 class ClaudeLoginTests(TestCase):
     def setUp(self):
         self.fixture = declarations.InstanceDeclarationTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         home = self.fixture.home
+        self.slot = home / '.adk/dev/claude-login/slot-3'
+        self.profile = answer_claude_prompts(self.slot)
         self.login = {'mode': 'default_active', 'account_slot': 3, 'login_home': str(home),
-                      'config_dir': str(home / '.claude'), 'cli': str(home / '.local/share/claude/versions/fixture')}
+                      'config_dir': str(self.profile), 'cli': str(home / '.local/share/claude/versions/fixture')}
 
-    def test_explicit_prepare_seeds_only_private_nonsecret_claude_state(self):
+    def test_prepare_never_answers_the_claude_prompts_for_a_person(self):
+        import shutil
+        from scripts.dev_instance.config import BlockedClaudeLogin
+        shutil.rmtree(self.slot)
+        path = self.profile/'.claude.json'
+        settings = self.profile/'settings.json'
+        root = self.fixture.base/self.fixture.instance_id
+        def blocked():
+            with self.assertRaisesRegex(BlockedClaudeLogin, 'not answered yet') as raised:
+                self.fixture.prepare(claude_login=self.login)
+            self.assertFalse(root.exists())
+            return raised.exception.login[0]
+        for _ in range(2):
+            command = blocked()
+            self.assertEqual(json.loads(path.read_text()), {'hasCompletedOnboarding': True, 'theme': 'dark'})
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertFalse(settings.exists())
+        self.assertIn(f"cd {self.slot/'workspace'} && CLAUDE_CONFIG_DIR={self.profile} CLAUDE_SECURESTORAGE_CONFIG_DIR='' "
+                      f"{self.login['cli']} --dangerously-skip-permissions", command)
+        trusted = {str(self.slot/'workspace'): {'hasTrustDialogAccepted': True}}
+        for projects, consent in [(trusted, {}), ({}, {'skipDangerousModePermissionPrompt': True}),
+                                  (trusted, {'skipDangerousModePermissionPrompt': 'true'})]:
+            path.write_text(json.dumps({'projects': projects})); settings.write_text(json.dumps(consent))
+            with self.subTest(projects=projects, consent=consent):
+                blocked()
+        answer_claude_prompts(self.slot)
         manifest = self.fixture.prepare(claude_login=self.login)
         root = Path(manifest['root'])
-        path = Path(manifest['claude_login']['config_dir'])/'.claude.json'
-        self.assertTrue(path.is_relative_to(root))
-        self.assertEqual(json.loads(path.read_text()), {'hasCompletedOnboarding': True, 'theme': 'dark',
-            'projects': {str(root/'home/workspaces/claude'): {'hasTrustDialogAccepted': True}}})
-        settings = path.with_name('settings.json')
-        self.assertEqual(json.loads(settings.read_text()), {'skipDangerousModePermissionPrompt': True})
-        self.assertEqual(stat.S_IMODE(settings.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(list((root/'credential').iterdir()), [])
         self.assertEqual(list((root/'home/.adk/profiles/codex/test-codex').iterdir()), [])
         self.assertFalse((self.fixture.home/'.claude').exists())
@@ -136,12 +166,18 @@ class ClaudeLoginTests(TestCase):
     def test_opt_in_binds_manifest_receipt_and_only_claude_catalog(self):
         m = self.fixture.prepare(claude_login=self.login)
         root = Path(m['root'])
-        expected = {**self.login, 'config_dir': str(root/'home/.adk/profiles/claude/test-claude')}
+        expected = self.login
         self.assertEqual(m['claude_login'], expected)
         self.assertEqual(json.loads((root/'receipt.json').read_text())['claude_login'], expected)
         org = json.loads((root/'config/org.yaml').read_text())
         self.assertEqual(org['provider_auth_profiles']['test-claude']['home'], expected['config_dir'])
         self.assertEqual(org['provider_auth_profiles']['test-codex']['home'], str(root/'home/.adk/profiles/codex/test-codex'))
+        workspaces = {'claude': str(self.slot/'workspace'), 'codex': str(root/'home/workspaces/codex')}
+        self.assertEqual({name: agent['workspace'] for name, agent in org['agents'].items()}, workspaces)
+        config = json.loads((root/'config/agentdesk.yaml').read_text())
+        self.assertEqual({provider: channel['workspace'] for agent in config['agents']
+                          for provider, channel in agent['channels'].items()}, workspaces)
+        self.assertEqual(config['workspaces']['lab']['tools_dir'], workspaces['claude'])
         env = child_environment(m, {})
         self.assertEqual(env['HOME'], str(root/'home'))
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], expected['config_dir'])
@@ -167,7 +203,10 @@ class ClaudeLoginTests(TestCase):
 
     def test_slot_one_and_noncanonical_binding_are_rejected_before_create(self):
         for key, value in [('account_slot', 1), ('account_slot', True), ('mode', 'implicit'),
-                           ('config_dir', str(self.fixture.home/'other')), ('extra', 'forbidden')]:
+                           ('config_dir', str(self.fixture.home/'other')), ('config_dir', str(self.fixture.home/'.claude')),
+                           ('config_dir', str(self.slot.with_name('slot-2')/'profile')),
+                           ('config_dir', str(self.fixture.base/self.fixture.instance_id/'home/.adk/profiles/claude/test-claude')),
+                           ('extra', 'forbidden')]:
             with self.subTest(key=key, value=value):
                 changed = {**self.login, key: value}
                 with self.assertRaises(InstanceError):
@@ -241,12 +280,42 @@ class ClaudeLoginTests(TestCase):
         self.assertFalse((Path(manifest['root'])/'home/.adk/profiles/codex/test-codex/auth.json').exists())
 
 
-    def test_opt_in_data_home_is_inside_instance(self):
-        m = self.fixture.prepare(claude_login=self.login)
-        data = Path(m['root'])/'home/.adk/profiles/claude/test-claude'
-        self.assertEqual(m['claude_login']['config_dir'], str(data))
-        self.assertEqual(child_environment(m, {})['CLAUDE_CONFIG_DIR'], str(data))
-        self.assertEqual(self.login['config_dir'], str(self.fixture.home/'.claude'))
+    def test_instances_share_the_slot_profile_and_removal_keeps_it(self):
+        from scripts.dev_instance.down import remove
+        from scripts.dev_instance.files import claude_output_link
+        from scripts.dev_instance.turn_evidence import provider_input
+        (self.profile/'kept').write_text('person state')
+        def state():
+            return {str(p): (p.stat().st_ino, p.read_bytes()) for p in self.slot.rglob('*') if p.is_file()}
+        before = state()
+        manifests = []
+        for _ in range(2):
+            self.fixture.instance_id = str(declarations.uuid.uuid4())
+            manifests.append(self.fixture.prepare(claude_login=self.login))
+        for m in manifests:
+            self.assertEqual(child_environment(m, {})['CLAUDE_CONFIG_DIR'], str(self.profile))
+        self.assertEqual(state(), before)
+        root = Path(manifests[0]['root'])
+        transcript = self.profile/'projects/-work/5e55.jsonl'
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(json.dumps({'sessionId': '5e55', 'type': 'user', 'message': {'content': 'MARK'}}))
+        self.assertEqual(provider_input(root, 'claude', 'MARK'), (transcript, '5e55'))
+        import os
+        relative = ('tmp', f'claude-{os.geteuid()}', '-work', '5e55', 'tasks', 'a1f.output')
+        link = root.joinpath(*relative)
+        link.parent.mkdir(parents=True)
+        parent = os.open(link.parent, os.O_RDONLY)
+        self.addCleanup(os.close, parent)
+        for home, allowed in ((root/'home/.adk/profiles/claude/test-claude', False), (self.profile, True)):
+            link.unlink(missing_ok=True)
+            link.symlink_to(home/'projects/-work/5e55/subagents/agent-a1f.jsonl')
+            with self.subTest(home=home):
+                self.assertEqual(claude_output_link(root, relative, parent, link.lstat()), allowed)
+        before = state()
+        with patch.object(Path, 'home', return_value=self.fixture.home):
+            for m in manifests:
+                self.assertEqual(remove(self.fixture.base, m['instance_id'], {})['status'], 'REMOVED')
+        self.assertEqual(state(), before)
 
     def test_login_home_comes_from_the_binding_and_must_own_the_pool(self):
         with patch.object(Path, 'home', return_value=self.fixture.base/'runtime-home'):
@@ -268,12 +337,14 @@ class ClaudeLoginTests(TestCase):
         for name in ['manifest.json', 'receipt.json']:
             path = root/name
             value = json.loads(path.read_text())
-            value['claude_login']['config_dir'] = self.login['config_dir']
+            value['claude_login']['config_dir'] = str(self.fixture.home/'.claude')
             path.write_text(json.dumps(value))
         path = root/'config/org.yaml'
         org = json.loads(path.read_text())
-        org['provider_auth_profiles']['test-claude']['home'] = self.login['config_dir']
+        org['provider_auth_profiles']['test-claude']['home'] = str(self.fixture.home/'.claude')
         path.write_text(json.dumps(org))
+        with self.assertRaises(InstanceError):
+            child_environment(json.loads((root/'manifest.json').read_text()), {})
         with patch.object(Path, 'home', return_value=self.fixture.home):
             self.assertEqual(remove(self.fixture.base, m['instance_id'], {})['status'], 'REMOVED')
         self.assertFalse(root.exists())
@@ -306,12 +377,11 @@ class ClaudeLoginTests(TestCase):
     @patch("scripts.dev_instance.config.sys.platform", "linux")
     def test_linux_launch_refuses_redirected_slot_and_legacy_operating_home(self):
         home = self.fixture.home
-        slot = home / ".adk/dev/claude-login/slot-3"
-        slot.mkdir(mode=0o700, parents=True)
+        slot = self.slot
         credential = slot / ".credentials.json"
         credential.write_text("SYNTHETIC_TEST_LOGIN")
         credential.chmod(0o600)
-        login = {**self.login, "mode": "test_slot", "config_dir": str(slot)}
+        login = {**self.login, "mode": "test_slot"}
         manifest = self.fixture.prepare(claude_login=login)
         data = manifest["claude_login"]["config_dir"]
         self.assertEqual(child_environment(manifest, {})["CLAUDE_CONFIG_DIR"], data)
@@ -321,7 +391,7 @@ class ClaudeLoginTests(TestCase):
         operating = backup / "slot-3/.credentials.json"
         operating.write_text("SYNTHETIC_OPERATING_LOGIN")
         with patch.object(Path, "open", side_effect=AssertionError("must not open credentials")):
-            for binding in (manifest["claude_login"], self.login):
+            for binding in (manifest["claude_login"], {**self.login, "config_dir": str(home / ".claude")}):
                 with self.subTest(mode=binding["mode"]), self.assertRaises(InstanceError):
                     child_environment({**manifest, "claude_login": binding}, {})
         self.assertFalse(list(Path(manifest["root"]).rglob(".credentials.json")))
@@ -355,28 +425,32 @@ class ClaudeLoginTests(TestCase):
         slot = home/'.adk/dev/claude-login/slot-2'
         code, blocked = prepare()
         self.assertEqual((code, blocked['status']), (4, 'BLOCKED'))
-        self.assertIn(f'CLAUDE_CONFIG_DIR={slot} {executable} --dangerously-skip-permissions', blocked['login'])
+        profile = slot/'profile'
+        command = (f'install -d -m 700 {slot} {profile} {slot/"workspace"} && cd {slot/"workspace"} && '
+                   f'CLAUDE_CONFIG_DIR={profile} CLAUDE_SECURESTORAGE_CONFIG_DIR={slot} {executable} --dangerously-skip-permissions')
+        self.assertEqual((blocked['reason'], blocked['login'][0]), ('Claude test login slot has no login', command))
         self.assertFalse((self.fixture.base/self.fixture.instance_id).exists())
-        slot.mkdir(mode=0o700, parents=True)
         (slot/'.credentials.json').write_text('SYNTHETIC_SLOT_LOGIN'); (slot/'.credentials.json').chmod(0o200)
+        code, blocked = prepare()
+        self.assertEqual((code, blocked['status'], blocked['login'][0]), (4, 'BLOCKED', command))
+        self.assertIn('not answered yet', blocked['reason'])
+        answer_claude_prompts(slot)
         code, manifest = prepare()
         self.assertEqual(code, 0, manifest)
         root = Path(manifest['root'])
-        data = root/'home/.adk/profiles/claude/test-claude'
+        data = profile
         self.assertEqual((manifest['claude_login']['mode'], manifest['claude_login']['config_dir']), ('test_slot', str(data)))
         self.assertEqual(child_environment(manifest, {})['CLAUDE_CONFIG_DIR'], str(data))
         self.assertEqual(json.loads((root/'config/org.yaml').read_text())['provider_auth_profiles']['test-claude']['home'], str(data))
-        self.assertEqual(json.loads((data/'.claude.json').read_text())['projects'],
-                         {str(root/'home/workspaces/claude'): {'hasTrustDialogAccepted': True}})
-        self.assertEqual(json.loads((data/'settings.json').read_text()), {'skipDangerousModePermissionPrompt': True})
-        self.assertEqual(os.listdir(slot), ['.credentials.json'])
+        self.assertEqual(sorted(os.listdir(slot)), ['.credentials.json', 'profile', 'workspace'])
+        self.assertEqual(list((root/'home/.adk/profiles/claude/test-claude').iterdir()), [])
         self.assertFalse([p for p in root.rglob('*') if p.is_file() and sentinel in p.read_text(errors='replace')])
         self.assertFalse(list(root.rglob('.credentials.json')))
         for path in operating:
             self.assertEqual((path.stat().st_mode & 0o777, path.stat().st_size), (0, len(sentinel)))
         with self.assertRaises(InstanceError):
             validate_claude_login({**manifest['claude_login'], 'config_dir': str(home/'.claude')}, home)
-        (slot/'.credentials.json').unlink(); slot.rmdir(); slot.symlink_to(home/'.claude')
+        slot.rename(home/'moved-slot'); slot.symlink_to(home/'.claude')
         with self.assertRaises(InstanceError):
             child_environment(manifest, {})
 

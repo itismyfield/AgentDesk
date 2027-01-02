@@ -11,7 +11,7 @@ import sys
 import subprocess
 from pathlib import Path
 
-from .files import InstanceError, _open_dir, hc_socket, safe_absolute
+from .files import InstanceError, _open_dir, hc_socket, read_regular_text, safe_absolute
 from .profile import PROFILE_NAMES, PROVIDERS, channel_agent
 
 CODEX_SLOTS = '.adk/dev/codex-login'
@@ -53,8 +53,8 @@ def validate_claude_login(value, home, root=None):
             or type(value['account_slot']) is not int or value['account_slot'] not in (2, 3)):
         raise InstanceError('explicit non-company Claude login required')
     home = safe_absolute(home)
-    # Keep old declarations removable; new prepares select the instance data home.
-    allowed_data = {claude_slot_dir(home, value['account_slot'])} if value['mode'] == 'test_slot' else {home / '.claude'}
+    allowed_data = {claude_profile_dir(home, value['account_slot']),
+                    claude_slot_dir(home, value['account_slot']) if value['mode'] == 'test_slot' else home / '.claude'}
     if root is not None:
         allowed_data.add(provider_home(safe_absolute(root), 'claude'))
     if (safe_absolute(value['login_home']) != home
@@ -80,7 +80,7 @@ def active_claude_login(home):
     if result.returncode or type(slot) is not int or slot not in (2, 3):
         raise InstanceError('active Claude slot must be 2 or 3; switching is forbidden')
     return validate_claude_login({'mode': 'default_active', 'account_slot': slot,
-        'login_home': str(home), 'config_dir': str(home / '.claude'),
+        'login_home': str(home), 'config_dir': str(claude_profile_dir(home, slot)),
         'cli': str((home / '.local/bin/claude').resolve(strict=True))}, home)
 
 
@@ -88,14 +88,33 @@ def claude_slot_dir(home, slot):
     return safe_absolute(home) / CLAUDE_SLOTS / f'slot-{slot}'
 
 
-class BlockedClaudeLogin(InstanceError):
-    """The dedicated Claude test slot carries no one-time login yet."""
+def claude_profile_dir(home, slot):
+    return claude_slot_dir(home, slot) / 'profile'
 
-    def __init__(self, value):
-        super().__init__('Claude test login slot has no login')
+
+def claude_launch_profile(value):
+    profile = safe_absolute(claude_profile_dir(value['login_home'], value['account_slot']))
+    if value['config_dir'] != str(profile):
+        raise InstanceError('Claude login must use the profile of its test slot')
+    return profile
+
+
+def claude_workspace(root, login):
+    return Path(login['config_dir']).with_name('workspace') if login else root / 'home/workspaces/claude'
+
+
+class BlockedClaudeLogin(InstanceError):
+    """A person has not logged in or answered the Claude prompts in this slot yet."""
+
+    def __init__(self, value, reason):
+        super().__init__(reason)
         slot = claude_slot_dir(value['login_home'], value['account_slot'])
-        self.login = [f'install -d -m 700 {slot}', f'CLAUDE_CONFIG_DIR={slot} {value["cli"]} --dangerously-skip-permissions',
-                      'accept the prompts, run /login once, then /exit']
+        directories = [slot, Path(value['config_dir']), claude_workspace(None, value)]
+        slot, profile, workspace = (shlex.quote(str(path)) for path in directories)
+        storage = slot if value['mode'] == 'test_slot' else "''"
+        self.login = [f'install -d -m 700 {slot} {profile} {workspace} && cd {workspace} && CLAUDE_CONFIG_DIR={profile} '
+                      f'CLAUDE_SECURESTORAGE_CONFIG_DIR={storage} {shlex.quote(value["cli"])} --dangerously-skip-permissions',
+                      'answer the prompts yourself, run /login if it is not logged in, then /exit']
 
 
 def test_slot_claude_login(home, slot):
@@ -106,7 +125,7 @@ def test_slot_claude_login(home, slot):
     except OSError:
         raise InstanceError('Claude CLI is unavailable') from None
     return validate_claude_login({'mode': 'test_slot', 'account_slot': slot, 'login_home': str(home),
-                                  'config_dir': str(claude_slot_dir(home, slot)), 'cli': cli}, home)
+                                  'config_dir': str(claude_profile_dir(home, slot)), 'cli': cli}, home)
 
 
 def host_claude_login(home, slot):
@@ -114,9 +133,22 @@ def host_claude_login(home, slot):
 
 
 def check_claude_slot(value):
-    """Admit a test slot by metadata only; its credential file is never opened."""
-    if value['mode'] != 'test_slot':
-        return
+    """Admit a slot by credential metadata and by the prompts a person already answered in its profile."""
+    profile = claude_launch_profile(value)
+    if value['mode'] == 'test_slot':
+        _check_claude_credential(value)
+    try:
+        state = json.loads(read_regular_text(profile / '.claude.json'))
+        settings = json.loads(read_regular_text(profile / 'settings.json'))
+        answered = (state['projects'][str(claude_workspace(None, value))]['hasTrustDialogAccepted'] is True
+                    and settings['skipDangerousModePermissionPrompt'] is True)
+    except (OSError, ValueError, KeyError, TypeError):
+        answered = False
+    if not answered or not safe_absolute(claude_workspace(None, value)).is_dir():
+        raise BlockedClaudeLogin(value, 'Claude prompts of this test slot are not answered yet')
+
+
+def _check_claude_credential(value):
     slot = claude_slot_dir(value['login_home'], value['account_slot'])
     credential = safe_absolute(slot / '.credentials.json')
     try:
@@ -127,7 +159,7 @@ def check_claude_slot(value):
         if metadata.st_nlink != 1 or metadata.st_size == 0:
             raise ValueError()
     except (OSError, ValueError):
-        raise BlockedClaudeLogin(value) from None
+        raise BlockedClaudeLogin(value, 'Claude test login slot has no login') from None
 
 
 def codex_slot_dir(home, slot):
@@ -293,6 +325,10 @@ def _org_home(root, provider, claude_login):
     return str(provider_home(root, provider))
 
 
+def _workspace(root, provider, claude_login):
+    return str(claude_workspace(root, claude_login) if provider == "claude" else root / "home/workspaces" / provider)
+
+
 def active_channels(profile):
     channels = profile["channels"]
     phase = profile["features"].get("move_phase")
@@ -312,13 +348,13 @@ def build_org(root: Path, profile: dict, claude_login=None) -> dict:
         "agents": {
             provider: {"display_name": f"Test {provider.title()}", "provider": provider,
                        "prompt_file": str(root / "config/agents" / f"{provider}.md"),
-                       "workspace": str(root / "home/workspaces" / provider),
+                       "workspace": _workspace(root, provider, claude_login),
                        "peer_agents": peers}
             for provider in PROVIDERS
         },
         "channels": {"by_id": {
             channel: {"agent": channel_agent(profile, provider), "provider": provider, "peer_agents": peers,
-                      "workspace": str(root / "home/workspaces" / provider)}
+                      "workspace": _workspace(root, provider, claude_login)}
             for provider, channel in zip(PROVIDERS, active_channels(profile))
         }},
     }
@@ -335,7 +371,7 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
 
 
 def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
-                 instance_id: str) -> dict:
+                 instance_id: str, claude_login=None) -> dict:
     features = profile["features"]
     channels = active_channels(profile)
     peers = features.get("peer_agents", False)
@@ -343,7 +379,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
     hc = declared_hosts(root, instance_id)["hc"]
-    project_dir = str(root / "home/workspaces/claude")
+    project_dir = _workspace(root, "claude", claude_login)
     project_repo = "adk-test-local/session-check"
     agents = {}
     bots = {}
@@ -364,7 +400,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "id": channel,
             "provider": provider,
             "peer_agents": peers,
-            "workspace": str(root / "home/workspaces" / provider),
+            "workspace": _workspace(root, provider, claude_login),
             **CHANNEL_MODELS[provider],
             **({"model": agent["model"]} if "model" in agent else {}),
             "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
