@@ -529,6 +529,30 @@ impl SharedData {
         });
     }
 
+    pub fn trace_restart_stage(
+        &self,
+        channel: ChannelId,
+        work: RestartWork,
+        status: &'static str,
+        reason: &'static str,
+    ) {
+        let stage = match work {
+            RestartWork::Owner => "Owner",
+            RestartWork::History => "History",
+            RestartWork::Queue => "Queue",
+        };
+        tracing::info!(
+            channel = channel.get(),
+            provider = self.provider.as_str(),
+            generation = self.restart.current_generation,
+            boot_ms = self.restart.recovery_started_at.elapsed().as_millis() as u64,
+            stage,
+            status,
+            reason,
+            "[restart] channel boot stage"
+        );
+    }
+
     pub fn finish_restart_work(self: &Arc<Self>, channel: ChannelId, work: RestartWork) {
         let Some(pending) = self.restart.channel_recovery.get() else {
             return;
@@ -539,6 +563,9 @@ impl SharedData {
                     self.restart
                         .live_history_waiters()
                         .retain(|id| *id != channel);
+                }
+                if work == RestartWork::Owner && parts.contains(&work) {
+                    self.trace_restart_stage(channel, work, "complete", "");
                 }
                 parts.retain(|part| *part != work);
                 parts.is_empty()

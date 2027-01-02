@@ -827,6 +827,14 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
                 &candidate,
                 &context.foreign_channels,
             ) {
+                if boot.is_some() {
+                    shared.trace_restart_stage(
+                        channel,
+                        RestartWork::History,
+                        "skip",
+                        "not_allowed",
+                    );
+                }
                 continue;
             }
             let announced = context.deps.announced(channel);
@@ -835,6 +843,9 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
                 scan_progress::read(channel),
                 context.deps.retry_owed(channel),
             ) {
+                if boot.is_some() {
+                    shared.trace_restart_stage(channel, RestartWork::History, "skip", "skipped");
+                }
                 continue;
             }
             if boot.is_none() && should_pace_before_scan(scanned) {
@@ -843,6 +854,9 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             scanned = true;
             scans.push(async move {
                 let _finished = finished;
+                if boot.is_some() {
+                    shared.trace_restart_stage(channel, RestartWork::History, "start", "");
+                }
                 let mut requests = 0;
                 let mut first =
                     phase1_sweep::scan_channel(context, &candidate, bots, &mut requests).await;

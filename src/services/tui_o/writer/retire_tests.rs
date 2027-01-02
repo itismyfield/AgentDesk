@@ -835,7 +835,7 @@ async fn a_final_prompt_hole_accepts_a_late_classifier_stop() {
     let range = 0..prompt.len() as u64;
     writer
         .store()
-        .backfill_replay(&source, scope, std::slice::from_ref(&range))
+        .backfill_replay(&source, scope, std::slice::from_ref(&range), false)
         .unwrap();
     assert!(!writer.store().settled_replay_allows_gc(&source));
     drop((sources, writer, deriver, owed));
@@ -903,7 +903,16 @@ fn age_segments(h: &Harness, source: &SourceId, days: u64) -> Vec<(PathBuf, Vec<
         .collect()
 }
 
-async fn spool_gc_fixture(hole: bool) -> (Harness, SourceId, SourceId, Arc<FakeBindings>) {
+struct SpoolGcFixture {
+    h: Harness,
+    old: SourceId,
+    latest: SourceId,
+    bindings: Arc<FakeBindings>,
+    hole_end: u64,
+    scope: crate::services::tui_o::store::ledger::settlement::ReplayScope,
+}
+
+async fn spool_gc_fixture() -> SpoolGcFixture {
     let (h, path, old, bindings) = started(b"");
     let (mut sources, mut writer, mut deriver, mut owed) =
         reader_engine(&h, bindings.clone(), None);
@@ -923,16 +932,6 @@ async fn spool_gc_fixture(hole: bool) -> (Harness, SourceId, SourceId, Arc<FakeB
     while let Some(work) = owed.pop_front() {
         assert_eq!(writer.deliver(&work).await, Step::Done);
     }
-    if hole {
-        let scope = sources
-            .replay_scope(&old, deriver.replay_projection(), Some(writer.store()))
-            .unwrap();
-        writer
-            .store()
-            .backfill_replay(&old, scope, &[0..body.len() as u64])
-            .unwrap();
-        assert!(!writer.store().settled_replay_allows_gc(&old));
-    }
     let (_, latest) = transcript(
         &path,
         "next.jsonl",
@@ -947,15 +946,26 @@ async fn spool_gc_fixture(hole: bool) -> (Harness, SourceId, SourceId, Arc<FakeB
     while let Some(work) = owed.pop_front() {
         assert_eq!(writer.deliver(&work).await, Step::Done);
     }
+    let scope = sources
+        .replay_scope(&old, deriver.replay_projection(), Some(writer.store()))
+        .unwrap();
     assert_eq!(h.port.posts(), ["old answer", "latest answer"]);
     assert!(!writer.store().cursor(&old).unwrap().retired);
     assert_eq!(writer.store().retained_segments(&old), 2);
     drop((sources, writer, deriver, owed));
-    (h, old, latest, bindings)
+    SpoolGcFixture {
+        h,
+        old,
+        latest,
+        bindings,
+        hole_end: body.len() as u64,
+        scope,
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn seven_day_spool_gc_is_historical_source_only_and_keeps_ledger_and_originals() {
+    use crate::services::tui_o::store::spool::BackfillDecision;
     use crate::services::tui_o::writer::progress::Publisher;
     for (missing, hole, old_days, last_recent) in [
         (false, false, 8, false),
@@ -964,7 +974,14 @@ async fn seven_day_spool_gc_is_historical_source_only_and_keeps_ledger_and_origi
         (false, true, 6, false),
         (false, true, 8, true),
     ] {
-        let (h, old, latest, bindings) = spool_gc_fixture(hole).await;
+        let SpoolGcFixture {
+            h,
+            old,
+            latest,
+            bindings,
+            hole_end,
+            scope,
+        } = spool_gc_fixture().await;
         let old_body = std::fs::read(&old.path).unwrap();
         let latest_body = std::fs::read(&latest.path).unwrap();
         if missing {
@@ -978,6 +995,17 @@ async fn seven_day_spool_gc_is_historical_source_only_and_keeps_ledger_and_origi
                 .unwrap();
         }
         age_segments(&h, &latest, 8);
+        if hole {
+            let mut store = h.channel();
+            assert_eq!(
+                store
+                    .backfill_replay(&old, scope, &[0..hole_end], false)
+                    .unwrap(),
+                BackfillDecision::Saved
+            );
+            assert!(store.full_spool_proof(&old, scope));
+            assert!(!store.settled_replay_allows_gc(&old));
+        }
         let before = std::fs::read(ledger_path(&h)).unwrap();
         let expected_cursor = h.channel().cursor(&old).unwrap().clone();
         let mut actor = resume_gc_actor(&h, &bindings);
@@ -1092,7 +1120,7 @@ async fn recent_retired_orphan_spool_is_collected_without_a_reader_but_latest_is
     let mut writer = h.writer();
     writer
         .store()
-        .backfill_replay(&old, (0, 0, 0), &[])
+        .backfill_replay(&old, (0, 0, 0), &[], false)
         .unwrap();
     let mut actor = crate::services::tui_o::writer::actor::Actor::new_for_test(
         writer,
@@ -1205,7 +1233,13 @@ async fn idle_writer_collects_at_the_seven_day_threshold_without_a_new_input() {
     use crate::services::tui_o::writer::actor::run_channel_at;
     use std::time::{Duration, SystemTime};
 
-    let (h, old, latest, bindings) = spool_gc_fixture(false).await;
+    let SpoolGcFixture {
+        h,
+        old,
+        latest,
+        bindings,
+        ..
+    } = spool_gc_fixture().await;
     let now = SystemTime::now();
     for (segment, _) in age_segments(&h, &old, 8) {
         std::fs::File::open(segment)
@@ -1308,7 +1342,13 @@ async fn a_full_single_segment_can_be_collected_to_accept_a_pending_active_batch
 
 #[tokio::test(start_paused = true)]
 async fn a_waiting_binding_prevents_age_gc_from_using_an_outdated_current_source() {
-    let (h, old, latest, bindings) = spool_gc_fixture(false).await;
+    let SpoolGcFixture {
+        h,
+        old,
+        latest,
+        bindings,
+        ..
+    } = spool_gc_fixture().await;
     age_segments(&h, &old, 8);
     let mut actor = resume_gc_actor(&h, &bindings);
     bindings.commit(bound(
@@ -1816,7 +1856,7 @@ async fn a_closed_turn_its_last_input_row_reopens_at_the_proof_end_expires_at_se
         let scope = (0, 0, deriver.replay_projection());
         let store = writer.store();
         store
-            .backfill_replay(&a, scope, std::slice::from_ref(&hole))
+            .backfill_replay(&a, scope, std::slice::from_ref(&hole), false)
             .unwrap();
         assert!(store.full_spool_proof(&a, scope), "[setup] certified");
         assert_eq!(store.cursor(&a).unwrap().captured_through, hole.end);
