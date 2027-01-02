@@ -102,9 +102,9 @@ pub(crate) async fn drain_message_outbox_once(
         move |row| {
             let health_registry = health_registry.clone();
             let pg_pool = pg_pool.clone();
-            async move {
+            Box::pin(async move {
                 outbox_actionable_delivery::deliver(&health_registry, pg_pool.as_ref(), &row).await
-            }
+            })
         }
     })
     .await

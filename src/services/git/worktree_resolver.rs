@@ -22,7 +22,7 @@ const LOCK_REASON: &str = "agentdesk project worktree";
 #[derive(Clone, Copy, PartialEq)]
 pub enum KeptUntil {
     Mainline,
-    AnyRemote,
+    AnyBranch,
 }
 
 pub fn usable_place(place: &Path) -> Result<(), &'static str> {
@@ -91,11 +91,17 @@ fn worktree_head_is_merged_to_mainline(repo_dir: &str, worktree_path: &str) -> O
     Some(status.success())
 }
 
-fn worktree_head_is_on_a_remote(worktree_path: &str) -> Option<bool> {
+fn worktree_head_is_on_a_branch(worktree_path: &str) -> Option<bool> {
     let head = git_stdout_trimmed(worktree_path, &["rev-parse", "HEAD"])
         .filter(|head| !head.is_empty())?;
     let contains = format!("--contains={head}");
-    let refs = ["for-each-ref", "--count=1", &contains, "refs/remotes/"];
+    let refs = [
+        "for-each-ref",
+        "--count=1",
+        &contains,
+        "refs/heads/",
+        "refs/remotes/",
+    ];
     git_stdout_trimmed(worktree_path, &refs).map(|refs| !refs.is_empty())
 }
 
@@ -142,9 +148,9 @@ pub fn cleanup_managed_worktree(
                 worktree_head_is_merged_to_mainline(repo, worktree_path),
                 "unmerged_or_merge_check_failed",
             ),
-            KeptUntil::AnyRemote => (
-                worktree_head_is_on_a_remote(worktree_path),
-                "unpushed_or_remote_check_failed",
+            KeptUntil::AnyBranch => (
+                worktree_head_is_on_a_branch(worktree_path),
+                "unbranched_or_branch_check_failed",
             ),
         };
         if settled != Some(true) {

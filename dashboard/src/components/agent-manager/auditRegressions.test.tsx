@@ -141,6 +141,6 @@ it("asks before closing a new-agent draft that has something in it", async () =>
   await click("계속 편집");
   expect(input.value).toBe("demo");
   await click("취소");
-  await click("버리고 닫기");
+  await click("버리고 나가기");
   expect(onClose).toHaveBeenCalledTimes(2);
 });

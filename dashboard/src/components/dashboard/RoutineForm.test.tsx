@@ -283,8 +283,12 @@ describe("RoutineForm labels and helper text accessibility", () => {
     const type = async (name: string, value: string) => act(async () => {
       const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!;
       if (input instanceof HTMLInputElement) setNativeInputValue(input, value);
-      else input.value = value;
+      else {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
     });
+    const problem = (name: string) => container.querySelector<HTMLInputElement>(`[name="${name}"]`)!.validationMessage;
     const agentOptions = () => Array.from(container.querySelectorAll<HTMLOptionElement>('select[name="agent_id"] option'), option => option.value);
     const alert = () => container.querySelector('[role="alert"]')?.textContent;
 
@@ -316,6 +320,7 @@ describe("RoutineForm labels and helper text accessibility", () => {
     await type("schedule", "0 9 * * *");
     await submit();
     expect(alert()).toContain("8 KiB");
+    expect(problem("prompt")).toBe(alert());
     expect(api.createRoutine).not.toHaveBeenCalled();
     await type("prompt", "오늘 할 일을 정리해 줘");
     await submit();
@@ -347,6 +352,7 @@ describe("RoutineForm labels and helper text accessibility", () => {
     api.createRoutine.mockClear();
     await submit();
     expect(api.createRoutine).not.toHaveBeenCalled();
+    expect(problem("contains")).toBe("이 칸을 채워 주세요.");
     await type("contains", " 1석");
     await submit();
     expect(api.createRoutine.mock.lastCall![0].check_input.expect).toEqual({ contains: " 1석" });

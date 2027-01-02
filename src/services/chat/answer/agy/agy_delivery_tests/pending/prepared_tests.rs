@@ -394,6 +394,29 @@ impl Rig {
     ) -> Result<Plan, ProduceFailure> {
         let lease = turn_lease(self.channel, message);
         let execution = placement.nonce();
+        let produced = self
+            .produce_unsettled(request, placement, lease, projection, None)
+            .await;
+        lease
+            .settle_session(
+                &self.pool,
+                &self.owner.discord_token_hash,
+                Some(execution),
+                None,
+            )
+            .await
+            .unwrap();
+        produced
+    }
+
+    async fn produce_unsettled(
+        &self,
+        request: &ProviderTurnRequest,
+        placement: Placement,
+        lease: TurnLease,
+        projection: &(impl Projection + Sync),
+        token: Option<Arc<CancelToken>>,
+    ) -> Result<Plan, ProduceFailure> {
         let transcript = TranscriptSource {
             person_wrote: false,
             resumed: Vec::new(),
@@ -425,7 +448,7 @@ impl Rig {
             }
         };
         let turn = ApprovedTurn {
-            cancel: cancel.clone(),
+            cancel: token.or_else(|| cancel.clone()),
             heartbeat_interval: Duration::from_secs(30),
             handoff: None,
             placement,
@@ -441,17 +464,7 @@ impl Rig {
         };
         let produce = Box::pin(produce_recorded(turn, &self.wire, &Delivery, projection));
         let (produced, ()) = tokio::join!(produce, stop);
-        let produced = produced.map(|(plan, _)| plan);
-        lease
-            .settle_session(
-                &self.pool,
-                &self.owner.discord_token_hash,
-                Some(execution),
-                None,
-            )
-            .await
-            .unwrap();
-        produced
+        produced.map(|(plan, _)| plan)
     }
 
     async fn finish(&self, plan: &Plan) -> bool {
@@ -3742,6 +3755,34 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
 }
 
 pub(crate) fn agy_screen_takes_people(busy: Busy) {
+    screen_with_people(busy, ScreenEnd::Normal);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScreenEnd {
+    Normal,
+    Background,
+    Restart,
+    Cancel,
+}
+
+#[test]
+fn screen_answer_releases_the_queue_with_a_live_child_even_after_restart_pg() {
+    use crate::test_support::wait::join_within;
+    for end in [ScreenEnd::Background, ScreenEnd::Restart] {
+        join_within(
+            std::thread::spawn(move || screen_with_people(Busy::RoutineFirst, end)),
+            WAIT_CAP,
+        );
+    }
+}
+
+#[test]
+fn stopping_a_screen_only_posts_a_failure_for_the_unanswered_input_pg() {
+    screen_with_people(Busy::Subagents, ScreenEnd::Cancel);
+}
+
+fn screen_with_people(busy: Busy, end: ScreenEnd) {
     use crate::db::agents::can_join_turn;
     use crate::services::agy_acp::recorded_steering::active;
     use crate::services::chat::external_sessions::binding::Window;
@@ -3759,6 +3800,10 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
     settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
         let _home =
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
+        let background = matches!(end, ScreenEnd::Background | ScreenEnd::Restart);
+        if background {
+            rig.inputs = vec![format!("dlg:{parent}:0123456789abcdef:worker")];
+        }
         let request = rig.request("start");
         let screen = prepared_screen(rig, &log, &request).await;
         rig.gate = ownership::gate(rig.dialect.id());
@@ -3795,7 +3840,7 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
                 screen.report("working");
                 start(0, "USER_INPUT", "<USER_REQUEST>start</USER_REQUEST>", None);
                 start(1, "PLANNER_RESPONSE", "first card", Some("run_command"));
-                if busy == Busy::Subagents {
+                if busy == Busy::Subagents || background {
                     let task = "Created At: now\nTool is running as a background task with task id: child\n";
                     start(2, "GENERIC", task, None);
                 }
@@ -3805,6 +3850,7 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
         let open = || {
             let mut shared = rig.shared();
             let own = Arc::get_mut(&mut shared).unwrap();
+            own.receiver_gate = rig.gate.clone();
             own.owner_wake = |_, _| {};
             let reconciled = &own.restart.reconcile_done;
             reconciled.store(true, std::sync::atomic::Ordering::Release);
@@ -3812,11 +3858,18 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
         };
         let mut shared = open();
         let first = CHANNEL + 11;
-        let discord = MockDiscord::start_with(Arc::new(|_, path| {
-            path.ends_with("/messages")
-                .then(|| (200, serde_json::json!([])))
-        }))
-        .await;
+        if matches!(end, ScreenEnd::Background | ScreenEnd::Cancel) {
+            crate::services::chat::finish::native_prepare::fixtures::activate(&shared, &rig.root);
+        }
+        let discord = if end == ScreenEnd::Cancel {
+            MockDiscord::channel(CHANNEL).await
+        } else {
+            MockDiscord::start_with(Arc::new(|_, path| {
+                path.ends_with("/messages")
+                    .then(|| (200, serde_json::json!([])))
+            }))
+            .await
+        };
         let _http = test_rest::install(discord.http.clone());
         crate::config_live_reload::install(crate::config::Config::default());
         let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
@@ -3829,12 +3882,34 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
             world.sessions.last().unwrap().typed.clone()
         };
         let projection = AgyProjection(shared.clone());
-        let mut run = Box::pin(rig.produce_with(&request, screen, first, &projection));
+        let lease = turn_lease(CHANNEL, first);
+        let cancel = (end == ScreenEnd::Cancel).then(|| {
+            Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+                lease.key.nonce.to_string(),
+            )))
+        });
+        let mut run = Box::pin(async {
+            if end == ScreenEnd::Normal {
+                rig.produce_with(&request, screen, first, &projection).await
+            } else {
+                rig.produce_unsettled(&request, screen, lease, &projection, cancel.clone())
+                    .await
+            }
+        });
         tokio::select! {
             result = &mut run => panic!("{result:?}"),
             () = rig.posted("first card") => {}
         }
-        let (waits, mut people) = wait_behind(&shared, CHANNEL, first, busy).await;
+        let (waits, mut people) = if end == ScreenEnd::Restart {
+            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+            hydrate(&shared.mailbox(target), persistence, target).await;
+            (
+                Vec::new(),
+                send_people(&shared, CHANNEL, first + 4..first + 5).await,
+            )
+        } else {
+            wait_behind(&shared, CHANNEL, first, busy).await
+        };
         assert!(can_join_turn(&rig.pool, CHANNEL, provider.as_str()).await);
         let join = async |shared: &Arc<crate::services::chat::SharedData>,
                           people: &[(u64, String)]| {
@@ -3861,10 +3936,17 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
                 let ended = "<SYSTEM_MESSAGE>\n[Message] sender=child content=Task id \"child\" has completed:\nCommand exited with code 7.\n</SYSTEM_MESSAGE>";
                 step(3, "SYSTEM_MESSAGE", ended, None);
             }
-            let asked = typed()[1..].join("\n");
+            let submitted = typed();
+            let split = submitted.len() - usize::from(cancel.is_some());
+            let asked = submitted[1..split].join("\n");
             let asked = format!("<USER_REQUEST>\n{asked}\n</USER_REQUEST>");
             step(4, "USER_INPUT", &asked, None);
             step(5, "PLANNER_RESPONSE", "joined answer", None);
+            if let Some(token) = &cancel {
+                let next = format!("<USER_REQUEST>\n{}\n</USER_REQUEST>", submitted[split]);
+                step(6, "USER_INPUT", &next, None);
+                token.publish_cancel("explicit_stop");
+            }
             let mut world = rig.world.lock().unwrap();
             world.sessions.last_mut().unwrap().report("done");
         };
@@ -3889,8 +3971,61 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
                 result = &mut run => panic!("the turn ended before the people joined: {result:?}"),
                 () = join(&shared, &people) => {}
             }
-            let plan = run.await.unwrap();
-            assert!(rig.finish(&plan).await);
+            if end == ScreenEnd::Restart {
+                use crate::services::chat::outbound::answer_port::agy::recovery::adopt_restarted_turns;
+                drop(run);
+                rig.gate.lost();
+                let _boot = test_override::force_boot(typed_boot(CHANNEL));
+                rig.gate.acquired();
+                drop(projection);
+                shared = open();
+                let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+                hydrate(&shared.mailbox(target), persistence, target).await;
+                assert_eq!(adopt_restarted_turns(&shared, None).await, [CHANNEL]);
+                assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
+                rig.recover().await;
+                rig.recover().await;
+            } else {
+                let plan = if end == ScreenEnd::Background {
+                    await_within(tokio::time::timeout(Duration::from_secs(5), run), WAIT_CAP)
+                        .await
+                        .expect("answer did not finish while the command was running")
+                } else {
+                    run.await
+                }
+                .unwrap();
+                if end == ScreenEnd::Normal {
+                    assert!(rig.finish(&plan).await);
+                } else {
+                    use crate::db::turns::TerminalOutcome;
+                    let expected = if end == ScreenEnd::Cancel {
+                        TerminalOutcome::Cancelled
+                    } else {
+                        TerminalOutcome::Completed
+                    };
+                    assert_eq!(plan.outcome(), expected);
+                    let delivered = finish_recorded(
+                        &rig.root,
+                        &rig.gate,
+                        rig.epoch,
+                        &plan,
+                        &rig.wire,
+                        &Delivery,
+                        &projection,
+                    )
+                    .await;
+                    assert!(delivered.unwrap());
+                }
+                if end == ScreenEnd::Cancel {
+                    let posts = discord.successful_requests_for(CHANNEL);
+                    let failed = posts
+                        .iter()
+                        .filter(|s| s.contains("이 글에 대한 답을 마치지 못했어요"))
+                        .collect::<Vec<_>>();
+                    assert_eq!(failed.len(), 1, "{failed:?}");
+                    assert!(failed[0].contains(&people.last().unwrap().0.to_string()));
+                }
+            }
         }
         assert_eq!(typed().len(), 1 + people.len());
         assert_eq!(
@@ -3901,6 +4036,46 @@ pub(crate) fn agy_screen_takes_people(busy: Busy) {
         assert_eq!(posts_of(rig, "✗"), child_ended, "the child's end is shown");
         assert_eq!(queue(&shared.mailbox(target)).await, waits);
         assert!(unfinished(&rig.root, CHANNEL).unwrap().is_empty());
+        if background {
+            use crate::services::agy_acp::relay::launch::recorded_typing;
+            use crate::services::chat::queue::input_owner::drive::grant_stalled_for_tests;
+            let key = lookup(&rig.owner, SessionIdentityKind::DiscordChannel);
+            let HostedLookup::Found(row) = load_hosted_execution_pg(&rig.pool, key).await else {
+                panic!("screen session missing after settlement");
+            };
+            assert!(row.turn_nonce(&rig.pool).await.unwrap().is_none());
+            assert!(active(CHANNEL).is_none());
+            assert!(recorded_typing(CHANNEL, &rig.gate, "fixture").is_none());
+            let mailbox = shared.mailbox(target);
+            let grant = async |(id, text): &(u64, String)| {
+                let front = grant_stalled_for_tests(mailbox.clone(), CHANNEL)
+                    .await
+                    .expect("the next input is still blocked after the answer");
+                assert_eq!((front.1.message_id, &front.1.text), (*id, text));
+                front
+            };
+            if end == ScreenEnd::Restart {
+                let later = send_people(&shared, CHANNEL, first + 12..first + 13).await;
+                grant(&later[0]).await;
+            } else {
+                use crate::services::chat::input::start::provider_dispatch::OwnerTurn;
+                use crate::services::chat::queue::input_owner::drive::claim_turn;
+
+                let (dispatch, routines) = waits.split_last().unwrap();
+                let front = grant(dispatch).await;
+                let claim = claim_turn(&mailbox, dispatch.0, &front)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let (settled, result) = tokio::sync::oneshot::channel();
+                OwnerTurn::local_for_test(mailbox.clone(), claim, settled)
+                    .complete_locally()
+                    .await;
+                result.await.unwrap().unwrap();
+                assert_eq!(queue(&mailbox).await, routines);
+                grant(&routines[0]).await;
+            }
+        }
         rig.gate.lost();
         note_live(CHANNEL, None);
     });

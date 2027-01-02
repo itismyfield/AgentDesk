@@ -41,6 +41,7 @@ pub fn routine_http_target(http: Arc<Http>) -> RoutineInputTarget {
                 super::outbound::ports::create_thread(&http, ChannelId::new(parent), name, open)
                     .await
                     .map(ChannelId::get)
+                    .map_err(super::outbound::ports::thread_error)
             })
         }),
     )

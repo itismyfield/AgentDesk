@@ -952,6 +952,282 @@ async fn routine_starts_on_standby_and_rejects_a_replaced_owner_pg() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
+    use crate::db::postgres::PooledAdvisoryLock;
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::state::test_rest;
+    use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
+    use crate::services::chat::{
+        host_defer_gate::tests::map_channel,
+        outbound::registry::new_registry,
+        status::{HostedReadyChannel, claim_kinded},
+    };
+    use crate::services::cluster::intake_router_hook::owner_record::*;
+    use crate::services::routines::discord_port::{
+        RoutineBotHttpPort, RoutineInputClaim, RoutineTurnStartRequest, RoutineTurnStartStatus,
+    };
+    use crate::services::routines::store::{INPUT_LOCK, RoutineStore};
+    use crate::services::session_host::thread_host::{self, Mode};
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let (channel, taken, other, parent) = (7_340_841, 7_340_842, 7_340_843, 7_340_844);
+    let thread = 7_340_844_000_000_001u64;
+    let _ready = HostedReadyChannel::claude_many(&[channel, taken]);
+    for id in [channel, taken, parent, thread] {
+        thread_host::saved_mode_for_test(id, Some(Mode::Tui));
+    }
+    let _core = crate::config::session_hosts::force_for_test(
+        Some("mac-b"),
+        &[
+            (channel, "mac-a"),
+            (taken, "mac-a"),
+            (other, "mac-b"),
+            (parent, "mac-a"),
+        ],
+    );
+    let agent = |id: &str, channel: u64| {
+        json!({"id": id, "name": id,
+        "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}})
+    };
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "cluster": {"enabled": true, "instance_id": "mac-b", "gateway_preferred_instance_id": "mac-a"},
+        "agents": [agent("first", channel), agent("second", taken), agent("third", parent)],
+        "tui_o": {"writer": {"channels": [channel, taken, parent]}}
+    }))
+    .unwrap();
+    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+        let id = path.strip_prefix("/api/v10/channels/")?;
+        let (kind, above) = if id == thread.to_string() {
+            (11, Some(parent.to_string()))
+        } else {
+            (0, None)
+        };
+        Some(match id.split_once('/') {
+            Some((room, _)) => (
+                200,
+                message_json(900, room.parse().ok()?, 1, "", "2026-12-05T14:08:00Z"),
+            ),
+            None if method.as_str() == "GET" => (
+                200,
+                json!({"id": id, "type": kind,
+                "parent_id": above, "guild_id": "42", "name": "ask-cc"}),
+            ),
+            None => return None,
+        })
+    }))
+    .await;
+    let _rest = test_rest::install(discord.http.clone());
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(6).await;
+    let registry = new_registry();
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared
+        .http
+        .cached_bot_token
+        .set("test-token".into())
+        .unwrap();
+    shared.settings.write().await.allowed_channel_ids = vec![channel, taken, parent];
+    shared
+        .restart
+        .reconcile_done
+        .store(true, std::sync::atomic::Ordering::Release);
+    registry
+        .register_worker("claude".into(), shared.clone())
+        .await;
+    let _busy = [
+        claim_kinded(&shared, channel, ActiveTurnKind::UserOrAgent).await,
+        claim_kinded(&shared, taken, ActiveTurnKind::UserOrAgent).await,
+        claim_kinded(&shared, thread, ActiveTurnKind::UserOrAgent).await,
+    ];
+    let attempt = async |room: u64, channel: u64, live: bool| {
+        if room == channel {
+            map_channel(&shared, ChannelId::new(channel), "ask-cc").await;
+        }
+        let target = registry
+            .input_target("claude", room, room != channel)
+            .await
+            .unwrap();
+        let request = RoutineTurnStartRequest {
+            admission: RoutineInputClaim::new(move || Box::pin(async move { Ok(live) })),
+            provider: "claude".into(),
+            interrupt_policy: None,
+            parent_channel_id: room,
+            channel_id: channel,
+            prompt: "routine input".into(),
+            origin_id: format!("routine:{channel}:once"),
+        };
+        registry
+            .start_agent_turn(&target, request)
+            .await
+            .map(|started| started.status)
+            .map_err(|error| error.to_string())
+    };
+    let start = async |room: u64, channel: u64| attempt(room, channel, true).await;
+    let owners = async |channel: u64| -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT owner_instance_id, status FROM intake_session_owners
+             WHERE provider='claude' AND raw_channel_id=$1",
+        )
+        .bind(channel.to_string())
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    start(channel, channel).await.unwrap();
+    assert_eq!(owners(channel).await, [("mac-b".into(), "active".into())]);
+    let error = attempt(parent, thread, false).await.unwrap_err();
+    assert_eq!(error, "input claim is no longer live");
+    assert!(owners(thread).await.is_empty());
+    let status = start(parent, thread).await.unwrap();
+    assert_eq!(status, RoutineTurnStartStatus::Accepted);
+    assert_eq!(owners(thread).await, [("mac-b".into(), "active".into())]);
+    let executor = || {
+        let view = cutover::boot_snapshot()
+            .unwrap()
+            .execution_for(channel, "claude");
+        view.and_then(|view| view.permit.ok())
+            .map(|permit| permit.executor.clone())
+    };
+    assert_eq!(executor().as_deref(), Some("mac-b"));
+    assert!(attempt(taken, taken, false).await.is_err());
+    assert!(owners(taken).await.is_empty());
+    {
+        let routine_store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+            Arc::new(pool.clone()),
+            "Asia/Seoul",
+            64 * 1024,
+        );
+        let seed_run = async |routine_id: &str, run_id: &str| {
+            sqlx::query(
+                "INSERT INTO routines (id, script_ref, name, agent_id, status, in_flight_run_id)
+                 VALUES ($1, 'brief.js', $1, 'second', 'enabled', $2)",
+            )
+            .bind(routine_id)
+            .bind(run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO routine_runs (id, routine_id, status, action, lease_expires_at)
+                 VALUES ($1, $2, 'running', 'agent', NOW() + INTERVAL '10 minutes')",
+            )
+            .bind(run_id)
+            .bind(routine_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        let wait_lock = async |locktype: &'static str| {
+            poll_within(
+                async || {
+                    let waiting: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(
+                             SELECT 1 FROM pg_locks l
+                             JOIN pg_stat_activity a ON a.pid = l.pid
+                             WHERE a.datname = current_database()
+                               AND l.locktype = $1
+                               AND NOT l.granted
+                         )",
+                    )
+                    .bind(locktype)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if waiting {
+                        Ok(())
+                    } else {
+                        Err(format!("waiting for {locktype} lock"))
+                    }
+                },
+                WAIT_CAP,
+                locktype,
+            )
+            .await
+            .unwrap();
+        };
+        map_channel(&shared, ChannelId::new(taken), "ask-cc").await;
+        let taken_target = registry.input_target("claude", taken, false).await.unwrap();
+        let taken_request = |routine_id: &str, run_id: &str| RoutineTurnStartRequest {
+            admission: RoutineInputClaim::routine(routine_store.clone(), run_id.to_owned()),
+            provider: "claude".into(),
+            interrupt_policy: None,
+            parent_channel_id: taken,
+            channel_id: taken,
+            prompt: "routine input".into(),
+            origin_id: format!("routine:{routine_id}:run:{run_id}"),
+        };
+
+        seed_run("taken-mid", "run-mid").await;
+        let mid_req = taken_request("taken-mid", "run-mid");
+        let hold = PooledAdvisoryLock::acquire(&pool, INPUT_LOCK, &mid_req.origin_id)
+            .await
+            .unwrap();
+        let mut mid_start = registry.start_agent_turn(&taken_target, mid_req);
+        let mid_done = tokio::select! {
+            res = &mut mid_start => Some(res),
+            _ = wait_lock("advisory") => None,
+        };
+        assert!(
+            routine_store
+                .pause_routine("taken-mid", Default::default())
+                .await
+                .unwrap()
+        );
+        hold.unlock().await.unwrap();
+        let mid_result = match mid_done {
+            Some(res) => res,
+            None => await_within(mid_start, WAIT_CAP).await,
+        }
+        .map(|started| started.status);
+        assert!(mid_result.is_err(), "{mid_result:?}");
+        assert!(owners(taken).await.is_empty());
+
+        seed_run("taken-pause", "run-pause").await;
+        let mut pause_tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE routines SET status = 'paused', pause_reason = 'manual' WHERE id = $1")
+            .bind("taken-pause")
+            .execute(&mut *pause_tx)
+            .await
+            .unwrap();
+        let mut pause_start =
+            registry.start_agent_turn(&taken_target, taken_request("taken-pause", "run-pause"));
+        let pause_done = tokio::select! {
+            res = &mut pause_start => Some(res),
+            _ = wait_lock("transactionid") => None,
+        };
+        pause_tx.commit().await.unwrap();
+        let pause_result = match pause_done {
+            Some(res) => res,
+            None => await_within(pause_start, WAIT_CAP).await,
+        }
+        .map(|started| started.status);
+        assert!(pause_result.is_err(), "{pause_result:?}");
+        assert!(owners(taken).await.is_empty());
+    }
+
+    let mut tx = pool.begin().await.unwrap();
+    let identity = OwnerIdentity::new("claude", &taken.to_string());
+    acquire_owner_in_tx(&mut tx, &identity, "mac-a")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(start(taken, taken).await.is_err());
+    assert_eq!(owners(taken).await, [("mac-a".into(), "active".into())]);
+    for id in [channel, taken, parent, thread] {
+        thread_host::saved_mode_for_test(id, None);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
 async fn remote_delegation(stop: bool) {
     use super::super::queued_inputs_api::{cancel_queued_inputs, control_automations, node_inputs};
     use crate::db::agents::insert_agent_channels_for_tests as bind;

@@ -30,6 +30,7 @@ pub struct ThreadTurnRuntime {
     pub archived_or_locked: bool,
     pub(super) start_name: Option<String>,
     pub(super) channel: ChannelId,
+    defer_owner: bool,
 }
 
 impl ThreadTurnRuntime {
@@ -89,6 +90,7 @@ impl ThreadTurnRuntime {
                 archived_or_locked,
                 start_name: None,
                 channel,
+                defer_owner: false,
             },
         ))
     }
@@ -99,8 +101,19 @@ impl ThreadTurnRuntime {
         provider: &ProviderKind,
         channel: ChannelId,
     ) -> Result<Self, String> {
+        Self::startable_with(registry, parent, provider, channel, false).await
+    }
+
+    pub(super) async fn startable_with(
+        registry: &HealthRegistry,
+        parent: ChannelId,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        defer_owner: bool,
+    ) -> Result<Self, String> {
         let prepare = async {
             let (observed, mut thread) = Self::read(registry, parent, provider, channel).await?;
+            thread.defer_owner = defer_owner;
             if observed != Some(parent.get()) || thread.archived_or_locked {
                 return Err("thread_parent_unverified".to_owned());
             }
@@ -220,6 +233,8 @@ impl ThreadTurnRuntime {
         let provider = shared.provider.as_str();
         let route = intake_route::route(provider, channel);
         if matches!(route, intake_route::IntakeRoute::Hold(_))
+            && !(self.defer_owner
+                && intake_route::unclaimed_foreign_thread(provider, channel, self.parent.get()))
             && !(self.start_name.is_some()
                 && intake_route::local_writer_pending(provider, channel, &route)
                 && matches!(

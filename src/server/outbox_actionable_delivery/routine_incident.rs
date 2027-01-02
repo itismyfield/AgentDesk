@@ -102,7 +102,7 @@ pub(in crate::server) async fn deliver<F, Fut, Attempt>(
                     retry_count,
                     backoff_secs,
                 } => Some((retry_count, backoff_secs)),
-                MessageOutboxFailureAction::Fail { .. } => None,
+                MessageOutboxFailureAction::Fail { .. } | MessageOutboxFailureAction::Hold => None,
             };
             let error = format!("{status}: {body}");
             (

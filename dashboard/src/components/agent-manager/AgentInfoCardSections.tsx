@@ -2,7 +2,7 @@ import { useId, type ReactNode } from "react";
 import { ChevronRight, RotateCcw } from "lucide-react";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
-import { StatusDot } from "../common/KitPrimitives";
+import { cn, StatusDot } from "../common/KitPrimitives";
 import { extractRawChannelSnowflake, formatDiscordSummary, type DiscordTargetSummary } from "./discord-routing";
 
 export const DETAIL_LIST_CLASS = "m-0 flex min-w-0 list-none flex-col p-0";
@@ -67,6 +67,7 @@ export function AgentDetailSection({
   aside,
   fold,
   testId,
+  className,
   children,
 }: {
   title: ReactNode;
@@ -74,13 +75,14 @@ export function AgentDetailSection({
   aside?: ReactNode;
   fold?: DetailFold;
   testId?: string;
+  className?: string;
   children: ReactNode;
 }) {
   const bodyId = useId();
   if (fold?.foldable) {
     const mounted = fold.open || fold.keepMounted;
     return (
-      <section className="flex min-w-0 flex-col border-t border-(--line-soft)" data-testid={testId}>
+      <section className={cn("flex min-w-0 flex-col border-t border-(--line-soft)", className)} data-testid={testId}>
         <h3 className="m-0">
           <button
             type="button"

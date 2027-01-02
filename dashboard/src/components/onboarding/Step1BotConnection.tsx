@@ -2,6 +2,7 @@ import { ArrowUpRight, ChevronRight, Plus } from "lucide-react";
 import { useId, type Dispatch, type RefObject, type SetStateAction } from "react";
 
 import { useI18n } from "../../i18n";
+import { SecretField } from "../common/SecretField";
 import { NEW_TOKEN_INPUT_SEMANTICS } from "../../lib/credentialInputSemantics";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 import type { BotInfo, ProviderBotEntry } from "../onboardingDraft";
@@ -88,16 +89,8 @@ export function Step1BotConnection({
     const problem = !value.trim()
       ? key === "notify" ? null : tr("설정을 마치려면 토큰을 입력해 주세요.", "Enter a token to finish setup.")
       : info?.valid === false ? tr("토큰이 맞지 않아요. 다시 확인해 주세요.", "Invalid token. Check it and try again.") : null;
-    const messageId = `${id}-${key}`;
-    return (
-      <>
-        <input type="password" disabled={validating} {...NEW_TOKEN_INPUT_SEMANTICS}
-          aria-label={label} placeholder={placeholder} value={value} onChange={(event) => set(event.target.value)}
-          aria-invalid={problem ? true : undefined} aria-describedby={problem ? messageId : undefined}
-          className={inputStyle} style={{ borderColor: borderInput }} />
-        {problem && <Cap id={messageId} aria-live="polite" className="text-[var(--err-fg)]">{problem}</Cap>}
-      </>
-    );
+    return <SecretField tr={tr} disabled={validating} {...NEW_TOKEN_INPUT_SEMANTICS} error={problem}
+      aria-label={label} placeholder={placeholder} value={value} onChange={(event) => set(event.target.value)} />;
   };
   const notifyLabel = tr("알림 봇 토큰 (선택)", "Notification bot token (optional)");
   const flow = [
