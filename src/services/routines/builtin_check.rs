@@ -790,25 +790,52 @@ mod tests {
 
         let rows = |low: &str, attempt: u64, high: &str| {
             serde_json::from_value::<Vec<build::Run>>(json!([
-                {"databaseId":9,"attempt":1,"status":"completed","conclusion":"success"},
-                {"databaseId":10,"attempt":attempt,"status":low,"conclusion":"success"},
-                {"databaseId":11,"attempt":1,"status":high,"conclusion":"failure"}
+                {"databaseId":9,"number":9,"headSha":"abcdef1","attempt":1,"status":"completed","conclusion":"success"},
+                {"databaseId":10,"number":10,"headSha":"abcdef1","attempt":attempt,"status":low,"conclusion":"success"},
+                {"databaseId":11,"number":11,"headSha":"abcdef1","attempt":1,"status":high,"conclusion":"failure"}
             ]))
             .unwrap()
         };
-        let (saved, none) = build::progress(&rows("in_progress", 1, "queued"), None).unwrap();
+        let (saved, none) = build::progress(&rows("in_progress", 1, "queued"), None, "repo", false)
+            .await
+            .unwrap();
         assert!(none.is_none());
-        let (saved, next) =
-            build::progress(&rows("in_progress", 1, "completed"), Some(&saved)).unwrap();
-        assert_eq!(next, Some(2));
-        let (saved, next) =
-            build::progress(&rows("completed", 1, "completed"), Some(&saved)).unwrap();
-        assert_eq!(next, Some(1));
-        let (again, next) =
-            build::progress(&rows("completed", 1, "completed"), Some(&saved)).unwrap();
+        let (saved, next) = build::progress(
+            &rows("in_progress", 1, "completed"),
+            Some(&saved),
+            "repo",
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(next.unwrap().contains("run 11 attempt 1"));
+        let (saved, next) = build::progress(
+            &rows("completed", 1, "completed"),
+            Some(&saved),
+            "repo",
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(next.unwrap().contains("run 10 attempt 1"));
+        let (again, next) = build::progress(
+            &rows("completed", 1, "completed"),
+            Some(&saved),
+            "repo",
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!((again, next), (saved.clone(), None));
-        let (_, next) = build::progress(&rows("completed", 2, "completed"), Some(&saved)).unwrap();
-        assert_eq!(next, Some(1));
+        let (_, next) = build::progress(
+            &rows("completed", 2, "completed"),
+            Some(&saved),
+            "repo",
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(next.unwrap().contains("run 10 attempt 2"));
 
         #[cfg(unix)]
         {
@@ -819,6 +846,11 @@ mod tests {
             let gh = dir.path().join("gh");
             let script = r#"#!/bin/sh
 list=all
+if [ "$2" = view ]; then
+    list=jobs-$3
+elif ! echo "$*" | grep -q headSha; then
+    exit 1
+fi
 while [ $# -gt 0 ]; do [ "$1" = --branch ] && list="branch-$2"; shift; done
 cat "$(dirname "$0")/$list"
 "#;
@@ -835,13 +867,14 @@ cat "$(dirname "$0")/$list"
                 (7, "main", "timed_out"),
                 (8, "main", "startup_failure"),
                 (9, "main", "success"),
+                (10, "main", "cancelled"),
             ];
             let publish = |count: usize| {
                 let list = |branch: Option<&str>| {
                     let runs = all[..count].iter().rev();
                     let runs = runs.filter(|run| branch.is_none_or(|name| name == run.1));
                     let runs = runs.map(|(id, _, conclusion)| {
-                        json!({"databaseId":id,"attempt":1,"status":"completed","conclusion":conclusion})
+                        json!({"databaseId":id,"number":100+id,"headSha":"abcdef123456","attempt":1,"status":"completed","conclusion":conclusion})
                     });
                     json!(runs.collect::<Vec<_>>()).to_string()
                 };
@@ -855,11 +888,25 @@ cat "$(dirname "$0")/$list"
                 input
             };
             for (extra, expected) in [
-                (json!({}), vec![2, 3, 4, 5, 6, 7, 8, 9]),
-                (json!({"branch":"main"}), vec![2, 4, 5, 6, 7, 8, 9]),
-                (json!({"failures_only":true}), vec![3, 4, 7, 8]),
-                (json!({"branch":"main","failures_only":true}), vec![4, 7, 8]),
+                (json!({}), vec![2, 3, 4, 5, 6, 7, 8, 9, 10]),
+                (json!({"branch":"main"}), vec![2, 4, 5, 6, 7, 8, 9, 10]),
+                (json!({"failures_only":true}), vec![3, 4, 7, 8, 10]),
+                (
+                    json!({"branch":"main","failures_only":true}),
+                    vec![4, 7, 8, 10],
+                ),
             ] {
+                let jobs = |id, required: &str| {
+                    let data = json!({"jobs":[
+                        {"name":"CI required","conclusion":required},
+                        {"name":"other","conclusion":"failure"},
+                        {"name":"Linux","conclusion":"cancelled"}
+                    ]});
+                    std::fs::write(dir.path().join(format!("jobs-{id}")), data.to_string())
+                        .unwrap();
+                };
+                jobs(5, "success");
+                std::fs::write(dir.path().join("jobs-10"), "").unwrap();
                 publish(1);
                 let state = prepare(BUILD, Some(input(extra.clone())), true, false).await;
                 let state = state.unwrap_or_else(|error| panic!("{extra}: {error}"));
@@ -873,6 +920,12 @@ cat "$(dirname "$0")/$list"
                 publish(all.len());
                 let mut reported = Vec::new();
                 for seq in 1..=12 {
+                    if seq == 7 {
+                        if extra["failures_only"] == true {
+                            assert_eq!(reported.len(), expected.len() - 1);
+                        }
+                        jobs(10, "failure");
+                    }
                     let action = evaluate(BUILD, "감시", state.clone(), Some(&saved), Some(seq));
                     let (detection, checkpoint) = match action.await.unwrap() {
                         RoutineAction::Agent {
@@ -890,7 +943,16 @@ cat "$(dirname "$0")/$list"
                     .into_iter()
                     .map(|id: usize| {
                         let conclusion = all[id - 1].2;
-                        format!("Build example/project run {id} attempt 1 completed: {conclusion}")
+                        let mut detail = format!(
+                            "Build example/project run {id} attempt 1 completed: {conclusion}"
+                        );
+                        if extra["failures_only"] == true {
+                            detail.push_str(&format!(" (#{} abcdef1)", 100 + id));
+                            if id == 10 {
+                                detail.push_str(" · CI required failed · cancelled: Linux");
+                            }
+                        }
+                        detail
                     })
                     .collect();
                 assert_eq!(reported, expected, "{extra}");
