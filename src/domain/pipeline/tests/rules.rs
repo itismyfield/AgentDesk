@@ -627,7 +627,23 @@ fn only_returns_count_toward_the_third_implementation() {
     assert_eq!(again(&mut flow), third);
     flow.pass("implement");
     flow.miss("precheck", "default", &[]);
-    assert!(returned(&flow).is_null());
+    assert_eq!(returned(&flow)["round"], 4);
+    for excluded in ["main과 충돌합니다", "CI가 결과 없이", "worktree branch"] {
+        let mut flow = until(Flow::new("code", 0), "implement");
+        for reason in ["첫 반려", excluded, "새 반려"] {
+            flow.pass("implement");
+            let id = flow.only("precheck");
+            let mut report = flow.bad(id, "default", &[]);
+            report["failures"][0]["reasons"] = json!([format!("{reason} 상세")]);
+            assert_eq!(flow.settle(id, report), Ok(true));
+            flow.plan();
+            if reason == "새 반려" {
+                assert_eq!(returned(&flow)["reason"], "새 반려 상세");
+            } else {
+                assert!(returned(&flow).is_null());
+            }
+        }
+    }
 }
 
 #[test]

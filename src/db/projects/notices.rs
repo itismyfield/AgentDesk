@@ -144,15 +144,18 @@ pub async fn pending(
                         OR r.evidence->'limit_review'->>'thread' IS NOT NULL
                            AND r.evidence->'limit_review'->>'token' IS NULL))
              UNION ALL
-             (SELECT DISTINCT ON (i.uid, r.stage_id) 'returned', 'returned:' || i.uid || ':' || r.stage_id,
+             (SELECT DISTINCT ON (i.uid, r.stage_id, event.suffix) 'returned',
+                 'returned:' || i.uid || ':' || r.stage_id || event.suffix,
                  i.title, i.uid, r.id, r.stage_id, NULL::text, NULL::timestamptz
              FROM mine i JOIN stage_runs r ON r.item_uid = i.uid
+             CROSS JOIN LATERAL (SELECT CASE WHEN r.evidence->'returned'->>'round' = '3' THEN ''
+                 ELSE ':' || r.instance_key || ':' || (r.evidence->'returned'->>'after') END AS suffix) event
              WHERE i.status NOT IN ('done', 'failed', 'cancelled') AND r.started_at IS NOT NULL
                AND r.evidence ? 'returned' AND NOT EXISTS (SELECT FROM stage_runs n
                    WHERE n.item_uid = i.uid AND n.stage_id = r.stage_id AND n.instance_key = r.instance_key
                      AND n.kind = 'limit' AND jsonb_typeof(n.input->'ask'->'targets') IS DISTINCT FROM 'array'
                      AND n.attempt > (r.evidence->'returned'->>'after')::int)
-             ORDER BY i.uid, r.stage_id, r.started_at)),
+             ORDER BY i.uid, r.stage_id, event.suffix, r.started_at, r.id)),
          facts AS (
              SELECT f.*, NULL::uuid AS item_revision, NULL::jsonb AS wait_reason FROM run_facts f
              UNION ALL
