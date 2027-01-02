@@ -105,7 +105,7 @@ fn sensitive_message(text: &str) -> bool {
 pub(in crate::services::chat) fn private(agent: &str) -> bool {
     static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)family|secretary|assistant|personal|obiseo|reviewer|life|가족|비서|체험단|생활",
+            r"(?i)(?:^|[^a-z0-9])(?:family|secretary|assistant|personal|obiseo|reviewer|life)(?:$|[^a-z0-9])|가족|비서|체험단|생활",
         )
         .unwrap()
     });
@@ -171,7 +171,7 @@ fn model_for(
         .ok()?
         .model_tiers
         .highest_requires_work
-        && !work(agent)
+        && !work_channel(agent)
     {
         AutoTier::Middle
     } else {
