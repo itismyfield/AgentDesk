@@ -776,7 +776,7 @@ async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
         Some(super::delay_notice::DelayNotice::Discord(shared)) if staged(drive) => {
             crate::services::chat::session_choice::waiting(shared, drive.channel).await
         }
-        _ => Ok::<_, String>(None::<String>),
+        _ => Ok::<_, String>(None::<(String, Option<u64>)>),
     };
     let waiting = choice.as_ref().map(Option::is_some).map_err(Clone::clone);
     let (claimed, regrant) = drive

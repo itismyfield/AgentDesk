@@ -50,7 +50,11 @@ pub enum DelayNotice {
     Recorded(Sender, Option<(sqlx::PgPool, ProviderKind)>),
 }
 
-async fn discord(shared: &SharedData, request: Request) -> Result<Option<MessageId>, SendFailure> {
+async fn discord(
+    shared: &SharedData,
+    request: Request,
+    recipient: Option<u64>,
+) -> Result<Option<MessageId>, SendFailure> {
     match request {
         Request::Post {
             channel,
@@ -62,13 +66,14 @@ async fn discord(shared: &SharedData, request: Request) -> Result<Option<Message
         } => {
             let reply_to = reply_to.filter(|id| *id != 0).map(MessageId::new);
             let channel = ChannelId::new(channel);
+            let (content, title) = super::ingress::waiting_message(title, content, recipient);
             let sent = shared.lifecycle_notice(
                 channel,
                 reply_to,
                 &content,
                 correlation_id,
                 semantic_id,
-                Some(title),
+                title,
             );
             sent.await.map_err(|_| SendFailure::Other)
         }
@@ -132,7 +137,7 @@ async fn send_notice(
     notice: &DelayNotice,
     channel: u64,
     claimed: &HoldNoticeRequest,
-    choice: Option<String>,
+    choice: Option<(String, Option<u64>)>,
 ) -> Option<HoldNoticeAnswer> {
     let source = match notice {
         DelayNotice::Discord(shared) => {
@@ -153,12 +158,16 @@ async fn send_notice(
             return Some(HoldNoticeAnswer::Completed);
         }
     }
+    let recipient = choice
+        .as_ref()
+        .and_then(|(_, id)| *id)
+        .filter(|_| !claimed.delivered);
     let (title, content) = match (choice, source) {
         _ if claimed.delivered => (
             "입력 전달",
             alert("보관한 글을 전달했어요. 따로 하실 일은 없어요."),
         ),
-        (Some(text), _) => ("전달 대기", alert(&text)),
+        (Some((text, _)), _) => ("전달 대기", alert(&text)),
         #[cfg(unix)]
         (_, Some((pool, provider))) if window_wait(pool, channel, provider).await => (
             "전달 대기",
@@ -183,7 +192,7 @@ async fn send_notice(
         },
     };
     let result = match notice {
-        DelayNotice::Discord(shared) => discord(shared, request).await,
+        DelayNotice::Discord(shared) => discord(shared, request, recipient).await,
         #[cfg(any(test, feature = "test-support"))]
         DelayNotice::Recorded(send, _) => send(request).await,
     };
@@ -197,7 +206,11 @@ async fn send_notice(
     (claimed.edit.is_some() || posted.is_some()).then_some(HoldNoticeAnswer::Sent(posted))
 }
 
-pub(super) fn spawn(drive: Arc<Drive>, claimed: HoldNoticeRequest, choice: Option<String>) {
+pub(super) fn spawn(
+    drive: Arc<Drive>,
+    claimed: HoldNoticeRequest,
+    choice: Option<(String, Option<u64>)>,
+) {
     let Some(notice) = drive.notice.clone() else {
         return;
     };

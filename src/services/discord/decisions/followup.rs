@@ -390,7 +390,7 @@ async fn post(
     {
         return Err(Post::NotSent("decision provider identity changed".into()));
     }
-    let audience = publication::Audience::of(&shared, &request)
+    let audience = publication::Audience::for_notifications(&shared, &request)
         .await
         .ok_or("decision owner unavailable")?;
     let receipt = |message: discord::Message| serde_json::json!({"ok": true, "message_id":message.id.to_string()});

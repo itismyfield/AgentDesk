@@ -137,6 +137,17 @@ pub enum Hold {
 const MODAL_NOTICE: &str = "글을 보관했어요. 작업 창에서 질문에 답하면 글을 자동으로 전달해요.";
 const QUEUE_NOTICE: &str = "글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요.";
 
+pub(super) fn waiting_message(
+    title: &str,
+    body: String,
+    recipient: Option<u64>,
+) -> (String, Option<&str>) {
+    match recipient {
+        Some(id) => (format!("<@{id}> {body}"), None),
+        None => (body, Some(title)),
+    }
+}
+
 impl Hold {
     #[cfg(any(test, feature = "test-support"))]
     pub const ALL: [Self; 7] = [
@@ -163,6 +174,11 @@ impl Hold {
     }
 
     pub fn is_notice(text: &str) -> bool {
+        let text = text
+            .strip_prefix("<@")
+            .and_then(|tail| tail.split_once("> "))
+            .filter(|(id, _)| id.parse::<u64>().is_ok())
+            .map_or(text, |(_, body)| body);
         matches!(
             text.trim(),
             QUEUE_NOTICE
@@ -333,9 +349,13 @@ async fn held_once(
         .ok()
         .flatten();
     #[cfg(not(unix))]
-    let choice = None::<String>;
-    let text = choice.unwrap_or_else(|| hold.notice());
-    let mut notice = direct_intent(channel, &text, true).notice("전달 대기");
+    let choice = None::<(String, Option<u64>)>;
+    let (text, recipient) = choice.unwrap_or_else(|| (hold.notice(), None));
+    let (text, title) = waiting_message("전달 대기", text, recipient);
+    let mut notice = direct_intent(channel, &text, true);
+    if let Some(title) = title {
+        notice = notice.notice(title);
+    }
     notice.reference = Some((channel, message));
     shared.deliver(notice).await.is_ok()
 }

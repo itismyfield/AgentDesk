@@ -859,12 +859,18 @@ impl Worker {
         if self.seen().await.flatten().as_ref() != Some(&window) {
             return Ok(());
         }
-        let owner = self.shared.settings.read().await.owner_user_id;
+        let tool_question = tool_question(&window, &prompt);
+        let tool_permission = tool_permission(&window);
+        let notified = if tool_permission || tool_question {
+            self.shared.turn_notification_recipient(channel, None).await
+        } else {
+            None
+        };
         let mut card = Card {
-            notified: owner.filter(|_| tool_permission(&window)),
+            notified,
             deadline: None,
-            tool_question: tool_question(&window, &prompt),
-            tool_permission: tool_permission(&window),
+            tool_question,
+            tool_permission,
             home: Some(Home {
                 parent: server.parent,
                 agent: server.agent,
@@ -1152,7 +1158,10 @@ async fn stored_cards(
         .collect())
 }
 
-pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<String>, String> {
+pub(super) async fn waiting(
+    shared: &SharedData,
+    channel: u64,
+) -> Result<Option<(String, Option<u64>)>, String> {
     let Some(pool) = &shared.pg_pool else {
         return Ok(None);
     };
@@ -1166,9 +1175,9 @@ pub(super) async fn waiting(shared: &SharedData, channel: u64) -> Result<Option<
         let (_, question) = card.question_kind()?;
         let link = format!("https://discord.com/channels/{}/{channel}/{}", card.guild?, card.message);
         if card.state != State::Open {
-            return Some(format!("[위 {question}]({link})에 보낸 답을 확인하고 있어요."));
+            return Some((format!("[위 {question}]({link})에 보낸 답을 확인하고 있어요."), None));
         }
-        Some(format!("답을 기다리고 있어요. [위 {question}]({link})에 먼저 답해 주세요. 답하면 글을 자동으로 전달해요."))
+        Some((format!("답을 기다리고 있어요. [위 {question}]({link})에 먼저 답해 주세요. 답하면 글을 자동으로 전달해요."), card.notified))
     }))
 }
 

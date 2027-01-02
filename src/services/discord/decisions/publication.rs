@@ -28,6 +28,7 @@ const CLOCK_SKEW_SECS: i64 = 300;
 #[derive(Clone, Copy)]
 pub struct Audience {
     owner: discord::UserId,
+    notification: discord::UserId,
     pub recipient: Option<discord::UserId>,
 }
 
@@ -44,6 +45,7 @@ impl Audience {
         };
         Some(Self {
             owner: discord::UserId::new(owner),
+            notification: discord::UserId::new(recipient.unwrap_or(owner)),
             recipient: recipient.map(discord::UserId::new),
         })
     }
@@ -59,8 +61,26 @@ impl Audience {
         Self::named(&settings, request.recipient.as_deref())
     }
 
+    pub async fn for_notifications(
+        shared: &std::sync::Arc<SharedData>,
+        request: &RequestRow,
+    ) -> Option<Self> {
+        let mut audience = Self::of(shared, request).await?;
+        if request.recipient.is_none()
+            && request.work_digest.is_none()
+            && request.place != "dm"
+            && let Ok(channel) = request.target_channel_id.parse()
+            && let Some(id) = shared
+                .turn_notification_recipient(channel, Some(request.created_at))
+                .await
+        {
+            audience.notification = discord::UserId::new(id);
+        }
+        Some(audience)
+    }
+
     pub fn forum_recipient(&self) -> discord::UserId {
-        self.recipient.unwrap_or(self.owner)
+        self.notification
     }
 
     pub fn admits(&self, user: &discord::User) -> bool {

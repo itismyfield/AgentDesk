@@ -60,7 +60,7 @@ pub async fn sweep(
     pool: &PgPool,
     registry: &HealthRegistry,
     bots: &BotHandles,
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
 ) -> Result<(), Error> {
     let Some((bot, app)) = identity(shared) else {
         return Ok(());
@@ -113,7 +113,7 @@ async fn process(
     pool: &PgPool,
     registry: &HealthRegistry,
     bots: &BotHandles,
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     id: Uuid,
 ) -> Result<(), Error> {
     let lock = PooledAdvisoryLock::acquire(pool, LOCK, &id.to_string()).await?;
@@ -126,7 +126,7 @@ async fn process_locked(
     pool: &PgPool,
     registry: &HealthRegistry,
     bots: &BotHandles,
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     id: Uuid,
 ) -> Result<(), Error> {
     use PublicationState::{Disabled, Pending, Posting};
@@ -142,7 +142,7 @@ async fn process_locked(
     if !shared.delivery_ready(request.target_channel_id.parse()?) {
         return Ok(());
     }
-    let Some(audience) = Audience::of(shared, &request).await else {
+    let Some(audience) = Audience::for_notifications(shared, &request).await else {
         return Ok(());
     };
     if request.closed_at.is_none()
@@ -169,7 +169,7 @@ async fn process_locked(
         {
             let (logical, provider) = binding(pool, &card).await?;
             let bound = registry.bound(logical, &provider).await?;
-            if !std::ptr::eq(bound.as_ref(), shared) {
+            if !Arc::ptr_eq(&bound, shared) {
                 return Ok(());
             }
             publication::publish(pool, bots, ctx, &card, audience).await?;
