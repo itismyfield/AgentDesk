@@ -800,13 +800,11 @@ impl Case {
                 .as_ref()
                 .filter(|levels| levels.len() == 1)
                 .and_then(BTreeSet::first);
-            let difficulty = if matches!(
-                only.or(self.level.as_ref()).map(String::as_str),
-                Some("top" | "극상")
-            ) {
-                "극상"
-            } else {
-                "상"
+            let difficulty = match only.or(self.level.as_ref()).map(String::as_str) {
+                Some("top" | "극상") => "극상",
+                Some("high" | "상") => "상",
+                Some("low" | "small" | "하") => "하",
+                _ => "중",
             };
             Some(pick(PickRequest {
                 revision: self.revision_id,
@@ -863,10 +861,11 @@ impl Case {
         };
         let answered = picked.flatten().and_then(|answer| {
             if answer.provider == selected && self.definition.takes_model(role) {
+                let effort = answer.effort.filter(valid_token);
                 if let Some(model) = answer.model.filter(valid_token) {
                     chosen.model = Some(model);
-                }
-                if let Some(effort) = answer.effort.filter(valid_token) {
+                    chosen.effort = effort;
+                } else if let Some(effort) = effort {
                     chosen.effort = Some(effort);
                 }
             }

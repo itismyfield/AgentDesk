@@ -971,3 +971,206 @@ fn picked_model_and_effort_apply_when_provider_matches_and_skip_on_fallback() {
         .plan(&pick_desk("implement", &blocked, &pick_agy));
     assert_eq!(summary(&fallback_flow, "implement"), ("claude", None, None));
 }
+
+#[test]
+fn pick_forwards_difficulty_and_clears_legacy_effort_on_two_token_override() {
+    use crate::domain::provider::ProviderKind;
+
+    fn pick_desk<'a>(
+        only: &'a str,
+        load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, WaitReason>,
+        pick: &'a PickOrder<'a>,
+    ) -> Desk<'a> {
+        Desk {
+            only: Some((only, "")),
+            seat: true,
+            tools_allowed: true,
+            files_available: true,
+            repeat: None,
+            released: false,
+            load,
+            pick: Some(pick),
+        }
+    }
+    fn answer(
+        provider: ProviderKind,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Option<Picked>, WaitReason> {
+        Ok(Some(Picked {
+            provider,
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+            reason: None,
+        }))
+    }
+    fn summary<'a>(flow: &'a Flow, stage: &str) -> (&'a str, Option<&'a str>, Option<&'a str>) {
+        let agent = flow.run(flow.only(stage)).agent().unwrap();
+        (
+            agent.provider.as_str(),
+            agent.model.as_deref(),
+            agent.effort.as_deref(),
+        )
+    }
+
+    let mut source = Flow::new("code", 0).source;
+    source["roles"]["implementer"] = json!([
+        {
+            "agent": "project-agentdesk",
+            "provider": "claude",
+            "model": "claude-opus-5-6",
+            "effort": "high"
+        },
+        {
+            "agent": "project-agentdesk",
+            "provider": "codex",
+            "model": "gpt-6.3-astra",
+            "effort": "high"
+        },
+        {
+            "agent": "project-agentdesk",
+            "provider": "antigravity",
+            "model": "claude-opus-4-6-thinking",
+            "effort": "high"
+        },
+    ]);
+    let flow_for = |level: Option<&str>, skip_design: bool| {
+        let mut flow = Flow::of(source.clone(), "agentdesk", 0);
+        flow.case.level = level.map(str::to_owned);
+        if skip_design {
+            flow.case.spec.skip = vec!["design".to_owned()];
+        }
+        flow
+    };
+
+    let difficulty_cases = [
+        (Some("top"), "극상", Some("claude-opus-5-6"), Some("max")),
+        (Some("극상"), "극상", Some("claude-opus-5-6"), Some("max")),
+        (Some("high"), "상", Some("claude-opus-5-6"), Some("high")),
+        (Some("상"), "상", Some("claude-opus-5-6"), Some("high")),
+        (
+            Some("medium"),
+            "중",
+            Some("claude-sonnet-4-6"),
+            Some("medium"),
+        ),
+        (
+            Some("normal"),
+            "중",
+            Some("claude-sonnet-4-6"),
+            Some("medium"),
+        ),
+        (Some("중"), "중", Some("claude-sonnet-4-6"), Some("medium")),
+        (None, "중", Some("claude-sonnet-4-6"), Some("medium")),
+        (
+            Some("custom"),
+            "중",
+            Some("claude-sonnet-4-6"),
+            Some("medium"),
+        ),
+        (Some("low"), "하", Some("claude-sonnet-4-6"), Some("medium")),
+        (
+            Some("small"),
+            "하",
+            Some("claude-sonnet-4-6"),
+            Some("medium"),
+        ),
+        (Some("하"), "하", Some("claude-sonnet-4-6"), Some("medium")),
+    ];
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    for (level, expected_difficulty, model, effort) in difficulty_cases {
+        let mut flow = flow_for(level, true);
+        let pick = |request: PickRequest| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(request.difficulty, expected_difficulty, "level={level:?}");
+            answer(ProviderKind::Claude, model, effort)
+        };
+        flow.case
+            .plan(&pick_desk("implement", &|_, _, _| Ok(0), &pick));
+        assert_eq!(
+            summary(&flow, "implement"),
+            ("claude", model, effort),
+            "level={level:?}"
+        );
+    }
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        difficulty_cases.len()
+    );
+
+    let override_cases = [
+        (
+            ProviderKind::Antigravity,
+            Some("gemini-4-carbon-high"),
+            None,
+            ("antigravity", Some("gemini-4-carbon-high"), None),
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("gemini-4-carbon"),
+            Some("xhigh"),
+            ("antigravity", Some("gemini-4-carbon"), Some("xhigh")),
+        ),
+        (
+            ProviderKind::Claude,
+            Some("claude-opus-5-6"),
+            None,
+            ("claude", Some("claude-opus-5-6"), None),
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("-bad-model"),
+            Some("--bad-effort"),
+            (
+                "antigravity",
+                Some("claude-opus-4-6-thinking"),
+                Some("high"),
+            ),
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("-bad-model"),
+            Some("medium"),
+            (
+                "antigravity",
+                Some("claude-opus-4-6-thinking"),
+                Some("medium"),
+            ),
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some("gemini-4-carbon-high"),
+            Some("-bad-effort"),
+            ("antigravity", Some("gemini-4-carbon-high"), None),
+        ),
+    ];
+    for (provider, model, effort, expected) in override_cases {
+        let mut flow = flow_for(Some("high"), true);
+        let pick = |_: PickRequest| answer(provider.clone(), model, effort);
+        flow.case
+            .plan(&pick_desk("implement", &|_, _, _| Ok(0), &pick));
+        assert_eq!(summary(&flow, "implement"), expected);
+    }
+
+    let mut fallback_flow = flow_for(Some("high"), true);
+    let pick_codex =
+        |_: PickRequest| answer(ProviderKind::Codex, Some("gpt-6.3-astra"), Some("xhigh"));
+    let block_codex = |_: &Stage, _: &str, by: &Candidate| {
+        (by.provider != "codex")
+            .then_some(0)
+            .ok_or(WaitReason::ProviderLimited)
+    };
+    fallback_flow
+        .case
+        .plan(&pick_desk("implement", &block_codex, &pick_codex));
+    assert_eq!(
+        summary(&fallback_flow, "implement"),
+        ("claude", Some("claude-opus-5-6"), Some("high"))
+    );
+
+    let mut design_flow = flow_for(Some("high"), false);
+    design_flow
+        .case
+        .plan(&pick_desk("design", &|_, _, _| Ok(0), &pick_codex));
+    assert_eq!(summary(&design_flow, "design"), ("codex", None, None));
+}
