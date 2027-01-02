@@ -1,5 +1,5 @@
-use super::super::a2ui::command::reply;
 use super::super::{Error, formatting::Context};
+use crate::a2ui::command::reply;
 use crate::services::chat::ids;
 
 #[cfg(test)]
@@ -212,7 +212,7 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
             text.state
         );
     }
-    super::super::a2ui::command::report(
+    crate::a2ui::command::report(
         ctx,
         &text.state,
         Some(&text.environment),

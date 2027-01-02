@@ -2612,7 +2612,7 @@ mod fake_discord {
                         true,
                         DecisionFixture::Answer,
                         Some("selected:중:only"),
-                        "gpt-6.2-sol",
+                        "gpt-6.3-astra",
                         "high",
                     ),
                     (
@@ -2620,7 +2620,7 @@ mod fake_discord {
                         true,
                         DecisionFixture::Error,
                         Some("selected:중:only"),
-                        "gpt-6.2-sol",
+                        "gpt-6.3-astra",
                         "high",
                     ),
                     (
@@ -2628,7 +2628,7 @@ mod fake_discord {
                         true,
                         DecisionFixture::Timeout,
                         Some("selected:중:only"),
-                        "gpt-6.2-sol",
+                        "gpt-6.3-astra",
                         "high",
                     ),
                 ] {

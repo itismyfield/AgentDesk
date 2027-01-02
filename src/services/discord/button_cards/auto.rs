@@ -634,7 +634,7 @@ pub(super) fn snapshot(answers: &[Choice], question: Option<&str>, start: DateTi
         nodes.push(json!({"id":format!("t{i}"),"component":"Text","text":label}));
     }
     let answers: Vec<_> = answers.iter().map(|(_, text)| text).collect();
-    json!({"version":"1.0","createSurface":{"catalogId":super::super::a2ui::CATALOG,
+    json!({"version":"1.0","createSurface":{"catalogId":crate::services::chat::a2ui::CATALOG,
         "surfaceId":"answer","oneShot":true,"dataModel":{"start":start,"question":question,"answers":answers},"components":nodes}})
 }
 
@@ -644,7 +644,7 @@ pub(in crate::services::chat) async fn display(
     turn: Option<(i64, i64)>,
     text: &str,
 ) -> Option<String> {
-    use super::super::a2ui::{TEXT_LIMIT, blocks::answer_blocks};
+    use crate::services::chat::a2ui::{TEXT_LIMIT, blocks::answer_blocks};
     if !(text.contains('|') || text.contains('[')) || text.encode_utf16().count() > TEXT_LIMIT {
         return None;
     }
@@ -759,7 +759,7 @@ pub(in crate::services::chat) async fn attach(
             && binding(parent) == Some((agent.clone(), provider))
         {
             let card = snapshot(answers, Some(question), through);
-            Surface::publication(&card)?.card(&token, 1, Phase::Live)?;
+            discord_a2ui::card(&Surface::publication(&card)?, &token, 1, Phase::Live)?;
             if cards::show_answer(
                 pool,
                 &token,

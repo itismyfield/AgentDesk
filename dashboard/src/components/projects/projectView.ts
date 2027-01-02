@@ -199,7 +199,13 @@ export function nextStep({ project, item, detail, unread, isKo, tr }: {
   if (waiting?.decision_request_id) return tr("답을 고르면 이어서 해요", "Continues once you answer");
   if (pending?.reason === "user_reply") return tr("답변을 받으면 이어서 해요", "Continues when you reply");
   if (waiting) {
-    const { at } = (waiting.condition ?? {}) as { at?: string };
+    const condition = waiting.condition;
+    if (condition && typeof condition === "object" && !Array.isArray(condition)
+      && condition.kind === "issue_closed" && typeof condition.repo === "string" && typeof condition.issue_number === "number") {
+      const issue = `${condition.repo}#${condition.issue_number}`;
+      return tr(`${issue}가 닫히면 이어서 해요`, `Continues once ${issue} closes`);
+    }
+    const { at } = (condition ?? {}) as { at?: string };
     const when = at && [dayLabel(seoulDate(at), isKo), seoulTime(at)].join(" ");
     return when ? tr(`${when}부터 이어서 해요`, `Continues from ${when}`) : tr("조건이 풀리면 이어서 해요", "Continues once its condition is met");
   }

@@ -104,7 +104,10 @@ pub async fn consumes(
                 grok_agent: binding.grok_agent.as_deref(),
                 mailbox: remote_agents::mailbox().ok_or("remote mailbox unavailable")?,
                 text: &message.content,
-                timeout_secs: if binding.personal() { 2400 } else { 600 },
+                timeout_secs: remote_agents::request_timeout_secs(
+                    &binding.service,
+                    binding.personal(),
+                ),
             },
         )
         .await;

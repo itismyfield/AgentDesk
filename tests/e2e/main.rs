@@ -2176,7 +2176,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let catalog = json!({"models":[
                 {"slug":"gpt-5-codex","display_name":"Fixture usual","visibility":"list",
                     "supported_reasoning_levels":[{"effort":"medium"}]},
-                {"slug":"gpt-6.2-sol","display_name":"Fixture picked","visibility":"list",
+                {"slug":"gpt-6.3-astra","display_name":"Fixture picked","visibility":"list",
                     "supported_reasoning_levels":[{"effort":"high"}]}
             ]});
             for home in [r.join("home/.codex"), r.join("codex-home")] {
