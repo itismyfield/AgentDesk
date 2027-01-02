@@ -1235,6 +1235,128 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
     }
 }
 
+#[tokio::test]
+async fn agy_restart_keeps_saved_card_offset_when_moved_and_rejects_different_card() {
+    use crate::services::agy_acp::relay::{Header, output};
+    use crate::services::tui_o::store::{Halt, HaltReason, agy_delivery::survey};
+    use serde_json::json;
+
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+
+    let f = Fixture::new();
+    let root = f.root.path();
+    let dir = root.join("relay");
+    let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+    let turn = (header.execution_nonce, &[][..], None);
+    let wire = Wire::default();
+    let effects = Effects::default();
+    effects.session.set(Some(f.lease));
+    effects.active.set(Some(f.lease));
+
+    let mut live =
+        LiveReplay::reserve_recorded(root, &f.gate, f.epoch(), f.lease, turn, None).unwrap();
+    let running = output::RenderedActivity {
+        notice: false,
+        ordinal: 0,
+        piece: 0,
+        tool_end: None,
+        body_offset: 0,
+        payload: "-# ▸ Bash  git status  ?".into(),
+    };
+    live.queue(running.clone(), true, None).unwrap();
+    assert_eq!(
+        live.drain_all(&wire, &Delivery).await.unwrap(),
+        Progress::Complete
+    );
+    let original = wire.messages.lock().unwrap()[0].id;
+    drop(live);
+
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut reopened =
+        LiveReplay::open_recorded(root, &gate, epoch, f.lease, header.execution_nonce, None)
+            .unwrap();
+    let other_card = output::RenderedActivity {
+        body_offset: 7,
+        payload: "-# ▸ Bash  pwd  ✓".into(),
+        ..running.clone()
+    };
+    let rejected = reopened.queue(other_card, true, None);
+    assert!(
+        matches!(
+            &rejected,
+            Err(Error::Store(StoreError::Halt(Halt {
+                reason: HaltReason::StoreDamage,
+                detail,
+                ..
+            }))) if detail.contains("agy activity moved within its turn")
+        ),
+        "expected damage for different card at moved offset, got {rejected:?}"
+    );
+    let moved_same = output::RenderedActivity {
+        body_offset: 7,
+        payload: "-# ▸ Bash  git status  ✓".into(),
+        ..running
+    };
+    reopened.queue(moved_same, true, None).unwrap();
+    assert_eq!(reopened.cards()[0].body_offset, 0);
+    drop(reopened);
+
+    let updates = [
+        (
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"앞 글"}}),
+            None,
+        ),
+        (
+            json!({"sessionUpdate":"tool_call","toolCallId":"one","kind":"execute",
+                "status":"completed","rawInput":{"CommandLine":"git status"}}),
+            None,
+        ),
+    ];
+    recorded_fixture_log(
+        root,
+        &header,
+        f.key,
+        None,
+        &updates,
+        (None, json!({"stopReason":"end_turn"})),
+    );
+    record_custody_scan(root, [7]);
+    let relay = (dir.as_path(), &header, None, None);
+    for _ in 0..2 {
+        let recovered = recover_custody(root, 7, relay, &gate, &wire, &Delivery, &effects);
+        assert!(recovered.await.unwrap());
+    }
+    let posted = contents(&wire);
+    assert_eq!(wire.messages.lock().unwrap()[0].id, original);
+    assert_eq!(
+        posted.iter().filter(|p| p.contains("git status")).count(),
+        1,
+        "{posted:?}"
+    );
+    assert!(posted[0].ends_with('✓'), "{posted:?}");
+    assert_eq!(
+        posted.iter().filter(|p| p.as_str() == "answer").count(),
+        1,
+        "{posted:?}"
+    );
+    assert_eq!(posted.len(), 4, "{posted:?}");
+    assert_eq!(posted[1], "앞 글");
+    assert_eq!(posted[2], "answer");
+    let state = survey(root, 7)
+        .unwrap()
+        .into_iter()
+        .find(|state| state.lease() == f.lease)
+        .unwrap();
+    assert_eq!(state.live.unwrap().cards[0].body_offset, 0);
+    assert!(effects.session.get().is_none());
+    assert_eq!(effects.releases.get(), 1);
+    assert!(idle_clear(root, 7, header.execution_nonce));
+}
+
 #[test]
 fn concurrent_boot_migrates_the_pending_journal_once() {
     use crate::services::tui_o::store::agy_delivery::{Journal, holds_recorded, journal_channels};
