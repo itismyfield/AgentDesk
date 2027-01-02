@@ -1,4 +1,5 @@
 use crate::services::chat::http::ArchivedPublicPage;
+use adk_runtime::services::discord_http::rest_admission::admitted;
 use poise::serenity_prelude::{
     self as serenity, ChannelId, Error, Http, UserId,
     http::{LightMethod, Request, Route},
@@ -118,8 +119,7 @@ async fn resolve_parent(
         },
         serenity::http::LightMethod::Get,
     );
-    let response = http
-        .request(request)
+    let response = admitted("read", http.request(request))
         .await
         .map_err(|err| format!("resolve parent channel {parent_id}: {err}"))?;
     let value = response
@@ -193,9 +193,13 @@ async fn archived_public_page(
         serenity::http::LightMethod::Get,
     )
     .params(Some(params));
-    let response = http.request(request).await.map_err(|err| {
-        format!("list archived public threads under {parent_id}: {err}; creation was not attempted")
-    })?;
+    let response = admitted("read", http.request(request))
+        .await
+        .map_err(|err| {
+            format!(
+                "list archived public threads under {parent_id}: {err}; creation was not attempted"
+            )
+        })?;
     response.json::<ArchivedPublicPage>().await.map_err(|err| {
         format!(
             "decode archived public threads under {parent_id}: {err}; creation was not attempted"
@@ -209,9 +213,11 @@ async fn find_existing_thread(
     parent_id: serenity::ChannelId,
     name: &str,
 ) -> Result<Option<serenity::GuildChannel>, String> {
-    let active = guild_id.get_active_threads(http).await.map_err(|err| {
-        format!("list active threads in guild {guild_id}: {err}; creation was not attempted")
-    })?;
+    let active = admitted("read", guild_id.get_active_threads(http))
+        .await
+        .map_err(|err| {
+            format!("list active threads in guild {guild_id}: {err}; creation was not attempted")
+        })?;
     if let Some(thread) = active
         .threads
         .into_iter()
@@ -286,8 +292,7 @@ async fn create_forum_post(
         serenity::http::LightMethod::Post,
     )
     .body(Some(body));
-    let response = http
-        .request(request)
+    let response = admitted("thread", http.request(request))
         .await
         .map_err(|err| format!("create forum/media post {name:?} under {parent_id}: {err}"))?;
     response
@@ -340,8 +345,7 @@ pub async fn create<L>(
             let builder = serenity::CreateThread::new(request_name)
                 .kind(kind)
                 .auto_archive_duration(archive);
-            parent_id
-                .create_thread(http, builder)
+            admitted("thread", parent_id.create_thread(http, builder))
                 .await
                 .map_err(|err| format!("create thread {request_name:?} under {parent_id}: {err}"))?
         }
@@ -395,8 +399,7 @@ pub async fn archive(
     let route = Route::Channel {
         channel_id: thread_id,
     };
-    let channel: Value = http
-        .fire(Request::new(route, LightMethod::Get))
+    let channel: Value = admitted("read", http.fire(Request::new(route, LightMethod::Get)))
         .await
         .map_err(|err| format!("read thread {thread_id}: {err}"))?;
     if !matches!(channel["type"].as_u64(), Some(10..=12)) {
@@ -413,17 +416,21 @@ pub async fn archive(
     let already_archived = is_archived(&channel);
     let patch_archived = |archived: bool| {
         let body = json!({ "archived": archived }).to_string().into_bytes();
-        http.fire::<Value>(Request::new(route, LightMethod::Patch).body(Some(body)))
+        admitted(
+            "thread",
+            http.fire::<Value>(Request::new(route, LightMethod::Patch).body(Some(body))),
+        )
     };
     let mut needs_archive = !already_archived;
     let mut owner_error = None;
     if let Some(user) = owner {
-        let mut removal = http.remove_thread_channel_member(thread_id, user).await;
+        let remove = || admitted("thread", http.remove_thread_channel_member(thread_id, user));
+        let mut removal = remove().await;
         if already_archived && status(&removal) == Some(400) {
             removal = patch_archived(false).await.map(drop);
             needs_archive = !matches!(status(&removal), Some(400..=499));
             if removal.is_ok() {
-                removal = http.remove_thread_channel_member(thread_id, user).await;
+                removal = remove().await;
             }
         }
         if status(&removal) != Some(404) {

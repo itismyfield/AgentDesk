@@ -1,5 +1,6 @@
 use crate::domain::ids::ChannelId;
 use crate::services::chat::{decision_forums, ids, settings};
+use adk_runtime::services::discord_http::rest_admission::admitted;
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
@@ -25,8 +26,7 @@ pub async fn create(
     } else {
         (serenity::ChannelType::Text, "text", "channel")
     };
-    let existing = guild_id
-        .channels(http)
+    let existing = admitted("read", guild_id.channels(http))
         .await
         .map_err(|err| format!("list channels for guild {guild_id}: {err}"))?;
     let (id, channel, created) = if let Some((id, channel)) =
@@ -44,8 +44,7 @@ pub async fn create(
         if let Some(topic) = topic {
             builder = builder.topic(topic);
         }
-        let channel = guild_id
-            .create_channel(http, builder)
+        let channel = admitted("command", guild_id.create_channel(http, builder))
             .await
             .map_err(|err| format!("create {create_name} {name:?}: {err}"))?;
         (channel.id, channel, true)
@@ -72,7 +71,7 @@ pub async fn update_topic(
     let guild = serenity::GuildId::new(guild.get());
     let channel = serenity::ChannelId::new(id);
     let read = || async {
-        http.get_channel(channel)
+        admitted("read", http.get_channel(channel))
             .await
             .map_err(|err| err.to_string())?
             .guild()
@@ -85,9 +84,12 @@ pub async fn update_topic(
     {
         return Err("channel not registered".into());
     }
-    http.edit_channel(channel, &json!({"topic": topic}), None)
-        .await
-        .map_err(|err| err.to_string())?;
+    admitted(
+        "command",
+        http.edit_channel(channel, &json!({"topic": topic}), None),
+    )
+    .await
+    .map_err(|err| err.to_string())?;
     let updated = read().await?;
     if updated.topic.as_deref().unwrap_or_default() != topic {
         return Err("channel topic verification failed".into());
