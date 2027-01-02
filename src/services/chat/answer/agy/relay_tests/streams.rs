@@ -2225,6 +2225,7 @@ mod joined_turn {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum Busy {
         RoutineFirst,
+        RoutineJoin,
         Subagents,
         Restarted,
         Switched,
@@ -2279,7 +2280,10 @@ mod joined_turn {
         let persistence = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
         hydrate(&shared.mailbox(target), persistence, target).await;
         let mut waits = Vec::new();
-        if matches!(busy, Busy::RoutineFirst | Busy::Restarted) {
+        if matches!(
+            busy,
+            Busy::RoutineFirst | Busy::RoutineJoin | Busy::Restarted
+        ) {
             waits = vec![
                 (first + 1, "routine 1".to_owned()),
                 (first + 2, "routine 2".to_owned()),
@@ -2297,6 +2301,31 @@ mod joined_turn {
                 .unwrap();
         }
         send(shared, channel, waits.iter().skip(2).cloned()).await;
+        if busy == Busy::RoutineJoin {
+            use crate::services::chat::queue::input_owner::start::HeadlessProvenance;
+            use crate::services::routines::discord_port::{
+                RoutineInputClaim, RoutineTurnStartRequest,
+            };
+            let request = RoutineTurnStartRequest {
+                admission: RoutineInputClaim::new(|| Box::pin(async { Ok(true) })),
+                interrupt_policy: None,
+                provider: shared.provider.as_str().into(),
+                parent_channel_id: channel,
+                channel_id: channel,
+                prompt: "scheduled update".into(),
+                origin_id: "routine:fixture:run:active".into(),
+            };
+            let source = RoutineTurnStartRequest::SOURCE;
+            let provenance = HeadlessProvenance {
+                owner: (1, source),
+                source: Some(source),
+                metadata: Some(request.metadata()),
+                channel_hint: None,
+                dm: None,
+            };
+            let (id, _) = super::admit_headless(shared, channel, &request.prompt, provenance).await;
+            return (waits, vec![(id, request.prompt)]);
+        }
         let people = send_people(shared, channel, first + 4..first + 11).await;
         (waits, people)
     }
@@ -2609,6 +2638,21 @@ mod joined_turn {
 }
 
 #[test]
+fn queued_routine_joins_the_running_turn_for_every_ai_pg() {
+    let mut waited = Vec::new();
+    for dialect in Dialect::ALL {
+        let run = || restarted_turns(Restart::Join(dialect, Busy::RoutineJoin));
+        if std::panic::catch_unwind(run).is_err() {
+            waited.push(dialect);
+        }
+    }
+    assert!(
+        waited.is_empty(),
+        "routine did not join before turn end: {waited:?}"
+    );
+}
+
+#[test]
 fn a_person_joins_the_running_turn_for_every_ai_and_connection_pg() {
     use crate::services::chat::agy_delivery::recovery_tests::agy_screen_takes_people;
     let mut waited = Vec::new();
@@ -2664,19 +2708,29 @@ async fn admit_phone(
     channel: u64,
     text: &str,
 ) -> (u64, String) {
-    use crate::services::chat::queue::input_owner::{
-        admission::{Admission, admit_with_context},
-        start::{HeadlessProvenance, original},
-    };
-    let mailbox = shared.mailbox(channel.into());
-    let mut context = HeadlessProvenance {
+    use crate::services::chat::queue::input_owner::start::HeadlessProvenance;
+    let provenance = HeadlessProvenance {
         owner: (7, "phone:7"),
         source: Some("phone"),
         metadata: Some(json!({"human_input":{"source":"phone","origin_id":text}})),
         channel_hint: None,
         dm: None,
-    }
-    .json("");
+    };
+    admit_headless(shared, channel, text, provenance).await
+}
+
+async fn admit_headless(
+    shared: &Arc<crate::services::chat::SharedData>,
+    channel: u64,
+    text: &str,
+    provenance: crate::services::chat::queue::input_owner::start::HeadlessProvenance<'_>,
+) -> (u64, String) {
+    use crate::services::chat::queue::input_owner::{
+        admission::{Admission, admit_with_context},
+        start::original,
+    };
+    let mailbox = shared.mailbox(channel.into());
+    let mut context = provenance.json("");
     let (item, ticket) = original(&mailbox, ("", channel, text), &mut context)
         .await
         .unwrap();

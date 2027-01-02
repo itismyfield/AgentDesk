@@ -128,7 +128,7 @@ fn http_id(origin: &str) -> u64 {
 
 #[tokio::test(flavor = "current_thread")]
 async fn busy_http_start_with_source_steers_once_past_two_queued_inputs_pg() {
-    for origin in ["acp-with-source", "acp-source-only"] {
+    for origin in ["acp-with-source", "acp-source-only", "acp-routine"] {
         Box::pin(recorded_sealed_exit(
             true,
             Some(http_id(origin)),
@@ -199,10 +199,13 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64, older
     );
     let source_only = id == http_id("acp-source-only");
     let with_metadata = id == http_id("acp-with-source");
+    let routine = id == http_id("acp-routine");
     let body = if source_only {
             serde_json::json!({"prompt":prompt,"origin_id":"acp-source-only","source":"wake-watch"})
         } else if with_metadata {
             serde_json::json!({"prompt":prompt,"origin_id":"acp-with-source","source":"wake-watch","metadata":{"event":"update"}})
+        } else if routine {
+            serde_json::json!({"prompt":prompt,"origin_id":"acp-routine","source":"wake-watch","metadata":{"routine_id":"fixture"}})
         } else {
             serde_json::json!({"prompt":prompt,"origin_id":"acp-http-steer"})
         }.to_string();
@@ -235,7 +238,7 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64, older
     let waiting = [
         serde_json::json!({"prompt":"silent update","origin_id":"acp-silent","metadata":{"silent":true}}),
         serde_json::json!({"prompt":"routine update","source":"wake-watch",
-                "origin_id":"acp-waiting-0","metadata":{"routine_id":"fixture","event":"ready"}}),
+                "origin_id":"acp-waiting-0","metadata":{"routine_id":"fixture","interrupt_policy":"next_turn"}}),
         serde_json::json!({"prompt":"DISPATCH: task","source":"wake-watch",
                 "origin_id":"acp-waiting-1","metadata":{"event":"ready"}}),
     ];
@@ -272,11 +275,15 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64, older
         format!(
             "[Headless trigger context]\nsource: wake-watch\nmetadata: {{\"event\":\"update\"}}\n\n{text}"
         )
+    } else if routine {
+        format!(
+            "[Headless trigger context]\nsource: wake-watch\nmetadata: {{\"routine_id\":\"fixture\"}}\n\n{text}"
+        )
     } else {
         text
     };
     assert_eq!(inputs.len(), 1);
-    let name = if source_only || with_metadata {
+    let name = if source_only || with_metadata || routine {
         "wake-watch"
     } else {
         "system"
