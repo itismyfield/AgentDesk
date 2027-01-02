@@ -334,7 +334,9 @@ impl Case {
         let maker = self.definition.stage(stage);
         let maker = maker.filter(|stage| stage.maker().is_some());
         let made = maker.and_then(|_| self.board().made(stage, key));
-        let made = made.ok_or_else(|| Refusal::new("nothing_to_redo", stage))?;
+        let Some(made) = made else {
+            return self.rerun(stage, key);
+        };
         self.strike(made, Failure::new(None, reason));
         self.reopen_merge(made, None);
         let restart = (stage.to_owned(), key.to_owned(), self.last(stage, key));

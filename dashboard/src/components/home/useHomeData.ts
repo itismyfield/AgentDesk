@@ -24,6 +24,7 @@ const READ_GAP_MS = 120_000;
 const TURN_READ_GAP_MS = 30_000;
 
 export const TURN_TOPICS: readonly string[] = ["turn", "agent"];
+export const ROUTINE_TOPICS: readonly string[] = [...TURN_TOPICS, "routine"];
 export const NO_TOPICS: readonly string[] = [];
 
 export const useStartCardVisit = () => useDeviceSession().showStart;
@@ -225,6 +226,7 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
   const alive = useRef(true);
   const tools = useRef(new Map<string, HeardTool>());
   const heard = useRef(0);
+  const rereads = useRef(new Map<string, Paced>());
   const withTool = useRef((id: string, turn: HomeTurn): HomeTurn => {
     if (turn.session_key && turn.status !== "idle") {
       const own = tools.current.get(turn.session_key);
@@ -268,14 +270,19 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
     wanted.current = next;
     for (const [session, { agentId }] of tools.current) if (!next.includes(agentId)) tools.current.delete(session);
     setTurns((previous) => new Map([...previous].filter(([id]) => next.includes(id))));
+    for (const [id, pending] of rereads.current) {
+      if (next.includes(id) && !started.includes(id)) continue;
+      pending.cancel();
+      rereads.current.delete(id);
+    }
     read.current(started);
   }, [key]);
   useEffect(() => {
-    const rereads = new Map<string, Paced>();
+    const pacing = rereads.current;
     const reread = (id: string) => {
       if (!wanted.current.includes(id)) return;
-      if (!rereads.has(id)) rereads.set(id, paced(() => { if (wanted.current.includes(id)) read.current([id]); }, TURN_READ_GAP_MS, Date.now()));
-      rereads.get(id)!.request();
+      if (!pacing.has(id)) pacing.set(id, paced(() => { if (wanted.current.includes(id)) read.current([id]); }, TURN_READ_GAP_MS, Date.now()));
+      pacing.get(id)!.request();
     };
     const stop = onLiveSignal((signal) => {
       if (signal.kind !== "changed") {
@@ -311,7 +318,8 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
     });
     return () => {
       stop();
-      for (const pending of rereads.values()) pending.cancel();
+      for (const pending of pacing.values()) pending.cancel();
+      pacing.clear();
     };
   }, []);
   return useMemo(() => {

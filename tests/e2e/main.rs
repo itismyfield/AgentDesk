@@ -1711,12 +1711,14 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 assert_eq!(replayed["turn_id"], accepted["turn_id"], "{source}");
             }
             let posted = self.post_button_card(card).await;
-            assert_eq!(self.press_card(press, &posted).await, "선택을 기록했어요.");
+            self.press_card(press, &posted);
             self.answered_once(card, 4).await;
+            self.press_card(repress, &posted);
             assert_eq!(
-                self.press_card(repress, &posted).await,
+                self.component_reply(repress).await,
                 "지금은 이 선택을 받을 수 없어요."
             );
+            assert!(self.mock.slash.lock().unwrap()[press].reply.is_none());
             let mut turns = 4;
             if let Some(text) = handoff {
                 turns += 1;
@@ -1852,9 +1854,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .find_map(Self::card_button)
         }
 
-        async fn press_card(&self, token: &'static str, card: &Value) -> String {
+        fn press_card(&self, token: &'static str, card: &Value) {
             let data = json!({"component_type":2,"custom_id":Self::card_button(card).unwrap()});
-            self.press(token, card, data, None).await
+            self.press(token, card, data);
         }
 
         async fn approve_handoff(&self, text: &str) -> String {
@@ -2104,27 +2106,25 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             card: &Value,
             data: Value,
         ) -> Value {
-            self.press(token, card, data, Some(card.clone())).await;
+            self.press(token, card, data);
+            self.component_reply(token).await;
             self.mock.slash.lock().unwrap()[token]
                 .original
                 .clone()
                 .unwrap()
         }
 
-        async fn press(
-            &self,
-            token: &'static str,
-            card: &Value,
-            data: Value,
-            original: Option<Value>,
-        ) -> String {
-            let (bot, id) = self.interaction(token, original);
+        fn press(&self, token: &'static str, card: &Value, data: Value) {
+            let (bot, id) = self.interaction(token, Some(card.clone()));
             self.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
                 "id":id.to_string(),"application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),
                 "type":3,"channel_id":self.channel.to_string(),"data":data,
                 "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
                 "token":token,"version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":card
             }})).unwrap();
+        }
+
+        async fn component_reply(&self, token: &'static str) -> String {
             let reply = || self.mock.slash.lock().unwrap()[token].reply.clone();
             self.until("component reply", || reply().is_some()).await;
             reply().unwrap()

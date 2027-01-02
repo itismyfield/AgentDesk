@@ -148,6 +148,80 @@ pub(crate) async fn apply<F: Future<Output = Result<(), Error>>>(
 }
 
 #[cfg(unix)]
+const DEPARTED_TERMINAL_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[cfg(unix)]
+impl Data {
+    pub(in crate::services::chat) fn close_departed_terminal(self, channel: ChannelId) {
+        use crate::services::session_host::terminal_choice::{Mode, saved_mode, terminal_open};
+        tokio::spawn(async move {
+            let provider = self.provider.as_str();
+            let mut worked = false;
+            while terminal_open(channel.get(), provider)
+                && saved_mode(channel.get()) != Some(Mode::Tui)
+            {
+                let closed = match self.terminal_busy(channel).await {
+                    Ok(busy) if busy || worked => {
+                        worked = busy;
+                        Ok(false)
+                    }
+                    Ok(_) => self.leave_terminal(channel).await,
+                    Err(error) => Err(error),
+                };
+                match closed {
+                    Ok(true) => return,
+                    Ok(false) => tokio::time::sleep(DEPARTED_TERMINAL_POLL).await,
+                    Err(error) => {
+                        tracing::warn!(%channel, %error, "departed AI terminal not closed");
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn terminal_busy(&self, channel: ChannelId) -> Result<bool, Error> {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+        use crate::services::chat::actions::control::native::settlement::terminal_works;
+        use crate::services::chat::previous_provider_session::canonical_lookup;
+        let shared = &self.shared;
+        let pool = shared.pg_pool.as_ref().ok_or("채널 저장소가 없습니다.")?;
+        if channel_runs_turn(shared, channel).await
+            || crate::db::agents::background(pool, channel.get(), self.provider.as_str()).await?
+        {
+            return Ok(true);
+        }
+        match canonical_lookup(pool, &shared.token_hash, &self.provider, channel).await {
+            HostedLookup::Found(row) => match row.record {
+                HostedRecord::Known(host) => Ok(terminal_works(host, channel, true).await?),
+                _ => Ok(false),
+            },
+            _ => Ok(false),
+        }
+    }
+
+    pub(in crate::services::chat) fn leave_terminal(
+        &self,
+        channel: ChannelId,
+    ) -> futures::future::BoxFuture<'_, Result<bool, Error>> {
+        use crate::services::session_host::terminal_choice::terminal_open;
+        Box::pin(async move {
+            let (shared, provider) = (&self.shared, self.provider.as_str());
+            if !terminal_open(channel.get(), provider) {
+                return Ok(true);
+            }
+            if self.terminal_busy(channel).await? {
+                return Ok(false);
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            let (_gate, _) = shared.begin_mode_switch(channel, &id, None).await?;
+            self.close_tui(channel).await?;
+            Ok(!terminal_open(channel.get(), provider))
+        })
+    }
+}
+
+#[cfg(unix)]
 pub async fn resume_interrupted(data: &Data) {
     use crate::services::chat::runtime_store::channel_prefs::end_asked_move;
     use crate::services::session_host::terminal_switch::{interrupted, tell};
