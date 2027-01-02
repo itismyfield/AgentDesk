@@ -252,7 +252,7 @@ export function runInputQueued(run: Partial<Pick<RoutineRunRecord, "status" | "a
 export function runSummaryLabel(run: Parameters<typeof runInputQueued>[0], t: TFunction): string {
   const result = run?.result_json;
   const reason = isRecord(result) ? result.reason : null;
-  if (run?.status === "failed" && typeof reason === "string" && reason.startsWith("wake check ")) {
+  if (run?.status === "failed" && typeof reason === "string" && (reason.startsWith("wake check ") || reason === "routine_answer_failed")) {
     return `${runStatusLabel(run.status, t)} · ${runFailureReason(reason, t)}`;
   }
   return runInputQueued(run)
@@ -382,6 +382,7 @@ export function routineEditRefusal(cause: unknown, t: TFunction): string | null 
 export function runFailureReason(error: string, t: TFunction): string {
   const reasons: Record<string, [string, string]> = {
     routine_tick_exception: ["스크립트를 실행하다 오류가 나서 멈췄어요.", "The script stopped with an error."],
+    routine_answer_failed: ["답을 만들지 못했어요. 이미 실행된 일이 있을 수 있어 자동으로 다시 하지 않았어요. 끝난 일을 확인하고 답만 다시 요청해 주세요.", "The answer could not be completed. Some work may already have run, so it was not retried automatically. Check what finished and request only the answer again."],
     "wake check timeout (15s)": ["조건 확인 시간이 15초를 넘었어요.", "The wake check timed out after 15 seconds."],
     "wake check declaration mismatch": ["스크립트의 조건 감시 선언과 등록 내용이 달라요.", "The script's wake check declaration differs from the saved routine."],
     "wake check terminated without an exit code": ["조건 확인이 종료 코드 없이 끝났어요.", "The wake check ended without an exit code."],

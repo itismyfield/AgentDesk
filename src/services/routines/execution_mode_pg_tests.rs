@@ -1605,6 +1605,19 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
                     VALUES($1,$1,$2,'boot-agent','claude',$1,$5::timestamptz-INTERVAL '533 seconds',$5,533000,0,ARRAY[$3]::text[],$4,$5)")
                     .bind(&terminal).bind(channel.to_string()).bind(&origin)
                     .bind(outcome).bind(finish).execute(&pool).await.unwrap();
+                if outcome == "failed" {
+                    crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
+                        .await
+                        .unwrap();
+                    assert!(
+                        !mock
+                            .every_write()
+                            .iter()
+                            .any(|call| call.starts_with("PATCH"))
+                    );
+                }
+                assert_eq!(store.settle_agent_answers().await.unwrap(), 1);
+                assert_eq!(store.settle_agent_answers().await.unwrap(), 0);
                 crate::services::chat::delegation_card::refresh_routine_cards(&registry, &pool)
                     .await
                     .unwrap();
@@ -1636,7 +1649,7 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
                 } else {
                     assert!(
                         edits[0].contains("실패")
-                            && edits[0].contains("AI 실행을 마치지 못했어요.")
+                            && edits[0].contains("답을 만들지 못했어요. 이미 실행된 일이 있을 수 있어 자동으로 다시 하지 않았어요. 끝난 일을 확인하고 답만 다시 요청해 주세요.")
                     );
                 }
                 assert!(!edits[0].contains("SECRET_PROMPT_BODY"));
@@ -3378,6 +3391,231 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
     assert_eq!(claimed, 1);
     assert_eq!(start_retry_wait(&pool, &id).await, None);
     assert_eq!(attention_notices(&pool, &id).await.len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn accepted_routine_answer_failure_is_settled_once_without_restarting_the_work_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let codex_parent = 6_551_002_u64;
+    let agy_parent = 6_551_003_u64;
+    sqlx::query("UPDATE agents SET provider_channels=$1 WHERE id='boot-agent'")
+        .bind(json!({"codex":codex_parent.to_string(),"antigravity":agy_parent.to_string()}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let routines = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), HEAD);
+    for (provider, parent, mode, thread, failed) in [
+        (
+            "claude",
+            PARENT,
+            RoutineExecutionMode::Channel,
+            6_552_010,
+            true,
+        ),
+        (
+            "claude",
+            PARENT,
+            RoutineExecutionMode::Thread,
+            6_552_011,
+            true,
+        ),
+        (
+            "codex",
+            codex_parent,
+            RoutineExecutionMode::Channel,
+            6_552_012,
+            true,
+        ),
+        (
+            "codex",
+            codex_parent,
+            RoutineExecutionMode::Thread,
+            6_552_013,
+            true,
+        ),
+        (
+            "antigravity",
+            agy_parent,
+            RoutineExecutionMode::Channel,
+            6_552_014,
+            true,
+        ),
+        (
+            "antigravity",
+            agy_parent,
+            RoutineExecutionMode::Thread,
+            6_552_015,
+            true,
+        ),
+        (
+            "claude",
+            PARENT,
+            RoutineExecutionMode::Channel,
+            6_552_016,
+            false,
+        ),
+    ] {
+        let mut new = routine(&script, "fresh", None);
+        new.schedule = Some("@every 1h".into());
+        let row = routines
+            .attach_routine_with_choice(
+                new,
+                Some(&ExecutionDefinition {
+                    mode,
+                    runner: RunnerSpec::quickjs(&script),
+                }),
+                3,
+                &ProviderChoice {
+                    provider: Some(provider.into()),
+                    model: None,
+                },
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let mock = input_discord_at(parent, thread, None, vec![]).await;
+        let mut bot = InputBotHttp::new(mock.http.clone());
+        bot.route = (provider, parent);
+        let (_, outcomes) = run_due_tick(&routines, &loader, Some(&bot), None, 1, true)
+            .await
+            .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].status, "succeeded", "{:?}", outcomes[0].error);
+        let run = routines.list_runs(&row.id, 1).await.unwrap().pop().unwrap();
+        assert_eq!(run.turn_id.as_deref(), Some(TURN_ID));
+        let result = run.result_json.as_ref().unwrap();
+        assert_eq!(result["answer_state"], "pending");
+        let due = routines
+            .get_routine(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_due_at;
+        assert!(due.is_some());
+        let (channel, origin) = {
+            let starts = bot.starts.lock().unwrap();
+            assert_eq!(starts.len(), 1);
+            (starts[0].channel_id, starts[0].origin_id.clone())
+        };
+        let expected = if mode == RoutineExecutionMode::Thread {
+            thread
+        } else {
+            parent
+        };
+        assert_eq!(channel, expected);
+        assert_eq!(
+            result["answer_tracking"],
+            json!({"origin":origin,"agent":"boot-agent",
+            "provider":provider,"parent":parent.to_string(),"channel":channel.to_string()})
+        );
+        assert!(
+            !result["answer_tracking"]
+                .to_string()
+                .contains("SECRET_PROMPT_BODY")
+        );
+        let confirmed = Utc::now();
+        let started = (confirmed - Duration::seconds(1)).to_rfc3339();
+        let logical = channel.to_string();
+        let origins = [origin.clone()];
+        let unrelated = format!("wrong-provider-{}", run.id);
+        let actual = format!("actual-answer-{}", run.id);
+        let other_provider = if provider == "codex" {
+            "claude"
+        } else {
+            "codex"
+        };
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id: &unrelated,
+                channel_id: &logical,
+                agent_id: Some("boot-agent"),
+                provider: other_provider,
+                session_key: Some("test-answer-session"),
+                started_at: Some(&started),
+                consumed_origin_ids: &origins,
+                outcome: TerminalOutcome::Failed,
+                confirmed_at: confirmed,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(routines.settle_agent_answers().await.unwrap(), 0);
+        assert_eq!(routines.list_runs(&row.id, 1).await.unwrap()[0], run);
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id: &actual,
+                channel_id: &logical,
+                agent_id: Some("boot-agent"),
+                provider,
+                session_key: Some("test-answer-session"),
+                started_at: Some(&started),
+                consumed_origin_ids: &origins,
+                outcome: if failed {
+                    TerminalOutcome::Failed
+                } else {
+                    TerminalOutcome::Completed
+                },
+                confirmed_at: confirmed,
+            },
+        )
+        .await
+        .unwrap();
+        let restarted = store(&pool);
+        assert_eq!(restarted.settle_agent_answers().await.unwrap(), 1);
+        let settled = restarted
+            .list_runs(&row.id, 1)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(settled.status, if failed { "failed" } else { "succeeded" });
+        assert_eq!(
+            settled.error.as_deref(),
+            failed.then_some("routine_answer_failed")
+        );
+        assert_eq!(settled.turn_id.as_deref(), Some(actual.as_str()));
+        let result = settled.result_json.as_ref().unwrap();
+        assert_eq!(
+            result["answer_state"],
+            if failed { "failed" } else { "completed" }
+        );
+        assert_eq!(result["answer_turn_id"], actual);
+        assert!(!result.to_string().contains("SECRET_PROMPT_BODY"));
+        assert_eq!(settled.retry_count, run.retry_count);
+        assert_eq!(settled.next_retry_at, None);
+        let closed = settled.attempts.as_array().unwrap().last().unwrap();
+        assert_eq!(closed["event"], "closed");
+        assert_eq!(closed["outcome"], settled.status);
+        if failed {
+            assert_eq!(closed["error"], "routine_answer_failed");
+        }
+        let current = restarted.get_routine(&row.id).await.unwrap().unwrap();
+        assert_eq!(current.next_due_at, due);
+        assert_eq!(current.status, "enabled");
+        assert_eq!(current.checkpoint, Some(json!({"cursor":"advanced"})));
+        assert_eq!(restarted.settle_agent_answers().await.unwrap(), 0);
+        assert_eq!(restarted.list_runs(&row.id, 1).await.unwrap()[0], settled);
+        assert!(
+            run_due_tick(&restarted, &loader, Some(&bot), None, 1, true)
+                .await
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        assert_eq!(bot.starts.lock().unwrap().len(), 1);
+        assert_eq!(posted_messages(&mock, channel).len(), 1);
+    }
     pool.close().await;
     db.drop().await;
 }

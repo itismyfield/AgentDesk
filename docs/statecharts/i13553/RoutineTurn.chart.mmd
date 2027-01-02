@@ -1,0 +1,17 @@
+stateDiagram-v2
+    [*] --> Ready
+    state "예약 입력 준비" as Ready
+    state "입력 수용 · 답 확인 전" as Pending
+    state "대응하는 턴 종료 기록 저장" as Evidence
+    state "기존 정상 결과" as Normal
+    state "답 생성 실패 종결" as Failed
+    state "기존 카드에 종결 표시" as Shown
+    Ready --> Pending : Accept / 기존 입력 한 번 수용
+    Pending --> Pending : Restart / 답 확인 전 상태 유지
+    Pending --> Evidence : Observe / 정확히 연결된 턴 종료 근거
+    Evidence --> Evidence : Duplicate or Restart / 같은 근거 유지
+    Evidence --> Normal : Project / 일반 종결
+    Evidence --> Failed : Project / 생성 실패, 안전한 답 전용 실행 없음
+    Failed --> Shown : Render / 기존 카드 결과 변경
+    Failed --> Failed : Restart / 새 예약 입력 및 도구 재호출 없음
+    Shown --> Shown : Duplicate or Restart / 기존 게시 기록 유지

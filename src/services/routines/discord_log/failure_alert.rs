@@ -39,6 +39,9 @@ pub(super) async fn failure_streak(
 pub fn failure_reason<'a>(error: Option<&'a str>, unknown: &'static str) -> &'a str {
     use super::super::builtin_check::{WEB_HTTPS, WEB_OPEN_ERROR, WEB_PRIVATE, WEB_TIMEOUT};
     match error {
+        Some("routine_answer_failed") => {
+            "답을 만들지 못했어요. 이미 실행된 일이 있을 수 있어 자동으로 다시 하지 않았어요. 끝난 일을 확인하고 답만 다시 요청해 주세요."
+        }
         Some(error) if error.starts_with(WEB_OPEN_ERROR) => error,
         Some(WEB_HTTPS) => WEB_HTTPS,
         Some(WEB_PRIVATE) => WEB_PRIVATE,
