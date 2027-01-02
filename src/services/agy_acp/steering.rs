@@ -142,8 +142,8 @@ mod recorded {
          .fetch_optional(executor).await
     }
 
-    pub async fn screen_inputs(
-        pool: &PgPool,
+    pub async fn screen_inputs<'a>(
+        executor: impl sqlx::PgExecutor<'a>,
         key: TurnKey,
         execution: Uuid,
     ) -> Result<Vec<(u64, String)>, sqlx::Error> {
@@ -156,7 +156,7 @@ mod recorded {
         .bind(key.id.to_string())
         .bind(key.nonce)
         .bind(execution)
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await?;
         rows.into_iter()
             .map(|(id, text)| {
