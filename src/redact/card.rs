@@ -30,7 +30,7 @@ fn argument(raw: &str, range: Range<usize>) -> Option<Range<usize>> {
         return Some(range);
     };
     if word.len() < range.len()
-        && (value.starts_with(['"', '\'']) && !value[word.end()..].starts_with('/')
+        && (word.as_str().ends_with(['"', '\'']) && !value[word.end()..].starts_with('/')
             || value[word.end()..].starts_with(['"', '\''])
                 && value[word.end() + 1..range.len()]
                     .split(char::is_whitespace)
@@ -149,10 +149,14 @@ pub fn redact_card(raw: &str, invisible: fn(char) -> bool) -> (String, usize, us
         let original = ranges.len();
         for (span, kind) in secret_masks(&probe) {
             let mut range = at[span.start]..at[span.end - 1] + 1;
+            let anchor = match kind {
+                Mask::UserInfo => range.end - 1,
+                _ => range.start,
+            };
             if kind != Mask::Secret
                 && ranges[..original]
                     .iter()
-                    .any(|(r, k)| (*k == kind || *k == Mask::Header) && r.contains(&range.start))
+                    .any(|(r, k)| (*k == kind || *k == Mask::Header) && r.contains(&anchor))
             {
                 continue;
             }

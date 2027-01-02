@@ -111,11 +111,14 @@ fn anonymize_accounts(input: &str) -> String {
 pub fn redact_text_with_identity(input: &str) -> String {
     let mut masks = secret_masks(input);
     homes(input, &mut masks);
-    masks.extend(
-        EMAIL_RE
-            .find_iter(input)
-            .map(|email| (email.range(), Mask::Email)),
-    );
+    for email in EMAIL_RE.find_iter(input) {
+        if !masks
+            .iter()
+            .any(|(range, kind)| *kind == Mask::UserInfo && range.contains(&email.start()))
+        {
+            masks.push((email.range(), Mask::Email));
+        }
+    }
     let (masked, _, _) = render(input, masks);
     anonymize_accounts(&masked)
 }

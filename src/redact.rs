@@ -174,6 +174,7 @@ pub fn serialize_redacted_json(value: &Value) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mask {
     Secret,
+    UserInfo,
     Argument,
     Header,
     Single,
@@ -186,7 +187,7 @@ enum Mask {
 impl Mask {
     fn replacement(self) -> &'static str {
         match self {
-            Self::Secret | Self::Argument | Self::Header => "***",
+            Self::Secret | Self::UserInfo | Self::Argument | Self::Header => "***",
             Self::Single => "***'",
             Self::Double => "***\"",
             Self::Bearer => "Bearer ***",
@@ -262,7 +263,7 @@ pub fn contains_secret(input: &str) -> bool {
     !secret_masks(input).is_empty()
 }
 
-const PREFIXES: &str = r"(?i)(?:gh[pousr]_[a-z0-9_-]+|github_pat_[a-z0-9_-]+|sk-[a-z0-9_-]+|xox[a-z][.-][a-z0-9_.-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2}|(?:glpat-|glptt-|npm_|pypi-|hf_|xapp-|shpat_|pickle_|muse_)[a-z0-9_-]+|SG\.[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|op://\S+)";
+const PREFIXES: &str = r"(?i)(?:(?P<scoped>gh[pousr]_|github_pat_|glpat-|glptt-|shpat_)[a-z0-9_-]+|sk-[a-z0-9_-]+|xox[a-z][.-][a-z0-9_.-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2}|(?:npm_|pypi-|hf_|xapp-|pickle_|muse_)[a-z0-9_-]+|SG\.[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|op://\S+)";
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)(?:^|[^a-z0-9_-]|{ESCAPE_END})({PREFIXES})")).unwrap()
 });
@@ -272,16 +273,14 @@ pub fn has_token_prefix(input: &str) -> bool {
 }
 
 fn embeds_token(segment: &str) -> bool {
-    if segment
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{PREFIXES}")).unwrap());
+    let plain = segment
         .bytes()
-        .all(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'-'))
-    {
-        return false;
-    }
+        .all(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'-'));
     segment.match_indices(['_', '-']).any(|(at, _)| {
-        TOKEN
-            .find(&segment[at + 1..])
-            .is_some_and(|m| m.start() == 0)
+        PREFIX
+            .captures(&segment[at + 1..])
+            .is_some_and(|cap| !plain || cap.name("scoped").is_some())
     })
 }
 
@@ -414,7 +413,10 @@ static POSITIONAL: LazyLock<CredentialPattern> = LazyLock::new(|| {
 static SPACED: LazyLock<CredentialPattern> =
     LazyLock::new(|| CredentialPattern::new(&format!(r"\b[a-z0-9_]*{SPACED_SUFFIX}")));
 static USERINFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://)([^\s/?#'"<>]*)@"#).expect("URL userinfo")
+    Regex::new(&format!(
+        r#"(?i)(?:{ESCAPE_END})?([a-z][a-z0-9+.-]*://)([^\s/?#'"<>]*)@"#
+    ))
+    .expect("URL userinfo")
 });
 static QUERY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)([?&](?:x-amz-[a-z0-9-]+|sig(?:nature)?|token|key|api[_-]?key|secret|password|passwd|access[_-]?token)=)([^&#\s'"<>]*)"#).expect("signed URL query")
@@ -450,7 +452,7 @@ fn urls(text: &str, masks: &mut Masks) {
             };
             range.start += user.len() + 1;
         }
-        masks.push((range, Mask::Secret));
+        masks.push((range, Mask::UserInfo));
     }
     for cap in QUERY.captures_iter(text) {
         masks.push((cap.get(2).unwrap().range(), Mask::Secret));
@@ -459,7 +461,7 @@ fn urls(text: &str, masks: &mut Masks) {
 
 fn private_keys(text: &str, masks: &mut Masks) {
     static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?is)-----BEGIN [a-z0-9 ]+-----(?:.*?-----END [a-z0-9 ]+-----|(?:\r?\n[a-z0-9+/=]+)*)").unwrap()
+        Regex::new(r"(?imsR)-----BEGIN [a-z0-9 ]+-----(?:.*?-----END [a-z0-9 ]+-----|(?:\r?\n[a-z0-9+/=]+$)*)").unwrap()
     });
     masks.extend(BLOCK.find_iter(text).map(|m| (m.range(), Mask::Secret)));
 }

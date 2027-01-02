@@ -150,10 +150,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             r#"{"a":"api_key: x\npassword: y","b":"token: z"}"#,
             r#"{"a":"api_key: ***"#,
         ),
-        (
-            r#"["postgres://u:one@h/d","postgres://u:two@h/d\npostgres://u:six@h/d"]"#,
-            r#"["postgres://u:***@h/d","postgres://u:***@h/d\npostgres://u:***@h/d"]"#,
-        ),
         (r#"PASSWORD=ab"cd"ef\gh\u002Bij"#, "PASSWORD=***"),
         ("token: \x1b[31mone\x1b[0m", "token: ***"),
         (
@@ -300,6 +296,10 @@ curl --cookie 'session='adjacent-four https://four.test"#,
     }
     for (input, expected) in [
         (
+            r#"["postgres://u:one@h/d","postgres://u:two@h/d\npostgres://u:six@h/d"]"#,
+            r#"["postgres://u:***@h/d","postgres://u:***@h/d\npostgres://u:***@h/d"]"#,
+        ),
+        (
             r#"echo "token=fixture head" after"#,
             r#"echo "token=***" after"#,
         ),
@@ -328,6 +328,9 @@ curl --cookie 'session='adjacent-four https://four.test"#,
     }
     let oid = "a1".repeat(20);
     verify(&format!("token={oid}"), "token=***");
+    verify(&format!("Authorization: {oid}"), "Authorization: ***");
+    let path = format!("/opt/workspace/command_{}{}", "ghp", "_fixture");
+    verify(&path, "/opt/workspace/***");
     let change = format!("{oid} 변경 확인");
     verify(&change, &change);
     let registered_oid = "b2".repeat(20);
