@@ -90,7 +90,15 @@ POST /pickle/reply 에 {"request_id":"받은 번호 그대로","text":"답과 �
 
 ## Pickup accounts
 
-For each new pickup account, reuse the [app instructions](#피클-앱에-붙여-넣을-글) above with the account’s own address, path and authorization scheme.
+### MCP connectors
+
+1. In Pocket ID, create a separate public OAuth client for each account (for example, `duet-2` and `duet-3`). Require PKCE S256, register `https://claude.ai/api/mcp/auth_callback` and enable refresh with `offline_access`. Grant only `pickup:read` and `pickup:reply` for the mailbox resource. Exclude `work:*` (including `work:submit`) and `mailbox:*`.
+2. Set `ADK_MAILBOX_<ACCOUNT>_PULL=1` and `ADK_MAILBOX_<ACCOUNT>_MCP_CLIENT` to that client's ID. Use `DUET_2` and `DUET_3` for the example accounts. Set `ADK_MAILBOX_<ACCOUNT>_MCP_SUBJECT` if the authorized subject differs from `ADK_MAILBOX_OWNER`. Keep Gemini on its existing work client. Restart the sidecar. MCP accounts ignore digest files and cannot use the key routes below.
+3. Connect each account to the existing `/mcp` URL and approve access separately. Check that each connector lists only `pickup_request` and `reply_request`, then verify a question and answer in each [bound channel](../../docs/remote-agent-mailbox.md#personal-channels).
+
+### Key-based pickup
+
+For each new key-based pickup account, reuse the [app instructions](#피클-앱에-붙여-넣을-글) above with the account’s own address, path and authorization scheme.
 
 Enable each account independently. Keep the same state directory and encryption key when upgrading. Existing questions retain their original restrictions and deadlines. Each account has its own digest file under the state directory. A missing file disables access. Duplicate matching digests fail authentication. Rotate a digest only for its original account.
 
