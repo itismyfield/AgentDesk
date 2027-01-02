@@ -1015,7 +1015,7 @@ impl Engine {
         }
         let refused: Vec<(String, String, bool)> = sqlx::query_as(
             "SELECT r.node_id, r.executor->>'provider', bool_or(r.check_after > now())
-             FROM stage_runs r WHERE r.node_id IS NOT NULL AND r.outcome = 'not_started'
+             FROM stage_runs r WHERE r.node_id <> 'threads' AND r.outcome = 'not_started'
                AND r.verdict->'report'->>'provider_wait' = 'provider_login'
                AND NOT EXISTS (SELECT 1 FROM stage_runs ok WHERE ok.node_id = r.node_id
                      AND ok.executor->>'provider' = r.executor->>'provider'
@@ -1064,7 +1064,9 @@ impl Engine {
                     (false, Some(started)) => started,
                     _ => continue,
                 };
-                let usable = matches!(room.login(open, by, false, None, None), Ok((_, true)));
+                let host = run.node_id.as_deref().filter(|n| *n != agent::THREADS);
+                let usable = host.is_some()
+                    && matches!(room.login(open, by, false, None, None), Ok((_, true)));
                 let key = (&open.project.id, &by.provider);
                 let (_, _, latest) = logins.entry(key).or_insert(initial);
                 if latest.is_none_or(|(seen, _)| at > seen) {
