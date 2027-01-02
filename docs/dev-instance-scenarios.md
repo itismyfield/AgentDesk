@@ -11,6 +11,8 @@
 | --- | --- | --- | --- |
 | Claude 셀 driver 턴 1회 | `python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude` | 출력 JSON `status`가 `OBSERVED`이고 종료 코드 0. `UNEVALUABLE(*)`는 실패로 센다 | #8894: 빈 tmux server의 `has-session` `no current target`을 probe 실패로 읽어 턴이 `pane_unobserved`로 거절됐다(driver `UNEVALUABLE(admission)`) |
 | E-50 `/clear` | 시험 인스턴스에서 돌리지 않는다 — `scripts/e2e/run_tui_relay.py`의 `cell_default_agent`가 운영 E2E agent `adk-claude-tui-e2e`를 가리킨다. 운영 배포 뒤 post-deploy smoke 전용 | 묶음 head 확인은 Claude 셀 driver 턴 1회 행으로 한다 | `/clear` 뒤 세션 교체·첫 턴 전달이 배포 뒤 확인 대상(`tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml`) |
+| 진행 중 추가 입력·완료 전환 (`#13323-live-steered`) | `--acp-agents`로 띄운 시험 인스턴스의 Claude·Codex·Antigravity 채널 및 새 스레드에서 답변 진행 중 추가 입력을 보내고 완료까지 대시보드 대화·Discord로 확인 | 진행 중 대화 본문에 접수된 추가 입력이 표시되고, 완료 직후 원본 입력 출처와 본문이 중복 0건으로 유지되며 다른 스레드에 혼입되지 않는다 | #13323: 진행 중 접수된 추가 입력을 대화 본문에 합치고 완료 직후 원본 입력 출처를 먼저 확정하도록 변경(`src/services/chat/answer/agy/live.rs`, `projection.rs`) |
+| 진행 중 예약 입력 표시 (`#13323-live-routine`) | `features.routines: true` 시험 인스턴스의 Claude·Codex·Antigravity 채널에서 답변 진행 중 예약 입력 실행 뒤 완료까지 대시보드 대화·Discord로 확인 | 답변 중 예약 입력이 즉시 올바른 위치에 표시되고 완료 뒤에도 중복이나 누락이 없다 | #13323: 답변 중 예약 입력의 진행 중·완료 후 대화 본문 표시 전환 확인(`src/services/chat/answer/agy/live.rs`, `projection.rs`) |
 
 ## 기능별 화면 확인 목록 (`SCREEN_CHECK`)
 
@@ -55,7 +57,7 @@
 python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex --timeout 180
 ```
 
-- **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
+- **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다. 진행 중 추가 입력·예약 입력 변경은 위 표의 `#13323-live-steered`·`#13323-live-routine` 시나리오로 Claude·Codex·Antigravity의 진행 중 표시, 완료 직후 원본 입력 유지·중복 0건, 스레드 격리를 함께 본다.
 - **자주 틀리는 점**: `prepare`에 `--codex-login --codex-slot 1`을 빠뜨리면 Codex 드라이버가 전송 전에 `UNEVALUABLE(codex_login)`으로 거절한다. 기본값이 공식 통신 방식(ACP)이라 `prepare`에 `--acp-agents`를 빼고 실행하면 `BeforeKey(AcpSetup)`에서 입력이 멈춘다. 화면 방식을 시험할 때는 먼저 해당 채널에 `!tuimode on`을 보내 전환해야 한다. Claude 경로까지 같이 돌릴 때는 `prepare`에 `--acp-agents`와 유효한 `--claude-login` 슬롯을 함께 넘긴다. macOS에서 `~/.adk/release/` 하위 작업 나무나 `/tmp` 심볼릭 링크 경로를 넘기면 `prepare`가 거절한다.
 
 ### 2. `session-switch` — Discord AI 전환·세션 제어 (`/switch`·`/clear`·`!tuimode`·`!terminal`)
