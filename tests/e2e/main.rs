@@ -1857,6 +1857,96 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             self.press(token, card, data, None).await
         }
 
+        pub(crate) async fn held_setup_notice_disappears(resume: &'static str) {
+            const NOTICE: &str = "AI가 켜지지 않아 글을 보관했어요.";
+            let held = ["first9307", "second9307", "third9307", "fourth9307"];
+            let steps: serde_json::Map<String, Value> = held
+                .iter()
+                .chain(&["next9307"])
+                .map(|marker| (marker.to_string(), json!({"answer":format!("ok-{marker}")})))
+                .collect();
+            let name = if resume == "thread" {
+                "new-thread"
+            } else {
+                "held-setup"
+            };
+            let mut t = Self::start_for("antigravity", name, json!(steps)).await;
+            let agy = t.root.path().join("bin/agy");
+            let working = fs::read_to_string(&agy).unwrap();
+            let refusal = "\nimport sys\nif 'acp' in sys.argv:\n    open(sys.argv[0] + '.failed', 'a').write('x')\n    sys.exit(1)\n";
+            fs::write(&agy, working.replacen('\n', refusal, 1)).unwrap();
+            let failures = || fs::metadata(agy.with_extension("failed")).map_or(0, |m| m.len());
+            let mut last = Value::Null;
+            for marker in held {
+                let before = failures();
+                last = t.send(marker);
+                t.until("failed agy start", || failures() > before).await;
+            }
+            t.visible(NOTICE).await;
+            let mock = t.mock.clone();
+            let shown = || -> Vec<Value> {
+                let history = mock.history.lock().unwrap();
+                let shown = history
+                    .iter()
+                    .filter(|m| discord_mock::message_text(m).contains(NOTICE));
+                shown.cloned().collect()
+            };
+            let notices = shown();
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert_eq!(notices[0]["channel_id"], t.channel.to_string());
+            assert_eq!(
+                Self::card_button(&notices[0]).unwrap(),
+                format!("a2c:resend:{}", last["d"]["id"].as_str().unwrap())
+            );
+            assert!(t.receipts("inputs").is_empty());
+
+            fs::write(&agy, working).unwrap();
+            let mut expected = held.to_vec();
+            match resume {
+                "button" => {
+                    let reply = t.press_card("resend9307", &notices[0]).await;
+                    assert_eq!(reply, "선택을 기록했어요.");
+                }
+                "restart" => t.restart().await,
+                _ => {
+                    t.send("next9307");
+                    expected.push("next9307");
+                }
+            }
+            t.until("every held input answered", || {
+                expected.iter().all(|m| t.count(&format!("ok-{m}")) > 0)
+            })
+            .await;
+            poll_within(
+                async || {
+                    t.assert_handled();
+                    let left = shown();
+                    left.is_empty().then_some(()).ok_or(format!("{left:?}"))
+                },
+                Duration::from_secs(20),
+                "held notice removed after the answer",
+            )
+            .await
+            .unwrap();
+            let prompts: String = t
+                .receipts("inputs")
+                .iter()
+                .map(|input| input["current"].as_str().unwrap().to_owned())
+                .collect();
+            let order: Vec<_> = expected
+                .iter()
+                .map(|m| {
+                    assert_eq!(prompts.matches(m).count(), 1, "{m} {prompts}");
+                    assert_eq!(t.count(&format!("ok-{m}")), 1, "{m}");
+                    prompts.find(m)
+                })
+                .collect();
+            assert!(order.is_sorted(), "{prompts}");
+            if t.channel == THREAD_ID {
+                assert!(t.mock.visible_texts(CHANNEL_ID).is_empty());
+            }
+        }
+
         async fn approve_handoff(&self, text: &str) -> String {
             let id = format!("handoff:{}", "13246abc".repeat(8));
             let mut body = self.human_input("handoff", USER_ID, text);
@@ -2122,7 +2212,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             self.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
                 "id":id.to_string(),"application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),
                 "type":3,"channel_id":self.channel.to_string(),"data":data,
-                "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
+                "member":{"user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
+                          "roles":[],"deaf":false,"mute":false,"flags":0,"permissions":"274877909056"},
                 "token":token,"version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":card
             }})).unwrap();
             let reply = || self.mock.slash.lock().unwrap()[token].reply.clone();

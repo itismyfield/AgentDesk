@@ -2351,6 +2351,26 @@ mod fake_discord {
         .await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_held_notice_disappears_after_a_new_message_pg() {
+        await_within(Scenario::held_setup_notice_disappears("message"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_held_notice_disappears_after_a_restart_pg() {
+        await_within(Scenario::held_setup_notice_disappears("restart"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_held_notice_disappears_after_the_resend_button_pg() {
+        await_within(Scenario::held_setup_notice_disappears("button"), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_held_notice_disappears_after_a_new_thread_message_pg() {
+        await_within(Scenario::held_setup_notice_disappears("thread"), WAIT_CAP).await;
+    }
+
     async fn completed_agy_turn() -> Scenario {
         let t = Scenario::start_for(
             "antigravity",
