@@ -466,6 +466,7 @@ pub fn decide(
 pub(super) struct Permission {
     id: String,
     started: DateTime<Utc>,
+    writes: bool,
     proof: Option<([u8; 32], String)>,
 }
 
@@ -481,10 +482,12 @@ impl Permission {
         use std::io::Read;
         let get = |name: &str| headers.get(name)?.to_str().ok();
         let attempt = get(receipt::RELAY_REQUEST_ID_HEADER)?.to_owned();
+        let writes = headers.contains_key(receipt::WRITTEN_ANSWERS);
         let Some(header) = headers.get(receipt::QUESTION) else {
             return Some(Self {
                 started: published,
                 id: uuid::Uuid::new_v4().to_string(),
+                writes,
                 proof: None,
             });
         };
@@ -506,6 +509,7 @@ impl Permission {
         Some(Self {
             started,
             id: receipt::identity(wire, session, get(BINDING_HEADER)?, payload),
+            writes,
             proof: Some((key, attempt)),
         })
     }
@@ -583,7 +587,8 @@ pub(super) async fn ask(
     }
     let asks = name == "AskUserQuestion";
     let question = if asks {
-        let survey = receipt::survey(input).filter(|q| q.iter().all(ChoiceRequest::whole_on_card));
+        let survey = receipt::survey(input, live.writes);
+        let survey = survey.filter(|q| q.iter().all(ChoiceRequest::whole_on_card));
         let Some(survey) = survey.filter(|_| live.enlist(nonce, &p)) else {
             return Some(json!({}));
         };

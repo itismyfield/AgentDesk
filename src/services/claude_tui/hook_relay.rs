@@ -13,7 +13,7 @@ use url::Url;
 
 use crate::services::claude_tui::hook_server::relay_receipts::{
     LIFETIME, QUESTION, RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER, RELAY_REQUEST_ID_HEADER,
-    RELAY_RESPOND_BY_HEADER, RESPONSE_BYTES, decision, identity, proof, selection,
+    RELAY_RESPOND_BY_HEADER, RESPONSE_BYTES, WRITTEN_ANSWERS, decision, identity, proof, selection,
 };
 use crate::services::claude_tui::memento_feedback;
 
@@ -422,7 +422,8 @@ fn post_hook_event(
     if let Some(id) = live {
         request_builder = request_builder
             .set("x-agentdesk-permission", "live")
-            .set(QUESTION, id);
+            .set(QUESTION, id)
+            .set(WRITTEN_ANSWERS, "1");
     }
     if let Some(respond_by) = respond_by {
         request_builder = request_builder.set(RELAY_RESPOND_BY_HEADER, &respond_by.to_rfc3339());

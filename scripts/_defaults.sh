@@ -1671,7 +1671,7 @@ wait_for_restart_persistence_or_fail() {
 wait_for_desktop_handoffs_to_close() {
   local port="$1" deadline=$((SECONDS + 600)) active
   while :; do
-    active=$(curl -s --max-time 3 -H "Origin: http://127.0.0.1:${port}" "http://127.0.0.1:${port}/api/handoffs" \
+    active=$(curl -s --max-time 8 -H "Origin: http://127.0.0.1:${port}" "http://127.0.0.1:${port}/api/handoffs" \
       | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["active"]))' 2>/dev/null) || return 0
     { [ "$active" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ]; } || return 0
     echo "▸ [gate] waiting for ${active} desktop handoff session(s) before restart"
