@@ -2,20 +2,12 @@ use super::driver::{CARDS, Desktop, Target, release_terminal};
 use super::error::HandoffError::{self, Unavailable};
 use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::ids::ChannelId;
 use crate::domain::message_split::byte_index_at_discord_message_units;
-use crate::domain::provider::ProviderKind;
-use crate::services::chat::ids::{message_id, sdk_channel, sdk_message};
-use crate::services::chat::outbound::bot_http;
 use crate::services::chat::pg_wakeup::Subscription;
 use crate::services::chat::status::HealthRegistry;
-use crate::services::chat::{http, outbound::ports::discard_post};
-use adk_runtime::services::discord_http::rest_admission::admitted;
+use adk_discord::handoff::Post;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use poise::serenity_prelude::{
-    Builder, CreateActionRow, CreateAllowedMentions, CreateAttachment, CreateButton, CreateEmbed,
-    CreateEmbedFooter, EditMessage, Http,
-};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -35,15 +27,9 @@ pub(super) struct Request {
 }
 
 pub(super) struct Card {
-    http: Arc<Http>,
-    channel: ChannelId,
-    message: MessageId,
+    post: Post,
     path: PathBuf,
     _lock: File,
-}
-
-fn screen_embed(title: &str) -> CreateEmbed {
-    CreateEmbed::new().title(title).colour(0x3498DB)
 }
 
 pub(super) fn first_sentence(task: &str) -> (&str, &str) {
@@ -59,22 +45,12 @@ pub(super) fn first_sentence(task: &str) -> (&str, &str) {
     (title, rest.trim_start())
 }
 
-async fn bot(state: &AppState, role: &str, channel: ChannelId) -> Option<Arc<Http>> {
-    let registry = state.health_registry.as_deref()?;
-    if let Some(role) = UtilityBotRole::from_alias(role) {
-        return bot_http::clients(registry)
-            .resolve_utility_bot_http(role)
-            .ok();
-    }
-    let (provider, parent) = match role.split_once(':') {
-        Some((name, parent)) => (name, parent.parse().ok()?),
-        None => (role, channel),
-    };
-    let provider = ProviderKind::from_str(provider)?;
-    let shared = registry
-        .shared_for_provider_on_channel(&provider, parent)
-        .await?;
-    bot_http::bot(&shared.http)
+async fn bot(
+    state: &AppState,
+    role: &str,
+    channel: ChannelId,
+) -> Option<Arc<adk_discord::BotClient>> {
+    adk_discord::handoff::bot(state.health_registry.as_deref()?, role, channel).await
 }
 
 impl Request {
@@ -93,12 +69,10 @@ impl Request {
         fs::create_dir_all(&dir).map_err(|_| Unavailable)?;
         let mut marker = tempfile::NamedTempFile::new_in(&dir).map_err(|_| Unavailable)?;
         marker.as_file().try_lock().map_err(|_| Unavailable)?;
-        let text = "화면을 준비하고 있어요. 따로 하실 일은 없어요.";
-        let posted = http::send_notice(&http, channel, text, "화면 준비", None)
+        let post = Post::reserve(http, channel)
             .await
             .map_err(|_| Unavailable)?;
-        let message = message_id(posted.id);
-        let address = format!("{channel}-{message}");
+        let address = post.address();
         let path = dir.join(remote.map_or(address.as_str(), |(hash, _)| hash));
         let persisted = || {
             let saved = match (remote, &self.terminal) {
@@ -113,13 +87,11 @@ impl Request {
             marker.persist_noclobber(&path).ok()
         };
         let Some(lock) = persisted() else {
-            discard_post(http, channel, message).await;
+            post.discard().await;
             return Err(Unavailable);
         };
         Ok(Card {
-            http,
-            channel,
-            message,
+            post,
             path,
             _lock: lock,
         })
@@ -128,7 +100,7 @@ impl Request {
 
 impl Card {
     pub fn key(&self, hash: &str) -> String {
-        format!("{hash}:{}-{}", self.channel, self.message)
+        format!("{hash}:{}", self.post.address())
     }
 
     pub async fn publish(
@@ -147,42 +119,14 @@ impl Card {
         };
         let after_task = if rest.is_empty() { "" } else { "\n" };
         let body = format!("{hint}{rest}{after_task}이유 · {}", request.reason);
-        let mut embed = screen_embed(title)
-            .description(body)
-            .footer(CreateEmbedFooter::new(footer));
-        let mut edit = EditMessage::new();
-        if let Some(bytes) = preview {
-            embed = embed.thumbnail("attachment://window.jpg");
-            edit = edit.new_attachment(CreateAttachment::bytes(bytes, "window.jpg"));
-        }
-        let mut buttons = vec![CreateButton::new_link(url).label("화면 열기")];
-        if let Some(id) = close_id {
-            buttons.push(CreateButton::new(format!("a2c:handoff:{id}")).label("다 했어요"));
-        }
-        let edit = edit
-            .content("")
-            .embed(embed)
-            .components(vec![CreateActionRow::Buttons(buttons)])
-            .allowed_mentions(CreateAllowedMentions::new());
-        let target = (sdk_channel(self.channel), sdk_message(self.message), None);
-        admitted("post", edit.execute(self.http.as_ref(), target))
+        self.post
+            .publish(title, &body, url, close_id, footer, preview)
             .await
-            .map(|_| ())
             .map_err(|_| HandoffError::Unavailable)
     }
 
     pub async fn close(self, reason: &str) {
-        let ended =
-            screen_embed("요청 종료").description(format!("{reason} 따로 하실 일은 없어요."));
-        let edit = json!({"content":"","attachments":[],"components":[],"embeds":[ended]});
-        for _ in 0..2 {
-            match http::dispatch_channel_edit(&self.http, self.channel, self.message, &edit).await {
-                Ok(message) if message.attachments.is_empty() => return self.forget(),
-                Err(error) if http::is_unknown_message(&error) => return self.forget(),
-                _ => {}
-            }
-        }
-        if discard_post(self.http.clone(), self.channel, self.message).await {
+        if self.post.close(reason).await {
             self.forget();
         } else {
             tracing::warn!("handoff card cleanup pending");
@@ -209,25 +153,17 @@ impl Card {
         let message = message.parse().ok()?;
         let lock = File::options().read(true).write(true).open(&path).ok()?;
         lock.try_lock().ok()?;
-        let author = bot(state, role, channel).await;
+        let post = bot(state, role, channel)
+            .await
+            .map(|author| Post::new(author, channel, message));
         if name.len() == 64 {
             let pool = state.pg_pool_ref()?;
             let key = format!("{name}:{address}");
             let device = shared_config::Setting("handoff_device", &key);
             if device.read(pool).await.ok()?.is_some() {
-                match http::channel_message_value(author.as_deref()?, channel, message).await {
-                    Ok(body) => {
-                        let button = &body["components"][0]["components"][1]["custom_id"];
-                        let id = button
-                            .as_str()
-                            .unwrap_or_default()
-                            .strip_prefix("a2c:handoff:");
-                        if id.and_then(secret_hash).as_deref() == Some(name) {
-                            return None;
-                        }
-                    }
-                    Err(e) if !http::is_unknown_message(&e) => return None,
-                    _ => {}
+                let id = post.as_ref()?.close_id().await.ok()?;
+                if id.as_deref().and_then(secret_hash).as_deref() == Some(name) {
+                    return None;
                 }
                 let _ = shared_config::delete_settings(pool, &["handoff_device"], &key).await;
             }
@@ -239,9 +175,7 @@ impl Card {
             release_terminal(Path::new(terminal), true);
         }
         Some(Self {
-            http: author?,
-            channel,
-            message,
+            post: post?,
             path,
             _lock: lock,
         })

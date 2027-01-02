@@ -100,6 +100,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
@@ -331,7 +332,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
- "unicode-normalization",
  "unicode-width",
  "ureq",
  "url",

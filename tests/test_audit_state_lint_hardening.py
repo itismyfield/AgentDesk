@@ -612,18 +612,17 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             "    let literal = HttpOutbound { client, token, discord_api_base };\n"
             "}\n"
         )
-        rejected = ("src/services/chat/probe.rs", "crates/adk-chat/src/probe.rs")
+        rejected = ("src/services/chat/probe.rs", "crates/adk-chat/src/probe.rs", "src/server/routes/discord.rs")
         allowed = (
             "src/services/discord/probe.rs",
             "src/services/discord_http.rs",
-            "src/server/routes/discord.rs",
         )
         rc, output = self.run_boundary({name: source for name in (*rejected, *allowed)})
         self.assertEqual(rc, 1, output)
         for path in rejected:
             for line in (2, 3, 4, 5, 6):
                 self.assertIn(f"{path}:{line}: raw Discord HTTP outside src/services/discord", output)
-        self.assertEqual(output.count("raw Discord HTTP outside"), 10, output)
+        self.assertEqual(output.count("raw Discord HTTP outside"), 5 * len(rejected), output)
 
 
 class UnwrapPanicAuditTests(AuditRepoCase):

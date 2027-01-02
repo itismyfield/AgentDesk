@@ -130,7 +130,7 @@ async fn pull_line(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
     display: &adk_runtime::services::remote_agent_mailbox::PullDisplay,
-    http: std::sync::Arc<poise::serenity_prelude::Http>,
+    http: std::sync::Arc<adk_discord::BotClient>,
 ) -> Result<(), (&'static str, String)> {
     use crate::services::chat::outbound::{ports, send_gate};
     use adk_runtime::services::remote_agent_mailbox::{

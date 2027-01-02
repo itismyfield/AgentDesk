@@ -48,6 +48,17 @@ mod services {
 
 #[path = "services/discord/a2ui/mod.rs"]
 mod a2ui;
+#[path = "services/discord/channel_reader.rs"]
+pub mod channel_reader;
+#[path = "services/discord/channels.rs"]
+pub mod channels;
+#[path = "services/discord/handoff.rs"]
+pub mod handoff;
+#[path = "services/discord/threads.rs"]
+pub mod threads;
+
+pub type BotClient = poise::serenity_prelude::Http;
+
 #[path = "services/discord/commands.rs"]
 pub mod commands;
 #[path = "services/discord/inbound.rs"]
