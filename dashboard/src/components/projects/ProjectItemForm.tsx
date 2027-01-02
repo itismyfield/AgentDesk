@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ItemFields, Project, ProjectChange, ProjectItemDetail, TaskState } from "../../api/projects";
 import { Button } from "../../kit/free/button-clean";
 import { useProjectItem } from "./projectQueries";
-import { itemState, taskName, waitingLine, type Tr } from "./projectView";
+import { hasStoppedRun, itemState, taskName, waitingLine, type Tr } from "./projectView";
 
 interface Props {
   project: Project;
@@ -106,6 +106,13 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
         })}
       </div>
       {!controls.edit_denied && dependenciesLocked && <span>{tr("진행 중인 실행이 끝나야 앞선 일감을 바꿀 수 있어요.", "Dependencies are locked until active runs settle.")}</span>}
+      {task?.status === "failed" && !task.retryable && !controls.edit_denied && (
+        <span className="text-[var(--fg-muted)]">
+          {hasStoppedRun(item)
+            ? tr("프로젝트를 멈춘 뒤 재시도 준비를 누를 수 있어요.", "Stop the project first to unlock Prepare retry.")
+            : tr("멈춘 실행이 없어 대시보드에서 재시도 준비를 할 수 없어요.", "No stopped run is available to prepare a retry here.")}
+        </span>
+      )}
       {pinned && <span>{tr("지금 실행이 따르는 기준", "Pinned criteria")} · {item?.pinned_spec?.acceptance.map((r) => r.text).join(" · ")}</span>}
       {draft && invalid && <span role="alert">{invalid}</span>}
       <div className="flex flex-wrap gap-2">
