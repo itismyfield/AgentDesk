@@ -167,7 +167,7 @@ async fn place(
         let id = parent.id.get();
         snapshot.configured_id().is_none()
             || !snapshot.receives(id)
-            || (*provider == ProviderKind::Antigravity && !snapshot.agy_acp_enabled())
+            || (provider.stream_only() && !snapshot.agy_acp_enabled())
     }) {
         return Err(unserved(parent.id));
     }
