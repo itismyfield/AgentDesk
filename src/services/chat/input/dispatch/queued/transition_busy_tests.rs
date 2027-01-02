@@ -1345,10 +1345,7 @@ async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg()
         .cached_bot_token
         .set("r1-test-token".into())
         .unwrap();
-    f.shared
-        .restart
-        .reconcile_done
-        .store(true, Ordering::Relaxed);
+    f.shared.restart.reconcile_done.store(true, Ordering::Relaxed);
     chat::finish::native_prepare::fixtures::activate(&f.shared, f.root.path());
     Arc::get_mut(&mut f.shared).unwrap().owner_wake = |_, channel| {
         run_owner_wake_for_tests(channel);
@@ -1398,12 +1395,7 @@ async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg()
         }),
     });
     let woken = drive.clone();
-    set_owner_wake_for_tests(
-        channel,
-        Some(Arc::new(move || {
-            wake(woken.clone());
-        })),
-    );
+    set_owner_wake_for_tests(channel, Some(Arc::new(move || wake(woken.clone()))));
     let _wake_reset = WakeReset(channel);
 
     wake(drive.clone());
@@ -1448,10 +1440,7 @@ async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg()
     let started = tokio::time::timeout(Duration::from_secs(5), starts.recv())
         .await
         .expect("released route wakes and starts the queued front");
-    assert_eq!(
-        started,
-        Some((channel.get(), raw.message_id.get(), Some(id)))
-    );
+    assert_eq!(started, Some((channel.get(), raw.message_id.get(), Some(id))));
     assert!(starts.try_recv().is_err());
     let settled = tokio::time::timeout(Duration::from_secs(5), async {
         while !f.items().await.is_empty() {
