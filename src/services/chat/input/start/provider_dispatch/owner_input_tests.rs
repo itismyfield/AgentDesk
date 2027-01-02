@@ -534,7 +534,14 @@ fn synthetic_inputs_see_a_turn_that_survived_restart_pg() {
     let _selection = _root.set_value(test_override::CHANNELS_ENV, &channels);
     let _writer = crate::services::tui_o::writer::host::process_readiness().claim_for_test(CHANNEL);
     let _screen = crate::config::session_hosts::screen_test_support::Screen::both(CHANNEL);
-    let _o_store = crate::services::hosted_launch::o_store_for_test(&runtime_root, &[CHANNEL]);
+    let (o_store, o_era) =
+        crate::services::hosted_launch::o_store_for_test(&runtime_root, &[CHANNEL]);
+    o_store
+        .open_channel(&o_era, CHANNEL)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(0)
+        .unwrap();
     let _writer_accepts = crate::services::hosted_launch::force_writer_accepts(Some(true));
 
     let logical = format!("AgentDesk-codex-survived-restart-{CHANNEL}");
