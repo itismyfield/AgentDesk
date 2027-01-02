@@ -971,9 +971,9 @@ pub(super) async fn component(
     if !i.data.custom_id.starts_with("a2c:") {
         return Ok(false);
     }
-    i.defer_ephemeral(ctx).await?;
+    i.defer(ctx).await?;
     let answer = match select(&ctx.http, i, data).await {
-        Ok(true) => super::decisions::discussion::RECORDED,
+        Ok(true) => return Ok(true),
         Ok(false) if i.data.custom_id.starts_with(RESEND_ID) => {
             "이미 처리했거나 다시 보낼 권한이 없어요."
         }
@@ -987,7 +987,6 @@ pub(super) async fn component(
             }
         }
     };
-    i.edit_response(ctx, text_reply::edit().content(answer))
-        .await?;
+    super::picker_components::private_followup(ctx, i, answer).await?;
     Ok(true)
 }

@@ -28,6 +28,7 @@ struct Mock {
     deleted: Vec<String>,
     multipart: Vec<u8>,
     callbacks: Vec<Value>,
+    notices: Vec<Value>,
     inputs: Vec<Value>,
     edits: Vec<Value>,
     delivery: Option<(Code, Value)>,
@@ -47,10 +48,27 @@ struct Fixture {
     mock: Arc<Mutex<Mock>>,
 }
 
+impl Mock {
+    fn private_texts(&mut self) -> Vec<Value> {
+        let callbacks = std::mem::take(&mut self.callbacks);
+        let edits = self.edits.iter().filter(|e| e["content"].is_string());
+        let mut texts: Vec<_> = edits.map(|e| e["content"].clone()).collect();
+        for notice in std::mem::take(&mut self.notices) {
+            assert_ne!(notice["flags"].as_u64().unwrap() & 64, 0);
+            texts.push(notice["content"].clone());
+        }
+        if texts.is_empty() {
+            assert!(callbacks.iter().all(|c| c["type"] == 6));
+        }
+        texts
+    }
+}
+
 async fn fixture() -> Fixture {
     fixture_for(sample().snapshot()).await
 }
 
+#[cfg(unix)]
 #[test]
 fn card_fold_routes_only_authorized_current_menu_item_once_pg() {
     crate::config::snapshot_reader_support::isolated(|| {
@@ -62,7 +80,10 @@ fn card_fold_routes_only_authorized_current_menu_item_once_pg() {
     });
 }
 
+#[cfg(unix)]
 async fn menu_roundtrip() {
+    use crate::services::chat::decisions::discussion::REFUSED;
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(
         "[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41'}}}]",
@@ -114,17 +135,24 @@ async fn menu_roundtrip() {
         token: String::new(),
         provider: ProviderKind::Claude,
     };
+    let (_, url, gateway) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+    let ctx = discord_mock::serenity_context(format!("http://127.0.0.1:{}", f.port), url).await;
+    ctx.http.set_application_id(99.into());
     let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
     super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
         let mut other = click.clone();
         other.user.id = 10.into();
-        assert!(!select(&f.http, &other, &data).await.unwrap());
-        let press = || select(&f.http, &click, &data);
+        assert!(component(&ctx, &other, &data).await.unwrap());
+        assert_eq!(f.mock.lock().unwrap().private_texts(), [REFUSED]);
+        let press = || component(&ctx, &click, &data);
+        assert!(press().await.unwrap());
+        assert!(f.mock.lock().unwrap().private_texts().is_empty());
         let (a, b) = tokio::join!(press(), press());
-        assert_ne!(a.unwrap(), b.unwrap());
-        assert!(!press().await.unwrap());
+        assert!(a.unwrap() && b.unwrap());
+        assert_eq!(f.mock.lock().unwrap().private_texts(), [REFUSED, REFUSED]);
     })
     .await;
+    gateway.abort();
     drop(data);
     assert_eq!(f.parts()[0], parts[0]);
     let delivered = f.mock.lock().unwrap().inputs.clone();
@@ -217,6 +245,7 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         m.callbacks.push(body);
                         status = Code::NO_CONTENT;
                     }
+                    (Method::POST, "/api/v10/webhooks/99/t") => m.notices.push(body),
                     (Method::PATCH, "/api/v10/webhooks/99/t/messages/@original") => {
                         m.edits.push(body);
                     }
@@ -2260,27 +2289,6 @@ async fn modal_roundtrip(select: bool) {
     let f = fixture_for(card).await;
     let (revision, index) = if select { (1, 1) } else { (0, 0) };
     let button_id = format!("a2m:{}:{revision}:{index}", f.token);
-    let mut body = f.mock.lock().unwrap().sent[0].clone();
-    if select {
-        let rows = &body["components"][0]["components"];
-        assert_eq!(rows[0]["components"][0]["type"], 3);
-        assert_eq!(rows[1]["components"][0]["disabled"], true);
-        let mut pick = f.click(0, 0);
-        pick.data.kind = Kind::StringSelect {
-            values: vec!["late".into()],
-        };
-        let accepted = accept(&f.pool, &pick, "claude", None, |_, _| true)
-            .await
-            .unwrap();
-        assert!(accepted.is_some());
-        f.recover().await.unwrap();
-        let mock = f.mock.lock().unwrap();
-        assert!(mock.inputs.is_empty());
-        body = mock.edits[0].clone();
-    }
-    let opener = &body["components"][0]["components"][index]["components"][0];
-    assert_eq!(opener["custom_id"], button_id);
-    assert!(opener.get("disabled").is_none());
     let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
     shared.settings.write().await.owner_user_id = Some(9);
     let data = Data {
@@ -2291,13 +2299,31 @@ async fn modal_roundtrip(select: bool) {
     let (_, url, gateway) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let ctx = discord_mock::serenity_context(format!("http://127.0.0.1:{}", f.port), url).await;
     ctx.http.set_application_id(99.into());
+    let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
+    let mut body = f.mock.lock().unwrap().sent[0].clone();
+    if select {
+        let rows = &body["components"][0]["components"];
+        assert_eq!(rows[0]["components"][0]["type"], 3);
+        assert_eq!(rows[1]["components"][0]["disabled"], true);
+        let mut pick = f.click(0, 0);
+        pick.data.kind = Kind::StringSelect {
+            values: vec!["late".into()],
+        };
+        assert!(component(&ctx, &pick, &data).await.unwrap());
+        let mut mock = f.mock.lock().unwrap();
+        assert!(mock.private_texts().is_empty());
+        assert!(mock.inputs.is_empty());
+        body = mock.edits[0].clone();
+    }
+    let opener = &body["components"][0]["components"][index]["components"][0];
+    assert_eq!(opener["custom_id"], button_id);
+    assert!(opener.get("disabled").is_none());
     let mut button = f.click(0, 0);
     button.guild_id = Some(12.into());
     button.data.custom_id = button_id;
     let event = FullEvent::InteractionCreate {
         interaction: Interaction::Component(button),
     };
-    let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
     let edits_before = f.mock.lock().unwrap().edits.len();
     Box::pin(input::handle_event(&ctx, &event, &data))
         .await
