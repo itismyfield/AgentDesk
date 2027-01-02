@@ -233,7 +233,7 @@ pub async fn plan(
     } else {
         open.reserve(&mut tx, workspaces, seat).await?
     };
-    open.save(&mut tx, actor).await?;
+    Box::pin(open.save(&mut tx, actor)).await?;
     tx.commit().await?;
     let mut runs = open.case.runs;
     runs.retain(|run| plan.reserved.contains(&run.id));
@@ -254,7 +254,7 @@ pub async fn change<T>(
 ) -> Result<(T, Plan)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, whole, workspaces).await?;
-    let changed = change_open(&mut tx, &mut open, actor, act).await?;
+    let changed = Box::pin(change_open(&mut tx, &mut open, actor, act)).await?;
     tx.commit().await?;
     close_down(pool, &open.project.id).await?;
     Ok(changed)
@@ -289,7 +289,7 @@ pub async fn change_open<T>(
         open.case.halt(false);
     }
     let plan = open.replan(NO_SEAT);
-    open.save(conn, actor).await?;
+    Box::pin(open.save(conn, actor)).await?;
     Ok((done, plan))
 }
 

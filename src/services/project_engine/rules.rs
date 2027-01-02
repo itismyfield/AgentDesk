@@ -301,14 +301,14 @@ rule_approval_required가 오면 context.proposals의 각 key와 유지용 conte
         review["token"] = json!(digest(&token));
         let origin = format!("project-rule:{id}");
         let turn = (id, who, token);
-        let start = self.review(
+        let start = Box::pin(self.review(
             &route,
             turn,
             origin,
             (&title, route.2),
             (task, super::decision::Review::Escalate),
             (&project, None),
-        );
+        ));
         review["thread"] = json!(start.await?.to_string());
         events::record(&mut tx, project.at(), "rule_review", who, review).await?;
         tx.commit().await?;
@@ -738,14 +738,14 @@ more를 고르려면 이번 점검을 시작한 뒤 agentdesk api --agent {who} 
         );
         let token = Uuid::new_v4();
         let origin = format!("project-goal:{id}");
-        self.review(
+        Box::pin(self.review(
             &route,
             (id, who, token),
             origin,
             ("", Some(thread)),
             (task, super::decision::Review::Goal(second)),
             (p, None),
-        )
+        ))
         .await?;
         events::record(
             &mut tx,

@@ -108,7 +108,7 @@ pub async fn submit(
     let mut ready = None;
     loop {
         let (channel, mut ask, files) =
-            match submit_once(pool, config, id, auth, report, ready).await? {
+            match Box::pin(submit_once(pool, config, id, auth, report, ready)).await? {
                 Break(reply) => return Ok(reply),
                 Continue(check) => check,
             };

@@ -389,14 +389,14 @@ impl Engine {
         } else {
             Review::OwnerOnly
         };
-        let start = self.review(
+        let start = Box::pin(self.review(
             &route,
             turn,
             origin.clone(),
             (&title, route.2),
             (task, mode),
             claim,
-        );
+        ));
         let thread = match start.await {
             Ok(thread) => thread,
             Err(error) => {
@@ -426,14 +426,21 @@ impl Engine {
     ) -> Result<()> {
         if run.evidence["device_lead"].is_string() || run.evidence["device_hold"].is_object() {
             if open.admits(run) {
-                runs::follow_device(&self.pool, &config.workspaces, &open.item, run, ACTOR).await?;
+                Box::pin(runs::follow_device(
+                    &self.pool,
+                    &config.workspaces,
+                    &open.item,
+                    run,
+                    ACTOR,
+                ))
+                .await?;
             }
             return Ok(());
         }
         let sql = "SELECT request_id FROM decision_requests WHERE stage_run_id = $1";
         let bound = sqlx::query_scalar::<_, Uuid>(sql).bind(run.id);
         let Some(request) = bound.fetch_optional(&self.pool).await? else {
-            return self.ask(config, open, run, admit).await;
+            return Box::pin(self.ask(config, open, run, admit)).await;
         };
         let mut tx = self.pool.begin().await?;
         let ending = end_if_decided(&mut tx, request).await?;
@@ -441,9 +448,8 @@ impl Engine {
         let (outcome, why) = match ending {
             None => return Ok(()),
             Some(Ending::Chosen { key, label }) => {
-                return self
-                    .apply_choice(config, run, request, &key.unwrap_or(label))
-                    .await;
+                let choice = key.unwrap_or(label);
+                return Box::pin(self.apply_choice(config, run, request, &choice)).await;
             }
             Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했어요."),
             Some(_) if run.evidence["hold_review"].is_object() => {

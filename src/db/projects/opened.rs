@@ -13,8 +13,8 @@ use super::items::{self, Child, Item};
 use super::phases::PhaseClock;
 use super::{Control, Project, Workspaces, lock, missing, pipelines, share, write};
 use crate::domain::pipeline::{
-    Candidate, Case, Condition, Definition, Desk, ItemStatus, Outcome, Plan, Run, SPLIT, Stage,
-    StageView, State, WaitReason as W, WorkspaceConfig,
+    Candidate, Case, Condition, Definition, Desk, ItemStatus, Kind, Outcome, Plan, Run, SPLIT,
+    Stage, StageView, State, WaitReason as W, WorkspaceConfig,
 };
 use crate::utils::github_links::pull_request;
 
@@ -486,8 +486,8 @@ impl Open {
         for index in 0..self.case.runs.len() {
             let (history, current) = self.case.runs.split_at_mut(index);
             let run = &mut current[0];
-            if !known.contains_key(&run.id) && self.item.eval.is_none() {
-                super::waiting::join_device(conn, &self.item, run, history).await?;
+            if !known.contains_key(&run.id) && self.item.eval.is_none() && run.kind == Kind::Ask {
+                Box::pin(super::waiting::join_device(conn, &self.item, run, history)).await?;
             }
             if let Some(by) = &trial
                 && (starting || by["stage"] == run.stage_id)

@@ -150,7 +150,7 @@ impl Engine {
             }
             let lines = notices.iter().map(|by| card(config, project, by).plain());
             let text = lines.collect::<Vec<_>>().join("\n");
-            let woken = self.wake_owner(project, owner, &route, notices, &text);
+            let woken = Box::pin(self.wake_owner(project, owner, &route, notices, &text));
             let woken = tokio::time::timeout(WAKE_LIMIT, woken).await;
             if let Err(error) = woken.map_err(Error::from).flatten() {
                 tracing::warn!(key = %notices[0].key, %error, "project owner not woken");

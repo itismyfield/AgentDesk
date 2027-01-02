@@ -203,7 +203,7 @@ pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send
     refresh_provider_pressure_from_db(&engine.pool).await;
     let engine = &engine;
     let tick = |mut refusals, config: Arc<Config>| async move {
-        let next = engine.plan_tick(&config, &mut refusals).await;
+        let next = Box::pin(engine.plan_tick(&config, &mut refusals)).await;
         (refusals, next)
     };
     each_wakeup(wakeups, most, CloseRefusals::new(), tick).await;
@@ -738,7 +738,8 @@ impl Engine {
     }
 
     pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
-        self.plan_tick(config, &mut CloseRefusals::new()).await
+        let mut refusals = CloseRefusals::new();
+        Box::pin(self.plan_tick(config, &mut refusals)).await
     }
 
     async fn archive_lanes(&self) -> Result<()> {
@@ -791,7 +792,7 @@ impl Engine {
         let mut next = None;
         for reviews in [false, true] {
             if reviews {
-                next = self.plan(config, &opened, &mut room).await;
+                next = Box::pin(self.plan(config, &opened, &mut room)).await;
             }
             room.slots = room.spare(config, reviews);
             for open in &opened {
@@ -801,7 +802,7 @@ impl Engine {
                     if deferred != reviews {
                         continue;
                     }
-                    let tended = self.tend(config, open, run, &offline, &mut room);
+                    let tended = Box::pin(self.tend(config, open, run, &offline, &mut room));
                     let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
                     if let Err(error) = tended.map_err(Error::from).flatten() {
                         tracing::warn!(run = %run.id, %error, "project run not advanced");
@@ -825,15 +826,15 @@ impl Engine {
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {
             if project.live()
-                && let Err(error) = self
-                    .goals(config, project, |provider| room.admit_review(provider, 1))
-                    .await
+                && let Err(error) =
+                    Box::pin(self.goals(config, project, |provider| room.admit_review(provider, 1)))
+                        .await
             {
                 tracing::warn!(project=%project.id,%error,"goal review deferred");
             }
             if project.live() {
                 let admit = |name: &str| room.admit_review(name, 0);
-                let told = self.tell_items(config, project, admit);
+                let told = Box::pin(self.tell_items(config, project, admit));
                 let told = tokio::time::timeout(TEND_LIMIT, told).await;
                 if let Err(error) = told.map_err(Error::from).flatten() {
                     tracing::warn!(project = %project.id, %error, "project items not told");
@@ -845,12 +846,12 @@ impl Engine {
             let admit = |name: &str| room.admit_review(name, 1);
             if project.live()
                 && self.bots.is_some()
-                && let Err(error) = self.rules(config, project, admit).await
+                && let Err(error) = Box::pin(self.rules(config, project, admit)).await
             {
                 tracing::warn!(project=%project.id,%error,"rule review deferred");
             }
         }
-        self.close_sessions(&opened, &projects, refusals).await?;
+        Box::pin(self.close_sessions(&opened, &projects, refusals)).await?;
         Ok(next)
     }
 
@@ -1143,7 +1144,7 @@ impl Engine {
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
             let admit = |provider: &str| room.admit_review(provider, usize::from(!reviewing(run)));
-            return self.tend_decision(config, open, run, admit).await;
+            return Box::pin(self.tend_decision(config, open, run, admit)).await;
         }
         let stopping = open.project.control == Control::Stopping;
         let hurried = stopping && open.project.stop_mode == Some(StopMode::Immediate);
@@ -1152,7 +1153,7 @@ impl Engine {
             return cancel(&self.pool, config, run).await;
         }
         if run.cloud().is_some() {
-            return self.tend_cloud(config, open, run, room).await;
+            return Box::pin(self.tend_cloud(config, open, run, room)).await;
         }
         let worker = run
             .node_id
@@ -1326,8 +1327,7 @@ impl Engine {
         let node = worker.unwrap_or(&room.leader);
         let strained = room.strained.contains(node);
         let slots = room.slots.on(node);
-        self.tend_thread(config, open, run, by, (slots, danger, strained))
-            .await
+        Box::pin(self.tend_thread(config, open, run, by, (slots, danger, strained))).await
     }
 
     async fn tend_cloud(
