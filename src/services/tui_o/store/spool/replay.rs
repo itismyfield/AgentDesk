@@ -70,6 +70,25 @@ pub(in crate::services::tui_o::store) struct CursorDocument<'a> {
     pub(super) spool_tip: Option<&'a SpoolTip>,
 }
 
+pub(super) fn write_cursor(
+    dir: &Path,
+    key: &str,
+    cursor: &Cursor,
+    replay: Option<(&SettledReplayProof, &[String])>,
+    spool_tip: Option<&SpoolTip>,
+) -> Result<(), StoreError> {
+    let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
+    durable::replace_json(
+        &path,
+        &CursorDocument {
+            cursor,
+            settled_replay: replay.map(|(proof, _)| proof),
+            replay_ends: replay.map_or(&[], |(_, ends)| ends),
+            spool_tip,
+        },
+    )
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct SpoolTip {
     #[serde(flatten)]

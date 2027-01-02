@@ -59,7 +59,7 @@ pub(super) use replay::rekey_segment_header;
 pub(in crate::services::tui_o) use replay::{
     BackfillDecision, ReplayContext, ReplayDecision, ReplayPass,
 };
-use replay::{BodyCopy, CursorDocument, SpoolTip, StoredCursor};
+use replay::{BodyCopy, CursorDocument, SpoolTip, StoredCursor, write_cursor};
 pub use retention::{
     ExecutionEnd, RetentionBasisV1, RetentionClaimV1, RetentionEvidenceV1, TransitionCleanup,
     VerifiedEnd,
@@ -239,25 +239,6 @@ pub(super) fn write_binding_cursor(
                 .map(|proof| (proof, old.replay_ends.as_slice()))
         }),
         saved.as_ref().and_then(|old| old.spool_tip.as_ref()),
-    )
-}
-
-fn write_cursor(
-    dir: &Path,
-    key: &str,
-    cursor: &Cursor,
-    replay: Option<(&super::ledger::settlement::SettledReplayProof, &[String])>,
-    spool_tip: Option<&SpoolTip>,
-) -> Result<(), StoreError> {
-    let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
-    durable::replace_json(
-        &path,
-        &CursorDocument {
-            cursor,
-            settled_replay: replay.map(|(proof, _)| proof),
-            replay_ends: replay.map_or(&[], |(_, ends)| ends),
-            spool_tip,
-        },
     )
 }
 
