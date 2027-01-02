@@ -281,6 +281,19 @@ async fn steered_inputs_appear_in_live_and_saved_transcripts_with_immediate_orig
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(8).await;
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION require_agy_result() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               IF (SELECT count(*) FROM session_transcripts, jsonb_array_elements(events_json) e
+                   WHERE turn_id = NEW.turn_id AND e @> '{"kind":"result","is_error":false}') <> 1
+               THEN RAISE EXCEPTION 'expected one result before completing %', NEW.turn_id; END IF;
+               RETURN NEW;
+           END $$;
+           CREATE TRIGGER require_agy_result BEFORE INSERT OR UPDATE ON turns
+           FOR EACH ROW WHEN (NEW.terminal_outcome = 'completed') EXECUTE FUNCTION require_agy_result()"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     for (dialect, channel, thread) in [
         (Dialect::Claude, 940_000_000_013_323, false),
@@ -470,6 +483,39 @@ async fn offer_streaming(
 }
 
 #[cfg(unix)]
+async fn wait_write_results(relay: &TestRelay, min_accepted: usize) {
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    poll_within(
+        async || {
+            let mut prefix = Prefix::open(relay.launch.dir(), relay.launch.header())
+                .map_err(|e| e.to_string())?;
+            let end = prefix.durable_end().map_err(|e| e.to_string())?;
+            let mut pending = std::collections::BTreeSet::new();
+            let mut accepted = 0usize;
+            while let Some(entry) = prefix.next_until(end).map_err(|e| e.to_string())? {
+                match entry.record {
+                    Record::Accepted { .. } => {
+                        accepted += 1;
+                        pending.insert(entry.span.start);
+                    }
+                    Record::WriteResult { accepted_start, .. } => {
+                        pending.remove(&accepted_start);
+                    }
+                    _ => {}
+                }
+            }
+            (accepted >= min_accepted && pending.is_empty())
+                .then_some(())
+                .ok_or_else(|| "relay write results pending".into())
+        },
+        WAIT_CAP / 2,
+        "relay write results durable",
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
 async fn verify_steered_transcript_case(
     pool: &sqlx::PgPool,
     dialect: crate::services::agy_acp::dialect::Dialect,
@@ -606,9 +652,20 @@ async fn verify_steered_transcript_case(
         let (done, ()) = tokio::join!(drive, async {
             let prompt_id = peer.open(dialect).await;
             let seat = poll_within(
-                async || active_for(channel, dialect.id()).ok_or_else(|| "seat pending".into()),
+                async || {
+                    let ready = output::recorded_prompt(
+                        relay.launch.dir(),
+                        relay.launch.header(),
+                        relay.key,
+                    )
+                    .map_err(|e| e.to_string())?
+                    .is_some();
+                    active_for(channel, dialect.id())
+                        .filter(|_| ready)
+                        .ok_or_else(|| "seat or foreground write result pending".into())
+                },
                 WAIT_CAP / 2,
-                "steering seat registered",
+                "steering seat and foreground prompt durable",
             )
             .await
             .unwrap();
@@ -703,6 +760,11 @@ async fn verify_steered_transcript_case(
                     peer.refuse(refused_frame["id"].clone()).await;
                 }
             }
+            let expected_accepted = 3 + match dialect {
+                Dialect::Claude => 3,
+                Dialect::Agy | Dialect::Codex => 2,
+            };
+            wait_write_results(&relay, expected_accepted).await;
             peer.say("working").await;
             let current = poll_within(
                 async || {
