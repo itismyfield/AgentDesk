@@ -1113,7 +1113,11 @@ fn switching_ai_keeps_the_running_command_then_closes_the_departed_terminal_pg()
         command.kill().unwrap();
         command.wait().unwrap();
         tokio::time::timeout(WAIT, async {
-            while hc.world().sessions[0].live || mode(&Codex, CHANNEL) != Ok(Mode::Stream) {
+            while hc.world().sessions[0].live
+                || mode(&Codex, CHANNEL) != Ok(Mode::Stream)
+                || !terminal_moves(&node.pool).await.unwrap().is_empty()
+                || switching(CHANNEL).is_some()
+            {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
