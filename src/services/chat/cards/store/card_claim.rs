@@ -317,7 +317,7 @@ async fn lookup_semantic_row(
          AND (terminal_delivery_fingerprint = $3 OR (terminal_delivery_fingerprint IS NULL AND event_key = $4 AND content_hash = $5)) \
          ORDER BY CASE WHEN terminal_delivery_fingerprint = $3 THEN 0 ELSE 1 END, {ts} DESC LIMIT 1 FOR UPDATE"
     );
-    sqlx::query(&sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(channel_id)
         .bind(&scope.provider)
         .bind(fingerprint)

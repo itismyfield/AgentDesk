@@ -28,7 +28,7 @@ async fn delete_old_rows(
     let sql = format!(
         "DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE {ts} < NOW() - make_interval(days => $1::int){extra} ORDER BY {ts} ASC LIMIT $2)"
     );
-    sqlx::query(&sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(days)
         .bind(RETENTION_DELETE_LIMIT)
         .execute(pool)
