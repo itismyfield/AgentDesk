@@ -1031,6 +1031,102 @@ fn mode_switch_after_retirement_pg() {
 }
 
 #[test]
+fn switching_ai_keeps_the_running_command_then_closes_the_departed_terminal_pg() {
+    use crate::db::agents::{channel_selection, insert_agent_channels_for_tests, update_channel};
+    use crate::services::session_host::{
+        surface_policy::mode, terminal_choice::Mode, terminal_switch::restore_mode,
+    };
+    use ProviderKind::{Claude, Codex};
+    use std::os::unix::process::CommandExt;
+    let name = "restart_channel_tests::switching_ai_keeps_the_running_command_then_closes_the_departed_terminal_pg";
+    let Some((rig, [hc, rex], runtime, _root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let bound = hosted::HostedState::Bound;
+        let node = Node::bind_booted(&rig, Some(bound), None, &Codex, 1).await;
+        seed_selector(&node).await;
+        let row = (&*node.shared.token_hash, &*node.key);
+        let mut record = rig.record_as(row, bound, "codex");
+        let _hosts = hc.take_over_stored(&node.pool, &mut record, &[&rex]).await;
+        {
+            let session = &mut hc.world().sessions[0];
+            session.conversation = SELECTOR.into();
+            session.resumes = ["codex", "resume"];
+        }
+        install_owner(&node).await;
+        node.sql(
+            "UPDATE sessions SET status = $2 WHERE session_key = $1",
+            Some("idle"),
+        )
+        .await;
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let id = CHANNEL.to_string();
+        let mut config = crate::config::Config::default();
+        config.agents = serde_json::from_value(json!([{
+            "id":"switch", "name":"switch", "channels":{"claude":{"id":&id}}
+        }]))
+        .unwrap();
+        config.discord.channel_ai_switch = vec!["switch".into()];
+        crate::config_live_reload::install(config);
+        insert_agent_channels_for_tests(&node.pool, "switch", Some(&id), None).await;
+        let mut claude =
+            crate::services::chat::host_teardown_fixture_test_host::shared_on(&node.pool).await;
+        Arc::get_mut(&mut claude).unwrap().health_registry = Arc::downgrade(&node.registry);
+        for shared in [&node.shared, &claude] {
+            let _ = shared.http.cached_bot_token.set("test-token".into());
+        }
+        node.registry
+            .register_standby("claude".into(), claude.clone())
+            .await;
+        let receiver = crate::services::tui_o::ownership::gate("claude");
+        receiver.acquired();
+        let previous = wake_probe::set_owner_wake_for_tests(channel(), Some(Arc::new(|| {})));
+        restore_mode(&node.pool, CHANNEL).await.unwrap();
+        assert_eq!(mode(&Codex, CHANNEL), Ok(Mode::Tui));
+        let mut command = std::process::Command::new("sleep");
+        command.arg("60");
+        // SAFETY: setsid is async-signal-safe and the closure touches no shared state.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut command = command.spawn().unwrap();
+
+        update_channel(&node.pool, CHANNEL, |state| {
+            state["provider"] = "claude".into();
+            state["previous"] = "codex".into();
+        })
+        .await
+        .unwrap();
+        let switched = tokio::time::timeout(WAIT, claude.transfer_waiting(channel())).await;
+        switched.unwrap().unwrap();
+        assert_eq!(
+            channel_selection(&node.pool, CHANNEL).await.unwrap(),
+            Some((Claude, None))
+        );
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(hc.world().sessions[0].live);
+
+        command.kill().unwrap();
+        command.wait().unwrap();
+        tokio::time::timeout(WAIT, async {
+            while hc.world().sessions[0].live || mode(&Codex, CHANNEL) != Ok(Mode::Stream) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the departed terminal closes once its command ends");
+        assert_eq!(selectors(&node).await.1.as_deref(), Some(SELECTOR));
+        receiver.close();
+        wake_probe::set_owner_wake_for_tests(channel(), previous);
+        node.finish().await;
+    });
+}
+
+#[test]
 fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
     use crate::services::session_host::terminal_choice::{Mode, switch_mode};
     let Some((rig, cores, runtime, _root)) = terminal_child(
