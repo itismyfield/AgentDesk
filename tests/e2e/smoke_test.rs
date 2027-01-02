@@ -3657,42 +3657,6 @@ mod fake_discord {
                         .all(|row| row["model"] != "fable" && row["model"] != "claude-new-9")
                 );
 
-                let saved_claude = pick_manual_model(
-                    &test,
-                    CLAUDE_BOT,
-                    CLAUDE_CH,
-                    "claude-scenario",
-                    [
-                        "claude-picker-manual",
-                        "claude-select-fable",
-                        "claude-save-fable",
-                    ],
-                    "fable",
-                )
-                .await;
-                let claude_notice = saved_claude["content"].as_str().unwrap();
-                assert!(
-                    claude_notice.contains("오토를 껐어요.") && claude_notice.contains("fable"),
-                    "{claude_notice}"
-                );
-                assert_eq!(
-                    auto_channel_status(&pool, CLAUDE_CH, CLAUDE_CH)
-                        .await
-                        .unwrap(),
-                    (false, None)
-                );
-                let calls_before_claude_manual = test.mock.decision_calls.load(Ordering::SeqCst);
-                let manual_claude = test.send_to(CLAUDE_CH, "claude-manual-prompt");
-                test.visible_in(CLAUDE_CH, "claude-manual-reply").await;
-                test.upgrade_completed(&manual_claude).await;
-                let claude_starts = starts_for(&test, "claude");
-                assert_eq!(claude_starts.len(), 5);
-                assert_eq!(claude_starts[4]["model"], "fable");
-                assert_eq!(
-                    test.mock.decision_calls.load(Ordering::SeqCst),
-                    calls_before_claude_manual
-                );
-
                 let mut hot_config = initial_config.clone();
                 hot_config["discord"]["auto_models"] = json!({
                     "providers": {
@@ -3708,17 +3672,21 @@ mod fake_discord {
                         }
                     }
                 });
-                let applied_before = read_dcserver_logs(&test)
-                    .matches("config hot-reload applied")
-                    .count();
-                std::fs::write(&yaml_path, serde_yaml::to_string(&hot_config).unwrap()).unwrap();
-                test.until("config hot-reload applied", || {
+                let replace_yaml = |body: &str| {
+                    let tmp_path = yaml_path.with_extension("yaml.tmp");
+                    std::fs::write(&tmp_path, body).unwrap();
+                    std::fs::rename(&tmp_path, &yaml_path).unwrap();
+                };
+                let applied_count = || {
                     read_dcserver_logs(&test)
                         .matches("config hot-reload applied")
                         .count()
-                        > applied_before
-                })
-                .await;
+                };
+                let hot_yaml = serde_yaml::to_string(&hot_config).unwrap();
+                let applied_before = applied_count();
+                replace_yaml(&hot_yaml);
+                test.until("config hot-reload applied", || applied_count() > applied_before)
+                    .await;
 
                 let open_starts_before = starts_for(&test, "codex").len();
                 let open_followup = test.send_to(CODEX_CH, "codex-open-followup");
@@ -3779,9 +3747,7 @@ mod fake_discord {
                     } else {
                         format!("# reload-retry-{attempt}\n{invalid_yaml}")
                     };
-                    let tmp_path = yaml_path.with_extension("yaml.tmp");
-                    std::fs::write(&tmp_path, body).unwrap();
-                    std::fs::rename(&tmp_path, &yaml_path).unwrap();
+                    replace_yaml(&body);
                 };
                 let mut attempt = 0usize;
                 write_invalid(attempt);
@@ -3825,6 +3791,11 @@ mod fake_discord {
                 assert_eq!(codex_starts.last().unwrap()["model"], "gpt-6-luna");
                 assert_eq!(codex_starts.last().unwrap()["effort"], "low");
 
+                let applied_before = applied_count();
+                replace_yaml(&hot_yaml);
+                test.until("valid config restored", || applied_count() > applied_before)
+                    .await;
+
                 let no_candidate_catalog = json!({
                     "models": [
                         {"slug": "gpt-5-codex", "display_name": "Usual Codex", "visibility": "list",
@@ -3860,6 +3831,42 @@ mod fake_discord {
                 assert_eq!(nocand_assigned.model, "gpt-5-codex");
                 assert_eq!(nocand_assigned.effort, "medium");
                 assert_eq!(nocand_assigned.reason, "no_candidates");
+
+                let saved_claude = pick_manual_model(
+                    &test,
+                    CLAUDE_BOT,
+                    CLAUDE_CH,
+                    "claude-scenario",
+                    [
+                        "claude-picker-manual",
+                        "claude-select-fable",
+                        "claude-save-fable",
+                    ],
+                    "fable",
+                )
+                .await;
+                let claude_notice = saved_claude["content"].as_str().unwrap();
+                assert!(
+                    claude_notice.contains("오토를 껐어요.") && claude_notice.contains("fable"),
+                    "{claude_notice}"
+                );
+                assert_eq!(
+                    auto_channel_status(&pool, CLAUDE_CH, CLAUDE_CH)
+                        .await
+                        .unwrap(),
+                    (false, None)
+                );
+                let calls_before_claude_manual = test.mock.decision_calls.load(Ordering::SeqCst);
+                let manual_claude = test.send_to(CLAUDE_CH, "claude-manual-prompt");
+                test.visible_in(CLAUDE_CH, "claude-manual-reply").await;
+                test.upgrade_completed(&manual_claude).await;
+                let claude_starts = starts_for(&test, "claude");
+                assert_eq!(claude_starts.len(), 5);
+                assert_eq!(claude_starts[4]["model"], "fable");
+                assert_eq!(
+                    test.mock.decision_calls.load(Ordering::SeqCst),
+                    calls_before_claude_manual
+                );
 
                 write_codex_models_cache(&root, &full_codex_catalog);
                 let cleared = slash_for(
