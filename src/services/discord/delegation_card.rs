@@ -198,7 +198,6 @@ const NOTICE_UNITS: usize = 200;
 const ITEM_UNITS: usize = 100;
 pub const UNCONFIRMED: &str = "202 Accepted";
 const LATER: &str = "503 Service Unavailable";
-pub const AWAY: &str = "503 Bot Unavailable";
 
 fn notice_text(text: &str, limit: usize) -> String {
     let text = crate::utils::redact::redact_known_secrets(text);

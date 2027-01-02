@@ -1,6 +1,6 @@
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::outbound::outbox::AWAY;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::delegation_card::AWAY;
 use crate::services::chat::queue::retained_notice;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::message_outbox::forward_exhausted;

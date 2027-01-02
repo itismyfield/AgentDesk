@@ -98,7 +98,7 @@ pub(super) async fn deliver(
         (&row.content, row.session_key.as_deref()),
     );
     if let Some((status, body)) = recovery.await
-        && (status != crate::services::chat::delegation_card::AWAY || row.retry_count == 0)
+        && (status != crate::domain::outbound::outbox::AWAY || row.retry_count == 0)
     {
         return (status, body).into();
     }

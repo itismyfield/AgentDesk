@@ -16,6 +16,7 @@ pub struct OutboxMessage<'a> {
 pub const CARD_NOTICE_VERSION: u8 = 2;
 
 pub const CARD_ITEMS: usize = 12;
+pub const AWAY: &str = "503 Bot Unavailable";
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct CardItem {
