@@ -1616,21 +1616,35 @@ def _read_health_detail(
     poll_interval_s: float = 1.0,
 ) -> dict[str, Any]:
     retry_503 = not restart_guard and ready_deadline_s > 0
-    started = now = time.monotonic() if retry_503 else 0.0
+    started = time.monotonic() if retry_503 else 0.0
     deadline = started + ready_deadline_s if retry_503 else 0.0
+    last_503: str | None = None
+    last_error: HarnessEvidenceError | None = None
     while True:
-        req_timeout = min(timeout, max(0.1, deadline - now)) if retry_503 else timeout
+        if retry_503:
+            now = started if last_503 is None else time.monotonic()
+            remaining = deadline - now
+            if last_503 is not None and remaining <= 0:
+                raise HarnessEvidenceError(
+                    f"/api/health/detail remained HTTP 503 after {now - started:.1f}s (transient 503 did not clear){last_503}",
+                    http_status=503,
+                ) from last_error
+            req_timeout = min(timeout, max(0.1, remaining))
+        else:
+            req_timeout = timeout
         try:
             status, payload = _read_api_json(base_url, "/api/health/detail", timeout=req_timeout)
         except HarnessEvidenceError as error:
             if retry_503 and error.http_status == 503:
                 now = time.monotonic()
                 remaining = deadline - now
+                last_503 = f": {error}"
+                last_error = error
                 if remaining > 0:
                     time.sleep(min(poll_interval_s, remaining))
                     continue
                 raise HarnessEvidenceError(
-                    f"/api/health/detail remained HTTP 503 after {now - started:.1f}s (transient 503 did not clear): {error}",
+                    f"/api/health/detail remained HTTP 503 after {now - started:.1f}s (transient 503 did not clear){last_503}",
                     http_status=503,
                 ) from error
             raise
@@ -1641,13 +1655,14 @@ def _read_health_detail(
         if status == 503 and retry_503:
             now = time.monotonic()
             remaining = deadline - now
+            reasons = payload.get("degraded_reasons")
+            last_503 = f" degraded_reasons={reasons!r}" if isinstance(reasons, list) and reasons else ""
+            last_error = None
             if remaining > 0:
                 time.sleep(min(poll_interval_s, remaining))
                 continue
-            reasons = payload.get("degraded_reasons")
-            detail = f" degraded_reasons={reasons!r}" if isinstance(reasons, list) and reasons else ""
             raise HarnessEvidenceError(
-                f"/api/health/detail remained HTTP 503 after {now - started:.1f}s (transient 503 did not clear){detail}",
+                f"/api/health/detail remained HTTP 503 after {now - started:.1f}s (transient 503 did not clear){last_503}",
                 http_status=503,
             )
         if status != 200 and not (restart_guard and status == 503):

@@ -2525,15 +2525,23 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.assertEqual(detail["status"], "healthy")
         sleep.assert_called_once()
 
-        ticks = iter([0.0, 0.5, 5.1, 5.1])
+        ticks = iter([0.0, 0.5, 5.1])
+        persistent_calls = 0
+
+        def persistent_503(request, timeout=0):
+            nonlocal persistent_calls
+            persistent_calls += 1
+            return FakeResponse(503, degraded_503)
+
         with (
             patch.object(driver, "_read_api_json", side_effect=self.real_api),
-            patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({"/api/health/detail": [(503, degraded_503), (503, degraded_503)]})),
+            patch.object(driver.urllib.request, "urlopen", side_effect=persistent_503),
             patch.object(driver.time, "monotonic", side_effect=lambda: next(ticks)),
             patch.object(driver.time, "sleep"),
         ):
             with self.assertRaises(driver.HarnessEvidenceError) as caught:
                 self.real_detail(self.args.base_url, ready_deadline_s=5.0, poll_interval_s=0.5)
+        self.assertEqual(persistent_calls, 1)
         self.assertIn("503", str(caught.exception))
         self.assertIn("db_slow", str(caught.exception))
 
