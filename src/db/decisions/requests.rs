@@ -5,6 +5,8 @@ use uuid::Uuid;
 use crate::db::campaigns::NodePhase;
 use crate::domain::decision_options::OptionRow;
 
+use super::discussion::related_joins;
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "dashboard-ts", ts(rename = "DecisionImage"))]
@@ -255,19 +257,67 @@ pub async fn claim(
     (bot, app): (u64, u64),
     handles: &[String],
 ) -> Result<bool, sqlx::Error> {
+    claim_inner(
+        pool,
+        request_id,
+        forum,
+        dm,
+        (bot, app),
+        handles,
+        (None, false),
+    )
+    .await
+}
+
+pub async fn claim_display(
+    pool: &PgPool,
+    request_id: Uuid,
+    forum: Option<u64>,
+    dm: Option<u64>,
+    identity: (u64, u64),
+    handles: &[String],
+    (agent_name, quiet): (&str, bool),
+) -> Result<bool, sqlx::Error> {
+    claim_inner(
+        pool,
+        request_id,
+        forum,
+        dm,
+        identity,
+        handles,
+        (Some(agent_name), quiet),
+    )
+    .await
+}
+
+async fn claim_inner(
+    pool: &PgPool,
+    request_id: Uuid,
+    forum: Option<u64>,
+    dm: Option<u64>,
+    (bot, app): (u64, u64),
+    handles: &[String],
+    (agent_name, quiet): (Option<&str>, bool),
+) -> Result<bool, sqlx::Error> {
     let place = if forum.is_some() { "forum" } else { "dm" };
     let rejected = dm.is_none() && forum.is_none();
     let mut tx = pool.begin().await?;
-    let inserted = sqlx::query(
+    let inserted = sqlx::query(concat!(
         "INSERT INTO decision_publications (request_id, forum_id, provider_bot_id,
-             provider_application_id, button_handles, place, dm_channel_id, state, error)
-         SELECT request_id, $2, $3, $4, $5, $6, $7,
+             provider_application_id, button_handles, place, dm_channel_id, state, error, display)
+         SELECT r.request_id, $2, $3, $4, $5, $6, $7,
                 CASE WHEN $8 THEN 'post_failed' ELSE 'posting' END,
-                CASE WHEN $8 THEN 'decision_dm_forbidden' END
-         FROM decision_requests WHERE request_id = $1 AND closed_at IS NULL
-              AND scope = $6 AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE
-         ON CONFLICT (request_id, place) DO NOTHING",
-    )
+                CASE WHEN $8 THEN 'decision_dm_forbidden' END,
+                CASE WHEN $9::TEXT IS NOT NULL THEN jsonb_build_object(
+                    'version', 2, 'agent_name', COALESCE(NULLIF(btrim($9),''),r.requester_agent_id),
+                    'project_id', display_project.id, 'project_name', NULLIF(btrim(display_project.name),''),
+                    'item_title', CASE WHEN display_project.id IS NOT NULL THEN NULLIF(btrim(display_item.title),'') END,
+                    'quiet', $10::BOOLEAN) END
+         FROM decision_requests r ", related_joins!(), "
+         WHERE r.request_id = $1 AND r.closed_at IS NULL
+              AND r.scope = $6 AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()) FOR UPDATE OF r
+         ON CONFLICT (request_id, place) DO NOTHING"
+    ))
     .bind(request_id)
     .bind(forum.map(|id| id.to_string()))
     .bind(bot.to_string())
@@ -276,6 +326,8 @@ pub async fn claim(
     .bind(place)
     .bind(dm.map(|id| id.to_string()))
     .bind(rejected)
+    .bind(agent_name)
+    .bind(quiet)
     .execute(&mut *tx)
     .await?;
     if rejected {
@@ -433,6 +485,29 @@ pub enum Lifecycle {
     Closed,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DisplaySnapshot {
+    pub version: i32,
+    pub agent_name: String,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub item_title: Option<String>,
+    pub quiet: bool,
+}
+
+pub fn agent_name(config: Option<&crate::config::Config>, id: &str) -> String {
+    config
+        .and_then(|c| c.agents.iter().find(|a| a.id == id))
+        .and_then(|a| {
+            [a.name_ko.as_deref().unwrap_or_default(), a.name.as_str()]
+                .into_iter()
+                .map(str::trim)
+                .find(|name| !name.is_empty())
+        })
+        .unwrap_or(id)
+        .to_string()
+}
+
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
 pub struct RequestRow {
     pub scope: String,
@@ -444,6 +519,18 @@ pub struct RequestRow {
     pub dm_message_id: Option<String>,
     pub request_id: Uuid,
     pub agent_id: String,
+    #[serde(skip)]
+    pub display: Option<sqlx::types::Json<DisplaySnapshot>>,
+    #[serde(skip)]
+    pub related_project: bool,
+    #[serde(skip)]
+    pub project_id: Option<String>,
+    #[serde(skip)]
+    pub project_name: Option<String>,
+    #[serde(skip)]
+    pub item_title: Option<String>,
+    #[serde(skip)]
+    pub workspace_id: Option<String>,
     pub logical_channel_id: String,
     pub target_channel_id: String,
     #[serde(rename = "ref")]
@@ -568,6 +655,10 @@ async fn read(
     sqlx::query_as(concat!(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
                 r.target_channel_id, r.request_ref, r.title, COALESCE(w.request_text,r.context) AS context,
+                p.display, (r.stage_run_id IS NOT NULL OR display_review.project_id IS NOT NULL) AS related_project,
+                display_project.id AS project_id, NULLIF(btrim(display_project.name),'') AS project_name,
+                CASE WHEN display_project.id IS NOT NULL THEN NULLIF(btrim(display_item.title),'') END AS item_title,
+                display_project.workspace_id,
                 w.input_digest AS work_digest,w.work_owner,w.work_provider,r.images, r.uploads, r.record_only, r.multiple, r.created_at, r.expires_at,
                 r.recipient_user_id AS recipient,
                 r.closed_at, r.conclusion, r.scope, COALESCE($4, q.preferred) AS place, p.dm_channel_id, p.dm_message_id,
@@ -605,7 +696,7 @@ async fn read(
          LEFT JOIN remote_agent_requests w ON w.work_decision=r.request_id
          LEFT JOIN decision_input_events s
                 ON s.request_id = r.request_id AND s.kind = 'selection'
-         LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id
+         LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id ", related_joins!(), "
          WHERE ($1::UUID IS NULL OR r.request_id = $1)
            AND ($2::TEXT IS NULL OR r.capability_sha256 = $2)
            AND ($3::TEXT IS NULL OR p.forum_thread_id = $3)"

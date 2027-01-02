@@ -326,6 +326,11 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                     guild_id: guild_id.as_deref(),
                 },
             )),
+            super::args::DiscordAction::ForumAudience { forum_id, guild_id } => {
+                super::direct::run_async(super::direct::cmd_discord_channel_create(
+                    super::direct::ChannelAction::ForumAudience(forum_id, guild_id.as_deref()),
+                ))
+            }
             super::args::DiscordAction::ChannelTopic { channel_id, topic } => {
                 super::direct::run_async(super::direct::cmd_discord_channel_create(
                     super::direct::ChannelAction::Topic(channel_id.get(), &topic),

@@ -172,7 +172,7 @@ async fn process_locked(
             if !std::ptr::eq(bound.as_ref(), shared) {
                 return Ok(());
             }
-            publication::publish(pool, bots, ctx, &card, audience).await?;
+            Box::pin(publication::publish(pool, bots, ctx, &card, audience)).await?;
             card = read().await?;
         }
         if card.provider_bot_id != Some(bot.to_string())

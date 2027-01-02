@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 29
-- Commands including nested subcommands: 58
+- Commands including nested subcommands: 59
 
 ## Global options
 
@@ -46,7 +46,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord`](#agentdesk-discord) | Run standalone Discord utilities |  |
 | [`agentdesk discord read`](#agentdesk-discord-read) | Read channel messages |  |
 | [`agentdesk discord category-create`](#agentdesk-discord-category-create) | Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild. |  |
-| [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
+| [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel or prepare a Decision forum |  |
+| [`agentdesk discord forum-audience`](#agentdesk-discord-forum-audience) | Compare a prepared root Decision forum with this server's source audiences; does not enable publication |  |
 | [`agentdesk discord channel-topic`](#agentdesk-discord-channel-topic) | Update and verify a registered channel's topic |  |
 | [`agentdesk discord thread-create`](#agentdesk-discord-thread-create) | Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads. |  |
 | [`agentdesk discord thread-archive`](#agentdesk-discord-thread-archive) | Archive a thread after verifying its parent channel. |  |
@@ -336,7 +337,8 @@ Subcommands:
 
 - `read` — Read channel messages
 - `category-create` — Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild.
-- `channel-create` — Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock.
+- `channel-create` — Create a text channel or prepare a Decision forum
+- `forum-audience` — Compare a prepared root Decision forum with this server's source audiences; does not enable publication
 - `channel-topic` — Update and verify a registered channel's topic
 - `thread-create` — Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads.
 - `thread-archive` — Archive a thread after verifying its parent channel.
@@ -367,7 +369,7 @@ Usage: `agentdesk discord category-create [OPTIONS]`
 
 ### `agentdesk discord channel-create`
 
-Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock.
+Create a text channel or prepare a Decision forum
 
 Usage: `agentdesk discord channel-create [OPTIONS]`
 
@@ -375,9 +377,20 @@ Usage: `agentdesk discord channel-create [OPTIONS]`
 |---|---|---|---|
 | `--name <NAME>` (required) | `String` |  | Channel display name |
 | `--kind <KIND>` | `text`, `forum` | `True` | Channel kind |
-| `--category-id <CATEGORY_ID>` | `String` |  | Parent category channel id (required for forum) |
+| `--category-id <CATEGORY_ID>` | `String` |  | Parent for a text channel, or a registered quiet category for a forum |
 | `--topic <TOPIC>` | `String` |  | Optional channel topic |
 | `--guild-id <GUILD_ID>` | `String` |  | Override the configured guild id |
+
+### `agentdesk discord forum-audience`
+
+Compare a prepared root Decision forum with this server's source audiences; does not enable publication
+
+Usage: `agentdesk discord forum-audience [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--forum-id <FORUM_ID>` (required) | `std::num::NonZeroU64` |  |  |
+| `--guild-id <GUILD_ID>` | `String` |  |  |
 
 ### `agentdesk discord channel-topic`
 
