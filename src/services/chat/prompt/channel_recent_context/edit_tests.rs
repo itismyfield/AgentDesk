@@ -6,6 +6,7 @@ use crate::db::session_transcripts::{
 use crate::db::turns::discord_turn_id;
 use crate::domain::provider::ProviderKind::{self, Claude, Codex};
 use crate::services::chat::finish::transcript_lines::{WatcherToolState, process_watcher_lines};
+use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
 use crate::services::session_backend::StreamLineState;
 use serde_json::json;
 use std::path::Path;
@@ -60,6 +61,74 @@ fn start() -> Value {
     json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"ours"}})
 }
 
+async fn editor_session(
+    pool: &PgPool,
+    from: &ProviderKind,
+    previous: &Path,
+) -> anyhow::Result<&'static str> {
+    let channel = mock::CHANNEL_ID.to_string();
+    let key = if *from == Claude {
+        "claude-edits"
+    } else {
+        "codex-edits"
+    };
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, channel_id, cwd) VALUES ($1,$2,$3,$4)",
+    )
+    .bind(key)
+    .bind(from.as_str())
+    .bind(&channel)
+    .bind(previous.to_str().unwrap())
+    .execute(pool)
+    .await?;
+    Ok(key)
+}
+
+async fn record_input(
+    pool: &PgPool,
+    from: &ProviderKind,
+    key: &str,
+    id: u64,
+    text: &str,
+    calls: &[Event],
+) -> anyhow::Result<()> {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    let ch = mock::CHANNEL_ID;
+    let channel = ch.to_string();
+    let turn = discord_turn_id(ch, id);
+    let receipt = TurnReceipt {
+        turn_id: &turn,
+        channel_id: &channel,
+        provider: from.as_str(),
+        agent_id: None,
+        session_key: Some(key),
+        started_at: None,
+        consumed_origin_ids: &[],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(pool, &receipt).await?;
+    assert!(
+        persist_turn_db(
+            Some(pool),
+            PersistSessionTranscript {
+                turn_id: &turn,
+                channel_id: Some(&channel),
+                provider: Some(from.as_str()),
+                session_key: Some(key),
+                agent_id: None,
+                user_message: text,
+                assistant_message: "done",
+                events: calls,
+                duration_ms: None,
+                turn_started_at_millis: None,
+            }
+        )
+        .await?
+    );
+    Ok(())
+}
+
 async fn handoff(
     root: &Path,
     previous: &Path,
@@ -68,28 +137,16 @@ async fn handoff(
     text: &str,
 ) -> anyhow::Result<String> {
     use crate::db::agents::{channel_ai, finish_switch, resolve_channel_ai, visible};
-    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
-    use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
 
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let ch = mock::CHANNEL_ID;
-    let channel = ch.to_string();
     let state = mock::DiscordMockState::new();
     let n = (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
     let to = if *from == Claude { Codex } else { Claude };
-    let key = "edited-files-session";
-    sqlx::query(
-        "INSERT INTO sessions (session_key, provider, channel_id, cwd) VALUES ($1,$2,$3,$4)",
-    )
-    .bind(key)
-    .bind(from.as_str())
-    .bind(&channel)
-    .bind(previous.to_str().unwrap())
-    .execute(&pool)
-    .await?;
+    let key = editor_session(&pool, from, previous).await?;
     let old = record(
         &Claude,
         &[edit("old", Path::new("before.rs")), result("old", false)],
@@ -97,37 +154,7 @@ async fn handoff(
     std::fs::write(root.join("before.rs"), "")?;
     for (i, calls) in [old.as_slice(), events].into_iter().enumerate() {
         let id = n + i as u64;
-        let turn = discord_turn_id(ch, id);
-        let receipt = TurnReceipt {
-            turn_id: &turn,
-            channel_id: &channel,
-            provider: from.as_str(),
-            agent_id: None,
-            session_key: Some(key),
-            started_at: None,
-            consumed_origin_ids: &[],
-            outcome: TerminalOutcome::Completed,
-            confirmed_at: chrono::Utc::now(),
-        };
-        record_turn_receipt(&pool, &receipt).await?;
-        assert!(
-            persist_turn_db(
-                Some(&pool),
-                PersistSessionTranscript {
-                    turn_id: &turn,
-                    channel_id: Some(&channel),
-                    provider: Some(from.as_str()),
-                    session_key: Some(key),
-                    agent_id: None,
-                    user_message: text,
-                    assistant_message: "done",
-                    events: calls,
-                    duration_ms: None,
-                    turn_started_at_millis: None,
-                }
-            )
-            .await?
-        );
+        record_input(&pool, from, key, id, text, calls).await?;
         if i == 0 {
             record_terminal_clear(&pool, ch, chrono::Utc::now()).await?;
             resolve_channel_ai(&pool, ch, ch, from, None, Some(id)).await?;
@@ -154,6 +181,130 @@ async fn handoff(
     pool.close().await;
     db.drop().await;
     Ok(history.unwrap().rendered_context)
+}
+
+#[tokio::test]
+async fn returning_ai_reads_missed_turns_once_on_synthetic_resume_pg() -> anyhow::Result<()> {
+    use super::ChannelRecentContextManifestInput as History;
+    use crate::db::agents::{
+        can_join_turn, channel_ai, channel_snapshot, finish_switch, resolve_channel_ai, visible,
+    };
+    use crate::domain::human_input::SYNTHETIC_KEY_BASE;
+    use crate::domain::provider::ProviderKind::Antigravity;
+    use crate::services::chat::messenger::post_url;
+
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    std::fs::write(root.join("missed.rs"), "")?;
+    let key = editor_session(&pool, &Codex, root).await?;
+    let ch = mock::CHANNEL_ID;
+    let state = mock::DiscordMockState::new();
+    let (proxy, gateway, server) = mock::start(state.clone()).await;
+    let ctx = mock::serenity_context(proxy, gateway).await;
+    let n = (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
+    let synthetic = SYNTHETIC_KEY_BASE + 12551;
+    let history = |id, connected: bool| {
+        History::unread_in(
+            Some(&pool),
+            "claude",
+            connected.then_some(ctx.http.as_ref()),
+            ChannelId::new(ch),
+            (Some("original"), root.to_str().unwrap()),
+            (id, &[]),
+            (
+                crate::services::chat::actions::text_command_match::is_text_command,
+                post_url,
+            ),
+        )
+    };
+    let switch = async |from: ProviderKind, to: ProviderKind| -> anyhow::Result<()> {
+        channel_ai(&pool, ch, ch, &from, Some(&to)).await?;
+        finish_switch(&pool, ch, &from, &to).await
+    };
+    let reply = async |provider: ProviderKind, bot, id, body: &str| -> anyhow::Result<()> {
+        let mut message = mock::history_message_json(id, body, true);
+        message["author"] = mock::discord_user_json(bot, provider.as_str(), true);
+        state.seed_history_message(message);
+        visible(&pool, ch, provider.as_str(), &[id], Some(bot)).await
+    };
+
+    let before = crate::db::session_transcripts::clear_request_floor();
+    record_input(&pool, &Codex, key, before, "before-clear", &[]).await?;
+    state.seed_history_message(mock::history_message_json(before, "before-clear", false));
+    record_terminal_clear(&pool, ch, chrono::Utc::now()).await?;
+    resolve_channel_ai(&pool, ch, ch, &Claude, None, Some(n + 1)).await?;
+    history(n + 1, true).await?;
+    visible(&pool, ch, "claude", &[n + 1], None).await?;
+    reply(Claude, mock::BOT_ID, n + 2, "already-known").await?;
+    switch(Claude, Codex).await?;
+    let edits = record(
+        &Codex,
+        &[
+            start(),
+            codex_patch("missed.rs", "a"),
+            codex_output(
+                "a",
+                r#"{"output":"Success. Updated the following files:\nM missed.rs","metadata":{"exit_code":0}}"#,
+            ),
+        ],
+    );
+    record_input(&pool, &Codex, key, n + 3, "keep-the-limit", &edits).await?;
+    state.seed_history_message(mock::history_message_json(n + 3, "keep-the-limit", false));
+    visible(&pool, ch, "codex", &[n + 3], None).await?;
+    reply(Codex, mock::BOT_ID + 1, n + 4, "codex-change").await?;
+    switch(Codex, Antigravity).await?;
+    reply(Antigravity, mock::BOT_ID + 2, n + 5, "agy-check").await?;
+    switch(Antigravity, Claude).await?;
+    assert!(!can_join_turn(&pool, ch, "claude").await);
+    let first = history(synthetic, true)
+        .await?
+        .1
+        .expect("resumed Claude missed Codex and Antigravity")
+        .rendered_context;
+    for marker in ["keep-the-limit", "codex-change", "agy-check", "> missed.rs"] {
+        assert_eq!(first.matches(marker).count(), 1, "{marker}: {first}");
+    }
+    assert!(
+        !first.contains("already-known") && !first.contains("before-clear"),
+        "{first}"
+    );
+    assert!(history(synthetic, false).await.is_err());
+    assert_eq!(
+        history(synthetic, true).await?.1.unwrap().rendered_context,
+        first
+    );
+    reply(Codex, mock::BOT_ID + 1, n + 6, "late-result").await?;
+    visible(&pool, ch, "claude", &[synthetic], None).await?;
+    let snapshot = channel_snapshot(&pool, ch).await?;
+    assert_eq!(snapshot["last"], n + 6);
+    assert_eq!(snapshot["consumed"], n + 3);
+    assert!(!can_join_turn(&pool, ch, "claude").await);
+    let next = history(n + 7, true).await?.1.unwrap();
+    assert_eq!(next.pair_count, 1, "{}", next.rendered_context);
+    assert!(next.rendered_context.contains("late-result"));
+    visible(&pool, ch, "claude", &[n + 7], None).await?;
+    let own = editor_session(&pool, &Claude, root).await?;
+    for id in [n + 8, n + 9] {
+        assert!(can_join_turn(&pool, ch, "claude").await);
+        record_input(&pool, &Claude, own, id, "joined", &[]).await?;
+        state.seed_history_message(mock::history_message_json(id, "joined", false));
+        visible(&pool, ch, "claude", &[id], None).await?;
+    }
+    assert!(can_join_turn(&pool, ch, "claude").await);
+    assert!(
+        history(n + 10, true)
+            .await?
+            .1
+            .is_none_or(|h| h.rendered_context.is_empty())
+    );
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+    Ok(())
 }
 
 #[tokio::test]
