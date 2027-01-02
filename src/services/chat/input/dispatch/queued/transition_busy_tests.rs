@@ -98,10 +98,15 @@ impl Fixture {
     async fn new(channel: u64) -> Self {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        Self::with_db(channel, db, pool).await
+        Self::with_db(channel, db, pool, None).await
     }
-    async fn with_db(channel: u64, db: TestPostgresDb, pool: sqlx::PgPool) -> Self {
-        let f = Self::without_session(channel, db, pool).await;
+    async fn with_db(
+        channel: u64,
+        db: TestPostgresDb,
+        pool: sqlx::PgPool,
+        parent: Option<u64>,
+    ) -> Self {
+        let f = Self::cold(channel, db, pool, parent).await;
         f.shared
             .core
             .lock()
@@ -474,13 +479,17 @@ async fn an_unreadable_turn_record_does_not_keep_a_waiting_input_from_starting_p
 }
 
 async fn stage_routed(f: &Fixture, sender: &str, generation: Option<i64>) -> i64 {
+    register_routing_agent(f).await;
+    stage_message(f, sender, "8092801", generation).await
+}
+
+async fn register_routing_agent(f: &Fixture) {
     let pool = f.shared.pg_pool.as_ref().unwrap();
     sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','fixture',$1)")
         .bind(f.provider.as_str())
         .execute(pool)
         .await
         .unwrap();
-    stage_message(f, sender, "8092801", generation).await
 }
 
 async fn stage_message(
@@ -1013,6 +1022,104 @@ async fn move_thread_back(f: &Fixture, parent: u64, local: &str) {
 }
 
 #[tokio::test]
+async fn remote_login_wait_survives_catch_up_without_local_retry_or_delay_card_pg() {
+    use chat::catch_up::classification_order_tests::{
+        injected_catch_up_tests::sweep_message_for_tests, message_id_with_age,
+    };
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let parent = 8_093_390;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let f = Fixture::with_db(parent + 1, db, pool, Some(parent)).await;
+    assert_eq!(
+        chat::session_runtime::intake_parent_id(&f.deps().io, f.channel, false)
+            .await
+            .unwrap(),
+        Some(ChannelId::new(parent))
+    );
+    let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let mut starts = chat::input::boot_probe::observe_turn_starts();
+    let message = message_id_with_age(73, Duration::from_secs(60));
+    register_routing_agent(&f).await;
+    let id = stage_message(&f, "source", &message.to_string(), None).await;
+    let row = promote_and_receive(&f, id).await;
+    let peer = f.shared.mailbox(f.channel);
+    assert_eq!(
+        peer.v2_request(move |slot| slot.as_mut().unwrap().wait_for_login(message.get()))
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    let text = format!("original {message}");
+    {
+        let _source = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            "source".as_ref(),
+        );
+        let source_root = tempfile::tempdir().unwrap();
+        let _source_files = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            source_root.path(),
+        );
+        let mut source =
+            chat::discord_fixture::make_shared_data_for_tests_with_storage(f.shared.pg_pool.clone());
+        let other = Arc::get_mut(&mut source).unwrap();
+        other.provider = f.provider.clone();
+        other.token_hash = "source".into();
+        other.owner_wake = |_, _| {};
+        source.settings.write().await.provider = f.provider.clone();
+        let mailbox = source.mailbox(f.channel);
+        mailbox
+            .v2_ensure_channel(&source.queue_persistence_context(&f.provider), f.channel)
+            .await
+            .unwrap();
+        let queue = sweep_message_for_tests(
+            source_root.path(),
+            &source,
+            &f.provider,
+            f.channel,
+            (message, 100, &text),
+        )
+        .await;
+        assert!(queue.is_empty());
+        assert_eq!(
+            source.last_message_ids.get(&f.channel).map(|id| *id),
+            Some(message.get())
+        );
+        assert!(!source.catch_up_retry_pending.contains_key(&f.channel));
+        let after_two_minutes = chrono::Utc::now().timestamp_millis() as u64 + 120_001;
+        assert!(
+            mailbox
+                .v2_request(move |slot| slot.as_mut().unwrap().claim_hold_notice(after_two_minutes))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(starts.try_recv().is_err());
+    }
+    let pending = f.items().await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message_id, message);
+    assert_eq!(pending[0].text, text);
+    assert!(
+        peer.v2_request(|slot| slot.as_mut().unwrap().resume_waiting())
+            .await
+            .unwrap()
+    );
+    drain_one(&f).await;
+    assert_eq!(
+        run_worker(&f, &row).await,
+        IntakeExecution::ConsumedProtected
+    );
+    assert_eq!(
+        starts.try_recv().ok(),
+        Some((f.channel.get(), message.get(), true))
+    );
+    assert!(starts.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
     use crate::db::intake_outbox as outbox;
     use crate::services::cluster::intake_router_hook::owner_record::{
@@ -1042,7 +1149,6 @@ async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
         .insert(f.channel, session(f.root.path()));
     let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
     let mut starts = chat::input::boot_probe::observe_turn_starts();
-    let id = stage_message(&f, "mac-b", "8092801", None).await;
     let raw = routed_original();
     let observed = chat::mailbox_snapshot(&f.shared, f.channel)
         .await
@@ -1055,16 +1161,13 @@ async fn held_thread_input_starts_once_when_returned_after_catch_up_pg() {
         Some(observed),
     )
     .await;
-    assert!(recovered.enqueued);
-    let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
-    let at = (f.provider.clone(), f.channel);
-    let _ = start_owner_front(&f.deps(), at, &raw, "operator".into(), owner).await;
-    let _ = settled.await.unwrap();
+    assert!(recovered.enqueued && recovered.persistence_error.is_none());
+    let id = stage_message(&f, "mac-b", "8092801", None).await;
+    drain_one(&f).await;
     assert!(starts.try_recv().is_err());
 
-    assert_eq!(f.items().await.len(), 1);
     move_thread_back(&f, parent, local).await;
-    assert_eq!(f.items().await.len(), 1);
+    assert!(f.items().await.is_empty());
     assert!(
         cleanup::advance_pending(&pool, f.provider.as_str())
             .await
@@ -1189,7 +1292,7 @@ async fn queued_before_self_delivery_routes_at_the_front_then_starts_once_pg() {
     );
     let channel = 8_093_100;
     let home = snapshot::tests::Fixture::new(&channel.to_string()).await;
-    let f = Fixture::with_db(channel, home.db, home.pool).await;
+    let f = Fixture::with_db(channel, home.db, home.pool, None).await;
     let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
     let mut starts = chat::input::boot_probe::observe_turn_starts();
     let raw = item(8_093_101);
