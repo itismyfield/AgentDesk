@@ -337,7 +337,6 @@ fn relative_path(value: &str, suffix: &str) -> bool {
     if value.contains('+') {
         return false;
     }
-    // Mixed-case, slash-separated encoded data can resemble a relative path.
     !value.bytes().any(|c| c.is_ascii_uppercase())
         || value.matches('/').count() >= 2
             && (suffix.starts_with('.')
@@ -521,7 +520,6 @@ fn wrapped_value(line: &str, key: &str, value: &str) -> Option<(usize, Mask)> {
             chars.next();
         }
     }
-    // A shell command inside quotes still has separate arguments on a permission card.
     let command = line.trim_end_matches(quote).trim();
     let shell = command.ends_with(" -c") || command.starts_with("ssh ");
     let kind = if shell || !rest[..end].contains(char::is_whitespace) {
