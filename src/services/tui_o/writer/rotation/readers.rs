@@ -221,11 +221,13 @@ impl<B: BindingEvents> Sources<B> {
                 if let Some(native) = &mut self.native {
                     native.defer(&cursor);
                 }
-                reader.retired_watch = Some(if self.reader_config.is_some() {
-                    RetiredWatch::Path
-                } else {
-                    RetiredWatch::PathUntil(now + RETIRED_WATCH)
-                });
+                reader.retired_watch = Some(
+                    if self.reader_config.is_some() || self.provider == ShadowProvider::Claude {
+                        RetiredWatch::Path
+                    } else {
+                        RetiredWatch::PathUntil(now + RETIRED_WATCH)
+                    },
+                );
             }
             reader.drain_to = self
                 .rotation
@@ -293,21 +295,7 @@ impl<B: BindingEvents> Sources<B> {
         let observed = self.reader_config.is_some();
         for index in 0..self.readers.len() {
             if missing_reader(&self.readers[index]) {
-                let failure = if observed {
-                    self.cleanup_missing(writer, index, wall_now).err()
-                } else {
-                    Some(WriterAlarm::HaltedMissingSource {
-                        source: self.readers[index].source.clone(),
-                        detail: "source reopen: missing source still has a capture obligation"
-                            .into(),
-                    })
-                };
-                if let Some(alarm) = failure
-                    && (writer.store().io_failure().is_some()
-                        || !self.park_missing(writer, index, deriver.has_unsealed()))
-                {
-                    return Err(alarm);
-                }
+                self.settle_missing(writer, index, wall_now, deriver.has_unsealed())?;
                 continue;
             }
             if !observed {
@@ -422,7 +410,7 @@ impl<B: BindingEvents> Sources<B> {
                 match Fingerprint::path(&reader.source) {
                     Ok(fp) => fp,
                     Err((SourceAnomalyKind::Missing, _)) => {
-                        self.cleanup_missing(writer, index, wall_now)?;
+                        self.settle_missing(writer, index, wall_now, true)?;
                         continue;
                     }
                     Err((kind, detail)) => return Err(halt(format!("source {kind:?}: {detail}"))),
@@ -660,37 +648,79 @@ impl<B: BindingEvents> Sources<B> {
             && crate::services::codex_tui::rollout_index::archived_rollout(&source.path)
     }
 
-    pub(super) fn retire_archived<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    fn claude_caught_up(&self) -> bool {
+        self.provider == ShadowProvider::Claude
+            && matches!(self.current, Current::Known(_))
+            && self.retention_caught_up()
+    }
+
+    pub(super) fn settle_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         index: usize,
+        now: SystemTime,
+        unsealed: bool,
+    ) -> Result<(), WriterAlarm> {
+        let failure = if self.reader_config.is_some() {
+            self.cleanup_missing(writer, index, now).err()
+        } else {
+            Some(WriterAlarm::HaltedMissingSource {
+                source: self.readers[index].source.clone(),
+                detail: "missing source still has a capture obligation".into(),
+            })
+        };
+        if let Some(alarm) = failure {
+            let can_fallback = matches!(alarm, WriterAlarm::HaltedMissingSource { .. })
+                && writer.store().io_failure().is_none();
+            if !can_fallback
+                || !(self.retire_missing(writer, index, unsealed)?
+                    || self.park_missing(writer, index, unsealed))
+            {
+                return Err(alarm);
+            }
+        }
+        Ok(())
+    }
+
+    fn retire_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+        index: usize,
+        unsealed: bool,
     ) -> Result<bool, WriterAlarm> {
         let reader = &self.readers[index];
-        let cursor = writer
-            .store()
-            .cursor(&reader.source)
-            .cloned()
-            .ok_or_else(|| halt("archive cursor missing"))?;
-        if !self.archived_source(&reader.source) || !drained(reader, &cursor) {
+        let store = writer.store();
+        let Some(cursor) = store.cursor(&reader.source).cloned() else {
             return Ok(false);
-        }
+        };
+        let settled = if self.provider == ShadowProvider::Claude {
+            self.claude_caught_up()
+                && self.current.historical(&reader.source)
+                && store.ledger().unresolved().is_none()
+                && !self.needs_file(store, &reader.source)
+        } else {
+            !unsealed && self.archived_source(&reader.source)
+        };
         let Some(capture) = &reader.capture else {
             return Ok(false);
         };
+        if !settled || !drained(reader, &cursor) || !renumbered::source_missing(&reader.source) {
+            return Ok(false);
+        }
         let Ok(fp) = capture.verify_eof(cursor.captured_through, &cursor.prefix_hash) else {
             return Ok(false);
         };
-        if fp.modified > SystemTime::now() || !renumbered::source_missing(&reader.source) {
+        if fp.modified > SystemTime::now() {
             return Ok(false);
         }
         writer
             .store()
             .set_retired(&reader.source, true)
-            .map_err(halted("archive retire"))?;
+            .map_err(halted("missing retire"))?;
         tracing::info!(channel = self.channel, source = %reader.source.path.display(),
             offset = cursor.captured_through, modified = ?fp.modified,
-            "[tui_o] retired archived source at verified EOF");
-        let watch = if self.reader_config.is_some() {
+            "[tui_o] retired missing source at verified EOF");
+        let watch = if self.reader_config.is_some() || self.provider == ShadowProvider::Claude {
             RetiredWatch::Path
         } else {
             RetiredWatch::Expired
@@ -699,7 +729,7 @@ impl<B: BindingEvents> Sources<B> {
         Ok(true)
     }
 
-    pub(super) fn cleanup_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    fn cleanup_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         index: usize,
@@ -876,5 +906,5 @@ fn drained(reader: &Reader, cursor: &Cursor) -> bool {
 }
 
 fn missing_reader(reader: &Reader) -> bool {
-    reader.capture.is_none() && reader.retired_watch.is_none()
+    reader.capture.is_none() && reader.retired_watch.is_none() && reader.dormant.is_none()
 }

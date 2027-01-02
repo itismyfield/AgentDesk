@@ -140,6 +140,13 @@ mod recorded {
         ) -> Result<Vec<Evidence>, String> {
             (self.history)(channel, before).await
         }
+        async fn history_message(
+            &self,
+            channel: u64,
+            id: NonZeroU64,
+        ) -> Result<Option<Evidence>, String> {
+            self.activity(channel, id).await
+        }
         async fn check_history_access(&self, channel: u64) -> Result<(), String> {
             (self.access)(channel).await
         }
@@ -915,6 +922,13 @@ pub mod delivery_fixture {
                 .collect())
         }
 
+        async fn history_message(
+            &self,
+            channel: u64,
+            id: NonZeroU64,
+        ) -> Result<Option<Evidence>, String> {
+            self.activity(channel, id).await
+        }
         async fn check_history_access(&self, _channel: u64) -> Result<(), String> {
             if self.history_access_denied.load(Ordering::Relaxed) {
                 Err("Discord history access denied".into())
