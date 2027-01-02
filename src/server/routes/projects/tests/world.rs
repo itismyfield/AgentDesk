@@ -34,7 +34,7 @@ use crate::server::routes::{dispatched_sessions, queue_api};
 use crate::services::chat::decisions::followup;
 use crate::services::chat::local_api::with_scoped_for_tests;
 use crate::services::chat::pg_wakeup::{Topic, subscribe};
-use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::project_engine::planner::{planner_loop, runner_loop};
 use crate::services::project_engine::{Engine, tool::Runner};
 use crate::services::routines::discord_port::{
@@ -542,11 +542,29 @@ impl World {
         let parents = std::sync::Mutex::new(std::collections::HashMap::<String, String>::new());
         let deleted: Arc<AtomicU64> = Arc::default();
         let gone = deleted.clone();
-        let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+        let posted = Arc::new(AtomicU64::new(900_100));
+        let answer = Arc::new(move |method: &Method, path: &str| {
             if path.ends_with("/users/@me") {
                 return Some((
                     200,
                     json!({"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true}),
+                ));
+            }
+            if path == "/api/v10/guilds/1234" {
+                return Some((
+                    200,
+                    json!({"id":"1234","name":"home","owner_id":"1","verification_level":0,
+                        "default_message_notifications":0,"explicit_content_filter":0,
+                        "roles":[],"emojis":[],"features":[],"mfa_level":0,
+                        "system_channel_flags":0,"premium_tier":0,"preferred_locale":"ko",
+                        "nsfw_level":0,"stickers":[],"premium_progress_bar_enabled":false}),
+                ));
+            }
+            if path == "/api/v10/guilds/1234/members/1" {
+                let user = json!({"id":"1","username":"fixture","bot":true});
+                return Some((
+                    200,
+                    json!({"user":user,"roles":[],"deaf":false,"mute":false,"flags":0}),
                 ));
             }
             let path = path.strip_prefix("/api/v10/channels/")?;
@@ -585,7 +603,32 @@ impl World {
                 });
             }
             Some((200, channel))
-        }));
+        });
+        let discord = MockDiscord::start_with_request(move |method, uri, body| {
+            let sent = serde_json::from_slice::<Value>(body).unwrap_or_default();
+            let owned = sent["nonce"]
+                .as_str()
+                .is_some_and(|nonce| nonce.starts_with("agy:"));
+            let channel = uri.path().split('/').nth(4).and_then(|id| id.parse().ok());
+            std::future::ready(match channel.filter(|_| method == Method::POST && owned) {
+                Some(channel) => {
+                    let id = posted.fetch_add(1, Ordering::SeqCst);
+                    let text = sent["content"].as_str().unwrap_or_default();
+                    let at = "2026-10-02T00:00:00+00:00";
+                    let mut message = message_json(id, channel, 1, text, at);
+                    message["nonce"] = sent["nonce"].clone();
+                    message["embeds"] = json!(
+                        sent["embeds"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                    );
+                    Some((200, message))
+                }
+                None => answer(method, uri.path()),
+            })
+        });
         let (started, turns) = unbounded_channel();
         let (reviews, rules) = unbounded_channel();
         Self {

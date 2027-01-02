@@ -57,7 +57,7 @@ pub mod recovery;
 pub mod reply_bots;
 pub mod role_expected;
 pub mod runtime_registry;
-pub use channel_clear::ChannelClearError;
+pub use channel_clear::{ChannelClearError, ChannelSettingsView};
 pub mod relay_snapshot;
 mod runtime_resolve;
 pub mod session_enrichment;
