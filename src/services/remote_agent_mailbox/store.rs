@@ -9,7 +9,7 @@ const MAX_REGISTRATION_BYTES: usize = 65_536;
 pub const PULL_RECEIPT: &str = "remote_agent.pull_receipt";
 pub const PULL_PROGRESS: &str = "remote_agent.pull_progress";
 fn pull_receipt_prefix(service: &str) -> &'static str {
-    if service == "gemini" {
+    if remote_agents::is_hourly_pickup(service) {
         "다음 정시 확인 때 가져가요. 받는 곳: "
     } else {
         "다음에 확인할 때 가져가요(10분마다). 받는 곳: "
