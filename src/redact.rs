@@ -19,9 +19,11 @@ const BEARER: &str = r"Bearer\s+(?:\x1b\[[0-9;]*m\s*)*";
 const VALUE_GAP: &str = r"[ \t]*(?:\r?\n[ \t]*)?";
 const SECRET_KEY: &str = r"(?:[A-Z0-9_-]*(?:TOKEN|SECRET|PASSW(?:OR)?D|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*|[A-Z0-9_-]+[_-]KEY|PWD|CREDENTIALS?)";
 const QUOTED: &str = r#""(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"#;
-static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r#"(?i)\b(?:['"]?{SECRET_KEY}[_-]ID['"]?[ \t]*[:=]|['"]?{SECRET_KEY}['"]?[ \t]*[:=][ \t]*\r?\n[ \t]*[-|#*>+]+(?:\s|$)|(['"]?{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP})(?:{QUOTED}|(?:{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP}(?:{QUOTED})?|{BEARER}|\S)+))"#))
-        .unwrap()
+static ASSIGNMENT_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)^(?:{QUOTED}|(?:{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP}(?:{QUOTED})?|{BEARER}|\S)+)"#
+    ))
+    .unwrap()
 });
 static SECRET_KEY_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("(?i){SECRET_KEY}$")).unwrap());
@@ -347,7 +349,10 @@ fn uuid_shape(value: &str) -> bool {
 
 pub const WORD: &str = r#"(?:'[^']*'|"[^"]*"|[^\s'"\\;&|<>])+"#;
 
-const ENV_KEY: &str = r#"\b(?:[a-z0-9_]*(?:pass|pwd|auth(?:orization)?|cred)(?:_[a-z0-9_]+)?|[a-z0-9_]*credentials?)['"]?[ \t]*=[ \t]*"#;
+const ENV_SUFFIX: &str =
+    r#"(?:pass|pwd|auth(?:orization)?|cred|credentials?)(?:_[a-z0-9_]+)?['"]?[ \t]*=[ \t]*"#;
+const SPACED_SUFFIX: &str = r"(?:_authToken|secret_access_key)[ \t]+";
+const BARE_KEY: &str = r"(?:api[_-]?key|basic)[ \t]+";
 struct CredentialPattern {
     key: Regex,
     pair: Regex,
@@ -365,7 +370,8 @@ impl CredentialPattern {
 static USERPASS: LazyLock<CredentialPattern> = LazyLock::new(|| {
     CredentialPattern::new(r#"(?:^|[\s;&|])(?:-u[ \t]*|--user(?:[ \t]*=[ \t]*|[ \t]+))"#)
 });
-static ENV_VALUE: LazyLock<CredentialPattern> = LazyLock::new(|| CredentialPattern::new(ENV_KEY));
+static ENV_VALUE: LazyLock<CredentialPattern> =
+    LazyLock::new(|| CredentialPattern::new(&format!(r"\b[a-z0-9_]*{ENV_SUFFIX}")));
 static PROSE: LazyLock<CredentialPattern> = LazyLock::new(|| {
     CredentialPattern::new(
         r#"(?:\b(?:password|passwd|secret|token|passphrase)\b(?:[ \t]+|[ \t]*[:=][ \t]*)|\b(?:pw|api[ _-]?key)\b(?:[ \t]*[:=][ \t]*|[ \t]+(?:is|was)\b[ \t]*)|(?:비밀번호|비번)[ \t]*[는은:=][ \t]*|(?:비밀값|암호|인증키|토큰)[ \t]*[:=][ \t]*)(?:(?:is\b|was\b|[:=])[ \t]*)*"#,
@@ -381,9 +387,8 @@ static POSITIONAL: LazyLock<CredentialPattern> = LazyLock::new(|| {
         r#"\b(?:htpasswd[ \t]+-b[ \t]+{WORD}[ \t]+{WORD})[ \t]+"#
     ))
 });
-static SPACED: LazyLock<CredentialPattern> = LazyLock::new(|| {
-    CredentialPattern::new(r#"\b[a-z0-9_]*(?:_authToken|secret_access_key)[ \t]+"#)
-});
+static SPACED: LazyLock<CredentialPattern> =
+    LazyLock::new(|| CredentialPattern::new(&format!(r"\b[a-z0-9_]*{SPACED_SUFFIX}")));
 static USERINFO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://)([^\s/?#'"<>]*)@"#).expect("URL userinfo")
 });
@@ -439,11 +444,16 @@ fn bearer(text: &str, masks: &mut Masks) {
     static VALUE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(r"{}(?:{BEARER}|\S)+", BEARER_PREFIX.as_str())).unwrap()
     });
-    for cap in VALUE.captures_iter(text) {
-        masks.push((
-            cap.get(1).unwrap().end()..cap.get(0).unwrap().end(),
-            Mask::Bearer,
-        ));
+    static ESCAPE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!("^{ESCAPE_END}")).unwrap());
+    for value in VALUE.find_iter(text) {
+        let mut range = value.range();
+        if value.as_str().starts_with(['\\', '\x1b'])
+            && let Some(prefix) = ESCAPE.find(value.as_str())
+        {
+            range.start += prefix.len();
+        }
+        masks.push((range, Mask::Bearer));
     }
 }
 
@@ -469,31 +479,50 @@ fn assignments(text: &str, masks: &mut Masks) {
     if !text.contains(['=', ':']) {
         return;
     }
-    for cap in ASSIGNMENT_RE.captures_iter(text) {
-        if let Some(key) = cap.get(1) {
-            let mut range = key.end()..cap.get(0).unwrap().end();
-            if text[range.start..].starts_with(['{', '[']) {
-                let mut stream = serde_json::Deserializer::from_str(&text[range.start..])
-                    .into_iter::<serde::de::IgnoredAny>();
-                if let Some(Ok(_)) = stream.next() {
-                    range.end = range.start + stream.byte_offset();
-                }
-            }
-            let line = text[..key.start()].rsplit('\n').next().unwrap_or_default();
-            if key.as_str().contains('\n') && line.trim_start().starts_with('#')
-                || text[range.clone()].starts_with('&')
-                    && key.as_str().contains(':')
-                    && line.contains('(')
-                || line.ends_with(['?', '&'])
-                    && key.as_str().contains('=')
-                    && QUERY
-                        .find(&text[key.start() - 1..])
-                        .is_some_and(|m| m.start() == 0)
-            {
+    static LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-|#*>+]+(?:\s|$)").unwrap());
+    for key in ASSIGNMENTS.find_iter(text) {
+        let name = key
+            .as_str()
+            .trim_end_matches([' ', '\t', '=', ':', '\'', '"']);
+        if identifier(name) || is_cookie_header_name(name) {
+            continue;
+        }
+        let line = text[..key.start()].rsplit('\n').next().unwrap_or_default();
+        let tail = &text[key.end()..];
+        let value = if let Some(next) = tail
+            .strip_prefix("\r\n")
+            .or_else(|| tail.strip_prefix('\n'))
+        {
+            let next = next.trim_start_matches([' ', '\t']);
+            if line.trim_start().starts_with('#') || LIST.is_match(next) {
                 continue;
             }
-            masks.push((range, Mask::Secret));
+            next
+        } else {
+            tail
+        };
+        if value.starts_with('&') && key.as_str().contains(':') && line.contains('(')
+            || line.ends_with(['?', '&'])
+                && key.as_str().contains('=')
+                && QUERY
+                    .find(&text[key.start() - 1..])
+                    .is_some_and(|m| m.start() == 0)
+        {
+            continue;
         }
+        let Some(found) = ASSIGNMENT_VALUE.find(value) else {
+            continue;
+        };
+        let start = text.len() - value.len();
+        let mut end = start + found.len();
+        if value.starts_with(['{', '[']) {
+            let mut stream =
+                serde_json::Deserializer::from_str(value).into_iter::<serde::de::IgnoredAny>();
+            if let Some(Ok(_)) = stream.next() {
+                end = start + stream.byte_offset();
+            }
+        }
+        masks.push((start..end, Mask::Secret));
     }
 }
 
@@ -557,14 +586,8 @@ fn options(text: &str, masks: &mut Masks) {
     }
 }
 
-fn credentials(text: &str, masks: &mut Masks) {
-    static BARE: LazyLock<CredentialPattern> =
-        LazyLock::new(|| CredentialPattern::new(r"\b(?:api[_-]?key|basic)[ \t]+"));
-    assignments(text, masks);
-    for rule in [&*ENV_VALUE, &*PROSE, &*SPACED, &*BARE] {
-        pairs(text, rule, masks);
-    }
-}
+static BARE: LazyLock<CredentialPattern> =
+    LazyLock::new(|| CredentialPattern::new(&format!(r"\b{BARE_KEY}")));
 
 type Rule = (&'static str, fn(&str, &mut Masks));
 const RULES: &[Rule] = &[
@@ -572,8 +595,15 @@ const RULES: &[Rule] = &[
     (r"authorization|cookie|curl", header_fields),
     (r"@|[?&]", urls),
     (
-        r"pass|pwd|auth|cred|token|secret|database_url|key|pw|basic|비밀|비번|암호|인증키|토큰",
-        credentials,
+        r"passw|pwd|credential|token|secret|database_url|key",
+        assignments,
+    ),
+    (ENV_SUFFIX, |text, masks| pairs(text, &ENV_VALUE, masks)),
+    (SPACED_SUFFIX, |text, masks| pairs(text, &SPACED, masks)),
+    (BARE_KEY, |text, masks| pairs(text, &BARE, masks)),
+    (
+        r#"(?:password|passwd|secret|token)(?:[ \t]|[:=](?:[ \t:=]|is|was|[^\s'"]*['"]))|passphrase|pw|api[ _-]?key|비밀|비번|암호|인증키|토큰"#,
+        |text, masks| pairs(text, &PROSE, masks),
     ),
     (r"bearer", bearer),
     (r"--|-u|-p|-a|-b", options),
