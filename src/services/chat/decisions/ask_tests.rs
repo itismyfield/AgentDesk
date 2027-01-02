@@ -2096,14 +2096,18 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             rig.sweep().await;
             rig.select_and_settle(id, ended).await;
             assert!(
-                followup::result(&rig.pool, (id, CAPABILITY), "처리했습니다.")
+                followup::result(&rig.pool, (id, CAPABILITY), "처리에 실패했어요.")
                     .await
                     .unwrap()
             );
             assert_eq!(rig.drain().await[0].0, "200 OK");
+            assert_eq!(
+                rig.mock.lock().unwrap().last_send["content"],
+                "이렇게 처리했어요: 처리에 실패했어요."
+            );
             let closed = rig.read(id).await;
             assert_eq!(closed.selected_option, Some(2));
-            assert_eq!(closed.conclusion.as_deref(), Some("처리했습니다."));
+            assert_eq!(closed.conclusion.as_deref(), Some("처리에 실패했어요."));
             assert!(closed.closed_at.is_some());
             rig.close().await;
         }
@@ -2305,7 +2309,22 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         );
         assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
         assert_eq!(rig.drain().await[0].0, "200 OK");
+        let result = "이렇게 처리했어요: 끝냈어요.";
+        sqlx::query(
+            "UPDATE message_outbox SET status = 'held', transport_state = 'unknown' WHERE content = $1",
+        )
+        .bind(result)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
         rig.sweep().await;
+        let state: String =
+            sqlx::query_scalar("SELECT transport_state FROM message_outbox WHERE content = $1")
+                .bind(result)
+                .fetch_one(&rig.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "acked");
         let selected = rig.read(id).await;
         assert_eq!(selected.selected_option, Some(2));
         assert_eq!(selected.conclusion.as_deref(), Some("끝냈어요."));
@@ -2313,12 +2332,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         {
             let forum = rig.mock.lock().unwrap();
             assert_eq!(forum.last_send_target, Some(800));
-            assert!(
-                forum.last_send["content"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("이렇게 처리했어요: 끝냈어요.")
-            );
+            assert_eq!(forum.last_send["content"], result);
             assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
             assert!(forum.archived && forum.locked);
         }
@@ -3294,6 +3308,24 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .await
                 .unwrap();
                 assert_eq!(*deliveries.lock().unwrap(), prior);
+                if case == "revoked" {
+                    let closed = rig.read(request.request_id).await;
+                    assert!(closed.closed_at.is_some());
+                    assert_eq!(
+                        closed.conclusion.as_deref(),
+                        Some("외부 요청을 처리하지 못했어요.")
+                    );
+                    let followups: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM message_outbox WHERE source = 'decision_followup'",
+                    )
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(followups, 0);
+                    assert!(rig.starter().0.contains("외부 요청을 처리하지 못했어요."));
+                    let forum = rig.mock.lock().unwrap();
+                    assert!(forum.archived && forum.locked);
+                }
                 assert_eq!(
                     get(&owner, "work_result").await.unwrap(),
                     json!({"state":"failed"})
@@ -3332,6 +3364,32 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 chat::decision_drain::carrying(Some(event.clone()), async { frame.build() });
             assert_eq!(prompt.await, expected);
             let message = chat::decision_drain::message_of(CHANNEL, event.origin());
+            if case == "start" {
+                rig.settle_as(request.request_id, "selection", "delivered")
+                    .await;
+                rig.sweep().await;
+                rig.age_selection(request.request_id).await;
+                let aged = rig.read(request.request_id).await;
+                let bot = aged.provider_bot_id.as_deref().unwrap().parse().unwrap();
+                let app = aged
+                    .provider_application_id
+                    .as_deref()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert!(!store::result_due(pool, request.request_id).await.unwrap());
+                assert!(
+                    !store::live_requests(pool, bot, app)
+                        .await
+                        .unwrap()
+                        .contains(&request.request_id)
+                );
+                assert!(
+                    !followup::remind_result(pool, request.request_id)
+                        .await
+                        .unwrap()
+                );
+            }
             if case == "interrupt" {
                 use crate::domain::ids::{ChannelId, MessageId, UserId};
                 use crate::services::provider::CancelToken;
@@ -3534,6 +3592,28 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 }
                 assert!(matches!(send().await, Err(Error::Busy)));
                 assert!(matches!(get(&owner, "work_status").await, Err(Error::Busy)));
+                let closed = rig.read(request.request_id).await;
+                assert!(closed.closed_at.is_some());
+                assert_eq!(
+                    closed.conclusion.as_deref(),
+                    Some("외부 요청을 처리했어요.")
+                );
+                let sent = rig.drain().await;
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0].0, "200 OK");
+                rig.sweep().await;
+                {
+                    let forum = rig.mock.lock().unwrap();
+                    assert_eq!(forum.last_send_target, Some(800));
+                    assert!(
+                        forum.last_send["content"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("이렇게 처리했어요: 외부 요청을 처리했어요.")
+                    );
+                    assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+                    assert!(forum.archived && forum.locked);
+                }
             }
         }
         let prior = deliveries.lock().unwrap().clone();
@@ -3791,6 +3871,216 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             discussion::select(&listed, &rig.shared).await.unwrap(),
             discussion::Selection::Refused
         );
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn project_decision_overdue_notice_reaches_review_thread_session_once_and_conclude_closes_pg()
+     {
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+        };
+        use crate::db::dispatched_sessions::HookSessionUpsert;
+        use crate::services::project_engine::DecisionConclusion;
+
+        let rig = Rig::new().await;
+        let thread = CHILD.to_string();
+        let params = HookSessionUpsert {
+            session_key: "project-review-thread",
+            instance_id: None,
+            agent_id: Some("asker"),
+            provider: "claude",
+            status: "idle",
+            session_info: None,
+            model: None,
+            tokens: None,
+            cwd: None,
+            thread_channel_id: Some(&thread),
+            channel_id: Some(&thread),
+            claude_session_id: None,
+            raw_provider_session_id: None,
+            turn_start_nonce: None,
+            dispatched_origin: false,
+        };
+        let identity = CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &rig.shared.token_hash,
+            channel_id: &thread,
+        };
+        upsert_hook_session_with_identity_pg(&rig.pool, params, Some(identity))
+            .await
+            .unwrap();
+        let stage: Uuid = sqlx::query_scalar(
+            "WITH p AS (
+                 INSERT INTO projects (id, workspace_id, name, status, pipeline_revision)
+                 VALUES ('proj-stage','ws','proj-stage','active',1) RETURNING id
+             ), v AS (
+                 INSERT INTO project_pipeline_revisions (id,project_id,revision,definition,actor,reason)
+                 SELECT gen_random_uuid(),id,1,'{}','asker','fixture' FROM p RETURNING id,project_id
+             ), i AS (
+                 INSERT INTO project_items (uid,project_id,id,title,status,pipeline_revision_id)
+                 SELECT gen_random_uuid(),project_id,'item-1','item-1','running',id FROM v
+                 RETURNING uid,pipeline_revision_id
+             )
+             INSERT INTO stage_runs (id,item_uid,pipeline_revision_id,stage_id,attempt,kind,
+                                     owner,input_digest,input,executor,control_epoch,state,evidence)
+             SELECT gen_random_uuid(),uid,pipeline_revision_id,'question',1,'work',
+                    'server',decode('00','hex'),'{}','{}',1,'reserved',$1 FROM i RETURNING id",
+        )
+        .bind(json!({"limit_review": {"thread": thread}}))
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+        let ask = Rig::ask_body(
+            json!({"record_only": true, "target": {"channel_id": CHANNEL.to_string()}}),
+        );
+        let (id, ..) = super::super::store(&rig.pool, &ask, (CHANNEL, CHANNEL), CAPABILITY)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE decision_requests SET stage_run_id = $2 WHERE request_id = $1")
+            .bind(id)
+            .bind(stage)
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        rig.sweep().await;
+        let open = rig.read(id).await;
+        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
+        rig.sweep().await;
+        assert!(!followup::remind_result(&rig.pool, id).await.unwrap());
+        rig.age_selection(id).await;
+        let deliveries = rig
+            .registry
+            .decision_deliveries
+            .get_or_init(Default::default);
+        rig.sweep().await;
+        rig.sweep().await;
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "200 OK");
+        {
+            let inputs = deliveries.lock().unwrap();
+            assert_eq!(inputs.len(), 1);
+            assert!(inputs[0].starts_with(&format!("{CHILD} ")));
+            assert!(inputs[0].contains(&format!("decision result {id}")));
+        }
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        let tx = rig.pool.begin().await.unwrap();
+        super::super::project::conclude(
+            tx,
+            id,
+            DecisionConclusion::Result("선택한 답을 일감에 반영했어요."),
+        )
+        .await
+        .unwrap();
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "200 OK");
+        rig.sweep().await;
+        let closed = rig.read(id).await;
+        assert!(closed.closed_at.is_some());
+        assert_eq!(
+            closed.conclusion.as_deref(),
+            Some("선택한 답을 일감에 반영했어요.")
+        );
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(800));
+            assert!(
+                forum.last_send["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("이렇게 처리했어요: 선택한 답을 일감에 반영했어요.")
+            );
+            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+            assert!(forum.archived && forum.locked);
+        }
+        rig.close().await;
+
+        let rig = Rig::new().await;
+        sqlx::query(
+            "INSERT INTO projects (id, workspace_id, name, status, pipeline_revision)
+             VALUES ('proj-rule','ws','proj-rule','active',1)",
+        )
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        let ask = Rig::ask_body(
+            json!({"record_only": true, "target": {"channel_id": CHANNEL.to_string()}}),
+        );
+        let (id, ..) = super::super::store(&rig.pool, &ask, (CHANNEL, CHANNEL), CAPABILITY)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO project_events (project_id, kind, actor, payload)
+             VALUES ('proj-rule', 'rule_answer', 'asker', $1)",
+        )
+        .bind(json!({"request": id.to_string(), "thread": CHILD.to_string()}))
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        rig.sweep().await;
+        let open = rig.read(id).await;
+        let chosen = click(&open, OWNER, &open.button_handles[0], 800);
+        assert_eq!(
+            discussion::select(&chosen, &rig.shared).await.unwrap(),
+            discussion::Selection::Recorded
+        );
+        rig.sweep().await;
+        rig.age_selection(id).await;
+        rig.sweep().await;
+        rig.sweep().await;
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "200 OK");
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(CHANNEL));
+            let card = &forum.last_send["components"][0];
+            let text = card["components"][0]["content"]
+                .as_str()
+                .unwrap()
+                .replace(['\u{200B}', '\u{200C}'], "");
+            assert_eq!(text, format!("`결론 대기`\n**{}**", open.title));
+            assert_eq!(forum.last_send["allowed_mentions"]["parse"], json!([]));
+        }
+        rig.sweep().await;
+        assert!(rig.drain().await.is_empty());
+        let tx = rig.pool.begin().await.unwrap();
+        super::super::project::conclude(
+            tx,
+            id,
+            DecisionConclusion::Result("선택한 안을 새 단계 정의로 저장했어요."),
+        )
+        .await
+        .unwrap();
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "200 OK");
+        rig.sweep().await;
+        let closed = rig.read(id).await;
+        assert!(closed.closed_at.is_some());
+        assert_eq!(
+            closed.conclusion.as_deref(),
+            Some("선택한 안을 새 단계 정의로 저장했어요.")
+        );
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!(forum.last_send_target, Some(800));
+            assert!(
+                forum.last_send["content"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("이렇게 처리했어요: 선택한 안을 새 단계 정의로 저장했어요.")
+            );
+            assert_eq!(forum.last_send["allowed_mentions"]["users"], json!([]));
+            assert!(forum.archived && forum.locked);
+        }
         rig.close().await;
     }
 }

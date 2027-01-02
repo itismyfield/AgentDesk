@@ -1,6 +1,7 @@
 use crate::services::agents::input_result::{self, InputResult, OriginChannel};
 use crate::services::chat::Error;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 fn local_link(text: &str, sensitive: &regex::Regex) -> bool {
     static LINKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -61,6 +62,41 @@ async fn only_origin(pool: &PgPool, turn: &str, origin: &str) -> sqlx::Result<bo
     .await
 }
 
+async fn close_work_decision(
+    pool: &PgPool,
+    decision: Uuid,
+    succeeded: bool,
+    post_result: bool,
+) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    let open: Option<bool> = sqlx::query_scalar(
+        "SELECT r.forum_deleted_at IS NULL AND p.state = 'disabled'
+         FROM decision_requests r
+         JOIN decision_publication_status p USING (request_id)
+         WHERE r.request_id = $1 AND r.closed_at IS NULL
+         FOR UPDATE OF r",
+    )
+    .bind(decision)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(published) = open else {
+        return Ok(());
+    };
+    let conclusion = if succeeded {
+        "외부 요청을 처리했어요."
+    } else {
+        "외부 요청을 처리하지 못했어요."
+    };
+    let closed = if post_result && published {
+        super::project::settlement::result_locked(tx, decision, conclusion).await
+    } else {
+        super::project::settlement::close_locked(tx, decision, conclusion, false).await
+    };
+    closed
+        .map(drop)
+        .map_err(|error| Error::from(format!("work decision result: {error:?}")))
+}
+
 pub async fn settle(pool: &PgPool) -> Result<(), Error> {
     use adk_runtime::services::remote_agent_mailbox::work;
     let Some((decision, agent, channel, provider, origin, attempt)) = work::pending(pool).await?
@@ -84,6 +120,7 @@ pub async fn settle(pool: &PgPool) -> Result<(), Error> {
             && super::runtime::registered(pool, &request).await?.is_none()
             && crate::db::decisions::fail_unstarted_selection(pool, decision).await?
         {
+            close_work_decision(pool, decision, false, false).await?;
             work::finish(pool, decision, None).await?;
         }
         return Ok(());
@@ -114,6 +151,11 @@ pub async fn settle(pool: &PgPool) -> Result<(), Error> {
         None if matches!(attempt.as_deref(), Some("failed" | "unknown_closed")) => None,
         _ => return Ok(()),
     };
+    let post_result = match crate::db::decisions::requests::load(pool, decision).await? {
+        Some(request) => super::runtime::registered(pool, &request).await?.is_some(),
+        None => false,
+    };
+    close_work_decision(pool, decision, answer.is_some(), post_result).await?;
     work::finish(pool, decision, answer).await?;
     Ok(())
 }

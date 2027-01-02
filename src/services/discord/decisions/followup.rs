@@ -246,13 +246,22 @@ pub async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     Ok(created)
 }
 
+#[derive(sqlx::FromRow)]
+pub struct PendingFollowup {
+    followup_id: Uuid,
+    outbox_id: i64,
+    result_digest: Option<String>,
+}
+
 pub async fn unconfirmed(
     pool: &PgPool,
     id: Uuid,
     place: &str,
-) -> Result<Vec<(Uuid, i64)>, sqlx::Error> {
+) -> Result<Vec<PendingFollowup>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT f.followup_id, f.outbox_id FROM decision_followups f
+        "SELECT f.followup_id, f.outbox_id,
+                CASE WHEN f.kind=$5 AND f.idempotency_key=$6 THEN f.body_sha256 END AS result_digest
+         FROM decision_followups f
          JOIN message_outbox o ON o.id = f.outbox_id
          WHERE f.request_id = $1 AND f.place=$4 AND o.transport_state IN ('posting', 'unknown')
            AND NOT (f.kind = $2 AND f.idempotency_key = $3)",
@@ -261,21 +270,34 @@ pub async fn unconfirmed(
     .bind(RESULT_DUE.0)
     .bind(RESULT_DUE.1)
     .bind(place)
+    .bind(RESULT.0)
+    .bind(RESULT.1)
     .fetch_all(pool)
     .await
 }
 
 pub async fn confirm(
     pool: &PgPool,
-    posted: &[(Uuid, i64)],
+    posted: &[PendingFollowup],
     message: &discord::Message,
+    reply_to: Option<discord::MessageId>,
 ) -> Result<(), sqlx::Error> {
-    let ours = |(id, _): &&(Uuid, i64)| message.content.ends_with(&footer(*id));
-    let Some((_, outbox_id)) = posted.iter().find(ours).filter(|_| message.author.bot) else {
+    if !message.author.bot {
+        return Ok(());
+    }
+    let reference = message
+        .message_reference
+        .as_ref()
+        .and_then(|r| r.message_id);
+    let Some(row) = posted.iter().find(|row| match &row.result_digest {
+        Some(hash) => reference == reply_to && digest(&message.content) == *hash,
+        None => message.content.ends_with(&footer(row.followup_id)),
+    }) else {
         return Ok(());
     };
     let message_id = message.id.to_string();
-    crate::services::message_outbox::routine_incident::confirm(pool, *outbox_id, &message_id).await
+    crate::services::message_outbox::routine_incident::confirm(pool, row.outbox_id, &message_id)
+        .await
 }
 
 fn footer(id: Uuid) -> String {
@@ -393,6 +415,13 @@ async fn post(
     let audience = publication::Audience::of(&shared, &request)
         .await
         .ok_or("decision owner unavailable")?;
+    let content = |prefix: &str| {
+        if result {
+            body.to_owned()
+        } else {
+            format!("{prefix}{body}\n{}", footer(followup))
+        }
+    };
     let receipt = |message: discord::Message| serde_json::json!({"ok": true, "message_id":message.id.to_string()});
     if row.place == "dm" {
         if audience.recipient.is_none() {
@@ -400,7 +429,7 @@ async fn post(
         }
         let channel: discord::ChannelId = publication::parsed(&request.dm_channel_id)?;
         let payload = serde_json::json!({
-            "content":format!("{body}\n{}",footer(followup)),
+            "content":content(""),
             "message_reference":{"message_id":request.dm_message_id},
             "allowed_mentions":{"parse":[],"replied_user":false},
             "flags":4096,
@@ -468,8 +497,7 @@ async fn post(
         .as_deref()
         .map(str::parse)
         .transpose()?;
-    let prefix = publication::mention(pinged);
-    let text = format!("{prefix}{body}\n{}", footer(followup));
+    let text = content(&publication::mention(pinged));
     crate::services::chat::http::send_channel_message_pinging_only(
         &ctx.http,
         ids::channel_id(thread),
