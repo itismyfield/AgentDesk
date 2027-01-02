@@ -197,6 +197,7 @@ pub struct RoutineCardNotice {
     pub parent: u64,
     pub name: String,
     pub description: Option<String>,
+    pub task_detail: Option<String>,
     pub detection: Option<String>,
     pub started: i64,
     pub scheduled_for: Option<i64>,
