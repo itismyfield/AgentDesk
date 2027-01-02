@@ -483,7 +483,7 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
     let store = super::helpers::routine_store(&state).unwrap();
     let app = conditional_router(state);
     let body = json!({"agent_id":"prompt-agent","requester_channel_id":PROMPT_CLAUDE.to_string(),
-        "prompt":"stretch now","schedule":"@every 5m","next_due_at":chrono::Utc::now()});
+        "prompt":"stretch now","next_due_at":chrono::Utc::now()});
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["routine"]["id"].as_str().unwrap();
@@ -496,7 +496,7 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
                 .await
         );
     };
-    let call = async |channel: u64, verb: &str| {
+    let request = async |channel: u64, verb: &str, body: &str| {
         let (method, suffix) = if verb == "list" {
             ("GET", String::new())
         } else {
@@ -504,8 +504,9 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
         };
         let path =
             format!("/api/routines{suffix}?agent_id=prompt-agent&caller_channel_id={channel}");
-        conditional_request(&app, method, &path, "127.0.0.1:1", "{}").await
+        conditional_request(&app, method, &path, "127.0.0.1:1", body).await
     };
+    let call = async |channel: u64, verb: &str| request(channel, verb, "{}").await;
     start(PROMPT_CLAUDE, bot, 111).await;
     let (status, _, list) = call(PROMPT_CLAUDE, "list").await;
     assert_eq!(status, StatusCode::OK, "{list}");
@@ -522,27 +523,35 @@ async fn bot_can_pause_in_channel_and_owner_can_resume_failure_only_there_pg() {
         ))
         .await;
     let loader = RoutineScriptLoader::new().unwrap();
-    for _ in 0..4 {
+    for attempt in 0..4 {
+        if attempt > 0 {
+            elapse_start_retry(&pool, id).await;
+        }
         let (_, runs) = run_due_tick(&store, &loader, None, None, 1, true)
             .await
             .unwrap();
         assert_eq!(runs[0].status, "failed");
-        elapse_start_retry(&pool, id).await;
     }
+    let next = json!({"next_due_at":chrono::Utc::now() + chrono::Duration::hours(1)}).to_string();
     start(PROMPT_AGY, owner, 112).await;
     let (status, _, other) = call(PROMPT_AGY, "list").await;
     assert_eq!(status, StatusCode::OK, "{other}");
     assert_eq!(other["routines"], json!([]));
-    assert_eq!(call(PROMPT_AGY, "resume").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        request(PROMPT_AGY, "resume", &next).await.0,
+        StatusCode::NOT_FOUND
+    );
     start(PROMPT_CLAUDE, owner, 113).await;
     let (_, _, mine) = call(PROMPT_CLAUDE, "list").await;
     assert_eq!(mine["routines"][0]["id"], id);
     assert_eq!(mine["routines"][0]["pause_reason"], "failure");
-    assert_eq!(call(PROMPT_CLAUDE, "resume").await.0, StatusCode::OK);
     assert_eq!(
-        call(PROMPT_CLAUDE, "list").await.2["routines"][0]["status"],
-        "enabled"
+        request(PROMPT_CLAUDE, "resume", &next).await.0,
+        StatusCode::OK
     );
+    let (_, _, resumed) = call(PROMPT_CLAUDE, "list").await;
+    assert_eq!(resumed["routines"][0]["status"], "enabled");
+    assert!(resumed["routines"][0]["next_due_at"].is_string());
     pool.close().await;
     db.drop().await;
 }

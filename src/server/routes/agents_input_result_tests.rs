@@ -1069,12 +1069,6 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
             .map_err(|error| error.to_string())
     };
     let start = async |room: u64, channel: u64| attempt(room, channel, true).await;
-    let started = start(channel, channel).await;
-    let threaded = start(parent, thread).await;
-    assert!(
-        started.is_ok() && threaded != Err("thread_output_unready".into()),
-        "{started:?} {threaded:?}"
-    );
     let owners = async |channel: u64| -> Vec<(String, String)> {
         sqlx::query_as(
             "SELECT owner_instance_id, status FROM intake_session_owners
@@ -1085,7 +1079,12 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
         .await
         .unwrap()
     };
+    start(channel, channel).await.unwrap();
     assert_eq!(owners(channel).await, [("mac-b".into(), "active".into())]);
+    assert!(attempt(parent, thread, false).await.is_err());
+    assert!(owners(thread).await.is_empty());
+    start(parent, thread).await.unwrap();
+    assert_eq!(owners(thread).await, [("mac-b".into(), "active".into())]);
     let executor = || {
         let view = cutover::boot_snapshot()
             .unwrap()
@@ -1219,11 +1218,6 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
     tx.commit().await.unwrap();
     assert!(start(taken, taken).await.is_err());
     assert_eq!(owners(taken).await, [("mac-a".into(), "active".into())]);
-    assert_eq!(
-        owners(thread).await,
-        [("mac-b".into(), "active".into())],
-        "{threaded:?}"
-    );
     for id in [channel, taken, parent, thread] {
         thread_host::saved_mode_for_test(id, None);
     }
