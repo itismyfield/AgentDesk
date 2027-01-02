@@ -1941,6 +1941,14 @@ async fn assert_item_card(world: &World, tone: &str, headline: &str, why: &str) 
         text.contains(headline) && text.lines().any(|line| line.contains(why)),
         "{text}"
     );
+    if tone == "실패" {
+        assert!(
+            text.lines().any(|line| !line.contains(why)
+                && line.contains("선택")
+                && line.contains("주세요")),
+            "사용자가 무엇을 선택해야 하는지 빠졌어요. {text}"
+        );
+    }
     assert_eq!(
         panel["accent_color"],
         if tone == "실패" {
@@ -2015,7 +2023,7 @@ async fn cancelling_an_item_shows_the_persons_reason_without_a_failure_pg() {
 }
 
 #[tokio::test]
-async fn an_agent_failure_card_includes_the_reported_reason_pg() {
+async fn a_failure_needing_a_person_shows_the_reason_and_next_action_pg() {
     let mut world = World::open().await;
     let server = world.serve(FALLBACK);
     world.shaped("code", thread(), strict).await;
@@ -2404,13 +2412,43 @@ async fn a_tool_that_breaks_leaves_its_last_words_and_is_tried_again_pg() {
     let broken = world.runs(&item).await.pop().unwrap();
     let why = broken["evidence"]["error"].as_str().unwrap();
     assert!(why.ends_with("disk is full"), "{why}");
-    world.lift("land-fix.broken");
     let later = "UPDATE stage_runs SET settled_at = settled_at - INTERVAL '1 hour' WHERE id = $1";
     world.sql(later, &broken).await;
+    let calls = world.called("land-fix", 2).await;
+    let id = calls.last().unwrap()["runs"][0]["run_id"].as_str().unwrap();
+    let again = world
+        .until(&format!("/project-runs/{id}"), "run", |r| {
+            r["outcome"] == "errored"
+        })
+        .await;
+    drop(server);
+    world
+        .sql(
+            "UPDATE stage_runs SET settled_at = settled_at - INTERVAL '2 minutes' WHERE id = $1",
+            &again,
+        )
+        .await;
+    let lines = item_lines(&world).await;
+    let waiting = world.waits("code", "fix", "retry_after").await;
+    let last = world.runs(&waiting).await.pop().unwrap();
+    assert_eq!(last["id"], again["id"]);
+    assert!(
+        last["evidence"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("disk is full")
+    );
+    assert!(
+        lines.is_empty(),
+        "자동 재시도 대기 중에 채널에 알렸어요. {lines:?}"
+    );
+    world.lift("land-fix.broken");
+    world.sql(later, &again).await;
+    let server = world.serve(SOON);
     let steps = world.steps("code", "fix").await;
-    let whole = [&PASSED[..2], &["land errored"], &PASSED[2..]].concat();
+    let whole = [&PASSED[..2], &["land errored"; 2], &PASSED[2..]].concat();
     assert_eq!(steps, whole);
-    world.called("land-fix", 2).await;
+    world.called("land-fix", 3).await;
     world.close(server).await;
 }
 
@@ -5054,7 +5092,7 @@ async fn a_tool_stop_told_before_an_update_is_not_told_again_pg() {
 }
 
 #[tokio::test]
-async fn a_tool_stage_sent_back_by_an_agent_is_told_stopped_once_pg() {
+async fn a_review_failure_stays_off_the_channel_while_the_owner_checks_pg() {
     let mut world = manual_limits().await;
     let server = world.serve(SOON);
     world
@@ -5080,7 +5118,10 @@ async fn a_tool_stage_sent_back_by_an_agent_is_told_stopped_once_pg() {
         lands(&world, "b");
         world.report(&turn, marks(false)).await;
     }
-    world.turn().await;
+    let review = world.turn().await;
+    assert!(review.origin.starts_with("project-limit:"));
+    assert_ne!(review.parent, review.channel);
+    assert!(review.prompt.contains("빠졌습니다"), "{}", review.prompt);
     drop(server);
     sqlx::query(
         "UPDATE stage_runs SET reserved_at = reserved_at - INTERVAL '2 minutes',
@@ -5090,12 +5131,10 @@ async fn a_tool_stage_sent_back_by_an_agent_is_told_stopped_once_pg() {
     .execute(&world.site.pool)
     .await
     .unwrap();
-    let mut lines = item_lines(&world).await;
-    lines.retain(|line| !line.contains("다시 하고 있어요"));
-    assert_eq!(lines.len(), 1, "{lines:?}");
+    let lines = item_lines(&world).await;
     assert!(
-        lines[0].contains("멈췄어요") && lines[0].contains("마지막 실패 이유"),
-        "{lines:?}"
+        lines.is_empty(),
+        "담당 확인 중에 채널에 알렸어요. {lines:?}"
     );
     drop(repo);
     world.site.close().await;
