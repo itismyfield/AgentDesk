@@ -181,8 +181,8 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
 
   return (
     <div data-testid="projects-page" className="h-full min-w-0 overflow-y-auto bg-[var(--bg)] text-[var(--fg)]">
-      <div className="grid min-w-0 gap-4 px-4 pt-3 pb-8 sm:px-6 sm:pt-5">
-        {view === "timeline" && project ? <TimelinePath project={project} tr={tr} /> : phone ? <Link to={PROJECTS_PATH} className="flex min-h-11 w-fit items-center gap-1 text-[13px] text-[var(--fg-muted)]"><ChevronLeft size={16} aria-hidden />{tr("프로젝트", "Projects")}</Link> : null}
+      <div className="grid min-w-0 gap-3 px-4 pt-1 pb-8 sm:px-6 min-[900px]:gap-4 min-[900px]:pt-5">
+        {view === "timeline" && project ? <TimelinePath project={project} tr={tr} /> : phone && (!project || missing) ? <Link to={PROJECTS_PATH} className="flex min-h-11 w-fit items-center gap-1 text-[13px] text-[var(--fg-muted)]"><ChevronLeft size={16} aria-hidden />{tr("프로젝트", "Projects")}</Link> : null}
         {missing ? (
           <div className="grid justify-items-center gap-2 py-16 text-center">
             <strong className="text-[14.5px]">{tr("이 프로젝트를 찾을 수 없어요.", "This project was not found.")}</strong>
@@ -193,35 +193,40 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
         ) : !project ? <KitCard><CardSkeleton label={tr("프로젝트를 불러오는 중", "Loading the project")} /></KitCard> : null}
         {project && state && !missing ? (
           <>
-            <header className={focused ? "hidden" : "grid min-w-0 gap-2"}>
-              <h1 className="m-0 flex min-w-0 items-center gap-2 text-[19px] leading-7 font-semibold tracking-[-0.015em] [overflow-wrap:anywhere]">
-                {project.name}
-                {project.private ? <Lock size={14} role="img" aria-label={tr("비공개", "Private")} className="shrink-0 text-[var(--fg-faint)]" /> : null}
-              </h1>
-              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] leading-5 text-[var(--fg-dim)]">
-                <span className="flex items-center gap-1.5 text-[var(--fg)]"><StatusDot tone={state.tone} />{state.text}</span>
-                <MeterBar ratio={progressOf(project)} tone="ok" className="w-32" />
-                <span className="tabular-nums">{countsLine(project, tr)}</span>
-                {project.umbrella_issue ? (
-                  <a href={project.umbrella_issue.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-11">
-                    #{project.umbrella_issue.number}<ExternalLink size={12} aria-hidden />
-                  </a>
+            <header className={focused ? "hidden" : "grid min-w-0 gap-2 max-[899px]:grid-cols-[minmax(0,1fr)_auto]"}>
+              <div className="flex min-w-0 items-center">
+                {phone && view !== "timeline" ? <Link to={PROJECTS_PATH} aria-label={tr("전체 프로젝트 보기", "See all projects")} className="-ml-3 grid size-11 shrink-0 place-items-center text-[var(--fg-muted)]"><ChevronLeft size={20} aria-hidden /></Link> : null}
+                <h1 className="m-0 flex min-w-0 items-center gap-2 text-[19px] leading-7 font-semibold tracking-[-0.015em] [overflow-wrap:anywhere]">
+                  {project.name}
+                  {project.private ? <Lock size={14} role="img" aria-label={tr("비공개", "Private")} className="shrink-0 text-[var(--fg-faint)]" /> : null}
+                </h1>
+              </div>
+              <div className="col-span-full grid min-w-0 gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] leading-5 text-[var(--fg-dim)]">
+                  <span className="flex items-center gap-1.5 text-[var(--fg)]"><StatusDot tone={state.tone} />{state.text}</span>
+                  <MeterBar ratio={progressOf(project)} tone="ok" className="w-32 max-[899px]:w-20" />
+                  <span className="tabular-nums">{countsLine(project, tr, phone && (view === "board" || view === "list"))}</span>
+                  {project.umbrella_issue ? (
+                    <a href={project.umbrella_issue.url} target="_blank" rel="noopener noreferrer" className="relative inline-flex items-center gap-1 text-[var(--accent-fg)] hover:underline after:absolute after:-inset-3">
+                      #{project.umbrella_issue.number}<ExternalLink size={12} aria-hidden />
+                    </a>
+                  ) : null}
+                </div>
+                {project.controls?.waiting_reason && <Cap role="status">{project.controls.waiting_reason}</Cap>}
+                {view !== "timeline" && project.goals?.map(goal => (
+                  <Cap key={goal.id} className="max-w-[72ch]">
+                    {goal.text} {goal.op} {goal.value} · {goal.measured == null ? tr("아직 잰 값 없음", "Not measured yet") : tr(`잰 값 ${goal.measured}`, `Measured ${goal.measured}`)} · {goal.status}
+                  </Cap>
+                ))}
+                {view !== "timeline" && project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
+                {!["ok", "disabled"].includes(project.sources.github.status) ? (
+                  <Cap className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {project.sources.github.error?.message ?? tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}
+                  </Cap>
                 ) : null}
               </div>
-              {project.controls?.waiting_reason && <Cap role="status">{project.controls.waiting_reason}</Cap>}
-              {view !== "timeline" && project.goals?.map(goal => (
-                <Cap key={goal.id} className="max-w-[72ch]">
-                  {goal.text} {goal.op} {goal.value} · {goal.measured == null ? tr("아직 잰 값 없음", "Not measured yet") : tr(`잰 값 ${goal.measured}`, `Measured ${goal.measured}`)} · {goal.status}
-                </Cap>
-              ))}
-              {view !== "timeline" && project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
-              {!["ok", "disabled"].includes(project.sources.github.status) ? (
-                <Cap className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {project.sources.github.error?.message ?? tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}
-                </Cap>
-              ) : null}
               {project.controls && project.status !== "archived" ? (
-                <div hidden={view === "timeline"} className="min-w-0">
+                <div hidden={view === "timeline"} className="min-w-0 max-[899px]:contents">
                   <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} online={online} locked={locked} />
                 </div>
               ) : null}

@@ -20,7 +20,7 @@ export const TASK_TOGGLE = "flex h-8 min-h-0! shrink-0 items-center gap-1.5 roun
 export function TaskFilterBar({ filter, tr, children }: { filter: ReturnType<typeof useTaskFilter>; tr: Tr; children?: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <div className="min-w-0 flex-[1_1_12rem] sm:max-w-64">
+      <div className="min-w-0 flex-[1_1_10rem] sm:max-w-64">
         <TextField type="search" size="sm" value={filter.query} onChange={(event) => filter.setQuery(event.target.value)} aria-label={tr("일감 찾기", "Find an item")} placeholder={tr("제목, #번호, 담당", "Title, #number, assignee")} prefix={<Search aria-hidden />} />
       </div>
       <button
