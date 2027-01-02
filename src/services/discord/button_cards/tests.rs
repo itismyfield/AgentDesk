@@ -7588,7 +7588,7 @@ fn answer_button_click_keeps_body_and_shows_choice_in_place_pg() {
                     Some(f.pool.clone()),
                     async {
                         let watch = async {
-                            entered.notified().await;
+                            await_within(entered.notified(), WAIT_CAP).await;
                             await_within(
                                 async {
                                     loop {
