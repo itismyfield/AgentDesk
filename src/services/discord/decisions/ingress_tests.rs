@@ -84,3 +84,34 @@ async fn decision_forum_guard_takes_a_newly_configured_forum_at_once_pg() {
     assert!(forums.contains(Some(&pool), &after, 8_211_001).await);
     db.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn decision_forum_store_reclaims_archived_forum_on_rollback_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let ready = |id: &str| ForumState::Ready(id.to_string());
+    store(&pool, 1, 10, "decision", &ready("8211001"))
+        .await
+        .unwrap();
+    store(&pool, 1, 10, "replacement", &ready("8211005"))
+        .await
+        .unwrap();
+    store(&pool, 1, 10, "decision", &ready("8211001"))
+        .await
+        .unwrap();
+    assert!(
+        store(&pool, 2, 16, "other guild", &ready("8211005"))
+            .await
+            .is_err()
+    );
+    assert!(
+        store(&pool, 1, 16, "other active slot", &ready("8211001"))
+            .await
+            .is_err()
+    );
+    let forums = Forums::default();
+    let config = DecisionsConfig::default();
+    assert!(forums.contains(Some(&pool), &config, 8_211_001).await);
+    assert!(forums.contains(Some(&pool), &config, 8_211_005).await);
+    db.drop().await;
+}

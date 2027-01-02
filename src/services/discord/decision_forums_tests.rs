@@ -586,10 +586,12 @@ async fn separate_sources_share_one_approved_root_and_audience_changes_stop_new_
             .is_err()
     );
     d.add(35, serenity::ChannelType::Text, 602, "new-source");
-    assert!(
+    assert_eq!(
         resolve_publication(&pool, &http, &config, guild, Some(id(602)), id(35), true)
             .await
-            .is_err()
+            .unwrap()
+            .id,
+        root.get()
     );
     assert_eq!(d.posts.load(SeqCst), 1);
     db.drop().await;
