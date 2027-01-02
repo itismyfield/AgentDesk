@@ -112,16 +112,13 @@ fn heading(question: &str) -> String {
         _ => None,
     });
     let (masked, plain): (String, String) = parts.unzip();
-    let long = |s: &str| s.chars().count() > 40;
-    let asked = asking(&masked).filter(|_| long(&plain)).map(|s| {
-        let at = s.as_ptr() as usize - masked.as_ptr() as usize;
-        &plain[at..at + s.len()]
-    });
-    let line = asked.unwrap_or(&plain);
-    match long(line) {
-        true => line.chars().take(39).chain(['…']).collect(),
-        false => line.to_owned(),
-    }
+    let asked = asking(&masked)
+        .filter(|_| plain.chars().count() > 40)
+        .map(|s| {
+            let at = s.as_ptr() as usize - masked.as_ptr() as usize;
+            &plain[at..at + s.len()]
+        });
+    asked.unwrap_or(&plain).trim().replace('\n', " ")
 }
 
 fn request(agent: &str, lines: &[&str]) -> Option<usize> {
@@ -792,4 +789,175 @@ pub(in crate::services::chat) async fn attach(
         record(&name.unwrap_or_default(), &scope.provider, &decision);
     }
     result
+}
+
+const PHASES: [&str; 3] = ["보내는 중", "전달 여부 미확인", "보냄"];
+const REFUSED_PREFIX: &str = "보내지 못함:";
+
+fn button_labels(snapshot: &Value) -> Vec<String> {
+    let Some(nodes) = snapshot["createSurface"]["components"].as_array() else {
+        return Vec::new();
+    };
+    nodes
+        .iter()
+        .filter(|node| node["component"] == "Button")
+        .filter_map(|node| {
+            let child = node["child"].as_str()?;
+            nodes
+                .iter()
+                .find(|entry| entry["id"] == child)
+                .and_then(|entry| entry["text"].as_str())
+                .map(|text| text.replace('\n', " "))
+        })
+        .collect()
+}
+
+fn footer_text(
+    phase: Phase<'_>,
+    live_buttons: bool,
+    question: Option<&str>,
+    chosen: Option<&str>,
+) -> Option<String> {
+    match phase {
+        Phase::Live => question.map(|q| format!("-# {q}")),
+        Phase::Pressed(word, _) => Some(match chosen.filter(|s| !s.is_empty()) {
+            Some(label) => format!("-# {word}: {label}"),
+            None => format!("-# {word}"),
+        }),
+        Phase::Refused(reason) => {
+            let reason = reason.replace('\n', " ");
+            let fail = if reason.starts_with(REFUSED_PREFIX) {
+                format!("-# {reason}")
+            } else {
+                format!("-# {REFUSED_PREFIX} {reason}")
+            };
+            Some(match question.filter(|_| live_buttons) {
+                Some(q) => format!("-# {q}\n{fail}"),
+                None => fail,
+            })
+        }
+        Phase::Disabled => None,
+    }
+}
+
+fn strip_last_line<'a>(text: &'a str, matches: impl FnOnce(&str) -> bool) -> Option<&'a str> {
+    let (prefix, last) = text.rsplit_once('\n').unwrap_or(("", text));
+    matches(last).then_some(prefix)
+}
+
+fn strip_footer<'a>(content: &'a str, question: Option<&str>, labels: &[String]) -> &'a str {
+    let pressed = |line: &str| {
+        line.strip_prefix("-# ").is_some_and(|rest| {
+            PHASES.iter().any(|&word| {
+                rest == word
+                    || rest
+                        .strip_prefix(word)
+                        .and_then(|s| s.strip_prefix(": "))
+                        .is_some_and(|label| labels.iter().any(|known| known.as_str() == label))
+            })
+        })
+    };
+    if let Some(rest) = strip_last_line(content, pressed) {
+        return rest;
+    }
+    let refused = |line: &str| {
+        line.strip_prefix("-# ")
+            .is_some_and(|rest| rest.starts_with(REFUSED_PREFIX))
+    };
+    let after = strip_last_line(content, refused).unwrap_or(content);
+    question
+        .and_then(|q| strip_last_line(after, |line| line.strip_prefix("-# ") == Some(q)))
+        .unwrap_or(after)
+}
+
+fn is_footer_embed(
+    embed: &poise::serenity_prelude::Embed,
+    question: Option<&str>,
+    labels: &[String],
+) -> bool {
+    embed.title.is_none()
+        && embed.author.is_none()
+        && embed.footer.is_none()
+        && embed.fields.is_empty()
+        && embed.image.is_none()
+        && embed.thumbnail.is_none()
+        && embed.url.is_none()
+        && embed
+            .description
+            .as_deref()
+            .is_some_and(|text| !text.is_empty() && strip_footer(text, question, labels).is_empty())
+}
+
+pub(super) fn edit(
+    card: &Card,
+    phase: Phase<'_>,
+    message: &poise::serenity_prelude::Message,
+    rows: Value,
+) -> Value {
+    use crate::domain::message_split::{
+        DISCORD_MSG_LIMIT, byte_index_at_discord_message_units, discord_message_units,
+    };
+    let rows = rows.as_array().cloned().unwrap_or_default();
+    let question = rows
+        .first()
+        .filter(|row| row["type"] == 10)
+        .and_then(|row| row["content"].as_str());
+    let live_buttons = !card.closed && card.delivery_state == "idle";
+    let components: Vec<Value> = if live_buttons {
+        rows.iter()
+            .filter(|row| row["type"] == 1)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let labels = button_labels(&card.snapshot);
+    let chosen = usize::try_from(card.pressed)
+        .ok()
+        .and_then(|i| labels.get(i))
+        .map(String::as_str);
+    let footer = footer_text(phase, live_buttons, question, chosen);
+    let base = strip_footer(&message.content, question, &labels);
+    let mut embeds: Vec<Value> = message
+        .embeds
+        .iter()
+        .filter(|embed| !is_footer_embed(embed, question, &labels))
+        .map(|embed| json!(embed))
+        .collect();
+    let had_embed = embeds.len() != message.embeds.len();
+    let flags = message.flags.map_or(0, |f| f.bits());
+    let no_previews = super::super::http::NO_LINK_PREVIEWS.bits();
+
+    let mut next_content = base.to_owned();
+    let mut embed_footer = false;
+    if let Some(footer) = footer {
+        let joined = if base.is_empty() {
+            footer.clone()
+        } else {
+            format!("{base}\n{footer}")
+        };
+        if discord_message_units(&joined) <= DISCORD_MSG_LIMIT {
+            next_content = joined;
+        } else {
+            let end = byte_index_at_discord_message_units(&footer, 4096);
+            if embeds.len() < 10 {
+                embeds.push(json!({"description": &footer[..end]}));
+            }
+            embed_footer = true;
+        }
+    }
+    let mut body = json!({"components": components});
+    if next_content != message.content {
+        body["content"] = json!(next_content);
+        body["allowed_mentions"] = json!({"parse": []});
+    }
+    if embed_footer || had_embed || (body.get("content").is_some() && !embeds.is_empty()) {
+        body["embeds"] = json!(embeds);
+    }
+    if embed_footer {
+        body["flags"] = json!(flags & !no_previews);
+    } else if embeds.is_empty() && (had_embed || (body.get("content").is_some() && flags != 0)) {
+        body["flags"] = json!(flags | no_previews);
+    }
+    body
 }

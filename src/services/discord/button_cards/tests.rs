@@ -31,6 +31,7 @@ struct Mock {
     notices: Vec<Value>,
     inputs: Vec<Value>,
     edits: Vec<Value>,
+    webhook_edits: Vec<Value>,
     delivery: Option<(Code, Value)>,
     patch: Option<Code>,
     send_limit: Option<usize>,
@@ -51,8 +52,12 @@ struct Fixture {
 impl Mock {
     fn private_texts(&mut self) -> Vec<Value> {
         let callbacks = std::mem::take(&mut self.callbacks);
-        let edits = self.edits.iter().filter(|e| e["content"].is_string());
-        let mut texts: Vec<_> = edits.map(|e| e["content"].clone()).collect();
+        let edits = std::mem::take(&mut self.webhook_edits);
+        let mut texts: Vec<_> = edits
+            .into_iter()
+            .filter(|e| e["content"].is_string())
+            .map(|e| e["content"].clone())
+            .collect();
         for notice in std::mem::take(&mut self.notices) {
             assert_ne!(notice["flags"].as_u64().unwrap() & 64, 0);
             texts.push(notice["content"].clone());
@@ -247,6 +252,7 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                     }
                     (Method::POST, "/api/v10/webhooks/99/t") => m.notices.push(body),
                     (Method::PATCH, "/api/v10/webhooks/99/t/messages/@original") => {
+                        m.webhook_edits.push(body.clone());
                         m.edits.push(body);
                     }
                     (Method::POST, "/api/agents/relay/turn/deliver") => {
@@ -265,10 +271,29 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         m.sent_paths.push(path.to_owned());
                     }
                     (Method::PATCH, path) if path.strip_prefix("/api/v10/channels/42/messages/")
-                        .and_then(|id| id.parse::<usize>().ok()).is_some_and(|id| (8..=11.max(7 + m.sent.len())).contains(&id)
+                        .and_then(|id| id.parse::<u64>().ok()).is_some_and(|id| (8..=11.max(7 + m.sent.len() as u64)).contains(&id)
                             || m.originals.iter().any(|o| o["id"] == id.to_string())) => {
-                        m.edits.push(body);
+                        if body["content"]
+                            .as_str()
+                            .is_some_and(|s| s.encode_utf16().count() > 2000)
+                        {
+                            return (
+                                Code::BAD_REQUEST,
+                                Json(json!({"message":"Invalid Form Body","code":50035})),
+                            );
+                        }
                         status = m.patch.unwrap_or(Code::OK);
+                        if status.is_success()
+                            && let Some(id) = path.strip_prefix("/api/v10/channels/42/messages/")
+                            && let Some(orig) = m.originals.iter_mut().find(|o| o["id"] == id)
+                        {
+                            for key in ["content", "embeds", "components", "flags"] {
+                                if let Some(val) = body.get(key) {
+                                    orig[key] = val.clone();
+                                }
+                            }
+                        }
+                        m.edits.push(body);
                     }
                     _ => panic!("unexpected request {uri}"),
                 }
@@ -6958,7 +6983,7 @@ async fn instructions_after_a_question_are_not_the_request() {
             "작은 화면과 태블릿과 큰 화면에서 모두 같은 크기로 보이도록 머리글과 본문의 간격을 지금보다 조금 더 넓힐까요?",
             "예아니오",
             yes_no,
-            "작은 화면과 태블릿과 큰 화면에서 모두 같은 크기로 보이도록 머리글과 …",
+            "작은 화면과 태블릿과 큰 화면에서 모두 같은 크기로 보이도록 머리글과 본문의 간격을 지금보다 조금 더 넓힐까요?",
         ),
         (
             "문제가 있으면 `가나 b` 확인해 주세요. 검색 주소는 `나 b` 확인해 주세요. 나머지는 이미 모두 마쳤습니다.",
@@ -7251,7 +7276,16 @@ async fn first_answer_wins() {
         let m = f.mock.lock().unwrap();
         assert_eq!(m.inputs.len(), 1);
         assert_eq!(m.inputs[0]["text"], if first { "네" } else { "아니요" });
-        assert_eq!(m.edits.last().unwrap(), &json!({"components":[]}));
+        let last = m.edits.last().unwrap();
+        assert_eq!(last["components"], json!([]));
+        assert_eq!(
+            last["content"],
+            if first {
+                "-# 보냄: 네"
+            } else {
+                "-# 보냄: 아니요"
+            }
+        );
     }
     f.finish().await;
     let f = answer_fixture().await;
@@ -7423,15 +7457,21 @@ fn answer_delivery_smoke() {
                         sqlx::query("UPDATE discord_chat_cards SET created_at=created_at-interval '2 days' WHERE card_token=$1")
                             .bind(&f.token).execute(&f.pool).await.unwrap();
                     }
-                    let button = |label: &str, at: &str, disabled: bool| {
-                        let mut button = json!({"type":2,"style":2,"label":label,"custom_id":format!("a2c:{}:1:{at}", f.token)});
-                        if disabled { button["disabled"] = json!(true); }
-                        button
+                    let button = |label: &str, at: &str| {
+                        json!({"type":2,"style":2,"label":label,"custom_id":format!("a2c:{}:1:{at}", f.token)})
                     };
-                    assert_eq!(f.mock.lock().unwrap().edits.last().unwrap()["components"], json!([
-                        {"type":1,"components":[button("순서표대로 이 순서가 맞나요?", "line0", true)]},
-                        {"type":1,"components":[button("네", "0", false), button("아니요", "1", false)]}
-                    ]));
+                    {
+                        let m = f.mock.lock().unwrap();
+                        let live = m.edits.last().unwrap();
+                        assert_eq!(
+                            live["components"],
+                            json!([{"type":1,"components":[button("네", "0"), button("아니요", "1")]}])
+                        );
+                        assert_eq!(
+                            live["content"],
+                            format!("{question}\n-# 순서표대로 이 순서가 맞나요?")
+                        );
+                    }
                     let mut click=f.click(1,0);
                     click.message.id=poise::serenity_prelude::MessageId::new(id);
                     assert!(accept(&f.pool,&click,provider,None,|parent,agent|parent==41 && agent=="relay").await.unwrap().is_some());
@@ -7446,11 +7486,290 @@ fn answer_delivery_smoke() {
                     } else {
                         assert!(sent.ends_with(&format!("대한 답이에요.\n\n{question} → 네")), "{sent}");
                     }
-                    assert!(m.edits.iter().all(|e|e.get("content").is_none()));
-                    assert_eq!(m.edits.last().unwrap()["components"],json!([]));
+                    let settled = m.edits.last().unwrap();
+                    assert_eq!(settled["content"], format!("{question}\n-# 보냄: 네"));
+                    assert_eq!(settled["components"], json!([]));
                 }
                 f.finish().await;
             }
         })
     });
+}
+
+async fn answer_card_fixture(content: &str, question: &str, choices: &[&str]) -> Fixture {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (http, port, server, mock) = mock_http().await;
+    let token = answer_token(8);
+    let mut original = message();
+    original["content"] = json!(content);
+    original["flags"] = json!(super::super::http::NO_LINK_PREVIEWS.bits());
+    mock.lock().unwrap().originals.push(original);
+    let start = chrono::Utc::now() - chrono::Duration::minutes(1);
+    let pending = auto::snapshot(&[], None, start);
+    assert!(
+        cards::publish(
+            &pool,
+            &token,
+            (42, Some(41), 8),
+            ("relay", "claude"),
+            pending
+        )
+        .await
+        .unwrap()
+    );
+    let items: Vec<_> = choices
+        .iter()
+        .map(|s| ((*s).to_owned(), (*s).to_owned()))
+        .collect();
+    let card = auto::snapshot(&items, Some(question), start);
+    assert!(
+        cards::show_answer(&pool, &token, card, content, None)
+            .await
+            .unwrap()
+    );
+    let f = Fixture {
+        db,
+        pool,
+        http: Arc::new(http),
+        port,
+        server,
+        mock,
+        token,
+        cache: Default::default(),
+    };
+    f.recover().await.unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn answer_button_click_keeps_body_and_shows_choice_in_place_pg() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use crate::services::chat::decisions::discussion::REFUSED;
+                use crate::services::chat::terminal::relay_e2e::discord_mock;
+                let mut config = crate::config::Config::default();
+                config.agents = serde_yaml::from_str(
+                    "[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41'}}}]",
+                )
+                .unwrap();
+                crate::config_live_reload::install(config);
+                let question = "지금 바로 진행할까요?";
+                let body = format!("작업 계획을 정리했어요.\n{question}\n-# ⏱️ 2초");
+                let f =
+                    answer_card_fixture(&body, question, &["지금 할게요", "나중에 할게요"]).await;
+                let shared =
+                    crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                        Some(f.pool.clone()),
+                    );
+                shared.settings.write().await.owner_user_id = Some(9);
+                let data = Data {
+                    shared,
+                    token: String::new(),
+                    provider: ProviderKind::Claude,
+                };
+                let (_, url, gateway) =
+                    discord_mock::start(discord_mock::DiscordMockState::new()).await;
+                let ctx =
+                    discord_mock::serenity_context(format!("http://127.0.0.1:{}", f.port), url)
+                        .await;
+                ctx.http.set_application_id(99.into());
+                let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
+                let click = f.click(1, 0);
+                let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+                f.mock.lock().unwrap().hold = Some((entered.clone(), release.clone()));
+                super::super::local_api::with_scoped_for_tests(
+                    f.port,
+                    Some(f.pool.clone()),
+                    async {
+                        let watch = async {
+                            entered.notified().await;
+                            await_within(
+                                async {
+                                    loop {
+                                        let sending = {
+                                            let m = f.mock.lock().unwrap();
+                                            m.originals[0]["components"] == json!([])
+                                        };
+                                        if sending {
+                                            break;
+                                        }
+                                        tokio::task::yield_now().await;
+                                    }
+                                },
+                                WAIT_CAP,
+                            )
+                            .await;
+                            assert_eq!(
+                                f.mock.lock().unwrap().originals[0]["content"],
+                                format!("{body}\n-# 보내는 중: 지금 할게요")
+                            );
+                            release.notify_one();
+                        };
+                        let (handled, ()) = tokio::join!(component(&ctx, &click, &data), watch);
+                        assert!(handled.unwrap());
+                        {
+                            let mut m = f.mock.lock().unwrap();
+                            assert!(m.sent.is_empty());
+                            assert!(m.private_texts().is_empty());
+                            assert_eq!(m.originals[0]["components"], json!([]));
+                            assert_eq!(
+                                m.originals[0]["content"],
+                                format!("{body}\n-# 보냄: 지금 할게요")
+                            );
+                            assert_eq!(m.inputs.len(), 1);
+                            assert_eq!(m.inputs[0]["text"], format!("{question} → 지금 할게요"));
+                        }
+                        assert!(component(&ctx, &click, &data).await.unwrap());
+                        {
+                            let mut m = f.mock.lock().unwrap();
+                            assert_eq!(m.private_texts(), [REFUSED]);
+                            assert_eq!(m.inputs.len(), 1);
+                        }
+                    },
+                )
+                .await;
+                gateway.abort();
+                drop(data);
+                f.finish().await;
+            });
+    });
+}
+
+#[tokio::test]
+async fn answer_button_delivery_failure_restores_buttons_and_shows_reason_pg() {
+    let question = "지금 배포할까요?";
+    let body = format!("배포 준비가 끝났습니다.\n{question}");
+    let f = answer_card_fixture(&body, question, &["네", "아니요"]).await;
+    assert!(f.press(1, 0).await);
+    f.mock.lock().unwrap().delivery = Some((
+        Code::FORBIDDEN,
+        json!({"ok": false, "error": "author_not_allowed"}),
+    ));
+    assert!(!f.deliver().await.unwrap());
+    f.check("idle", 2, "active").await;
+    {
+        let m = f.mock.lock().unwrap();
+        let orig = &m.originals[0];
+        let rows = orig["components"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let buttons = rows[0]["components"].as_array().unwrap();
+        assert_eq!(buttons.len(), 2);
+        assert!(buttons.iter().all(|b| b.get("disabled").is_none()));
+        assert_eq!(buttons[0]["custom_id"], format!("a2c:{}:2:0", f.token));
+        assert_eq!(buttons[1]["custom_id"], format!("a2c:{}:2:1", f.token));
+        assert_eq!(
+            orig["content"],
+            format!("{body}\n-# {question}\n-# 보내지 못함: 여기에 글을 보낼 권한이 없어요.")
+        );
+    }
+    f.mock.lock().unwrap().delivery = None;
+    assert!(f.press(2, 1).await);
+    assert!(f.deliver().await.unwrap());
+    f.check("confirmed", 3, "closed").await;
+    {
+        let m = f.mock.lock().unwrap();
+        let orig = &m.originals[0];
+        assert_eq!(orig["components"], json!([]));
+        assert_eq!(orig["content"], format!("{body}\n-# 보냄: 아니요"));
+        assert_eq!(m.inputs.len(), 2);
+        assert_eq!(m.inputs[1]["text"], format!("{question} → 아니요"));
+    }
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn answer_button_question_subtext_full_length_and_2000_boundary_pg() {
+    let long_question = "작은 화면과 태블릿과 큰 화면에서 모두 같은 크기로 보이도록 머리글과 본문의 간격을 지금보다 조금 더 넓힐까요?";
+    assert!(long_question.chars().count() > 40);
+    let no_previews = super::super::http::NO_LINK_PREVIEWS.bits();
+
+    let body = format!("검토 결과를 정리했습니다.\n{long_question}");
+    let f = answer_card_fixture(&body, long_question, &["네", "아니요"]).await;
+    {
+        let m = f.mock.lock().unwrap();
+        let orig = &m.originals[0];
+        let rows = orig["components"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows.iter()
+                .flat_map(|r| r["components"].as_array().unwrap())
+                .all(|b| b.get("disabled") != Some(&json!(true)))
+        );
+        assert_eq!(orig["content"], format!("{body}\n-# {long_question}"));
+        assert_eq!(orig["embeds"], json!([]));
+    }
+    auto::advance(&f.pool, 42, chrono::Utc::now())
+        .await
+        .unwrap();
+    f.recover().await.unwrap();
+    {
+        let m = f.mock.lock().unwrap();
+        assert_eq!(m.originals[0]["components"], json!([]));
+        assert_eq!(m.originals[0]["content"], body);
+    }
+    f.finish().await;
+
+    let near_full = format!("{}\n{long_question}", "가".repeat(1932));
+    assert_eq!(near_full.encode_utf16().count(), 1995);
+    let f = answer_card_fixture(&near_full, long_question, &["네", "아니요"]).await;
+    {
+        let m = f.mock.lock().unwrap();
+        let orig = &m.originals[0];
+        assert_eq!(orig["content"], near_full);
+        assert_eq!(
+            orig["embeds"],
+            json!([{"description": format!("-# {long_question}")}])
+        );
+        assert_eq!(orig["flags"].as_u64().unwrap() & no_previews, 0);
+        let rows = orig["components"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0]["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|b| b.get("disabled") != Some(&json!(true)))
+        );
+    }
+    assert!(f.press(1, 0).await);
+    assert!(f.deliver().await.unwrap());
+    {
+        let m = f.mock.lock().unwrap();
+        let orig = &m.originals[0];
+        assert_eq!(orig["content"], near_full);
+        assert_eq!(orig["embeds"], json!([{"description": "-# 보냄: 네"}]));
+        assert_eq!(orig["flags"].as_u64().unwrap() & no_previews, 0);
+        assert_eq!(orig["components"], json!([]));
+    }
+    f.finish().await;
+
+    let transitional = format!("{}\n{long_question}", "가".repeat(1922));
+    assert_eq!(transitional.encode_utf16().count(), 1985);
+    let f = answer_card_fixture(&transitional, long_question, &["네", "아니요"]).await;
+    {
+        let m = f.mock.lock().unwrap();
+        let orig = &m.originals[0];
+        assert_eq!(orig["content"], transitional);
+        assert_eq!(
+            orig["embeds"],
+            json!([{"description": format!("-# {long_question}")}])
+        );
+    }
+    assert!(f.press(1, 0).await);
+    assert!(f.deliver().await.unwrap());
+    {
+        let m = f.mock.lock().unwrap();
+        let orig = &m.originals[0];
+        assert_eq!(orig["content"], format!("{transitional}\n-# 보냄: 네"));
+        assert_eq!(orig["embeds"], json!([]));
+        assert_ne!(orig["flags"].as_u64().unwrap() & no_previews, 0);
+        assert_eq!(orig["components"], json!([]));
+    }
+    f.finish().await;
 }
