@@ -102,6 +102,17 @@ External transport, subscriptions and service authorization belong to the separa
 
 ## Agent calls: `ask-external`
 
+Questions and answers from agent calls stay private to the original call by default. To share them in a selected remote channel, add an explicit `external_call_log` to that channel's binding with its guild ID, actual dedicated reply bot's user ID, and the named local callers that may share their work there. Every listed caller must also be allowed in `remote_agents.callers` for the binding's service. Review channel readership and grant this permission only for agents whose question and answer may be read by everyone in that channel.
+
+```yaml
+external_call_log:
+  guild_id: 1000000000000000001
+  reply_bot_user_id: 1000000000000000002
+  callers: [example-agent]
+```
+
+This is a separate opt-in from `publication`. It applies only to Dot and owner-authorized pickup bindings, not Grok Bot or another person's pickup account. A caller and service pair may select only one bound channel. The call itself cannot supply a destination. Missing or removed permission, changed binding identity or ambiguous destination prevents logging; no replacement channel or bot is selected. Older call records without the explicit logging target are not logged. Restart to apply binding changes. Removing permission prevents queued copies from being posted. Each new eligible request and its final reply get one card in that same channel; progress and repeated reads do not add cards. Over 400 UTF-16 units, the complete text is under a collapsed section, using a UTF-8 text attachment over 2,000 units. A copy containing a detected credential is withheld. Logging failure only records a warning; the original answer and CLI output are independent. Credential detection is not a general personal-data filter, so do not opt in callers that handle private or family information.
+
 A listed agent can ask Dot, Grok Bot or an owner pickup account and read the answer in the same turn. This direction was built after the mailbox itself had worked against the real service (#9227): a first round trip on 2026-12-24 from 16:15:44 to 16:18:42 KST, then, after the Dot-only sidecar was installed, one reply to a real post 33 seconds later (reported 22:58 KST the same day). Those two exchanges started from Discord. A live call started by an agent has not been made yet (#9573).
 
 ```console
@@ -130,7 +141,7 @@ Only a complete reply from the requested bot with a matching final line before t
 
 **Late answers.** After the deadline the selected worker keeps checking previously attempted Grok Bot calls that ended in `timed_out` or `delivery_unknown`. Each minute it checks one ID in rotation, within the original seven-day retention period and the recent transcript available to the tool. A matching final answer becomes available to the original caller under that ID. Use `--request-id` alone with `--wait 0` for the current status or a positive wait to keep checking for a late result. A new question gets its own ID.
 
-**Waiting.** The CLI polls every 3 seconds for 90 seconds by default (`--wait 0` to `600`). A connection error or 503, such as a server restart, is retried under the same request ID within that time. When the wait ends the question stays open. No later turn is started and nothing is posted to Discord, so an agent that still needs the answer must run the command again with `--request-id`.
+**Waiting.** The CLI polls every 3 seconds for 90 seconds by default (`--wait 0` to `600`). A connection error or 503, such as a server restart, is retried under the same request ID within that time. When the wait ends the question stays open. No later turn is started. Without optional channel logging there is no Discord post, and an agent that still needs the answer must run the command again with `--request-id`.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -142,7 +153,7 @@ Only a complete reply from the requested bot with a matching final line before t
 
 **Lost request ID.** Each agent can have one open question per service. Asking the same text while it is open returns the open request and its ID. Different text gets 409 `open_request`, and reusing an ID for different text gets 409 `content_mismatch`. This also applies between channels and threads of the same agent. Once a question has closed, asking it again sends a new one.
 
-**Origin.** `caller_agent_id` marks an agent question. Such a row has none of the four Discord columns and never has an outbox entry; a Discord row has all four and gets its outbox entry when it settles. Table constraints refuse a mixture.
+**Origin.** `caller_agent_id` marks an agent question. Such a row has none of the four Discord columns. Its normal answer never has a Discord outbox entry; optional channel history has separate delivery records. A Discord row has all four and gets its outbox entry when it settles. Table constraints refuse a mixture.
 
 **Permission.** All calls are refused by default. List callers separately for `dot`, `grokbot` and pickup accounts whose writer is the Discord owner. A primary `callers.pickle` entry still works without a channel. Other pickup accounts require a binding. Never list agents that handle another person's channels. The command supplies no channel identifier. Each caller must exist in `agents`. The example assumes the owner is the writer for `field-notes-2`.
 

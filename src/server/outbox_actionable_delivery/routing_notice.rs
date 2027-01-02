@@ -279,7 +279,9 @@ pub(super) async fn deliver_owned(
     row: &PendingMessageOutboxRow,
 ) -> Result<(String, String), (&'static str, String)> {
     use crate::services::chat::outbound::send_gate;
-    use adk_runtime::services::remote_agent_mailbox::{Error, destination};
+    use adk_runtime::services::remote_agent_mailbox::{
+        ASK_LOG_FINAL, ASK_LOG_REQUEST, Error, destination,
+    };
     let refused = |reason: &str| ("422 Unprocessable Entity", reason.to_owned());
     let mut owner = match destination(pool, row.id, &row.content).await {
         Ok(Some(owner)) => owner,
@@ -289,6 +291,79 @@ pub(super) async fn deliver_owned(
     };
     if row.target != format!("channel:{}", owner.channel) || row.bot != owner.bot.to_string() {
         return Err(refused("mailbox destination mismatch"));
+    }
+    let log_reason = row
+        .reason_code
+        .as_deref()
+        .filter(|reason| matches!(*reason, ASK_LOG_REQUEST | ASK_LOG_FINAL));
+    if log_reason.is_some() != owner.external_call_log.is_some() {
+        return Err(refused("external log identity mismatch"));
+    }
+    if let (Some(reason), Some(log)) = (log_reason, owner.external_call_log.as_ref()) {
+        let target = (owner.channel, owner.guild, owner.bot);
+        if row.source != "system"
+            || owner.request_id.is_none()
+            || owner.publication.is_some()
+            || target != (log.channel_id, log.guild_id, log.reply_bot_user_id)
+            || crate::config::remote_agents::external_call_log(&log.caller, &log.service).as_ref()
+                != Some(log)
+            || crate::utils::redact::redact_known_secrets(&row.content) != row.content
+        {
+            return Err(refused("external log destination not allowed"));
+        }
+        if let Some(id) = owner.confirmed.first() {
+            return Ok(sent(id));
+        }
+        if crate::services::chat::outbound::bot_http::clients(registry)
+            .reply_bot_identity(Some(&log.reply_bot))
+            .await
+            .map_err(retryable)?
+            != Some(owner.bot)
+        {
+            return Err(refused("external log bot identity mismatch"));
+        }
+        if reason == ASK_LOG_FINAL {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM remote_agent_delivery_batches b
+                  JOIN message_outbox m ON m.id=b.outbox_id WHERE b.request_id=$1
+                  AND m.reason_code=$2
+                  AND m.status IN ('pending','processing') AND cardinality(b.confirmed)=0)",
+            )
+            .bind(owner.request_id)
+            .bind(ASK_LOG_REQUEST)
+            .fetch_one(pool)
+            .await
+            .map_err(retryable)?;
+            if waiting {
+                return Err(retryable("external question log still pending"));
+            }
+        }
+        let title = if reason == ASK_LOG_FINAL {
+            "외부 답변"
+        } else {
+            "외부 질문"
+        };
+        let http = send_gate::resolve_original_bot_http(registry, target, true).await?;
+        let nonce = format!("{}0", owner.nonce);
+        let started = owner.started.take();
+        if started.is_none() {
+            checkpoint(pool, row, 0, None).await?;
+        }
+        let message = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            send_gate::mailbox_external_log_receipt(
+                http,
+                (owner.channel, owner.bot),
+                &row.content,
+                &nonce,
+                started,
+                title,
+            ),
+        )
+        .await
+        .map_err(retryable)??;
+        checkpoint(pool, row, 0, Some(&message)).await?;
+        return Ok(sent(&message));
     }
     let status_only = matches!(
         row.reason_code.as_deref(),

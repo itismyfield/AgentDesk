@@ -17,6 +17,14 @@ pub(super) fn note_terminal_outbox_delivery_failure(
     row: &PendingMessageOutboxRow,
     error_text: &str,
 ) {
+    use adk_runtime::services::remote_agent_mailbox::{ASK_LOG_FINAL, ASK_LOG_REQUEST};
+    if matches!(
+        row.reason_code.as_deref(),
+        Some(ASK_LOG_REQUEST | ASK_LOG_FINAL)
+    ) {
+        tracing::warn!("external call log delivery closed without confirmation");
+        return;
+    }
     let channel_id = row.target.strip_prefix("channel:").map(str::to_string);
     let decision =
         row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP;

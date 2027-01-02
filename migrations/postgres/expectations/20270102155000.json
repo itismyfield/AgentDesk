@@ -1,0 +1,4 @@
+[
+  "column:remote_agent_requests.external_call_log",
+  "column:remote_agent_delivery_batches.external_call_log"
+]

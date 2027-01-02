@@ -21,6 +21,10 @@ pub async fn consumes(
     let author = message.author.id.get();
     let text = message.content.trim();
     if bot.get() != binding.ingress_bot_user_id
+        || binding
+            .external_call_log
+            .as_ref()
+            .is_some_and(|log| log.reply_bot_user_id == author)
         || channel != effective
         || crate::services::chat::ids::candidate_message_id(message).is_none()
         || !message.attachments.is_empty()

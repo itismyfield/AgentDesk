@@ -1,10 +1,13 @@
 use super::*;
-use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_on_tx_with_ttl};
+use crate::config::remote_agents::ExternalCallLogTarget;
 use sqlx::{Acquire, Postgres, Transaction};
 use std::time::Duration;
 
-const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
-const MAX_QUESTION_UTF16: usize = 32_768;
+mod delivery;
+pub(super) use delivery::queue;
+pub use delivery::{ASK_LOG_FINAL, ASK_LOG_REQUEST, Destination, destination};
+use delivery::{MAX_QUESTION_UTF16, digest, pickup_secret, record_final_log, record_request_log};
+
 const MAX_REGISTRATION_BYTES: usize = 65_536;
 pub const PULL_RECEIPT: &str = "remote_agent.pull_receipt";
 pub const PULL_PROGRESS: &str = "remote_agent.pull_progress";
@@ -30,10 +33,6 @@ const CALL_FIELDS: &str = "request_id,service,reply_text AS reply,deadline_at,
          THEN '그록봇 앱이 답하지 않았다. 맥의 허용 창이 떠 있을 수 있다'
          WHEN service='grokbot' AND terminal_digest='node_offline'
          THEN home_node || ' 노드가 꺼져 있어 그록봇에 보내지 못했다' END AS reason";
-
-fn digest(text: &str) -> String {
-    blake3::hash(text.as_bytes()).to_hex().to_string()
-}
 
 pub(super) fn endpoint(mailbox: &Mailbox) -> String {
     format!("{}|{}", mailbox.register, mailbox.replies)
@@ -138,12 +137,6 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     Ok(result)
 }
 
-fn pickup_secret(text: &str) -> bool {
-    static PATTERN: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"(?:pickle|muse)_[0-9a-f]{64}").unwrap());
-    PATTERN.is_match(text)
-}
-
 fn check_question(id: Uuid, service: &str, text: &str) -> Result<(), Error> {
     let registration = serde_json::json!({
         "request_id": id, "service": service, "text": text
@@ -185,6 +178,14 @@ async fn offline(pool: &PgPool, service: &str, node: &str) -> Result<bool, Error
 }
 
 pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
+    ask_logged(pool, question, None).await
+}
+
+pub async fn ask_logged(
+    pool: &PgPool,
+    question: Question<'_>,
+    target: Option<ExternalCallLogTarget>,
+) -> Result<Call, Error> {
     if !question.mailbox.local_only() {
         return Err(Error::InvalidInput);
     }
@@ -192,18 +193,18 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
     let input_digest = digest(question.text);
     let node = question.mailbox.node(question.service);
     let offline = offline(pool, question.service, node).await?;
-    sqlx::query(
-        "WITH new AS (INSERT INTO remote_agent_requests
+    let mut tx = pool.begin().await?;
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO remote_agent_requests
          (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
           accepted_at,deadline_at,state,settled_at,terminal_digest)
          SELECT $1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
-                statement_timestamp()+make_interval(secs=>$10::double precision),
-                CASE WHEN $9 THEN 'registration_failed' ELSE 'registered' END,
-                CASE WHEN $9 THEN statement_timestamp() END, CASE WHEN $9 THEN 'node_offline' END
-         WHERE NOT $9 OR NOT EXISTS (SELECT 1 FROM remote_agent_requests
+                statement_timestamp()+make_interval(secs=>$9::double precision),
+                CASE WHEN $8 THEN 'registration_failed' ELSE 'registered' END,
+                CASE WHEN $8 THEN statement_timestamp() END, CASE WHEN $8 THEN 'node_offline' END
+         WHERE NOT $8 OR NOT EXISTS (SELECT 1 FROM remote_agent_requests
                                     WHERE caller_agent_id=$2 AND service=$3 AND settled_at IS NULL)
-         ON CONFLICT DO NOTHING RETURNING request_id)
-         SELECT pg_notify('adk_cluster_intake',json_build_array($8::text,'')::text) FROM new WHERE NOT $9",
+         ON CONFLICT DO NOTHING RETURNING request_id",
     )
     .bind(question.request_id)
     .bind(question.caller_agent_id)
@@ -212,14 +213,24 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
     .bind(endpoint(question.mailbox))
     .bind(question.text)
     .bind(&input_digest)
-    .bind(WAKE_TARGET)
     .bind(offline)
     .bind(f64::from(remote_agents::request_timeout_secs(
         question.service,
         remote_agents::is_pull(question.service),
     )))
-    .execute(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    if let Some(id) = inserted.filter(|_| !offline) {
+        if let Some(target) = target.filter(|target| {
+            target.caller == question.caller_agent_id && target.service == question.service
+        }) {
+            record_request_log(&mut tx, id, &target, question.text).await?;
+        }
+        sqlx::query("SELECT pg_notify('adk_cluster_intake',json_build_array($1::text,'')::text)")
+            .bind(WAKE_TARGET)
+            .execute(&mut *tx)
+            .await?;
+    }
     let asked: Asked = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {CALL_FIELDS},
                 caller_agent_id IS NOT DISTINCT FROM $2 AS own_caller,
@@ -233,9 +244,10 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
     .bind(remote_agents::pull_services())
     .bind(question.service)
     .bind(&input_digest)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::Storage)?;
+    tx.commit().await?;
     let same_number = asked.call.request_id == question.request_id;
     match (asked.own_caller, asked.same_question) {
         (false, _) => Err(Error::Denied),
@@ -306,6 +318,8 @@ pub(super) async fn begin_wake(
 struct Locked {
     request_id: Uuid,
     service: String,
+    caller_agent_id: Option<String>,
+    external_call_log: Option<serde_json::Value>,
     late_reply: bool,
     origin_channel_id: Option<String>,
     reply_bot_identity: Option<String>,
@@ -325,7 +339,7 @@ async fn lock(
     sqlx::query_as(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
                 deadline_at,state,progress_digests,terminal_digest,
-                service,
+                service,caller_agent_id,external_call_log,
                 (caller_agent_id IS NOT NULL AND state IN ('timed_out','delivery_unknown') AND request_text IS NOT NULL
                  AND settled_at>clock_timestamp()-INTERVAL '7 days') AS late_reply
          FROM remote_agent_requests
@@ -351,30 +365,6 @@ async fn enqueue(
     queue(tx, (channel, bot), &key, reason, text)
         .await
         .map(Some)
-}
-
-pub(super) async fn queue(
-    tx: &mut Transaction<'_, Postgres>,
-    (channel, bot): (&str, &str),
-    session: &str,
-    reason: &str,
-    text: &str,
-) -> Result<i64, Error> {
-    let target = format!("channel:{channel}");
-    enqueue_outbox_pg_on_tx_with_ttl(
-        tx,
-        OutboxMessage {
-            target: &target,
-            content: text,
-            bot,
-            source: "system",
-            reason_code: Some(reason),
-            session_key: Some(session),
-        },
-        RETENTION_SECONDS,
-    )
-    .await?
-    .ok_or(Error::Storage)
 }
 
 fn display_name(row: &Locked) -> &str {
@@ -678,6 +668,15 @@ pub(super) async fn publication_starts(
 }
 
 pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> Result<(), Error> {
+    receive_current(pool, mailbox, reply, remote_agents::external_call_log).await
+}
+
+async fn receive_current(
+    pool: &PgPool,
+    mailbox: &Mailbox,
+    reply: Reply,
+    lookup: impl FnOnce(&str, &str) -> Option<ExternalCallLogTarget>,
+) -> Result<(), Error> {
     let text = &reply.text;
     let hash = body_digest(text)?;
     let mut tx = pool.begin().await?;
@@ -717,6 +716,14 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
             progress_notice(&mut tx, &row, text, true).await?;
         }
         Kind::Final | Kind::GrokFinal | Kind::PickleFinal => {
+            if let (Some(caller), Some(value)) = (
+                row.caller_agent_id.as_deref(),
+                row.external_call_log.as_ref(),
+            ) && let Ok(target) = serde_json::from_value::<ExternalCallLogTarget>(value.clone())
+                && lookup(caller, &row.service).as_ref() == Some(&target)
+            {
+                record_final_log(&mut tx, row.request_id, &target, text).await?;
+            }
             settle(&mut tx, &row, Terminal::Final(text)).await?
         }
     }
@@ -788,7 +795,7 @@ async fn expire_at(pool: &PgPool, now: DateTime<Utc>) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
     let rows: Vec<Locked> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
-                deadline_at,state,progress_digests,terminal_digest,service,FALSE AS late_reply
+                deadline_at,state,progress_digests,terminal_digest,service,caller_agent_id,external_call_log,FALSE AS late_reply
          FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND {NEXT_DUE}<=$3
          ORDER BY deadline_at,request_id LIMIT 16 FOR UPDATE SKIP LOCKED",
     )))
@@ -905,65 +912,6 @@ pub async fn remember_pull_receipt(
         return Err(Error::Conflict);
     }
     Ok(())
-}
-
-pub struct Destination {
-    pub request_id: Option<Uuid>,
-    pub channel: u64,
-    pub guild: u64,
-    pub bot: u64,
-    pub nonce: String,
-    pub confirmed: Vec<String>,
-    pub started: Option<DateTime<Utc>>,
-    pub publication: Option<String>,
-}
-
-pub async fn destination(
-    pool: &PgPool,
-    id: i64,
-    content: &str,
-) -> Result<Option<Destination>, Error> {
-    use crate::domain::message_split::mailbox_parts;
-    use sqlx::Row;
-    let count = mailbox_parts(content).len() as i64;
-    let Some(owner) = sqlx::query(
-        "WITH fresh AS (
-           INSERT INTO remote_agent_delivery_batches
-             (outbox_id,channel,guild,bot,request_id,digest,part_count)
-           SELECT $1,origin_channel_id,origin_guild_id,reply_bot_identity,request_id,
-                  CASE WHEN outbox_id=$1 THEN terminal_digest
-                  ELSE progress_digests[array_position(progress_outbox_ids,$1)] END,$2
-           FROM remote_agent_requests WHERE outbox_id=$1 OR progress_outbox_ids @> ARRAY[$1::bigint]
-           ON CONFLICT DO NOTHING RETURNING *
-         ) SELECT * FROM fresh UNION ALL SELECT * FROM remote_agent_delivery_batches WHERE outbox_id=$1",
-    ).bind(id).bind(count).fetch_optional(pool).await? else {
-        return Ok(None);
-    };
-    let expected: String = owner.try_get("digest")?;
-    let publication: Option<Uuid> = owner.try_get("publication_id")?;
-    let request_id: Option<Uuid> = owner.try_get("request_id")?;
-    let request = publication.or(request_id).ok_or(Error::Storage)?;
-    if expected != digest(content) || owner.try_get::<i64, _>("part_count")? != count {
-        return Err(Error::Conflict);
-    }
-    let parse = |key: &str| {
-        owner
-            .try_get::<&str, _>(key)?
-            .parse()
-            .map_err(|_| Error::Storage)
-    };
-    Ok(Some(Destination {
-        request_id,
-        channel: parse("channel")?,
-        guild: parse("guild")?,
-        bot: parse("bot")?,
-        nonce: format!("ra_{}", &digest(&format!("{request}:{id}"))[..21]),
-        confirmed: owner.try_get("confirmed")?,
-        started: owner.try_get("started_at")?,
-        publication: publication
-            .map(|_| owner.try_get("publication_scope"))
-            .transpose()?,
-    }))
 }
 
 #[cfg(test)]
@@ -1192,6 +1140,228 @@ fi
             historical_messages(Some(&pool), vec![100, synthetic]).await,
             Err(Error::Storage)
         );
+    }
+
+    #[tokio::test]
+    async fn external_call_log_keeps_exactly_one_question_and_final_with_original_binding_pg() {
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let mailbox = Mailbox {
+            home_node: "single-node".into(),
+            grokbot_node: String::new(),
+            register: "127.0.0.1:18100".parse().unwrap(),
+            replies: "127.0.0.1:18101".parse().unwrap(),
+        };
+        let target = ExternalCallLogTarget {
+            caller: "test-asker".into(),
+            service: "dot".into(),
+            channel_id: 42,
+            guild_id: 43,
+            reply_bot_user_id: 44,
+            ingress_bot_user_id: 45,
+            reply_bot: "fixture".into(),
+            writer_user_id: None,
+        };
+        let long = "긴 질문 글".repeat(2000);
+        let secret = "Authorization: Bearer fixture-never-post";
+        let rows = || {
+            sqlx::query_as::<_, (i64, String, String, i64)>(
+                "SELECT o.id,o.reason_code,o.content,b.part_count FROM message_outbox o
+             JOIN remote_agent_delivery_batches b ON b.outbox_id=o.id ORDER BY o.id",
+            )
+            .fetch_all(&pool)
+        };
+        let question = |request_id, text| Question {
+            request_id,
+            caller_agent_id: "test-asker",
+            service: "dot",
+            mailbox: &mailbox,
+            text,
+        };
+        let send = |request_id, kind, text: &str| Reply {
+            request_id,
+            kind,
+            service: None,
+            text: text.to_owned(),
+        };
+        let current = |caller: &str, service: &str| {
+            (caller == target.caller && service == target.service).then(|| target.clone())
+        };
+        let id = Uuid::new_v4();
+        for request_id in [id, id, Uuid::new_v4()] {
+            let call = ask_logged(&pool, question(request_id, &long), Some(target.clone()))
+                .await
+                .unwrap();
+            assert_eq!(call.request_id, id);
+        }
+        let conflict = ask_logged(&pool, question(id, "different"), Some(target.clone())).await;
+        assert_eq!(conflict.unwrap_err(), Error::Conflict);
+        let posted = rows().await.unwrap();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].1, ASK_LOG_REQUEST);
+        assert!(posted[0].2.ends_with(&long));
+        assert_eq!(posted[0].3, 1);
+        let owner = destination(&pool, posted[0].0, &posted[0].2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.external_call_log, Some(target.clone()));
+        assert_eq!(owner.request_id, Some(id));
+        assert_eq!((owner.channel, owner.guild, owner.bot), (42, 43, 44));
+        assert!(matches!(
+            destination(&pool, posted[0].0, "wrong text").await,
+            Err(Error::Conflict)
+        ));
+        let wakes = begin_wake(&pool, &mailbox, None).await.unwrap();
+        assert_eq!(wakes.len(), 1);
+        assert!(!wakes[0].direct);
+        receive_current(
+            &pool,
+            &mailbox,
+            send(id, Kind::Progress, "working"),
+            current,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows().await.unwrap(), posted);
+        for _ in 0..2 {
+            receive_current(&pool, &mailbox, send(id, Kind::Final, secret), current)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            answer(&pool, "test-asker", id)
+                .await
+                .unwrap()
+                .reply
+                .as_deref(),
+            Some(secret)
+        );
+        let posted = rows().await.unwrap();
+        assert_eq!(posted.len(), 2);
+        assert_eq!(posted[1].1, ASK_LOG_FINAL);
+        assert!(posted[1].2.contains("전체 글은 원래 기록에서 확인"));
+        assert!(!posted[1].2.contains("fixture-never-post"));
+        assert_eq!(posted[1].3, 1);
+        let original: (Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT origin_channel_id,outbox_id FROM remote_agent_requests WHERE request_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(original, (None, None));
+        let rebound = Uuid::new_v4();
+        ask_logged(
+            &pool,
+            question(rebound, "another question"),
+            Some(target.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(begin_wake(&pool, &mailbox, None).await.unwrap().len(), 1);
+        let mut moved = target.clone();
+        moved.reply_bot_user_id = 99;
+        receive_current(
+            &pool,
+            &mailbox,
+            send(rebound, Kind::Final, "answer kept"),
+            |_, _| Some(moved),
+        )
+        .await
+        .unwrap();
+        receive_current(
+            &pool,
+            &mailbox,
+            send(rebound, Kind::Final, "answer kept"),
+            current,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows().await.unwrap().len(), 3);
+        assert_eq!(
+            answer(&pool, "test-asker", rebound)
+                .await
+                .unwrap()
+                .reply
+                .as_deref(),
+            Some("answer kept")
+        );
+        let disabled = Uuid::new_v4();
+        ask(&pool, question(disabled, "no log")).await.unwrap();
+        assert_eq!(begin_wake(&pool, &mailbox, None).await.unwrap().len(), 1);
+        receive_current(
+            &pool,
+            &mailbox,
+            send(disabled, Kind::Final, "answer remains private"),
+            current,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows().await.unwrap().len(), 3);
+        sqlx::query("ALTER TABLE message_outbox ADD CONSTRAINT test_external_log_failure
+             CHECK (reason_code <> 'remote_agent.ask_log_request' AND reason_code <> 'remote_agent.ask_log_final') NOT VALID")
+            .execute(&pool).await.unwrap();
+        let unavailable = Uuid::new_v4();
+        ask_logged(
+            &pool,
+            question(unavailable, "question without log"),
+            Some(target.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(begin_wake(&pool, &mailbox, None).await.unwrap().len(), 1);
+        receive_current(
+            &pool,
+            &mailbox,
+            send(unavailable, Kind::Final, "reply without log"),
+            current,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            answer(&pool, "test-asker", unavailable)
+                .await
+                .unwrap()
+                .reply
+                .as_deref(),
+            Some("reply without log")
+        );
+        assert_eq!(rows().await.unwrap().len(), 3);
+        sqlx::query("ALTER TABLE message_outbox DROP CONSTRAINT test_external_log_failure")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let final_failure = Uuid::new_v4();
+        ask_logged(
+            &pool,
+            question(final_failure, "question before failure"),
+            Some(target.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(begin_wake(&pool, &mailbox, None).await.unwrap().len(), 1);
+        sqlx::query("ALTER TABLE message_outbox ADD CONSTRAINT test_final_log_failure CHECK (reason_code <> 'remote_agent.ask_log_final') NOT VALID")
+            .execute(&pool).await.unwrap();
+        receive_current(
+            &pool,
+            &mailbox,
+            send(final_failure, Kind::Final, "final still stored"),
+            current,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            answer(&pool, "test-asker", final_failure)
+                .await
+                .unwrap()
+                .reply
+                .as_deref(),
+            Some("final still stored")
+        );
+        assert_eq!(rows().await.unwrap().len(), 4);
+        pool.close().await;
+        fixture.drop().await;
     }
 
     #[tokio::test]

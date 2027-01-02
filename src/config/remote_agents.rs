@@ -43,6 +43,29 @@ pub struct RemoteBinding {
     pub writer_user_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<ChannelPublication>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_call_log: Option<ExternalCallLog>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalCallLog {
+    pub guild_id: u64,
+    pub reply_bot_user_id: u64,
+    pub callers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalCallLogTarget {
+    pub caller: String,
+    pub service: String,
+    pub channel_id: u64,
+    pub guild_id: u64,
+    pub reply_bot_user_id: u64,
+    pub ingress_bot_user_id: u64,
+    pub reply_bot: String,
+    pub writer_user_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -117,6 +140,39 @@ impl RemoteBinding {
         })
     }
 
+    fn can_log_external_calls(&self) -> bool {
+        self.service == CALLABLE_SERVICE
+            || (!matches!(self.service.as_str(), "grokbot" | "pickle-b") && self.pickup())
+    }
+
+    fn logged_target(&self, caller: &str) -> Option<ExternalCallLogTarget> {
+        let log = self.external_call_log.as_ref()?;
+        if !self.can_log_external_calls()
+            || !log.callers.iter().any(|agent| agent == caller)
+            || self.channel_id == 0
+            || self.ingress_bot_user_id == 0
+            || log.guild_id == 0
+            || log.reply_bot_user_id == 0
+            || log.reply_bot_user_id == self.ingress_bot_user_id
+        {
+            return None;
+        }
+        let reply_bot = self
+            .reply_bot
+            .as_deref()
+            .filter(|name| crate::domain::bot_role::is_valid_bot_name(name))?;
+        Some(ExternalCallLogTarget {
+            caller: caller.into(),
+            service: self.service.clone(),
+            channel_id: self.channel_id,
+            guild_id: log.guild_id,
+            reply_bot_user_id: log.reply_bot_user_id,
+            ingress_bot_user_id: self.ingress_bot_user_id,
+            reply_bot: reply_bot.into(),
+            writer_user_id: self.writer_user_id,
+        })
+    }
+
     fn validate_target(&self, owner: Option<u64>) -> Result<()> {
         let service = self.service.as_str();
         ensure!(
@@ -170,6 +226,20 @@ impl RemoteBinding {
                 "invalid personal channel publication"
             );
         }
+        if let Some(log) = &self.external_call_log {
+            ensure!(
+                self.can_log_external_calls()
+                    && (service == CALLABLE_SERVICE
+                        || owner.is_some_and(|id| self.admits_writer(id, owner)))
+                    && !log.callers.is_empty()
+                    && log
+                        .callers
+                        .iter()
+                        .all(|caller| !caller.trim().is_empty()
+                            && self.logged_target(caller).is_some()),
+                "invalid external call log binding"
+            );
+        }
         Ok(())
     }
 }
@@ -213,6 +283,24 @@ impl RemoteAgentsConfig {
         self.callers
             .get(service)
             .is_some_and(|agents| agents.iter().any(|allowed| allowed == agent))
+    }
+
+    pub fn external_call_log(&self, caller: &str, service: &str) -> Option<ExternalCallLogTarget> {
+        if !self.may_call(caller, service) {
+            return None;
+        }
+        let mut matching = self.bindings.iter().filter(|binding| {
+            binding.service == service
+                && binding
+                    .external_call_log
+                    .as_ref()
+                    .is_some_and(|log| log.callers.iter().any(|agent| agent == caller))
+        });
+        let binding = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        binding.logged_target(caller)
     }
 
     pub(crate) fn validate(&self, cluster_enabled: bool, owner: Option<u64>) -> Result<()> {
@@ -261,8 +349,18 @@ impl RemoteAgentsConfig {
         }
         let mut channels = HashSet::new();
         let mut targets = BTreeMap::new();
+        let mut logs = HashSet::new();
         for binding in &self.bindings {
             binding.validate_target(owner)?;
+            if let Some(log) = &binding.external_call_log {
+                for caller in &log.callers {
+                    ensure!(
+                        self.may_call(caller, &binding.service)
+                            && logs.insert((&binding.service, caller)),
+                        "external call log callers must be allowed and bound to one channel per service"
+                    );
+                }
+            }
             let key = (&binding.service, &binding.grok_agent);
             if let Some(previous) = targets.insert(key, binding.personal()) {
                 ensure!(
@@ -314,6 +412,10 @@ pub fn binding(channel: u64) -> Option<&'static RemoteBinding> {
         .bindings
         .iter()
         .find(|binding| binding.channel_id == channel)
+}
+
+pub fn external_call_log(caller: &str, service: &str) -> Option<ExternalCallLogTarget> {
+    BOOT.get()?.config.external_call_log(caller, service)
 }
 
 pub fn publication(scope: &str) -> Option<Publication> {
@@ -396,6 +498,130 @@ mod tests {
         config.validate(false, owner).unwrap();
         assert!(config.may_call("reader", "field-notes-2"));
         assert!(!config.may_call("other", "field-notes-2"));
+        assert!(
+            config
+                .external_call_log("reader", "field-notes-2")
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(&config.bindings[5])
+                .unwrap()
+                .get("external_call_log")
+                .is_none()
+        );
+        let log = ExternalCallLog {
+            guild_id: 9,
+            reply_bot_user_id: 10,
+            callers: vec!["reader".into()],
+        };
+        let mut opted = config.clone();
+        opted.bindings[5].external_call_log = Some(log.clone());
+        opted.validate(false, owner).unwrap();
+        assert_eq!(
+            opted.external_call_log("reader", "field-notes-2").unwrap(),
+            ExternalCallLogTarget {
+                caller: "reader".into(),
+                service: "field-notes-2".into(),
+                channel_id: 6,
+                guild_id: 9,
+                reply_bot_user_id: 10,
+                ingress_bot_user_id: 6,
+                reply_bot: "reader".into(),
+                writer_user_id: owner,
+            }
+        );
+        assert!(opted.external_call_log("other", "field-notes-2").is_none());
+        assert!(opted.external_call_log("reader", "observer").is_none());
+        for bad in [
+            ExternalCallLog {
+                guild_id: 0,
+                ..log.clone()
+            },
+            ExternalCallLog {
+                reply_bot_user_id: 0,
+                ..log.clone()
+            },
+            ExternalCallLog {
+                reply_bot_user_id: 6,
+                ..log.clone()
+            },
+            ExternalCallLog {
+                callers: vec![],
+                ..log.clone()
+            },
+            ExternalCallLog {
+                callers: vec!["other".into()],
+                ..log.clone()
+            },
+            ExternalCallLog {
+                callers: vec!["reader".into(), "reader".into()],
+                ..log.clone()
+            },
+        ] {
+            let mut invalid = opted.clone();
+            invalid.bindings[5].external_call_log = Some(bad);
+            assert!(invalid.validate(false, owner).is_err());
+        }
+        for index in [0, 3, 6] {
+            let mut invalid = config.clone();
+            invalid.bindings[index].external_call_log = Some(log.clone());
+            assert!(invalid.validate(false, owner).is_err());
+        }
+        let mut dot = opted.clone();
+        dot.callers.insert("dot".into(), vec!["reader".into()]);
+        let binding: RemoteBinding = serde_json::from_value(json!({
+            "channel_id":11,"ingress_bot_user_id":6,"reply_bot":"reader","service":"dot",
+            "external_call_log":log
+        }))
+        .unwrap();
+        dot.bindings.push(binding.clone());
+        dot.validate(false, owner).unwrap();
+        assert_eq!(
+            dot.external_call_log("reader", "dot").unwrap().channel_id,
+            11
+        );
+        let mut services = dot.clone();
+        for (service, index) in [("pickle", 2), ("muse", 4)] {
+            services
+                .callers
+                .insert(service.into(), vec!["reader".into()]);
+            services.bindings[index].external_call_log = Some(log.clone());
+        }
+        for (service, channel) in [("field-notes-3", 13), ("gemini", 14)] {
+            services
+                .callers
+                .insert(service.into(), vec!["reader".into()]);
+            services.bindings.push(
+                serde_json::from_value(json!({
+                    "channel_id":channel,"ingress_bot_user_id":6,"reply_bot":"reader",
+                    "writer_user_id":7,"service":service,"external_call_log":log.clone()
+                }))
+                .unwrap(),
+            );
+        }
+        services.validate(false, owner).unwrap();
+        for (service, channel) in [
+            ("dot", 11),
+            ("pickle", 3),
+            ("muse", 5),
+            ("field-notes-2", 6),
+            ("field-notes-3", 13),
+            ("gemini", 14),
+        ] {
+            assert_eq!(
+                services
+                    .external_call_log("reader", service)
+                    .unwrap()
+                    .channel_id,
+                channel
+            );
+        }
+        dot.bindings.push(RemoteBinding {
+            channel_id: 12,
+            ..binding
+        });
+        assert!(dot.validate(false, owner).is_err());
+        assert!(dot.external_call_log("reader", "dot").is_none());
         let grok = &config.bindings[..2];
         assert_ne!(grok[0].publication_scope(), grok[1].publication_scope());
         assert!(grok[0].publication_target().is_none());

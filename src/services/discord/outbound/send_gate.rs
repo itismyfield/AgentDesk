@@ -122,6 +122,103 @@ pub async fn mailbox_receipt(
     mailbox_seen_receipt(&http, (channel, bot), content, nonce, start).await
 }
 
+fn external_log_card(
+    content: &str,
+    nonce: &str,
+    title: &str,
+) -> (serde_json::Value, String, Option<Vec<u8>>) {
+    use crate::domain::outbound::alert_origin::{encode_origin_marker, mailbox_content};
+    use crate::services::chat::{cards::content_hash, discord_a2ui::DiscordMessage};
+    use serde_json::json;
+    let units = content.encode_utf16().count();
+    let heading = if units > 400 {
+        format!("{title}\n{}", content.chars().take(200).collect::<String>())
+    } else {
+        title.to_owned()
+    };
+    let header = format!(
+        "{}{}",
+        mailbox_content(&heading, nonce),
+        encode_origin_marker(&content_hash(content))
+    );
+    let (body, bytes) = if units > 2000 {
+        (
+            json!({"type":13,"file":{"url":"attachment://external-log.txt"}}),
+            Some(content.as_bytes().to_vec()),
+        )
+    } else {
+        (json!({"type":10,"content":content}), None)
+    };
+    let body = if units > 400 {
+        json!({"type":24,"items":[super::manual_delivery::folded_item("전문 보기",body)]})
+    } else {
+        body
+    };
+    let mut card = json!(DiscordMessage::container(
+        vec![json!({"type":10,"content":header}), body],
+        json!({"parse":[]})
+    ));
+    card["nonce"] = json!(nonce);
+    card["enforce_nonce"] = json!(true);
+    (card, header, bytes)
+}
+
+pub async fn mailbox_external_log_receipt(
+    http: std::sync::Arc<serenity::Http>,
+    (channel, bot): (u64, u64),
+    content: &str,
+    nonce: &str,
+    started: Option<chrono::DateTime<chrono::Utc>>,
+    title: &str,
+) -> Result<String, (&'static str, String)> {
+    use super::super::{cards::nonce_retry_allowed, http as discord_http};
+    let (card, header, bytes) = external_log_card(content, nonce, title);
+    if let Some(start) = started.filter(|t| !nonce_retry_allowed(*t, chrono::Utc::now())) {
+        return mailbox_seen_receipt(&http, (channel, bot), &header, nonce, start).await;
+    }
+    let failed = || {
+        (
+            "503 Service Unavailable",
+            "external log post failed".to_owned(),
+        )
+    };
+    let recipient = ChannelId::new(channel);
+    let message: serde_json::Value = if let Some(bytes) = bytes {
+        discord_http::dispatch_channel_files(
+            &http,
+            recipient,
+            card,
+            vec![("external-log.txt".to_owned(), bytes, "text/plain")],
+        )
+        .await
+        .map_err(|_| failed())?
+    } else {
+        let request = discord_http::post_request(recipient)
+            .body(Some(serde_json::to_vec(&card).map_err(|_| failed())?));
+        super::rest::discord_json(&http, request, "post")
+            .await
+            .map_err(|error| {
+                let error = discord_http::classify_discord_post_error(error);
+                (
+                    post_status(&error, "503 Service Unavailable"),
+                    "external log post failed".to_owned(),
+                )
+            })?
+    };
+    let id = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .and_then(|x| x.parse::<u64>().ok())
+            .filter(|x| *x != 0)
+    };
+    if id(&message["channel_id"]) != Some(channel) || id(&message["author"]["id"]) != Some(bot) {
+        return Err(failed());
+    }
+    id(&message["id"])
+        .map(|id| id.to_string())
+        .ok_or_else(failed)
+}
+
 pub async fn mailbox_seen_receipt(
     http: &serenity::Http,
     (channel, bot): (u64, u64),
@@ -554,6 +651,37 @@ pub async fn provider_http(
 
 #[cfg(test)]
 mod send_source_tests {
+
+    #[test]
+    fn external_call_log_card_folds_or_attaches_the_complete_text_without_mentions() {
+        let short = "질문\n@everyone *문장* 🐱";
+        let medium = short.repeat(30);
+        let long = short.repeat(200);
+        let (card, header, file) = super::external_log_card(short, "ra_test0", "외부 질문");
+        assert_eq!(card["allowed_mentions"]["parse"], serde_json::json!([]));
+        assert_eq!(card["nonce"], "ra_test0");
+        assert_eq!(card["enforce_nonce"], true);
+        assert_eq!(card["components"][0]["components"][0]["content"], header);
+        assert_eq!(card["components"][0]["components"][1]["content"], short);
+        assert!(file.is_none());
+        let (folded, marked, file) = super::external_log_card(&medium, "ra_test0", "외부 답변");
+        let item = &folded["components"][0]["components"][1]["items"][0];
+        assert_eq!(item["expanded"], false);
+        assert_eq!(item["components"][0]["content"], medium);
+        assert!(file.is_none());
+        assert_ne!(
+            marked,
+            super::external_log_card(&(medium.clone() + "!"), "ra_test0", "외부 답변").1
+        );
+        let (attached, _, file) = super::external_log_card(&long, "ra_test0", "외부 질문");
+        let item = &attached["components"][0]["components"][1]["items"][0];
+        assert_eq!(
+            item["components"][0]["file"]["url"],
+            "attachment://external-log.txt"
+        );
+        assert_eq!(file.as_deref(), Some(long.as_bytes()));
+    }
+
     use super::{
         is_allowed_send_source_for, rejects_untrusted_message_outbox_delivery_id,
         routine_hint_authorizes,
@@ -574,10 +702,17 @@ mod send_source_tests {
             "type":"rich", "title":"접수 확인", "color":0x3498DB, "description":text
         }]);
         mock.seed_history_message(message);
-        let (proxy, gateway, server) = discord::start(mock).await;
+        let long = "외부 질문 확인용 내용\n".repeat(240);
+        let (card, _, _) = super::external_log_card(&long, "ra_fixture0", "외부 질문");
+        let mut message = discord::history_message_json(43, "", true);
+        message["components"] = card["components"].clone();
+        message["flags"] = card["flags"].clone();
+        message["nonce"] = card["nonce"].clone();
+        mock.seed_history_message(message);
+        let (proxy, gateway, server) = discord::start(mock.clone()).await;
         let ctx = discord::serenity_context(proxy, gateway).await;
         let result = super::mailbox_receipt(
-            ctx.http,
+            ctx.http.clone(),
             (discord::CHANNEL_ID, discord::BOT_ID),
             &text,
             "n1",
@@ -586,8 +721,23 @@ mod send_source_tests {
             None,
         )
         .await;
-        server.abort();
         assert_eq!(result, Ok("42".to_owned()));
+        for _ in 0..2 {
+            assert_eq!(
+                super::mailbox_external_log_receipt(
+                    ctx.http.clone(),
+                    (discord::CHANNEL_ID, discord::BOT_ID),
+                    &long,
+                    "ra_fixture0",
+                    Some(chrono::DateTime::UNIX_EPOCH),
+                    "외부 질문"
+                )
+                .await,
+                Ok("43".to_owned())
+            );
+        }
+        assert!(mock.channel_posts.lock().unwrap().is_empty());
+        server.abort();
     }
 
     #[test]

@@ -5,47 +5,20 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+mod error;
 mod grokbot;
 mod loopback;
 mod store;
 pub mod work;
+pub use error::Error;
 pub use loopback::{is_home, run, sweep};
 pub use store::{
-    Destination, PICKED_UP, PULL_PROGRESS, PULL_RECEIPT, PullDisplay, accept, answer, ask,
-    destination, finish_pull_display, lock_pull_display, remember_pull_receipt,
+    ASK_LOG_FINAL, ASK_LOG_REQUEST, Destination, PICKED_UP, PULL_PROGRESS, PULL_RECEIPT,
+    PullDisplay, accept, answer, ask, ask_logged, destination, finish_pull_display,
+    lock_pull_display, remember_pull_receipt,
 };
 
 pub const WAKE_TARGET: &str = "remote-agent-mailbox";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
-    #[error("invalid remote agent input")]
-    InvalidInput,
-    #[error("remote agent request is not accessible")]
-    Denied,
-    #[error("remote agent question contains a credential")]
-    Secret,
-    #[error("another question to the remote agent is still open")]
-    Busy,
-    #[error("remote agent request expired")]
-    Expired,
-    #[error("remote agent request conflicts with the existing record")]
-    Conflict,
-    #[error("remote agent storage unavailable")]
-    Storage,
-}
-
-impl From<sqlx::Error> for Error {
-    fn from(_: sqlx::Error) -> Self {
-        Self::Storage
-    }
-}
-
-impl From<crate::services::message_outbox::OutboxEnqueueError> for Error {
-    fn from(_: crate::services::message_outbox::OutboxEnqueueError) -> Self {
-        Self::Storage
-    }
-}
 
 pub struct NewRequest<'a> {
     pub human_author: bool,

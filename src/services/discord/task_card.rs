@@ -256,10 +256,13 @@ async fn history_page(
             .map_err(classify_serenity_history_error)?;
     messages
         .into_iter()
-        .map(|raw| {
+        .map(|mut raw| {
             let text = raw["components"][0]["components"][0]["content"]
                 .as_str()
                 .map(str::to_owned);
+            if raw.get("components").is_some() {
+                raw["components"] = serde_json::json!([]);
+            }
             let message: serenity::Message = serde_json::from_value(raw)
                 .map_err(|e| CardPostReconcile::Permanent(e.to_string()))?;
             let created_at = DateTime::from_timestamp_millis(message.timestamp.timestamp_millis())
