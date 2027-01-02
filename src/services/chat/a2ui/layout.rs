@@ -7,7 +7,7 @@ use super::surface::{
 use crate::domain::message_split::byte_index_at_discord_message_units;
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
@@ -448,6 +448,123 @@ impl Part {
 }
 
 impl Layout<'_> {
+    pub(super) fn selected_labels(&self, surface: &Surface, node: &Value) -> Vec<&str> {
+        let mut names = Vec::new();
+        let mut seen = HashSet::new();
+        for menu in &self.mounted {
+            let Face::Picker { options, .. } = &menu.face else {
+                continue;
+            };
+            let path = menu.node["value"]["@path"].as_str().unwrap_or_default();
+            if !seen.insert(path) {
+                continue;
+            }
+            let selected = surface.model.pointer(path).and_then(Value::as_array);
+            for (i, value) in selected.into_iter().flatten().enumerate() {
+                if sends(node, &format!("{path}/{i}/"))
+                    && let Some(option) = options
+                        .iter()
+                        .find(|o| value.as_str() == Some(o.value.as_str()))
+                {
+                    names.push(option.label.as_str());
+                }
+            }
+        }
+        names
+    }
+
+    pub(super) fn prompt_text(
+        &self,
+        surface: &Surface,
+        index: usize,
+        action: &Value,
+    ) -> Option<String> {
+        let mounted = self.mounted.get(index)?;
+        match &mounted.face {
+            Face::Button { label, .. } => {
+                let user_message = action["action"]["userMessage"]
+                    .as_str()
+                    .filter(|s| !s.is_empty());
+                let head = user_message.unwrap_or(label.as_str());
+                let choices = self.selected_labels(surface, mounted.node);
+                let extras = if user_message.is_some() {
+                    Vec::new()
+                } else {
+                    self.explicit_context_details(mounted.node, &action["action"]["context"])
+                };
+                let text = if choices.is_empty() {
+                    head.to_owned()
+                } else {
+                    format!("{head}: {}", choices.join(", "))
+                };
+                Some(if extras.is_empty() {
+                    text
+                } else {
+                    format!("{text} ({})", extras.join(", "))
+                })
+            }
+            Face::Picker { label, options, .. } => {
+                let path = mounted.node["value"]["@path"].as_str().unwrap_or_default();
+                let selected = surface.model.pointer(path).and_then(Value::as_array)?;
+                let chosen: Vec<_> = selected
+                    .iter()
+                    .filter_map(|value| {
+                        let raw = value.as_str()?;
+                        options
+                            .iter()
+                            .find(|option| option.value == raw)
+                            .map(|option| option.label.as_str())
+                            .or(Some(raw))
+                    })
+                    .collect();
+                if chosen.is_empty() {
+                    return None;
+                }
+                let picked = chosen.join(", ");
+                Some(match label {
+                    Some(title) => format!("{title}: {picked}"),
+                    None => picked,
+                })
+            }
+        }
+    }
+
+    fn explicit_context_details(&self, node: &Value, resolved: &Value) -> Vec<String> {
+        let Some(raw_ctx) = node["action"]["event"]
+            .get("context")
+            .and_then(Value::as_object)
+        else {
+            return Vec::new();
+        };
+        let mut details = Vec::new();
+        for (key, raw_value) in raw_ctx {
+            if let Some(path) = raw_value["@path"].as_str()
+                && self.path_targets_picker(path)
+            {
+                continue;
+            }
+            if let Some(value) = resolved.get(key).and_then(control::plain_value) {
+                details.push(format!("{key}: {value}"));
+            }
+        }
+        details
+    }
+
+    fn path_targets_picker(&self, path: &str) -> bool {
+        let covers = |outer: &str, inner: &str| {
+            outer == inner
+                || inner
+                    .strip_prefix(if outer == "/" { "" } else { outer })
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        self.mounted.iter().any(|menu| {
+            matches!(menu.face, Face::Picker { .. })
+                && menu.node["value"]["@path"]
+                    .as_str()
+                    .is_some_and(|menu_path| covers(path, menu_path) || covers(menu_path, path))
+        })
+    }
+
     pub(crate) fn status_line(&self, surface: &Surface, phase: Phase<'_>) -> Option<String> {
         if self.count >= COMPONENT_LIMIT {
             return None;
@@ -455,23 +572,7 @@ impl Layout<'_> {
         let mut line = match phase {
             Phase::Pressed(word, index) if index < self.mounted.len() => {
                 let mounted = &self.mounted[index];
-                let mut names = Vec::new();
-                for menu in &self.mounted {
-                    let Face::Picker { options, .. } = &menu.face else {
-                        continue;
-                    };
-                    let path = menu.node["value"]["@path"].as_str().unwrap_or_default();
-                    let selected = surface.model.pointer(path).and_then(Value::as_array);
-                    for (i, value) in selected.into_iter().flatten().enumerate() {
-                        if sends(mounted.node, &format!("{path}/{i}/"))
-                            && let Some(option) = options
-                                .iter()
-                                .find(|o| value.as_str() == Some(o.value.as_str()))
-                        {
-                            names.push(option.label.as_str());
-                        }
-                    }
-                }
+                let mut names = self.selected_labels(surface, mounted.node);
                 if names.is_empty()
                     && let Face::Button { label, .. } = &mounted.face
                 {

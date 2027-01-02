@@ -391,6 +391,26 @@ fn variant(value: Option<&Value>, default: &str, alternative: &str) -> Result<bo
     }
 }
 
+pub(super) fn plain_value(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Bool(v) => Some(v.to_string()),
+        Value::Number(v) => Some(v.to_string()),
+        Value::String(v) => (!v.is_empty()).then(|| v.clone()),
+        Value::Array(items) => {
+            let parts: Vec<_> = items.iter().filter_map(plain_value).collect();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        }
+        Value::Object(map) => {
+            let parts: Vec<_> = map
+                .iter()
+                .filter_map(|(k, v)| plain_value(v).map(|v| format!("{k}: {v}")))
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(", "))
+        }
+    }
+}
+
 pub(super) fn limited(value: &Value, limit: usize) -> Result<&str, SurfaceError> {
     let value = text(value)?;
     if value.encode_utf16().count() > limit {

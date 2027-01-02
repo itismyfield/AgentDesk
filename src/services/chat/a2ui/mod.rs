@@ -71,6 +71,12 @@ impl Surface {
             .position(|m| m.node["id"] == component)
     }
 
+    pub fn prompt_text(&self, index: usize, action: &Value) -> Option<String> {
+        self.layout(!self.publication)
+            .ok()?
+            .prompt_text(self, index, action)
+    }
+
     pub fn activate(
         &mut self,
         index: usize,

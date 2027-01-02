@@ -1475,6 +1475,12 @@ async fn same_messenger_contract(
         input.contains(&format!("\"channel_id\":\"{channel}\"")),
         "{input}"
     );
+    assert!(
+        input.contains("\"text\":\"진행\"")
+            && !input.contains("surfaceId")
+            && !input.contains("sourceComponentId"),
+        "{input}"
+    );
     let [drawn] = board.all().try_into().ok().unwrap();
     assert!(drawn.edits > 0 && drawn.text != "고를 글");
     let state: (String, String, bool) = sqlx::query_as(
@@ -1587,5 +1593,178 @@ async fn messenger_contract_holds_for_lettered_ids_and_4000_units_pg() {
     let channel = lettered::key(lettered::ROOM).into();
     same_messenger_contract(&shared, &board, (channel, lettered::ROOM)).await;
     shared.pg_pool.as_ref().unwrap().close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn card_click_prompt_omits_internal_identifiers_and_keeps_human_text_pg() {
+    use super::receipt::{At, By, Receipt, accept, open};
+    use crate::db::chat_cards;
+    use crate::domain::ids::{ChannelId, MessageId};
+    use crate::services::chat::a2ui::OPENUI;
+    use crate::services::chat::questions::Input;
+    use serde_json::{Value, json};
+
+    let (db, shared) = contract_database().await;
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let provider = shared.provider.as_str();
+    let card = |id: &str, model: Value, components: Value| {
+        json!({"version":"1.0","createSurface":{"surfaceId":id,"catalogId":OPENUI,
+            "oneShot":true,"dataModel":model,"components":components}})
+    };
+    let button = |sid: &str, cid: &str, label: &str, event: Value| {
+        card(
+            sid,
+            json!({}),
+            json!([{"id":"root","component":"Card","children":[cid]},
+                {"id":cid,"component":"Button","child":"l","action":{"event":event}},
+                {"id":"l","component":"Text","text":label}]),
+        )
+    };
+    async fn press(
+        pool: &sqlx::PgPool,
+        p: &str,
+        at: At<'_>,
+        by: By<'_>,
+        input: Input,
+    ) -> Option<String> {
+        let card = open(pool, at, p, |_, _| true).await.unwrap().unwrap();
+        assert!(
+            matches!(accept(pool, by, card, input).await.unwrap(), Receipt::Recorded(o) if o == at.token)
+        );
+        let row: Option<Value> = sqlx::query_scalar(
+            "SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1",
+        )
+        .bind(at.token)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        row.and_then(|v| v["text"].as_str().map(str::to_owned))
+    }
+    let loc = |token, revision, index, ch, msg| At {
+        token,
+        revision,
+        index,
+        channel: ChannelId::new(ch),
+        message: MessageId::new(msg),
+    };
+
+    let cases = [
+        (
+            (41, None, 101),
+            button(
+                "deploy-surface",
+                "confirm-btn",
+                "배포 진행",
+                json!({"name":"deploy_confirm"}),
+            ),
+            By::Discord(9),
+            Input::Button,
+            "배포 진행",
+        ),
+        (
+            (42, Some(41), 102),
+            button(
+                "review-surface",
+                "approve-btn",
+                "승인",
+                json!({"name":"approve_event","userMessage":"지금 머지해 주세요"}),
+            ),
+            By::App {
+                owner: 9,
+                request: "req-1",
+            },
+            Input::Button,
+            "지금 머지해 주세요",
+        ),
+        (
+            (41, None, 104),
+            button(
+                "retry-surface",
+                "retry-btn",
+                "다시 실행",
+                json!({"name":"retry_run","context":{"target":"staging","step":2}}),
+            ),
+            By::Discord(9),
+            Input::Button,
+            "다시 실행 (step: 2, target: staging)",
+        ),
+        (
+            (41, None, 105),
+            card(
+                "choice-surface",
+                json!({"reason":[]}),
+                json!([{"id":"root","component":"Card","children":["reason-pick"]},{"id":"reason-pick","component":"Select","label":"사유","submitOnSelect":true,"value":{"@path":"/reason"},"options":[{"label":"일정 변경","value":"reschedule"}]}]),
+            ),
+            By::Discord(9),
+            Input::Choice {
+                values: vec!["reschedule".into()],
+            },
+            "사유: 일정 변경",
+        ),
+    ];
+    let mut texts = Vec::new();
+    for (place, body, by, input, expected) in cases {
+        let tok = uuid::Uuid::new_v4().simple().to_string();
+        chat_cards::publish(pool, &tok, place, ("relay", provider), body)
+            .await
+            .unwrap();
+        let text = press(pool, provider, loc(&tok, 0, 0, place.0, place.2), by, input)
+            .await
+            .unwrap();
+        assert_eq!(text, expected);
+        texts.push(text);
+    }
+
+    let tok = uuid::Uuid::new_v4().simple().to_string();
+    let pick = card(
+        "pick-surface",
+        json!({"cities":[]}),
+        json!([
+            {"id":"root","component":"Card","children":["pick","send-btn"]},
+            {"id":"pick","component":"Select","variant":"multipleSelection","submitOnSelect":false,"value":{"@path":"/cities"},"options":[{"label":"서울","value":"v-seoul"},{"label":"부산","value":"v-busan"}]},
+            {"id":"send-btn","component":"Button","child":"l","action":{"event":{"name":"send_city"}}},
+            {"id":"l","component":"Text","text":"보내기"}
+        ]),
+    );
+    chat_cards::publish(pool, &tok, (41, None, 103), ("relay", provider), pick)
+        .await
+        .unwrap();
+    let sel = Input::Choice {
+        values: vec!["v-seoul".into(), "v-busan".into()],
+    };
+    assert_eq!(
+        press(
+            pool,
+            provider,
+            loc(&tok, 0, 0, 41, 103),
+            By::Discord(9),
+            sel
+        )
+        .await,
+        None
+    );
+    let pick_text = press(
+        pool,
+        provider,
+        loc(&tok, 1, 1, 41, 103),
+        By::Discord(9),
+        Input::Button,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pick_text, "보내기: 서울, 부산");
+    texts.push(pick_text);
+
+    let leaked = "surfaceId sourceComponentId \"version\" deploy-surface confirm-btn deploy_confirm \
+        review-surface approve-btn approve_event pick-surface send-btn send_city v-seoul \
+        retry-surface retry-btn retry_run choice-surface reason-pick";
+    assert!(
+        texts
+            .iter()
+            .all(|t| leaked.split_whitespace().all(|w| !t.contains(w))),
+        "{texts:?}"
+    );
+    pool.close().await;
     db.drop().await;
 }

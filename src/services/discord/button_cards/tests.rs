@@ -165,8 +165,7 @@ async fn menu_roundtrip() {
     let delivered = f.mock.lock().unwrap().inputs.clone();
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0]["channel_id"], "42");
-    let action: Value = serde_json::from_str(delivered[0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(action["action"]["name"], "b");
+    assert_eq!(delivered[0]["text"], "B");
     f.finish().await;
 }
 
@@ -981,8 +980,7 @@ async fn reusable_card_second_action_uses_new_revision() {
     let shown = json!(f.parts()).to_string();
     assert!(shown.contains(&format!("a2c:{}:3:3", f.token)));
     assert!(shown.contains("\"default\":true"));
-    let sent = f.mock.lock().unwrap().inputs[2]["text"].to_string();
-    assert!(sent.contains("select"));
+    assert_eq!(f.mock.lock().unwrap().inputs[2]["text"], "Yes");
     f.finish().await;
 }
 
