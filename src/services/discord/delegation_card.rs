@@ -17,7 +17,10 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::message_split::{
     byte_index_at_discord_message_units as unit_end, discord_message_units as units,
 };
-use crate::domain::outbound::{alert_origin::mailbox_content, outbox::CardNotice};
+use crate::domain::outbound::{
+    alert_origin::mailbox_content,
+    outbox::{AWAY, CardNotice},
+};
 use crate::services::agents::delegation::{
     Actor, CARD_TEXT_LIMIT, Click, Delegation, DelegationControl, DelegationOrigin, RequestStage,
     card_status, click_reply, parse_click, recorded_request, request_stage, request_stage_label,
