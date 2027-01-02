@@ -3,8 +3,9 @@ mod card;
 mod driver;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::window_list;
-pub(crate) use driver::release_terminal;
+pub(crate) use driver::{is_browser_window, release_terminal};
 mod error;
+pub(crate) use error::BROWSER_TARGET_REQUIRED;
 mod store;
 #[cfg(test)]
 pub(super) mod tests;
@@ -307,6 +308,29 @@ pub(crate) fn handoff_reason<'a>(
     }
 }
 
+async fn preflight_card(
+    desktop: &driver::Desktop,
+    args: &Value,
+    pid: i32,
+    has_target: bool,
+    known_app: Option<&str>,
+) -> axum::response::Result<()> {
+    let window_row = desktop.check_visible_unobstructed(args).await?;
+    if has_target {
+        return Ok(());
+    }
+    let fetched_app = if known_app.is_none() && !driver::is_browser_window(&window_row, None) {
+        desktop.backend.app_name(pid).await.ok()
+    } else {
+        None
+    };
+    let app_name = known_app.or(fetched_app.as_deref());
+    if driver::is_browser_window(&window_row, app_name) {
+        return Err(HandoffError::BrowserTargetRequired.into());
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
@@ -452,7 +476,17 @@ async fn create(
             let (url, mut footer) = if let Some(request) = &request
                 && desktop.available().await?
             {
-                desktop.check(&args, space.as_mut()).await?;
+                preflight_card(
+                    desktop,
+                    &args,
+                    pid,
+                    body.expect_text.is_some() || space.is_some(),
+                    None,
+                )
+                .await?;
+                if let Some(space) = space.as_mut() {
+                    desktop.check_space(space).await?;
+                }
                 let base = card_origin(&state, &pool, desktop).await.ok_or(
                     HandoffError::Remote(
                         "화면을 열 허브 주소를 찾지 못했어요. 허브가 켜져 있는지 확인해 주세요.",
@@ -463,6 +497,11 @@ async fn create(
                     pid,
                     window_id,
                     space: space.take(),
+                    expect_text: body
+                        .expect_text
+                        .as_deref()
+                        .map(str::trim)
+                        .map(str::to_owned),
                     terminal: session.terminal.clone(),
                 });
                 (
@@ -475,10 +514,20 @@ async fn create(
                 )
             } else {
                 let base = named_host(base.ok_or(NodeNotServing)?, desktop).await;
+                let app = desktop.backend.app_name(pid).await?;
+                if request.is_some() {
+                    preflight_card(
+                        desktop,
+                        &args,
+                        pid,
+                        body.expect_text.is_some() || space.is_some(),
+                        Some(&app),
+                    )
+                    .await?;
+                }
                 if let Some(space) = &mut space {
                     tokio::time::sleep_until(desktop.show_space(&args, space).await?).await;
                 }
-                let app = desktop.backend.app_name(pid).await?;
                 session.capture = Some(desktop.backend.check_window(pid, window_id).await?);
                 args["include_accessibility_tree"] = json!(false);
                 args["max_image_dimension"] = json!(0);
