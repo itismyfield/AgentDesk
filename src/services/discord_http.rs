@@ -297,8 +297,5 @@ mod tests {
             conns, 1,
             "discord reqwest client did not reuse connection pool: accepted_connections={conns}/10 build_100_us={build_100_us}"
         );
-        panic!(
-            "AFTER_MEASURED[discord_http] accepted_connections={conns}/10 build_100_us={build_100_us}"
-        );
     }
 }

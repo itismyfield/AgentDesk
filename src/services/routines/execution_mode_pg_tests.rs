@@ -1184,6 +1184,7 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
 async fn routine_card_post_and_refresh_do_not_hold_pg_advisory_locks_during_http_pg() {
     use crate::services::chat::delegation_card::{post_routine_card, refresh_routine_cards};
     use crate::services::routines::discord_port::RoutineCardNotice;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::http::{Method, Uri};
     use axum::response::IntoResponse;
     use poise::serenity_prelude::HttpBuilder;
@@ -1297,9 +1298,7 @@ async fn routine_card_post_and_refresh_do_not_hold_pg_advisory_locks_during_http
 
     let (post_res, (post_locks, post_checked_out)) =
         tokio::join!(post_routine_card(&http, PARENT, notice), async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), post_entered.notified())
-                .await
-                .expect("routine card POST entered");
+            await_within(post_entered.notified(), WAIT_CAP).await;
             let stats = sample_pg(&observer, &pool).await;
             post_release.notify_one();
             stats
@@ -1330,9 +1329,7 @@ async fn routine_card_post_and_refresh_do_not_hold_pg_advisory_locks_during_http
 
     let (refresh_res, (refresh_locks, refresh_checked_out)) =
         tokio::join!(refresh_routine_cards(&registry, &pool), async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), patch_entered.notified())
-                .await
-                .expect("routine card PATCH entered");
+            await_within(patch_entered.notified(), WAIT_CAP).await;
             let stats = sample_pg(&observer, &pool).await;
             patch_release.notify_one();
             stats

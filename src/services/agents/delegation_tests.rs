@@ -1970,6 +1970,7 @@ async fn failed_requester_wakes_retry_without_another_notification_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn delegation_edit_and_wake_do_not_hold_pg_advisory_locks_during_network_calls_pg() {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use tokio::sync::Notify;
@@ -2063,9 +2064,7 @@ async fn delegation_edit_and_wake_do_not_hold_pg_advisory_locks_during_network_c
     let (edit_res, (edit_locks, edit_idle_in_tx, edit_checked_out)) = tokio::join!(
         check_delegations(&pool, Some(&waker), |_, _, _| {}),
         async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), edit_entered.notified())
-                .await
-                .expect("waker.edit entered");
+            await_within(edit_entered.notified(), WAIT_CAP).await;
             let stats = sample_pg(&observer, &pool).await;
             edit_release.notify_one();
             stats
@@ -2091,9 +2090,7 @@ async fn delegation_edit_and_wake_do_not_hold_pg_advisory_locks_during_network_c
     let (wake_res, (wake_locks, wake_idle_in_tx, wake_checked_out)) = tokio::join!(
         wake_requester(&pool, &waker, &wake_origin, wake_worker, &wake_state),
         async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), wake_entered.notified())
-                .await
-                .expect("waker.wake entered");
+            await_within(wake_entered.notified(), WAIT_CAP).await;
             let stats = sample_pg(&observer, &pool).await;
             wake_release.notify_one();
             stats
