@@ -20,6 +20,15 @@ ITEMS = {"fn", "struct", "enum", "union", "trait", "type", "const", "static"}
 SDK_PACKAGES = {"serenity", "poise", "adk-discord"}
 SDK_MANIFESTS = {"Cargo.toml", "crates/adk-chat/Cargo.toml", "crates/adk-discord/Cargo.toml"}
 CARD_ANSWER_ROUTE = re.compile(r"src/server/routes/(?:mobile|agents_turn_deliver)(?:/.+)?\.rs")
+DISCORD_ENTRY_POINTS = (
+    "src/cli/direct.rs",
+    "src/cli/discord_channel_create.rs",
+    "src/cli/discord_thread_archive.rs",
+    "src/cli/discord_thread_create.rs",
+    "src/server/routes/discord.rs",
+    "src/server/routes/desktop_handoff/card.rs",
+    "src/server/outbox_actionable_delivery/routing_notice.rs",
+)
 CARD_ANSWER_FORBIDDEN = ("adk_discord", "services::discord", "chat::button_cards", "chat::session_choice")
 COMMON_CARD_FORBIDDEN = ("DiscordMessage", "discord_a2ui", "adk_discord", "services::discord",
                          "poise", "serenity", "serenity_prelude")
@@ -653,10 +662,31 @@ def sdk_declarations(repo):
                         relative not in SDK_MANIFESTS or package == "adk-discord"
                     ):
                         yield relative, f"Discord SDK `{package}` declared in {section} as `{name}`"
+    yield from _discord_entry_points(repo)
     yield from _card_answer_reaches(repo)
     yield from _common_input_reaches(repo)
     yield from _common_card_reaches(repo)
     yield from _common_outbound_reaches(repo)
+
+
+def _discord_entry_points(repo):
+    forbidden = {"poise", "serenity", "serenity_prelude", "discord_http", "reqwest",
+                 "discord_api_base_url", "build_discord_reqwest_client", "discord_api_url", "HttpOutbound"}
+    for relative in DISCORD_ENTRY_POINTS:
+        source = repo / relative
+        if not source.is_file():
+            continue
+        tokens = production_tokens(source) or []
+        if any("::chat::http::" in f"::{path}::" for path in _written_paths(tokens)):
+            yield relative, "direct chat HTTP outside adk-discord"
+            continue
+        for token in tokens:
+            if token.kind == "ident" and token.value in forbidden:
+                yield relative, f"direct Discord access outside adk-discord: `{token.value}`"
+                break
+            if token.kind == "string" and re.search(r"discord(?:app)?\.com/api\b", token.value):
+                yield relative, "direct Discord API URL outside adk-discord"
+                break
 
 
 def _written_paths(tokens):

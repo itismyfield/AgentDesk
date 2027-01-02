@@ -480,6 +480,36 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             self.write(root, files)
             self.assertEqual(set(sdk_declarations(root)), expected)
 
+    def test_top_level_discord_calls_must_use_adapter(self) -> None:
+        with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
+            from audit_maintainability.checks.module_layers import sdk_declarations
+
+        rejected = {
+            "src/cli/direct.rs": "fn delete(id: u64) { poise::serenity_prelude::ChannelId::new(id); }",
+            "src/cli/discord_channel_create.rs": "use poise::serenity_prelude as sdk;",
+            "src/cli/discord_thread_archive.rs": "use serenity::http::{Request, Route};",
+            "src/cli/discord_thread_create.rs": "use poise::{serenity_prelude as serenity};",
+            "src/server/routes/discord.rs": "use adk_runtime::services::discord_http::discord_api_base_url;",
+            "src/server/routes/desktop_handoff/card.rs":
+                'async fn edit() { reqwest::get("https://discord.com/api/v10/channels/1").await; }',
+            "src/server/outbox_actionable_delivery/routing_notice.rs":
+                "fn pull(http: std::sync::Arc<poise::serenity_prelude::Http>) {}",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write(root, rejected)
+            self.assertEqual({path for path, _ in sdk_declarations(root)}, set(rejected))
+            self.write(root, {
+                **dict.fromkeys(rejected, (
+                    "use adk_discord::channels;\n"
+                    "// use serenity::http::Request;\n"
+                    '#[cfg(test)] mod tests { use poise::serenity_prelude::HttpBuilder; '
+                    'const API: &str = "https://discord.com/api/v10"; }\n'
+                )),
+                "src/adk_discord_lib.rs": "use poise::serenity_prelude::Http;",
+            })
+            self.assertEqual(set(sdk_declarations(root)), set())
+
     def test_common_outbound_rejects_discord_payload_and_links(self) -> None:
         with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
             from audit_maintainability.checks.module_layers import sdk_declarations
@@ -582,18 +612,17 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             "    let literal = HttpOutbound { client, token, discord_api_base };\n"
             "}\n"
         )
-        rejected = ("src/services/chat/probe.rs", "crates/adk-chat/src/probe.rs")
+        rejected = ("src/services/chat/probe.rs", "crates/adk-chat/src/probe.rs", "src/server/routes/discord.rs")
         allowed = (
             "src/services/discord/probe.rs",
             "src/services/discord_http.rs",
-            "src/server/routes/discord.rs",
         )
         rc, output = self.run_boundary({name: source for name in (*rejected, *allowed)})
         self.assertEqual(rc, 1, output)
         for path in rejected:
             for line in (2, 3, 4, 5, 6):
                 self.assertIn(f"{path}:{line}: raw Discord HTTP outside src/services/discord", output)
-        self.assertEqual(output.count("raw Discord HTTP outside"), 10, output)
+        self.assertEqual(output.count("raw Discord HTTP outside"), 5 * len(rejected), output)
 
 
 class UnwrapPanicAuditTests(AuditRepoCase):

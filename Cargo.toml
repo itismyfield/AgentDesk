@@ -107,7 +107,6 @@ sysinfo = { version = "0.37", default-features = false, features = ["system", "d
 unicode-width = "0.2"
 regex = "1"
 pulldown-cmark = "0.9.6"
-unicode-normalization = "0.1"
 
 # From RCC — crypto/encoding
 base64 = "0.22"

@@ -33,7 +33,6 @@ direct_discord_sends = [
   # HTTP status / Discord error code into a string on edit failures.
   "src/services/issue_announcements.rs#direct_discord_sends:a3617f8ec5ac540f",
   # Raw HTTP callers that move into the Discord crate in the last #13121 slice.
-  "src/server/routes/discord.rs#raw_discord_http:3b9c358f36f0a31b",
   "src/services/issue_announcements.rs#raw_discord_http:3b9c358f36f0a31b",
   "src/services/onboarding/channel.rs#raw_discord_http:3b9c358f36f0a31b",
   "src/services/onboarding/mod.rs#raw_discord_http:3b9c358f36f0a31b",
