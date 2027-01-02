@@ -366,7 +366,7 @@ async fn mobile_card_answer_is_taken_once_and_only_while_cards_are_open_pg() {
     assert_eq!(refused(&other), (409, "card_changed"));
     let (revision, state, payload) = rig.pending(&large).await;
     assert_eq!((revision, state.as_str()), (2, "pending"));
-    assert!(payload["text"].as_str().unwrap().contains("v29"));
+    assert_eq!(payload["text"], "send: 선택 29");
 
     let parts = rig
         .card(5, Some("card"), None, component_card.clone())

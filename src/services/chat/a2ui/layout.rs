@@ -7,7 +7,7 @@ use super::surface::{
 use crate::domain::message_split::byte_index_at_discord_message_units;
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
@@ -448,6 +448,147 @@ impl Part {
 }
 
 impl Layout<'_> {
+    pub(super) fn selected_labels(&self, surface: &Surface, node: &Value) -> Vec<&str> {
+        let mut names = Vec::new();
+        let mut seen = HashSet::new();
+        for menu in &self.mounted {
+            let Face::Picker { options, .. } = &menu.face else {
+                continue;
+            };
+            let path = menu.node["value"]["@path"].as_str().unwrap_or_default();
+            if !seen.insert(path) {
+                continue;
+            }
+            let selected = surface.model.pointer(path).and_then(Value::as_array);
+            for (i, value) in selected.into_iter().flatten().enumerate() {
+                if sends(node, &format!("{path}/{i}/"))
+                    && let Some(option) = options
+                        .iter()
+                        .find(|o| value.as_str() == Some(o.value.as_str()))
+                {
+                    names.push(option.label.as_str());
+                }
+            }
+        }
+        names
+    }
+
+    pub(super) fn prompt_text(
+        &self,
+        surface: &Surface,
+        index: usize,
+        action: &Value,
+    ) -> Option<String> {
+        let mounted = self.mounted.get(index)?;
+        match &mounted.face {
+            Face::Button { label, .. } => {
+                let user_message = action["action"]["userMessage"]
+                    .as_str()
+                    .filter(|s| !s.is_empty());
+                let head = user_message.unwrap_or(label.as_str());
+                let choices = self.selected_labels(surface, mounted.node);
+                let text = if choices.is_empty() {
+                    head.to_owned()
+                } else {
+                    format!("{head}: {}", choices.join(", "))
+                };
+                let extras = self.explicit_context_details(
+                    mounted.node,
+                    &action["action"]["context"],
+                    &text,
+                    user_message.is_some(),
+                );
+                Some(if extras.is_empty() {
+                    text
+                } else {
+                    format!("{text} ({})", extras.join(", "))
+                })
+            }
+            Face::Picker { label, options, .. } => {
+                let path = mounted.node["value"]["@path"].as_str().unwrap_or_default();
+                let selected = surface.model.pointer(path).and_then(Value::as_array)?;
+                let chosen: Vec<_> = selected
+                    .iter()
+                    .filter_map(|value| {
+                        let raw = value.as_str()?;
+                        options
+                            .iter()
+                            .find(|option| option.value == raw)
+                            .map(|option| option.label.as_str())
+                            .or(Some(raw))
+                    })
+                    .collect();
+                if chosen.is_empty() {
+                    return None;
+                }
+                let picked = chosen.join(", ");
+                Some(match label {
+                    Some(title) => format!("{title}: {picked}"),
+                    None => picked,
+                })
+            }
+        }
+    }
+
+    fn explicit_context_details(
+        &self,
+        node: &Value,
+        resolved: &Value,
+        shown: &str,
+        has_user_message: bool,
+    ) -> Vec<String> {
+        let Some(raw_ctx) = node["action"]["event"]
+            .get("context")
+            .and_then(Value::as_object)
+        else {
+            return Vec::new();
+        };
+        let message_path = has_user_message
+            .then(|| {
+                node["action"]["event"]
+                    .get("userMessage")
+                    .and_then(|value| value["@path"].as_str())
+            })
+            .flatten();
+        let mut details = Vec::new();
+        for (key, raw_value) in raw_ctx {
+            if let Some(path) = raw_value["@path"].as_str()
+                && (self.path_targets_picker(path) || message_path == Some(path))
+            {
+                continue;
+            }
+            let Some(resolved_value) = resolved.get(key) else {
+                continue;
+            };
+            let Some(value) = control::plain_value(resolved_value) else {
+                continue;
+            };
+            let detail = format!("{key}: {value}");
+            if mentions_value(shown, &detail)
+                || (!resolved_value.is_boolean() && mentions_value(shown, &value))
+            {
+                continue;
+            }
+            details.push(detail);
+        }
+        details
+    }
+
+    fn path_targets_picker(&self, path: &str) -> bool {
+        let covers = |outer: &str, inner: &str| {
+            outer == inner
+                || inner
+                    .strip_prefix(if outer == "/" { "" } else { outer })
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        self.mounted.iter().any(|menu| {
+            matches!(menu.face, Face::Picker { .. })
+                && menu.node["value"]["@path"]
+                    .as_str()
+                    .is_some_and(|menu_path| covers(path, menu_path) || covers(menu_path, path))
+        })
+    }
+
     pub(crate) fn status_line(&self, surface: &Surface, phase: Phase<'_>) -> Option<String> {
         if self.count >= COMPONENT_LIMIT {
             return None;
@@ -455,23 +596,7 @@ impl Layout<'_> {
         let mut line = match phase {
             Phase::Pressed(word, index) if index < self.mounted.len() => {
                 let mounted = &self.mounted[index];
-                let mut names = Vec::new();
-                for menu in &self.mounted {
-                    let Face::Picker { options, .. } = &menu.face else {
-                        continue;
-                    };
-                    let path = menu.node["value"]["@path"].as_str().unwrap_or_default();
-                    let selected = surface.model.pointer(path).and_then(Value::as_array);
-                    for (i, value) in selected.into_iter().flatten().enumerate() {
-                        if sends(mounted.node, &format!("{path}/{i}/"))
-                            && let Some(option) = options
-                                .iter()
-                                .find(|o| value.as_str() == Some(o.value.as_str()))
-                        {
-                            names.push(option.label.as_str());
-                        }
-                    }
-                }
+                let mut names = self.selected_labels(surface, mounted.node);
                 if names.is_empty()
                     && let Face::Button { label, .. } = &mounted.face
                 {
@@ -499,6 +624,47 @@ fn sends(node: &Value, choice: &str) -> bool {
         .filter_map(|v| v["@path"].as_str());
     let mut rests = paths.filter_map(|p| choice.strip_prefix(if p == "/" { "" } else { p }));
     rests.any(|rest| rest.starts_with('/')) || (node["component"] == "Button" && context.is_null())
+}
+
+fn mentions_value(haystack: &str, needle: &str) -> bool {
+    let needle = needle.trim();
+    let (Some(first), Some(last)) = (needle.chars().next(), needle.chars().next_back()) else {
+        return false;
+    };
+    let numeric = needle.chars().all(|c| c.is_ascii_digit());
+    let glued_before = |adj: Option<char>| {
+        adj.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+    };
+    let glued_after = |adj: Option<char>| match adj {
+        None => false,
+        Some(c) if matches!(c, '_' | '-' | '/') => true,
+        Some(c) if !numeric && last.is_ascii_alphanumeric() => c.is_ascii_alphanumeric(),
+        Some(c) => c.is_alphanumeric(),
+    };
+    let dot_glued = |edge: char, rest: &str, forward: bool| {
+        let mut chars = rest.chars();
+        let dot = if forward {
+            chars.next()
+        } else {
+            chars.next_back()
+        };
+        let beyond = if forward {
+            chars.next()
+        } else {
+            chars.next_back()
+        };
+        dot == Some('.')
+            && edge.is_ascii_alphanumeric()
+            && beyond.is_some_and(|c| c.is_ascii_alphanumeric())
+    };
+    haystack.match_indices(needle).any(|(start, _)| {
+        let prefix = &haystack[..start];
+        let suffix = &haystack[start + needle.len()..];
+        !glued_before(prefix.chars().next_back())
+            && !glued_after(suffix.chars().next())
+            && !dot_glued(first, prefix, false)
+            && !dot_glued(last, suffix, true)
+    })
 }
 
 fn openui_text(surface: &Surface, node: &Value) -> Result<String, SurfaceError> {

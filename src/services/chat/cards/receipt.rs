@@ -283,6 +283,7 @@ pub(in crate::services::chat) async fn accept(
     } else {
         CARD_ORIGIN
     };
+    let is_form = matches!(input, Input::Form { .. });
     let (origin, action) = match input {
         Input::Button => (pressed, surface.activate(at.index, None).ok()),
         Input::Choice { values } => (pressed, surface.activate(at.index, Some(&values)).ok()),
@@ -315,8 +316,13 @@ pub(in crate::services::chat) async fn accept(
             let answer = answer.ok_or("missing answer")?;
             let question = surface.model()["question"].as_str();
             late(question.map_or(answer.into(), |question| format!("{question} → {answer}")))
-        } else {
+        } else if is_form {
             late(action.to_string())
+        } else {
+            let prompt = surface
+                .prompt_text(at.index, &action)
+                .ok_or("missing card prompt")?;
+            late(prompt)
         };
         let mut payload = json!({
             "origin_id":format!("{origin}:{token}:r{}:{}",at.revision+1,at.index),

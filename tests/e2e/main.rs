@@ -1843,8 +1843,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "surfaceId":"owner-card","catalogId":"https://openui.com/catalogs/channels",
                 "components":[
                     {"component":"Card","id":"root","children":["go"]},
-                    {"component":"Button","id":"go","child":"label","action":{"event":{"name":event}}},
-                    {"component":"Text","id":"label","text":"Continue"}
+                    {"component":"Button","id":"go","child":"label","action":{"event":{"name":"continue"}}},
+                    {"component":"Text","id":"label","text":event}
                 ]
             }});
             let body = json!({"channel_id":self.channel.to_string(),"card":card});

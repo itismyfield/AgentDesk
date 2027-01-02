@@ -58,6 +58,7 @@ python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex 
 - **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
 - **무인 프로젝트의 거절 안내**는 아래 `projects-board`의 쓰기 요청으로 Claude·Codex·Antigravity(agy)에서 한 번씩 확인한다. 각 AI가 거절된 요청의 내용과 거절 사유, 실제 작업 폴더 경로를 전달받고 같은 대화에서 그 폴더 안의 작업을 끝내는지 본다.
 - **실행 복구 후**에도 같은 프로젝트의 권한 요청이 즉시 거절되고 같은 대화에서 작업이 이어지는지 확인한다.
+- **카드 클릭 입력 확인**: 카드 버튼이나 선택 목록을 눌렀을 때 전달되는 입력 본문이 raw JSON(`surfaceId`·`sourceComponentId`)이 아니라 사람이 읽는 글로 세 AI(Claude·Codex·agy)에 정확히 한 번 접수되어 응답 턴이 시작되는지, 재시작 전 발송 대기 입력의 중복이나 유실이 없는지 확인한다.
 - **자주 틀리는 점**: `prepare`에 `--codex-login --codex-slot 1`을 빠뜨리면 Codex 드라이버가 전송 전에 `UNEVALUABLE(codex_login)`으로 거절한다. 기본값이 공식 통신 방식(ACP)이라 `prepare`에 `--acp-agents`를 빼고 실행하면 `BeforeKey(AcpSetup)`에서 입력이 멈춘다. 화면 방식을 시험할 때는 먼저 해당 채널에 `!tuimode on`을 보내 전환해야 한다. Claude 경로까지 같이 돌릴 때는 `prepare`에 `--acp-agents`와 유효한 `--claude-login` 슬롯을 함께 넘긴다. macOS에서 `~/.adk/release/` 하위 작업 나무나 `/tmp` 심볼릭 링크 경로를 넘기면 `prepare`가 거절한다.
 
 ### 2. `session-switch` — Discord AI 전환·세션 제어 (`/switch`·`/clear`·`!tuimode`·`!terminal`)
@@ -144,6 +145,7 @@ EOF
 ```
 
 - **볼 것**: `에이전트 · AgentDesk` 제목, `에이전트 / 스킬 / 프롬프트·앵커` 탭, 상태 요약(`전체 2`, `작업 중`, `기다림`, `쉬는 중`, `세션 없음`)과 `Test Claude`·`Test Codex` 카드가 표시되는지 본다.
+- **카드 클릭 입력 표시 확인**: 카드로 보낸 입력의 턴이 끝난 뒤 `/agents` 대화 기록의 사용자 글에 `surfaceId`·`sourceComponentId` 같은 내부 카드 식별자가 나타나지 않고, 고른 내용·지정 문구·관련 정보가 사람이 읽는 글로 정확히 한 번 남는지 확인한다.
 - **자주 틀리는 점**: 시험 인스턴스의 에이전트 ID는 운영 이름(`project-agentdesk`)이 아니라 프로필이 만든 `claude`·`codex`다. `dashboard/dist`를 복사하지 않은 시험 서버에서는 `/api/agents`는 200인데 `/agents` 화면은 빈 응답이 나온다.
 
 ### 5. `discord-cards` — Discord 답 아래 버튼·카드·세션 선택
@@ -181,6 +183,7 @@ PY
 
 - **볼 것**: API 응답이 `ok: true`, `fallback: false`이고 `message_ids`가 돌아오는지, Discord 메시지에 Components V2 플래그(`flags`에 `32768` 포함)와 컨테이너(`type: 17`)·텍스트(`type: 10`)·버튼(`type: 2`, `custom_id: a2c:...`)이 들어 있는지 확인한다.
 - **권한 카드**는 무인 프로젝트에서 0건이어야 한다. 사람이 직접 쓰는 시험 채널에서는 같은 요청에 기존 권한 카드가 뜨고, 10분 동안 누르지 않으면 요청이 자동 거절되고 안내가 표시되는지 확인한다.
+- **카드 클릭 입력 본문 확인**: 위 카드의 `확인` 버튼이나 선택 목록(`Select`·`ChoicePicker`), `userMessage`·명시적 `context`가 있는 버튼을 눌렀을 때 대화에 접수되는 입력 본문이 raw JSON(`surfaceId`·`sourceComponentId`·내부 `action.name`·내부 `value`)이 아니라 사람이 읽는 글(버튼 이름·선택 항목 이름·지정 문구·명시적 `context`)로 정확히 한 번 전달되고, 카드의 선택 완료 상태 줄에도 고른 항목 이름이 표시되는지 확인한다. 승인된 모바일 기기에서 같은 카드를 누르는 경로에서도 동일하게 사람의 글로 전달되는지 확인한다.
 - **CopyButton 확인**: 위 카드에 복사 단추(`type: 2`, `custom_id: a2y:...`)도 함께 나타난다. 시험 채널에서 복사 단추를 두 번 누르면 각각 누른 사람에게만 `echo hello`가 그대로 보이고, 카드가 닫히거나 에이전트 턴이 시작되지 않아야 한다. 24시간이 지난 단추는 거절하는지 별도로 확인한다. 긴 글은 정확히 2,000 UTF-16 단위 이하씩 최대 다섯 메시지, 그보다 길면 `copy.txt`로 돌려주는지 확인한다.
 - **자주 틀리는 점**: 컴포넌트 수가 40개를 넘거나 접힌 본문을 합쳐 UTF-16 4,000자를 넘기면 `fallback: true`가 되어 버튼 없는 일반 글로 내려간다. `accentColor`를 문자열(`"#5865F2"`)로 적으면 거부되므로 정수(`5793266`)로 넘겨야 한다.
 

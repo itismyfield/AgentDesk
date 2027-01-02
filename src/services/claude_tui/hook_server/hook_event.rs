@@ -619,10 +619,14 @@ pub(super) async fn ask(
             .get(&(nonce.to_owned(), agent.map(str::to_owned)))
             .is_some_and(|at| *at >= live.started)
             || requests.stopped.contains_key(&(live.id.clone(), None));
-        stopped |= requests.end_call(&live.id, &call, live.started);
+        let ended = requests.end_call(&live.id, &call, live.started);
+        stopped |= ended;
         if stopped || requests.live.values().any(|p| p.id == live.id) {
-            return false;
+            return ended;
         }
+        requests
+            .calls
+            .insert(live.id.clone(), (call.clone(), live.started));
         requests.live.insert(
             open.0,
             Pending {
@@ -657,6 +661,7 @@ pub(super) async fn ask(
                         let ended = requests.end_call(&live.id, &call, live.started);
                         sent = requests.end(&live.id).is_none();
                         if sent {
+                            requests.calls.remove(&live.id);
                             let _ = receipt.try_send(reply.is_some());
                         }
                         ended
