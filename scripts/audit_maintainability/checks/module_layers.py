@@ -27,6 +27,7 @@ COMMON_INPUT_POLICIES = {
     "src/services/chat/actions/text_command_match.rs",
     "src/services/chat/actions/control/clear_audit.rs",
     "src/services/chat/queue/input_owner/ingress.rs",
+    "src/services/chat/state/parts.rs",
 }
 INPUT_POLICY_FORBIDDEN = (
     "adk_discord", "services::discord", "input::receive", "super::receive",

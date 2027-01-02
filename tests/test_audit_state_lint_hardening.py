@@ -424,6 +424,7 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
         command = "src/services/chat/actions/text_command_match.rs"
         clear = "src/services/chat/actions/control/clear_audit.rs"
         ingress = "src/services/chat/queue/input_owner/ingress.rs"
+        messenger = "src/services/chat/state/parts.rs"
         input_mod = "src/services/chat/input/mod.rs"
         chat_root = "src/adk_chat_lib.rs"
         manifest = "crates/adk-chat/Cargo.toml"
@@ -439,6 +440,10 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             ),
             clear: "use crate::services::discord::clear;\n",
             ingress: "use super::receive::Click;\n",
+            messenger: (
+                "use poise::serenity_prelude as serenity;\n"
+                "pub struct Messenger { pub turn_message: fn(&serenity::Message) }\n"
+            ),
             input_mod: '#[path = "../../discord/receive.rs"] mod adapter;\n',
             chat_root: '#[cfg_attr(unix, path = "services/discord/receive/gate.rs")] mod gate;\n',
             "src/services/chat/input/portable.rs": (
@@ -461,6 +466,7 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
                 command: ("adk_discord", "serenity"),
                 clear: ("services::discord",),
                 ingress: ("super::receive",),
+                messenger: ("poise", "serenity_prelude", "serenity"),
             }.items()
             for path in paths
         }
