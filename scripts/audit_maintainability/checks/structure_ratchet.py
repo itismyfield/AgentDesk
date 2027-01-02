@@ -1,5 +1,6 @@
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
+import re
 from statistics import median
 import subprocess
 
@@ -23,6 +24,10 @@ PROVIDER_NAME_EXEMPTIONS = {
 }
 PROVIDER_VARIANTS = {"Claude", "Codex", "Antigravity"}
 PROVIDER_LITERALS = {variant.lower() for variant in PROVIDER_VARIANTS}
+NAME_EQUALITY = r"\.\s*(?:eq|ne|eq_ignore_ascii_case)\s*\("
+NAME_CALL = re.compile(NAME_EQUALITY + r"$")
+NAME_CONDITION = re.compile(NAME_EQUALITY + r"|[=!]=|=>|\|(?![|=])|if\b")
+NAME_WRAPPER = re.compile(r"(?:^|[^\w!>)\]]|\b[A-Z]\w*)\($")
 TOTALS = {
     "provider-names": "provider names outside the provider table and dialect adapter",
     "multi-area-tables": "tables written by two or more areas",
@@ -84,10 +89,39 @@ def bare_provider_names(tokens, metadata, imports, used):
     return found
 
 
+def provider_name_condition(values, tokens, source, index):
+    start, end, first = tokens[index].start, tokens[index].start + len(tokens[index].value) + 2, index
+    while True:
+        left = source[max(0, start - 200):start].rstrip("& \n\t")
+        right = source[end:end + 200].lstrip()
+        if (left[-2:] in ("==", "!=") or NAME_CONDITION.match(right) or NAME_CALL.search(left)
+                or right.startswith("=") and re.search(r"\blet$", left)):
+            return True
+        depth, opening = 0, first - 1
+        while opening >= 0 and (depth or values[opening] not in ("(", "[", "{", ";")):
+            depth += (values[opening] in (")", "]", "}")) - (values[opening] in ("(", "[", "{"))
+            opening -= 1
+        if opening < 0 or values[opening] != "(":
+            return False
+        if values[max(0, opening - 2):opening] == ["matches", "!"]:
+            return left[-1:] in (",", "|")
+        start = tokens[opening].start
+        call = source[max(0, start - 200):start + 1]
+        if not NAME_WRAPPER.search(call):
+            return False
+        start -= len(re.search(r"[\w:]*\($", call)[0]) - 1
+        depth, closing = 1, opening + 1
+        while closing < len(values) and depth:
+            depth += (values[closing] in ("(", "[", "{")) - (values[closing] in (")", "]", "}"))
+            closing += 1
+        first, end = opening, tokens[closing - 1].start + 1
+
+
 def observe_state(state, path, modules, tokens, source, bare_names):
     for module in modules:
         state["modules"][module].add(path)
     values = [token.value for token in tokens]
+    code = ["" if token.kind == "string" else token.value for token in tokens]
     count_names = not any(path == area or path.startswith(area + "/") for area in PROVIDER_NAME_EXEMPTIONS)
     if count_names:
         state["provider-names"].update((path, start) for start in bare_names)
@@ -100,7 +134,8 @@ def observe_state(state, path, modules, tokens, source, bare_names):
             left = source[:token.start].rstrip()[-2:]
             right = source[token.start + len(token.value) + 2:].lstrip()[:2]
             if (left in ("==", "!=", "=>") or right in ("==", "!=", "=>")
-                    or left.endswith("|") and left != "||" or right.startswith("|") and right not in ("||", "|=")):
+                    or left.endswith("|") and left != "||" or right.startswith("|") and right not in ("||", "|=")
+                    or provider_name_condition(code, tokens, source, index)):
                 state["provider-names"].add((path, token.start))
         if token.kind != "ident" or index + 1 >= len(tokens) or tokens[index + 1].kind != "ident":
             continue
