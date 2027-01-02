@@ -656,12 +656,87 @@ pub async fn edit(
     }
 }
 
+const ROUTINE_CARD_LEASE_SECS: i64 = 35;
+
+struct RoutineCardLeaseGuard {
+    pool: sqlx::PgPool,
+    id: i64,
+    lease: String,
+    active: bool,
+}
+
+impl RoutineCardLeaseGuard {
+    fn new(pool: sqlx::PgPool, id: i64, lease: String) -> Self {
+        Self {
+            pool,
+            id,
+            lease,
+            active: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for RoutineCardLeaseGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let pool = self.pool.clone();
+        let id = self.id;
+        let lease = self.lease.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = release_routine_card_lease(&pool, id, &lease).await;
+            });
+        }
+    }
+}
+
+fn routine_card_lease_active(state: &Value, now_epoch: i64) -> bool {
+    state["card_lease_until"]
+        .as_i64()
+        .is_some_and(|until| until > now_epoch)
+}
+
+async fn claim_routine_card_lease<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: i64,
+    lease: &str,
+    until: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('card_lease',$2::text,'card_lease_until',$3::bigint)
+         WHERE id=$1 AND entity_type='routine_card'",
+    )
+    .bind(id)
+    .bind(lease)
+    .bind(until)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn release_routine_card_lease(pool: &sqlx::PgPool, id: i64, lease: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE audit_logs SET detail=detail-'card_lease'-'card_lease_until'
+         WHERE id=$1 AND entity_type='routine_card' AND detail->>'card_lease'=$2",
+    )
+    .bind(id)
+    .bind(lease)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn post_routine_card(
     http: &serenity::Http,
     channel: u64,
     notice: adk_engine::services::routines::discord_port::RoutineCardNotice,
 ) -> anyhow::Result<u64> {
-    use crate::db::postgres::PooledAdvisoryLock;
     use adk_runtime::services::discord_http::admitted;
     use sha2::{Digest, Sha256};
 
@@ -701,11 +776,35 @@ pub async fn post_routine_card(
     if let Some(due) = notice.scheduled_for {
         state["scheduled_for"] = json!(due);
     }
-    let lock = PooledAdvisoryLock::acquire(&notice.pool, "routine_card", &notice.origin_id).await?;
+    enum RoutinePostPlan {
+        AlreadyPosted(u64),
+        EditRetry {
+            id: i64,
+            updated: Value,
+            message: u64,
+        },
+        Post {
+            id: i64,
+            saved: Value,
+        },
+    }
+    let lease = uuid::Uuid::new_v4().simple().to_string();
+    let mut tx = notice.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('routine_card'), hashtext($1))")
+        .bind(&notice.origin_id)
+        .execute(&mut *tx)
+        .await?;
+    let now_epoch: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&mut *tx)
+            .await?;
     let existing: Option<(i64, Value)> = sqlx::query_as(
-        "SELECT id,detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1 ORDER BY id LIMIT 1"
-    ).bind(&notice.origin_id).fetch_optional(&notice.pool).await?;
-    let (id, saved) = match existing {
+        "SELECT id,detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1 ORDER BY id LIMIT 1",
+    )
+    .bind(&notice.origin_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let plan = match existing {
         Some((id, saved)) => {
             anyhow::ensure!(
                 ["agent_id", "provider", "channel", "parent", "guild", "bot"]
@@ -717,6 +816,10 @@ pub async fn post_routine_card(
                 && matches!(saved["post"].as_str(), Some("posted" | "done"))
                 && saved["phase"] != "success"
             {
+                anyhow::ensure!(
+                    !routine_card_lease_active(&saved, now_epoch),
+                    "routine card update already in progress"
+                );
                 let mut updated = state.clone();
                 if let Some(task) = saved.get("task_detail") {
                     updated["task_detail"] = task.clone();
@@ -726,39 +829,84 @@ pub async fn post_routine_card(
                 updated["start"] = saved["start"].clone();
                 updated["phase"] = Value::Null;
                 updated["failure_reason"] = Value::Null;
-                save_routine_card(&notice.pool, id, updated.clone()).await?;
-                if let Some(message) = updated["message_id"].as_u64() {
-                    let _ = http::dispatch_channel_edit(
-                        http,
-                        ChannelId::new(channel),
-                        MessageId::new(message),
-                        card(None, channel, &updated),
-                    )
-                    .await;
+                updated["card_lease"] = json!(&lease);
+                updated["card_lease_until"] = json!(now_epoch + ROUTINE_CARD_LEASE_SECS);
+                save_routine_card(&mut *tx, id, updated.clone()).await?;
+                let message = updated["message_id"]
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("routine card receipt unavailable"))?;
+                RoutinePostPlan::EditRetry {
+                    id,
+                    updated,
+                    message,
                 }
-                (id, updated)
+            } else if matches!(saved["post"].as_str(), Some("posted" | "done")) {
+                let message = saved["message_id"]
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("routine card receipt unavailable"))?;
+                RoutinePostPlan::AlreadyPosted(message)
+            } else if matches!(saved["post"].as_str(), Some("prepared" | "posting")) {
+                anyhow::ensure!(
+                    !routine_card_lease_active(&saved, now_epoch),
+                    "routine card post already in progress"
+                );
+                claim_routine_card_lease(&mut *tx, id, &lease, now_epoch + ROUTINE_CARD_LEASE_SECS)
+                    .await?;
+                RoutinePostPlan::Post { id, saved }
             } else {
-                (id, saved)
+                anyhow::bail!("routine card receipt unavailable");
             }
         }
         None => {
+            state["card_lease"] = json!(&lease);
+            state["card_lease_until"] = json!(now_epoch + ROUTINE_CARD_LEASE_SECS);
             let id = sqlx::query_scalar(
                 "INSERT INTO audit_logs(entity_type,entity_id,action,actor,detail)
                 VALUES('routine_card',$1,'display','routine',$2) RETURNING id",
             )
             .bind(&notice.origin_id)
             .bind(&state)
-            .fetch_one(&notice.pool)
+            .fetch_one(&mut *tx)
             .await?;
-            (id, state)
+            RoutinePostPlan::Post { id, saved: state }
         }
     };
-    let result = routine_card_post(&notice.pool, http, id, &saved).await;
-    lock.unlock().await?;
-    result?.ok_or_else(|| anyhow::anyhow!("routine card receipt unavailable"))
+    tx.commit().await?;
+
+    match plan {
+        RoutinePostPlan::AlreadyPosted(message) => Ok(message),
+        RoutinePostPlan::EditRetry {
+            id,
+            updated,
+            message,
+        } => {
+            let mut guard = RoutineCardLeaseGuard::new(notice.pool.clone(), id, lease.clone());
+            let _ = http::dispatch_channel_edit(
+                http,
+                ChannelId::new(channel),
+                MessageId::new(message),
+                card(None, channel, &updated),
+            )
+            .await;
+            let _ = release_routine_card_lease(&notice.pool, id, &lease).await;
+            guard.disarm();
+            Ok(message)
+        }
+        RoutinePostPlan::Post { id, saved } => {
+            let mut guard = RoutineCardLeaseGuard::new(notice.pool.clone(), id, lease.clone());
+            let result = routine_card_post(&notice.pool, http, id, &saved).await;
+            let _ = release_routine_card_lease(&notice.pool, id, &lease).await;
+            guard.disarm();
+            result?.ok_or_else(|| anyhow::anyhow!("routine card receipt unavailable"))
+        }
+    }
 }
 
-async fn save_routine_card(pool: &sqlx::PgPool, id: i64, patch: Value) -> sqlx::Result<()> {
+async fn save_routine_card<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: i64,
+    patch: Value,
+) -> sqlx::Result<()> {
     sqlx::query(
         "WITH changed AS (UPDATE audit_logs SET detail=detail||$2::jsonb
         WHERE id=$1 AND entity_type='routine_card' RETURNING id)
@@ -766,7 +914,7 @@ async fn save_routine_card(pool: &sqlx::PgPool, id: i64, patch: Value) -> sqlx::
     )
     .bind(id)
     .bind(patch)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -940,7 +1088,6 @@ pub async fn refresh_routine_cards(
     registry: &HealthRegistry,
     pool: &sqlx::PgPool,
 ) -> anyhow::Result<bool> {
-    use crate::db::postgres::PooledAdvisoryLock;
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT a.id,a.entity_id FROM audit_logs a
          LEFT JOIN LATERAL (SELECT status,owner_instance_id FROM intake_session_owners
@@ -956,59 +1103,143 @@ pub async fn refresh_routine_cards(
     let mut pending = false;
     for (id, origin) in rows {
         let checked = async {
-            let lock = PooledAdvisoryLock::acquire(pool, "routine_card", &origin).await?;
-            let state: Value = sqlx::query_scalar(
+            let observed: Value = sqlx::query_scalar(
                 "SELECT detail FROM audit_logs WHERE id=$1 AND entity_type='routine_card'",
             )
             .bind(id)
             .fetch_one(pool)
             .await?;
+            let observed_post = observed["post"].as_str().unwrap_or_default();
+            if !matches!(observed_post, "prepared" | "posting" | "posted") {
+                return Ok::<bool, anyhow::Error>(false);
+            }
+            let terminal = routine_card_terminal(pool, &observed).await?;
+            if observed_post == "posted" && terminal.is_none() {
+                return Ok(false);
+            }
+
+            let lease = uuid::Uuid::new_v4().simple().to_string();
+            let mut tx = pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext('routine_card'), hashtext($1))")
+                .bind(&origin)
+                .execute(&mut *tx)
+                .await?;
+            let now_epoch: i64 =
+                sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let state: Value = sqlx::query_scalar(
+                "SELECT detail FROM audit_logs WHERE id=$1 AND entity_type='routine_card'",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let post = state["post"].as_str().unwrap_or_default().to_owned();
+            if !matches!(post.as_str(), "prepared" | "posting" | "posted")
+                || (post == "posted" && terminal.is_none())
+            {
+                tx.commit().await?;
+                return Ok(false);
+            }
+            if routine_card_lease_active(&state, now_epoch) {
+                tx.commit().await?;
+                return Ok(true);
+            }
+            claim_routine_card_lease(&mut *tx, id, &lease, now_epoch + ROUTINE_CARD_LEASE_SECS)
+                .await?;
+            tx.commit().await?;
+
+            let mut guard = RoutineCardLeaseGuard::new(pool.clone(), id, lease.clone());
             let result = async {
-                let post = state["post"].as_str().unwrap_or_default();
-                if !matches!(post, "prepared"|"posting"|"posted") { return Ok(()); }
-                let terminal = routine_card_terminal(pool, &state).await?;
-                if post == "posted" && terminal.is_none() { return Ok(()); }
-                let field = |key: &str| state[key].as_u64().ok_or_else(|| anyhow::anyhow!("routine card address unavailable"));
+                let field = |key: &str| {
+                    state[key]
+                        .as_u64()
+                        .ok_or_else(|| anyhow::anyhow!("routine card address unavailable"))
+                };
                 let channel = field("channel")?;
-                let http = send_gate::original_with_parent(registry, (channel, field("guild")?, field("bot")?), false,
-                    state["parent"].as_u64()).await.map_err(|(status,_)| anyhow::anyhow!("{status}"))?;
+                let http = send_gate::original_with_parent(
+                    registry,
+                    (channel, field("guild")?, field("bot")?),
+                    false,
+                    state["parent"].as_u64(),
+                )
+                .await
+                .map_err(|(status, _)| anyhow::anyhow!("{status}"))?;
                 if post == "prepared" {
                     use crate::services::routines::provider_choice::AgentProviderChannels;
-                    let provider = crate::domain::provider::ProviderKind::from_str(state["provider"].as_str().unwrap_or_default())
-                        .ok_or_else(|| anyhow::anyhow!("routine provider unavailable"))?;
+                    let provider = crate::domain::provider::ProviderKind::from_str(
+                        state["provider"].as_str().unwrap_or_default(),
+                    )
+                    .ok_or_else(|| anyhow::anyhow!("routine provider unavailable"))?;
                     let parent = state["parent"].as_u64().unwrap_or(channel);
-                    let channels = AgentProviderChannels::load(pool, state["agent_id"].as_str().unwrap_or_default()).await
-                        .map_err(|_| anyhow::anyhow!("routine agent binding unavailable"))?;
-                    let bound = channels.registered_parent(parent, Some(&provider))
+                    let channels = AgentProviderChannels::load(
+                        pool,
+                        state["agent_id"].as_str().unwrap_or_default(),
+                    )
+                    .await
+                    .map_err(|_| anyhow::anyhow!("routine agent binding unavailable"))?;
+                    let bound = channels
+                        .registered_parent(parent, Some(&provider))
                         .is_some_and(|(kind, _)| kind == provider);
-                    let selected = send_gate::provider_http(registry, &provider, ChannelId::new(parent)).await
-                        .map_err(|_| anyhow::anyhow!("routine provider unavailable"))?;
-                    let current = adk_runtime::services::discord_http::admitted(selected.get_current_user()).await?;
+                    let selected =
+                        send_gate::provider_http(registry, &provider, ChannelId::new(parent))
+                            .await
+                            .map_err(|_| anyhow::anyhow!("routine provider unavailable"))?;
+                    let current =
+                        adk_runtime::services::discord_http::admitted(selected.get_current_user())
+                            .await?;
                     if !bound || current.id.get() != field("bot")? {
-                        save_routine_card(pool,id,json!({"post":"unknown"})).await?;
+                        save_routine_card(pool, id, json!({"post":"unknown"})).await?;
                         return Ok(());
                     }
                 }
-                let Some(message) = routine_card_post(pool, &http, id, &state).await? else { return Ok(()); };
-                let Some(terminal) = terminal else { return Ok(()); };
+                let Some(message) = routine_card_post(pool, &http, id, &state).await? else {
+                    return Ok(());
+                };
+                let Some(terminal) = terminal else {
+                    return Ok(());
+                };
                 let mut updated = state.clone();
-                for (key,value) in terminal.as_object().ok_or_else(|| anyhow::anyhow!("invalid routine terminal"))? {
+                for (key, value) in terminal
+                    .as_object()
+                    .ok_or_else(|| anyhow::anyhow!("invalid routine terminal"))?
+                {
                     updated[key] = value.clone();
                 }
-                match http::dispatch_channel_edit(&http,ChannelId::new(channel),MessageId::new(message),card(None,channel,&updated)).await {
+                match http::dispatch_channel_edit(
+                    &http,
+                    ChannelId::new(channel),
+                    MessageId::new(message),
+                    card(None, channel, &updated),
+                )
+                .await
+                {
                     Ok(_) => {}
-                    Err(error) if http::is_unknown_message(&error) || http::is_archived_thread(&error) => {}
+                    Err(error)
+                        if http::is_unknown_message(&error) || http::is_archived_thread(&error) => {
+                    }
                     Err(error) => return Err(error.into()),
                 }
-                save_routine_card(pool,id,json!({"post":"done","phase":updated["phase"],"failure_reason":updated["failure_reason"]})).await?;
-                Ok::<_,anyhow::Error>(())
-            }.await;
-            lock.unlock().await?;
-            result
+                save_routine_card(
+                    pool,
+                    id,
+                    json!({
+                        "post": "done",
+                        "phase": updated["phase"],
+                        "failure_reason": updated["failure_reason"],
+                    }),
+                )
+                .await?;
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            let _ = release_routine_card_lease(pool, id, &lease).await;
+            guard.disarm();
+            result.map(|()| false)
         };
         pending |= !matches!(
             tokio::time::timeout(std::time::Duration::from_secs(15), checked).await,
-            Ok(Ok(()))
+            Ok(Ok(false))
         );
     }
     Ok(pending)

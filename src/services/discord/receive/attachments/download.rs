@@ -37,6 +37,20 @@ pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>
     download_bounded(raw_url, store::MAX_FILE_BYTES).await
 }
 
+fn attachment_download_client() -> Result<&'static reqwest::Client, ReadError> {
+    static CLIENT: std::sync::LazyLock<Result<reqwest::Client, String>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(FILE_DOWNLOAD_TIMEOUT)
+                .build()
+                .map_err(|error| error.to_string())
+        });
+    CLIENT
+        .as_ref()
+        .map_err(|_| Temporary("attachment client initialization failed".into()))
+}
+
 pub(crate) async fn download_bounded(raw_url: &str, limit: usize) -> Result<Vec<u8>, ReadError> {
     let limit = limit.min(store::MAX_FILE_BYTES);
     #[cfg(any(test, feature = "test-support"))]
@@ -46,11 +60,7 @@ pub(crate) async fn download_bounded(raw_url: &str, limit: usize) -> Result<Vec<
     if !is_allowed_discord_attachment_url(raw_url) {
         return Err(Rejected("attachment URL host is not allowed".into()));
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(FILE_DOWNLOAD_TIMEOUT)
-        .build()
-        .map_err(|_| Temporary("attachment client initialization failed".into()))?;
+    let client = attachment_download_client()?;
     let mut response = client
         .get(raw_url)
         .send()

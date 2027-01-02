@@ -28,11 +28,11 @@ impl LocalAttachmentPreparationPermit {
 
 fn persist_attachment(
     save_dir: &Path,
-    descriptor: &AttachmentDescriptor,
+    filename: &str,
     bytes: &[u8],
     timestamp_millis: i64,
 ) -> std::io::Result<(std::path::PathBuf, String)> {
-    let safe_name = Path::new(&descriptor.filename)
+    let safe_name = Path::new(filename)
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("uploaded_file"));
     let stamped_name = format!("{}.{}", timestamp_millis, safe_name.to_string_lossy());
@@ -40,7 +40,7 @@ fn persist_attachment(
     std::fs::write(&dest, bytes)?;
     let upload_record = format!(
         "[File uploaded] {} → {} ({} bytes)",
-        descriptor.filename,
+        filename,
         dest.display(),
         bytes.len()
     );
@@ -60,7 +60,12 @@ pub(in crate::services::chat::input) async fn prepare_admitted_local_attachment(
         return Err("cannot resolve upload directory".into());
     };
 
-    if let Err(e) = std::fs::create_dir_all(&save_dir) {
+    let dir = save_dir.clone();
+    let created = tokio::task::spawn_blocking(move || std::fs::create_dir_all(&dir))
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|res| res);
+    if let Err(e) = created {
         let text = "저장할 폴더를 만들지 못했어요. 관리자에게 알려 주세요.".into();
         (io.upload_status)(shared, channel_id, text).await;
         return Err(e.into());
@@ -71,7 +76,16 @@ pub(in crate::services::chat::input) async fn prepare_admitted_local_attachment(
     let mut upload_records = Vec::new();
     for (attachment, entry) in attachments.iter().zip(downloaded) {
         let ts = chrono::Utc::now().timestamp_millis();
-        let (_, upload_record) = match persist_attachment(&save_dir, attachment, &entry.bytes, ts) {
+        let byte_len = entry.bytes.len();
+        let dir = save_dir.clone();
+        let filename = attachment.filename.clone();
+        let bytes = entry.bytes;
+        let saved =
+            tokio::task::spawn_blocking(move || persist_attachment(&dir, &filename, &bytes, ts))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|res| res);
+        let (_, upload_record) = match saved {
             Ok(saved) => saved,
             Err(e) => {
                 let text =
@@ -83,8 +97,7 @@ pub(in crate::services::chat::input) async fn prepare_admitted_local_attachment(
 
         let text = format!(
             "{} 파일을 저장했어요. ({}바이트) 따로 하실 일은 없어요.",
-            attachment.filename,
-            entry.bytes.len()
+            attachment.filename, byte_len
         );
         (io.upload_status)(shared, channel_id, text).await;
         upload_records.push(upload_record.into());

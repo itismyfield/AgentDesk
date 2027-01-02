@@ -1967,3 +1967,153 @@ async fn failed_requester_wakes_retry_without_another_notification_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn delegation_edit_and_wake_do_not_hold_pg_advisory_locks_during_network_calls_pg() {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::Notify;
+
+    struct PausingWaker {
+        pause_edit: AtomicBool,
+        edit_entered: Arc<Notify>,
+        edit_release: Arc<Notify>,
+        edit_calls: AtomicUsize,
+        wake_entered: Arc<Notify>,
+        wake_release: Arc<Notify>,
+        wake_calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl RequesterWaker for PausingWaker {
+        async fn edit(&self, _: &DelegationOrigin, _: u64, _: &Value) -> Result<(), String> {
+            self.edit_calls.fetch_add(1, Ordering::SeqCst);
+            if self.pause_edit.load(Ordering::SeqCst) {
+                self.edit_entered.notify_one();
+                self.edit_release.notified().await;
+            }
+            Ok(())
+        }
+        async fn wake(&self, _: &PgPool, _: RequesterWake) -> Result<WakeOutcome, String> {
+            self.wake_calls.fetch_add(1, Ordering::SeqCst);
+            self.wake_entered.notify_one();
+            self.wake_release.notified().await;
+            Ok(WakeOutcome::Submitted)
+        }
+    }
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let observer = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
+        .await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "worker-a", Some("7340901"), None)
+        .await;
+    let mut terms = DelegationTerms::default();
+    terms.set_request("Verify delegation lock release", None);
+    let origin_id = delegated(&pool, &terms).await;
+    let origin = DelegationOrigin::parse(&origin_id).unwrap();
+    keep_accept_card(&pool, &origin, json!({"id":"561"}))
+        .await
+        .unwrap();
+    progress(
+        &pool,
+        std::slice::from_ref(&origin_id),
+        7340901,
+        "working line",
+        false,
+        None,
+    )
+    .await;
+
+    let edit_entered = Arc::new(Notify::new());
+    let edit_release = Arc::new(Notify::new());
+    let wake_entered = Arc::new(Notify::new());
+    let wake_release = Arc::new(Notify::new());
+    let waker = PausingWaker {
+        pause_edit: AtomicBool::new(true),
+        edit_entered: Arc::clone(&edit_entered),
+        edit_release: Arc::clone(&edit_release),
+        edit_calls: AtomicUsize::new(0),
+        wake_entered: Arc::clone(&wake_entered),
+        wake_release: Arc::clone(&wake_release),
+        wake_calls: AtomicUsize::new(0),
+    };
+
+    let sample_pg = async |obs: &PgPool, target: &PgPool| -> (i64, i64, usize) {
+        let locks: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pg_locks \
+             WHERE locktype = 'advisory' \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .fetch_one(obs)
+        .await
+        .unwrap();
+        let idle_in_tx: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pg_stat_activity \
+             WHERE datname = current_database() AND state = 'idle in transaction'",
+        )
+        .fetch_one(obs)
+        .await
+        .unwrap();
+        let checked_out = (target.size() as usize).saturating_sub(target.num_idle());
+        (locks, idle_in_tx, checked_out)
+    };
+
+    let (edit_res, (edit_locks, edit_idle_in_tx, edit_checked_out)) = tokio::join!(
+        check_delegations(&pool, Some(&waker), |_, _, _| {}),
+        async {
+            await_within(edit_entered.notified(), WAIT_CAP).await;
+            let stats = sample_pg(&observer, &pool).await;
+            edit_release.notify_one();
+            stats
+        }
+    );
+    edit_res.unwrap();
+
+    waker.pause_edit.store(false, Ordering::SeqCst);
+    end_turn(
+        &pool,
+        "discord:7340901:991",
+        &[&origin_id],
+        TerminalOutcome::Cancelled,
+    )
+    .await;
+    let mut reports = Vec::new();
+    check_delegations(&pool, Some(&waker), |o, w, s| reports.push((o, w, s)))
+        .await
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    let (wake_origin, wake_worker, wake_state) = reports.pop().unwrap();
+
+    let (wake_res, (wake_locks, wake_idle_in_tx, wake_checked_out)) = tokio::join!(
+        wake_requester(&pool, &waker, &wake_origin, wake_worker, &wake_state),
+        async {
+            await_within(wake_entered.notified(), WAIT_CAP).await;
+            let stats = sample_pg(&observer, &pool).await;
+            wake_release.notify_one();
+            stats
+        }
+    );
+    wake_res.unwrap();
+
+    observer.close().await;
+    pool.close().await;
+    db.drop().await;
+
+    eprintln!(
+        "MEASURED[delegation] edit=(locks={edit_locks}, idle_in_tx={edit_idle_in_tx}, checked_out={edit_checked_out}) wake=(locks={wake_locks}, idle_in_tx={wake_idle_in_tx}, checked_out={wake_checked_out})"
+    );
+    assert_eq!(
+        (
+            edit_locks,
+            edit_checked_out,
+            wake_locks,
+            wake_idle_in_tx,
+            wake_checked_out
+        ),
+        (0, 0, 0, 0, 0),
+        "PG advisory lock or transaction held during delegation network call: edit=(locks={edit_locks}, idle_in_tx={edit_idle_in_tx}, checked_out={edit_checked_out}) wake=(locks={wake_locks}, idle_in_tx={wake_idle_in_tx}, checked_out={wake_checked_out})"
+    );
+}

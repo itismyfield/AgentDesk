@@ -233,7 +233,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     }
     settled.extend(&history.delivered);
     scan.merge_dispatched(&mut arms, &mut known);
-    let consumed = consumed_commands::read(provider, channel_id);
+    let consumed = consumed_commands::read(provider, channel_id).await;
     let retry = if let Some(unanswered) = &mut pass.unanswered {
         let prior = catch_up_retry_prior(shared, channel_id, history.consumed_retry);
         if let Some(hold) = prior.filter(|s| s.is_exhausted_hold()) {
