@@ -88,6 +88,13 @@ async fn run_gh(
     args: &[impl AsRef<std::ffi::OsStr>],
     limit: Option<(Duration, String)>,
 ) -> Result<String, String> {
+    gh_output(run_gh_output(args, limit).await?)
+}
+
+async fn run_gh_output(
+    args: &[impl AsRef<std::ffi::OsStr>],
+    limit: Option<(Duration, String)>,
+) -> Result<std::process::Output, String> {
     let mut command = gh_process().await?;
     command.args(args);
     let output = match limit {
@@ -100,7 +107,7 @@ async fn run_gh(
             .await
             .map_err(|err| format!("gh command failed to execute: {err}"))?,
     };
-    gh_output(output)
+    Ok(output)
 }
 
 impl GitHubAdapter for GhCliAdapter {
@@ -294,7 +301,7 @@ esac
         let _gh = crate::config::TestEnvVarGuard::set_path(GH_PATH_OVERRIDE_ENV, &gh);
         let lookup = async {
             assert!(gh_available().await);
-            sync::fetch_issues("example/repo").await.unwrap()
+            sync::fetch_issues("example/repo", None).await.unwrap()
         };
         tokio::pin!(lookup);
         for command in ["--version", "issue"] {
@@ -308,7 +315,7 @@ esac
             }
             assert!(!done.exists(), "worker blocked during gh {command}");
         }
-        assert!(lookup.await.is_empty());
+        assert!(lookup.await.issues.is_empty());
     }
 
     #[test]

@@ -200,7 +200,7 @@ pub(super) fn scoped_runtime_root() -> ScopedRuntimeRoot {
     ScopedRuntimeRoot::with_isolated_config()
 }
 
-pub(super) fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
+pub(in crate::services::chat) fn message_id_with_age(sequence: u64, age: Duration) -> MessageId {
     const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
     let age_ms = i64::try_from(age.as_millis()).expect("test age fits in i64 millis");
     let timestamp_ms = chrono::Utc::now().timestamp_millis() - age_ms;

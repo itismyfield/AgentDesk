@@ -68,7 +68,7 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64
                 continue;
             }
 
-            let issues = match crate::github::sync::fetch_issues(&repo.id).await {
+            let issues = match crate::github::sync::fetch_issues(&repo.id, Some(&pg_pool)).await {
                 Ok(i) => i,
                 Err(e) => {
                     tracing::warn!(target: TRACING_TARGET, "[github-sync] Fetch failed for {}: {e}", repo.id);

@@ -3,7 +3,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ProjectItemPanel } from "./ProjectItemPanel";
 import ProjectTaskList from "./ProjectTaskList";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
 
@@ -127,4 +129,26 @@ it("orders all unfinished tasks before paging and restores the status list after
   await input(search, "");
   await click("우선순위순");
   expect(rows()).toEqual(original);
+});
+
+it("names the upstream repository issue in the task list and next step", async () => {
+  const waiting = { reason: "automatic", text: "other/repo#42", decision_request_id: null,
+    condition: { kind: "issue_closed", repo: "other/repo", issue_number: 42 } };
+  const item = { ...task("wait-upstream"), status: "waiting" as const, waiting, stages: [],
+    phases: [{ kind: "needs", stage: "build", round: 1 }] };
+  items = [item];
+  await show();
+  expect(buttons().find((b) => b.dataset.taskId === item.id)?.textContent).toContain("other/repo#42");
+  vi.stubGlobal("fetch", async () => Response.json({ item: { ...item, uid: "upstream", body: "", acceptance: [], children: [] } }));
+  for (const [language, expected] of [
+    ["ko", "other/repo#42가 닫히면 이어서 해요"],
+    ["en", "Continues once other/repo#42 closes"],
+  ]) {
+    await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter>
+      <ProjectItemPanel project={project} id={item.id} listed={item} today="2026-12-20" language={language}
+        tr={(ko, en) => language === "ko" ? ko : en} />
+    </MemoryRouter></QueryClientProvider>));
+    await settle();
+    expect(container.querySelector('[data-testid="item-next"]')?.textContent).toBe(expected);
+  }
 });

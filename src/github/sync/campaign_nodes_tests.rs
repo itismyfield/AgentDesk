@@ -66,6 +66,7 @@ fn listed(
     GhIssue {
         number,
         state: state.to_owned(),
+        state_reason: None,
         title: format!("issue {number}"),
         labels: Vec::new(),
         body: None,
@@ -948,6 +949,7 @@ fn closed_announcement_issue(number: i64, title: &str, pr: Option<(i64, &str)>) 
     GhIssue {
         number,
         state: "CLOSED".to_string(),
+        state_reason: Some("COMPLETED".into()),
         title: title.to_string(),
         labels: Vec::new(),
         body: None,
@@ -1215,6 +1217,8 @@ async fn zero_open_announcements_skips_git_scan_and_runs_single_select() {
             crate::services::git::git_mainline_issue_numbers(&repo_dir_str)
                 .expect("git mainline scan")
         },
+        Utc::now(),
+        &[],
     )
     .await
     .expect("sync should succeed");
@@ -1304,6 +1308,8 @@ async fn completes_closed_and_mainline_announcements_without_querying_non_announ
             crate::services::git::git_mainline_issue_numbers(&repo_dir_str)
                 .expect("git mainline scan")
         },
+        Utc::now(),
+        &[],
     )
     .await
     .expect("sync should succeed");
@@ -1445,6 +1451,8 @@ async fn all_open_announcements_closed_by_github_skips_git_scan() {
             scanner_calls_clone.fetch_add(1, Ordering::SeqCst);
             vec![301]
         },
+        Utc::now(),
+        &[],
     )
     .await
     .expect("sync should succeed");
