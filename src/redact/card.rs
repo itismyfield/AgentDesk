@@ -1,89 +1,135 @@
 use super::*;
 
-fn argument_masks(raw: &str, probe: &str, at: &[usize], masks: &mut Masks) {
+fn argument(raw: &str, range: Range<usize>) -> Option<Range<usize>> {
     static VALUE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^(?:(?:'[^'\r\n]*'|"[^"\r\n]*"|`[^`\r\n]*`)(?:\\[^\s'"`;&|)<>]+)?|['"`]?[^\s'"`;&|)<>]+)"#).unwrap()
+        Regex::new(&format!(
+            r#"^(?:(?:{QUOTED}|`[^`\r\n]*`)(?:\\[^\s'"`;&|)<>]+)?|['"`]?[^\s'"`;&|)<>]+)"#
+        ))
+        .unwrap()
     });
-    static AUTH: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\bauthorization[ \t]*:[ \t]*(?:(?:bearer|basic)[ \t]+)?").unwrap()
-    });
-    static COOKIE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(?:set-)?cookie[ \t]*:[ \t]*").unwrap());
-    let mut argument = |key: regex::Match<'_>, userpass: bool| {
-        let name = key.as_str().trim_end();
-        let after_name = at[key.start() + name.len() - 1] + 1;
-        let mut start = at[key.end() - 1] + 1;
-        let quoted = |i: usize| raw[i..].starts_with(['\'', '"', '`']);
-        if name.ends_with(['=', ':']) && quoted(after_name) {
-            start = after_name;
-        } else if name.ends_with('=')
-            && start > after_name
-            && !name.ends_with(" =")
-            && !name.ends_with("\t=")
-            && !quoted(start)
-        {
-            return;
-        }
-        let Some(value) = VALUE.find(&raw[start..]) else {
-            return;
-        };
-        if !userpass || value.as_str().contains(':') {
-            masks.push((start..start + value.len(), Mask::Secret));
-        }
-    };
-    for rule in [
-        &*ASSIGNMENTS,
-        &SPACED.key,
-        &ENV_VALUE.key,
-        &FLAGS.key,
-        &POSITIONAL.key,
-        &*AUTH,
-    ] {
-        for key in rule.find_iter(probe) {
-            if !identifier(key.as_str()) {
-                argument(key, false);
-            }
-        }
-    }
-    short_options(probe, |key| argument(key, false));
-    for key in headers::curl_cookie_options(probe) {
-        argument(key, false);
-    }
-    for key in USERPASS.key.find_iter(probe) {
-        argument(key, true);
-    }
-    for key in QUERY.captures_iter(probe) {
-        argument(key.get(1).unwrap(), false);
-    }
-    for cap in USERINFO.captures_iter(raw) {
-        if let Some(value) = cap.get(2).filter(|m| !m.is_empty()) {
-            masks.push((value.range(), Mask::Secret));
-        }
-    }
-    for key in COOKIE.find_iter(raw) {
-        let quote = raw[..key.start()]
-            .chars()
-            .next_back()
-            .filter(|&c| matches!(c, '\'' | '"'));
-        let value = raw[key.end()..]
-            .split(|c| matches!(c, '\r' | '\n') || Some(c) == quote)
+    let before = &raw[..range.start];
+    let key = before.trim_end();
+    let value = &raw[range.start..];
+    if key.ends_with('=')
+        && key.len() < before.len()
+        && !key.ends_with(" =")
+        && !key.ends_with("\t=")
+        && !value.starts_with(['\'', '"', '`'])
+        && (value
+            .split_whitespace()
             .next()
-            .unwrap();
-        if !value.is_empty() {
-            masks.push((key.end()..key.end() + value.len(), Mask::Secret));
-        }
+            .is_some_and(|word| word.contains('='))
+            || value[range.len()..].starts_with(" -"))
+    {
+        return None;
     }
+    if value.starts_with(['{', '[']) {
+        return Some(range);
+    }
+    let Some(word) = VALUE.find(value) else {
+        return Some(range);
+    };
+    if word.len() < range.len()
+        && value[word.end()..].starts_with(['"', '\''])
+        && value[word.end() + 1..range.len()]
+            .split(char::is_whitespace)
+            .next()
+            .is_some_and(|s| s.contains(['"', '\'']))
+    {
+        return Some(range);
+    }
+    Some(range.start..range.start + word.len())
+}
+
+fn bearer_value(raw: &str, range: Range<usize>, at: &[usize]) -> Option<Range<usize>> {
+    let Some(key) = BEARER_PREFIX
+        .find(&raw[range.clone()])
+        .filter(|m| m.start() == 0)
+    else {
+        return Some(range);
+    };
+    if key.as_str().contains(['\r', '\n'])
+        && raw[..range.start]
+            .rsplit('\n')
+            .next()
+            .is_some_and(|s| s.trim_start().starts_with('#'))
+    {
+        return None;
+    }
+    let value_start = range.start + key.end();
+    let mut tail = &raw[value_start..];
+    if raw[value_start..range.end].contains(char::is_whitespace) {
+        return Some(value_start..range.end);
+    }
+    while let Some(line) = tail.strip_prefix("\\\n") {
+        tail = line.trim_start_matches([' ', '\t']);
+    }
+    let start = at.partition_point(|&i| i < raw.len() - tail.len());
+    let mut value_end = None;
+    let mut quoted_until = 0;
+    for &i in &at[start..] {
+        let byte = raw.as_bytes()[i];
+        if byte.is_ascii_alphanumeric() || (byte == b'|' && i < quoted_until) {
+            value_end = Some(i + 1);
+            continue;
+        }
+        if !b"._~+/=-|".contains(&byte) {
+            break;
+        }
+        let after_quote = raw[..i].ends_with(['\'', '"']);
+        if after_quote && value_end == Some(i - 1) {
+            break;
+        }
+        if (byte == b'|' || after_quote) && !raw[..i].ends_with('\\') {
+            let before = &raw[..range.start];
+            let from = if before.ends_with(['\'', '"']) {
+                range.start - 1
+            } else {
+                before.rfind(['\r', '\n']).map_or(0, |n| n + 1)
+            };
+            if balanced_quotes(&raw[from..i]) {
+                break;
+            }
+            quoted_until = raw[i..].find(['\'', '"']).map_or(raw.len(), |n| i + n);
+        }
+        value_end = Some(i + 1);
+    }
+    if let Some(end) = value_end {
+        let suffix = &raw[end..range.end.max(end)];
+        if !suffix.is_empty() && !suffix.starts_with(['"', '\'', '|', '&', ';', ')', '>', '<']) {
+            return Some(at[start]..range.end);
+        }
+        return Some(at[start]..end);
+    }
+    (!tail.starts_with(['"', '\''])).then_some(value_start..range.end)
+}
+
+fn header_value(raw: &str, mut range: Range<usize>) -> Range<usize> {
+    let value = &raw[range.clone()];
+    if value.starts_with(['"', '\'']) && value.as_bytes().first() == value.as_bytes().last() {
+        if let Some(prefix) = BEARER_PREFIX
+            .find(value)
+            .filter(|m| m.start() == 1 && m.end() + 1 < value.len())
+        {
+            range.start += prefix.end();
+            range.end -= 1;
+        }
+    } else if let Some(open) = raw[..range.start]
+        .rsplit('\n')
+        .next()
+        .filter(|line| !balanced_quotes(line))
+        .and_then(|line| {
+            line.rfind(['"', '\''])
+                .map(|i| char::from(line.as_bytes()[i]))
+        })
+        && let Some(end) = value.find(open)
+    {
+        range.end = range.start + end;
+    }
+    range
 }
 
 pub fn redact_card(raw: &str, invisible: fn(char) -> bool) -> (String, usize, usize) {
-    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?im)-----BEGIN [a-z0-9 ]+-----(?:(?:\r?\n[a-z0-9+/=]+)+\r?\n-----END [a-z0-9 ]+-----|(?:\r?\n[a-z0-9+/=]{8,}\r?$)+)").unwrap()
-    });
-    static WORDS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[a-zA-Z0-9_.+-]+(?:@[a-zA-Z0-9.-]+)?").unwrap());
-    let mut masks = Vec::new();
-    identity::homes(raw, &mut masks);
-    opaque(raw, &mut masks);
     let mut probe = String::with_capacity(raw.len());
     let mut at = Vec::with_capacity(raw.len());
     let mut chars = raw.char_indices().peekable();
@@ -97,70 +143,57 @@ pub fn redact_card(raw: &str, invisible: fn(char) -> bool) -> (String, usize, us
         probe.push(c);
         at.extend(i..i + c.len_utf8());
     }
-    registered_values(raw, &mut masks);
-    let mut normalized = Vec::new();
-    registered_values(&probe, &mut normalized);
-    masks.extend(
-        normalized
-            .into_iter()
-            .map(|(r, kind)| (at[r.start]..at[r.end - 1] + 1, kind)),
-    );
-    let original = |m: regex::Match<'_>| at[m.start()]..at[m.end() - 1] + 1;
-    for block in BLOCK.find_iter(&probe) {
-        masks.push((original(block), Mask::Secret));
-    }
-    for key in BEARER_PREFIX.find_iter(raw) {
-        if key.as_str().contains(['\r', '\n']) {
-            continue;
-        }
-        let mut tail = &raw[key.end()..];
-        while let Some(line) = tail.strip_prefix("\\\n") {
-            tail = line.trim_start_matches([' ', '\t']);
-        }
-        let start = at.partition_point(|&i| i < raw.len() - tail.len());
-        let mut value_end = None;
-        let mut quoted_until = 0;
-        for &i in &at[start..] {
-            let byte = raw.as_bytes()[i];
-            if byte.is_ascii_alphanumeric() || (byte == b'|' && i < quoted_until) {
-                value_end = Some(i + 1);
+    let mut ranges = secret_masks(raw);
+    if probe != raw {
+        let original = ranges.len();
+        for (span, kind) in secret_masks(&probe) {
+            let mut range = at[span.start]..at[span.end - 1] + 1;
+            if kind != Mask::Secret
+                && ranges[..original]
+                    .iter()
+                    .any(|(r, k)| (*k == kind || *k == Mask::Header) && r.contains(&range.start))
+            {
                 continue;
             }
-            if !b"._~+/=-|".contains(&byte) {
-                break;
-            }
-            let after_quote = raw[..i].ends_with(['\'', '"']);
-            if after_quote && value_end == Some(i - 1) {
-                break;
-            }
-            if (byte == b'|' || after_quote) && !raw[..i].ends_with('\\') {
-                let before = &raw[..key.start()];
-                let from = if before.ends_with(['\'', '"']) {
-                    key.start() - 1
-                } else {
-                    before.rfind(['\r', '\n']).map_or(0, |n| n + 1)
-                };
-                if balanced_quotes(&raw[from..i]) {
-                    break;
+            if kind == Mask::Argument && span.start > 0 {
+                range.start = at[span.start - 1] + 1;
+                let before = &raw[..range.start];
+                if before.trim_end().ends_with(['"', '\''])
+                    && !before
+                        .split_whitespace()
+                        .next_back()
+                        .is_some_and(|word| word.contains("--"))
+                {
+                    continue;
                 }
-                quoted_until = raw[i..].find(['\'', '"']).map_or(raw.len(), |n| i + n);
             }
-            value_end = Some(i + 1);
-        }
-        if let Some(end) = value_end {
-            masks.push((at[start]..end, Mask::Secret));
+            ranges.push((range, kind));
         }
     }
-    prefixes(raw, &mut masks);
-    argument_masks(raw, &probe, &at, &mut masks);
-    for word in WORDS.find_iter(&probe) {
-        let s = word.as_str();
-        let range = original(word);
-        if s.contains('@') && masks.iter().any(|(r, _)| r.contains(&range.start)) {
-            continue;
+    let mut masks = Vec::new();
+    for (mut range, mut kind) in ranges {
+        let projected = match kind {
+            Mask::Argument => argument(raw, range),
+            Mask::Bearer => {
+                kind = Mask::Secret;
+                bearer_value(raw, range, &at)
+            }
+            Mask::Header => Some(header_value(raw, range)),
+            Mask::Single | Mask::Double if raw[..range.start].ends_with(['\'', '"']) => {
+                range.start -= 1;
+                kind = Mask::Secret;
+                Some(range)
+            }
+            _ => Some(range),
+        };
+        if let Some(span) = projected.filter(|r| !r.is_empty()) {
+            masks.push((span, kind));
         }
-        if has_token_prefix(s) || embeds_token(s) || identity::EMAIL_RE.is_match(s) {
-            masks.push((range, Mask::Secret));
+    }
+    identity::homes(raw, &mut masks);
+    for email in identity::EMAIL_RE.find_iter(raw) {
+        if !masks.iter().any(|(r, _)| r.contains(&email.start())) {
+            masks.push((email.range(), Mask::Secret));
         }
     }
     let (display, secrets, homes) = render(raw, masks);

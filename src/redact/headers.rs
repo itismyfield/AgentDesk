@@ -119,7 +119,10 @@ fn values(masks: &mut Masks, text: &str, offset: usize, rule: &Regex) {
 }
 
 pub(super) fn collect(text: &str, masks: &mut Masks) {
-    values(masks, text, 0, &AUTH_HEADER_RE);
+    for cap in AUTH_HEADER_RE.captures_iter(text) {
+        let range = cap.get(1).unwrap().end()..cap.get(0).unwrap().end();
+        masks.push((range, Mask::Header));
+    }
     for rule in COOKIE_HEADER_ARGUMENT_RES.iter() {
         values(masks, text, 0, rule);
     }
@@ -152,14 +155,4 @@ pub(super) fn collect(text: &str, masks: &mut Masks) {
         start = end;
         curl = false;
     }
-}
-
-pub(super) fn curl_cookie_options(text: &str) -> impl Iterator<Item = regex::Match<'_>> {
-    CURL_COOKIE_OPTION_PREFIX_RE.find_iter(text).filter(|key| {
-        let prefix = text[..key.start()]
-            .rsplit(['\r', '\n', ';', '&', '|', ')'])
-            .next()
-            .unwrap();
-        CURL_COMMAND_RE.is_match(prefix)
-    })
 }

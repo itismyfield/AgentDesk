@@ -4850,6 +4850,7 @@ async fn cloud_result_and_deadline_survive_runner_restart_pg() {
         ("codex", true, "published"),
         ("claude", true, "wrong_branch"),
         ("claude", true, "wrong_base"),
+        ("codex", true, "oid_in_message"),
         ("codex", false, "registered_marker"),
         ("claude", false, "failed"),
         ("codex", false, "timeout"),
@@ -5063,6 +5064,11 @@ json.dump({"results":results}, sys.stdout)
             std::fs::write(local.join("result.txt"), "result\n").unwrap();
             world::git(&local, "add result.txt");
             let marker = format!("ADK_CLOUD_RESULT {id} {{\"status\":\"ok\"}}");
+            let marker = if scenario == "oid_in_message" {
+                format!("tree {base}\n\n{marker}")
+            } else {
+                marker
+            };
             crate::services::git::GitCommand::new()
                 .repo(&local)
                 .args(["commit", "-m", &marker])

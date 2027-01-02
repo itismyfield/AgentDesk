@@ -285,16 +285,23 @@ impl Git {
             "새 결과 커밋이 없어요."
         );
         let raw = self.read(&["cat-file", "commit", commit])?;
-        let header = raw
-            .split_once("\n\n")
-            .context("결과 커밋을 읽지 못했어요.")?
-            .0;
-        let parents = header
-            .lines()
-            .filter_map(|line| line.strip_prefix("parent "));
+        let (tree, rest) = raw.split_once('\n').context("결과 트리가 없어요.")?;
         ensure!(
-            parents.eq([base]),
+            tree.strip_prefix("tree ").is_some_and(oid),
+            "결과 트리 식별자가 올바르지 않아요."
+        );
+        let (parent, metadata) = rest.split_once('\n').context("기준 커밋이 없어요.")?;
+        let (header, _) = metadata
+            .split_once("\n\n")
+            .context("결과 커밋을 읽지 못했어요.")?;
+        ensure!(
+            parent.strip_prefix("parent ") == Some(base)
+                && !header.lines().any(|line| line.starts_with("parent ")),
             "기준과 다른 커밋이거나 결과가 하나가 아니에요."
+        );
+        ensure!(
+            !work::holds_secret_value(metadata),
+            "클라우드 결과에 비밀값이 있어요."
         );
         Ok(())
     }
@@ -360,11 +367,6 @@ impl Git {
         ensure!(
             !change.contains('\0') && !work::holds_secret_value(&added),
             "클라우드 결과에 비밀값이 있거나 내용을 확인할 수 없어요."
-        );
-        let raw = self.read(&["cat-file", "commit", commit])?;
-        ensure!(
-            !work::holds_secret_value(&raw),
-            "클라우드 결과에 비밀값이 있어요."
         );
         Ok(())
     }

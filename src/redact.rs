@@ -174,6 +174,8 @@ pub fn serialize_redacted_json(value: &Value) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mask {
     Secret,
+    Argument,
+    Header,
     Single,
     Double,
     Bearer,
@@ -184,7 +186,7 @@ enum Mask {
 impl Mask {
     fn replacement(self) -> &'static str {
         match self {
-            Self::Secret => "***",
+            Self::Secret | Self::Argument | Self::Header => "***",
             Self::Single => "***'",
             Self::Double => "***\"",
             Self::Bearer => "Bearer ***",
@@ -262,7 +264,7 @@ pub fn contains_secret(input: &str) -> bool {
 
 const PREFIXES: &str = r"(?i)(?:gh[pousr]_[a-z0-9_-]+|github_pat_[a-z0-9_-]+|sk-[a-z0-9_-]+|xox[a-z][.-][a-z0-9_.-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2}|(?:glpat-|glptt-|npm_|pypi-|hf_|xapp-|shpat_|pickle_|muse_)[a-z0-9_-]+|SG\.[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|op://\S+)";
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?i)(?:^|[^a-z0-9_-]|{ESCAPE_END})({PREFIXES})")).unwrap()
+    Regex::new(&format!(r"(?i)(?:^|[^a-z0-9]|{ESCAPE_END})({PREFIXES})")).unwrap()
 });
 
 pub fn has_token_prefix(input: &str) -> bool {
@@ -311,12 +313,13 @@ fn opaque(text: &str, masks: &mut Masks) {
             let mut start = token.start();
             for segment in value.split('/') {
                 let end = start + segment.len();
+                let named_path =
+                    segment.contains('-') && !segment.bytes().any(|c| c.is_ascii_uppercase());
                 if embeds_token(segment)
                     || segment.len() >= 32
                         && opaque_value(segment)
                         && !segment.bytes().all(|c| c.is_ascii_hexdigit())
-                        && !(segment.contains('-')
-                            && !segment.bytes().any(|c| c.is_ascii_uppercase()))
+                        && !named_path
                 {
                     masks.push((start..end, Mask::Secret));
                 }
@@ -435,7 +438,7 @@ fn urls(text: &str, masks: &mut Masks) {
 
 fn private_keys(text: &str, masks: &mut Masks) {
     static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?is)-----BEGIN [a-z0-9 ]*PRIVATE KEY-----(?:.*?-----END [a-z0-9 ]*PRIVATE KEY-----|(?:\r?\n[a-z0-9+/=]+)*)").unwrap()
+        Regex::new(r"(?is)-----BEGIN [a-z0-9 ]+-----(?:.*?-----END [a-z0-9 ]+-----|(?:\r?\n[a-z0-9+/=]+)*)").unwrap()
     });
     masks.extend(BLOCK.find_iter(text).map(|m| (m.range(), Mask::Secret)));
 }
@@ -471,7 +474,7 @@ fn header_fields(text: &str, masks: &mut Masks) {
         Regex::new(&format!(r#"(?i)(?:^|[{{,\s])(?:["'](?:authorization|(?:set-)?cookie)["'][ \t]*:[ \t]*|(?:authorization|(?:set-)?cookie)[ \t]*=[ \t]*)({QUOTED}|[^\s]+)"#)).unwrap()
     });
     for cap in FIELD.captures_iter(text) {
-        masks.push((cap.get(1).unwrap().range(), Mask::Secret));
+        masks.push((cap.get(1).unwrap().range(), Mask::Header));
     }
 }
 
@@ -522,7 +525,7 @@ fn assignments(text: &str, masks: &mut Masks) {
                 end = start + stream.byte_offset();
             }
         }
-        masks.push((start..end, Mask::Secret));
+        masks.push((start..end, Mask::Argument));
     }
 }
 
@@ -530,15 +533,33 @@ fn pairs(text: &str, rule: &CredentialPattern, masks: &mut Masks) {
     for cap in rule.pair.captures_iter(text) {
         let value = cap.get(2).unwrap();
         let key = cap[1].trim();
+        let before = &text[..cap.get(1).unwrap().start()];
+        let plain_word = value.as_str().bytes().all(|c| c.is_ascii_lowercase());
+        let article = before.split_whitespace().next_back().is_some_and(|word| {
+            ["a", "an", "the", "this", "that", "which"]
+                .iter()
+                .any(|a| word.eq_ignore_ascii_case(a))
+        });
         if identifier(key)
-            || key.eq_ignore_ascii_case("basic")
-                && value.as_str().bytes().all(|c| c.is_ascii_lowercase())
+            || before
+                .strip_suffix('-')
+                .is_some_and(|s| s.ends_with(char::is_alphanumeric))
+                && !key.starts_with('-')
+            || plain_word
+                && (key.eq_ignore_ascii_case("basic")
+                    || key.eq_ignore_ascii_case("token") && article)
+            || cap[0].trim() == "-path"
+                && before
+                    .rsplit(['\n', ';', '|', '&'])
+                    .next()
+                    .and_then(|line| line.split_whitespace().next())
+                    == Some("find")
             || key.trim_end_matches('=').eq_ignore_ascii_case("--cookie")
                 && masks.iter().any(|(r, _)| value.range().contains(&r.start))
         {
             continue;
         }
-        masks.push((value.range(), Mask::Secret));
+        masks.push((value.range(), Mask::Argument));
     }
 }
 
@@ -573,12 +594,12 @@ fn options(text: &str, masks: &mut Masks) {
     static ARGUMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{WORD}")).unwrap());
     short_options(text, |key| {
         if let Some(value) = ARGUMENT.find(&text[key.end()..]) {
-            masks.push((key.end()..key.end() + value.len(), Mask::Secret));
+            masks.push((key.end()..key.end() + value.len(), Mask::Argument));
         }
     });
     for cap in USERPASS.pair.captures_iter(text) {
         if cap[2].contains(':') {
-            masks.push((cap.get(2).unwrap().range(), Mask::Secret));
+            masks.push((cap.get(2).unwrap().range(), Mask::Argument));
         }
     }
     for rule in [&*FLAGS, &*POSITIONAL, &*SHORT] {

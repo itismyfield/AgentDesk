@@ -268,7 +268,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             "--key=\"a spaced value\"\n--key 'another spaced value'",
             "--key=***\n--key ***",
         ),
-        ("op://test/item/value", "***"),
         ("Ab3dEf6hIj9l/Mn2pQr5t/Uv8xYz1bCd4f", "***"),
         (
             "/opt/work/Ab3dEf6hIj9lMn2pQr5tUv8xYz1bCd4f/mod.rs",
@@ -280,6 +279,13 @@ curl --cookie 'session='adjacent-four https://four.test"#,
         let basic = redact_text(input);
         assert_eq!(contains_secret(input), basic != input, "{input}");
         assert_eq!(redact_text_with_identity(input), expected, "{input}");
+        let (card, count, _) = redact_card(input, char::is_control);
+        assert_eq!(count > 0, basic != input, "{input}");
+        if basic == input {
+            assert_eq!(card, input);
+        } else {
+            assert!(card.contains("***"), "{input}");
+        }
         if input.contains("alice@example.com") {
             assert_eq!(basic, "*** Bearer *** echo safe alice@example.com");
         } else if input.ends_with("abcdefghij@example.com") {
@@ -288,6 +294,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             assert_eq!(basic, expected, "{input}");
         }
     };
+    verify(&["op", "://test/item/value"].concat(), "***");
     for (input, expected) in cases {
         verify(&input.replace("{key}", &["s", "k-"].concat()), expected);
     }
@@ -331,10 +338,10 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             (r"key\t", ""),
             ("\x1b[31m", "\x1b[0m"),
         ] {
-            verify(
-                &format!("{lead}{name}{tail}{tailing}"),
-                &format!("{lead}***{tailing}"),
-            );
+            let input = format!("{lead}{name}{tail}{tailing}");
+            let expected = format!("{lead}***{tailing}");
+            verify(&input, &expected);
+            assert_eq!(redact_card(&input, char::is_control).0, expected);
         }
     }
     for clean in [
@@ -367,7 +374,22 @@ curl --cookie 'session='adjacent-four https://four.test"#,
         assert!(contains_secret(input));
         assert!(!redact_text(input).contains(hidden));
         assert!(!redact_text_with_identity(input).contains(hidden));
+        assert!(!redact_card(input, char::is_control).0.contains(hidden));
     };
+    for input in [
+        "토큰=fixture-value",
+        "the password is fixture-value",
+        "echo Basic fixture-value",
+        "cookie=fixture-value",
+        "https://example.test/?sig=fixture-value",
+        "Authorization: Bot fixture-value",
+        r#"{"Authorization":"Bearer fixture-value","action":"keep"}"#,
+        "curl -H 'Cookie: first=public; second=fixture-value' /path",
+        "curl -u user:fixture-value",
+        "curl --key fixture-value",
+    ] {
+        check(input, "fixture-value");
+    }
 
     let mut values = vec![
         serde_json::json!({"api_key": 5, "password": "fixture-secret"}),
