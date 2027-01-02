@@ -4754,7 +4754,23 @@ fn streaming_launch_change_defers_during_background_and_blocks_security_changes_
                     );
                     drop(busy_guard);
 
-                    let replaced = rig.prepare(&after_req).await.unwrap();
+                    let end_core = || {
+                        let mut world = rig.world.lock().unwrap();
+                        world.sessions.last_mut().unwrap().end(None);
+                    };
+                    let replaced = if direct {
+                        rig.prepare(&after_req).await.unwrap()
+                    } else {
+                        let prep = rig.prepare(&after_req);
+                        tokio::pin!(prep);
+                        tokio::select! {
+                            res = &mut prep => res.unwrap(),
+                            () = log.stopped() => {
+                                end_core();
+                                prep.await.unwrap()
+                            }
+                        }
+                    };
                     assert!(!replaced.reattach);
                     assert!(replaced.resumes());
                     assert_ne!(replaced.nonce(), log.1.execution_nonce);
@@ -4774,10 +4790,11 @@ fn streaming_launch_change_defers_during_background_and_blocks_security_changes_
                     let current = stored(&rig.pool, &rig.owner).await;
                     assert_ne!(current.execution_nonce, original.execution_nonce);
                     assert!(agy_acp::close_relay(&current).await.unwrap());
-                    registry::wait_ended(&current).await;
                     if let Some(next_log) = next_log {
                         next_log.stopped().await;
+                        end_core();
                     }
+                    registry::wait_ended(&current).await;
                 },
             );
         }
