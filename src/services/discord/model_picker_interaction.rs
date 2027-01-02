@@ -10,7 +10,7 @@ use poise::serenity_prelude as serenity;
 use crate::services::chat::models::is_default_picker_value;
 
 use super::actions::channel_settings::{SettingOutcome, save_failed};
-use super::actions::model_options::{persist_model_picker, persist_model_picker_notice};
+use super::actions::model_options::persist_model_picker;
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
 
@@ -177,20 +177,27 @@ pub async fn handle_model_picker_interaction(
                 if action == ModelPickerAction::Auto {
                     return save_auto_model_mode(data, target_channel_id, user_id, user_name).await;
                 }
-                if p == provider {
-                    return persist_model_picker_notice(
-                        &current.shared,
-                        &current.token,
-                        target_channel_id,
-                        &p,
-                        next,
+                let other = if p == provider {
+                    None
+                } else {
+                    Some(
+                        current
+                            .authorized_target(target_channel_id, user_id, user_name, &p)
+                            .await
+                            .map_err(std::io::Error::other)?,
                     )
-                    .await;
+                };
+                let target = other.as_ref().unwrap_or(current);
+                let save = persist_model_picker(
+                    &target.shared,
+                    &target.token,
+                    target_channel_id,
+                    &p,
+                    next,
+                );
+                if other.is_none() {
+                    return save.await.map(|(_, notice)| notice);
                 }
-                let target = current
-                    .authorized_target(target_channel_id, user_id, user_name, &p)
-                    .await
-                    .map_err(std::io::Error::other)?;
                 let (answering, (outcome, saved)) = current
                     .choose(target_channel_id, &p, async {
                         let shared = &current.shared;
@@ -208,15 +215,7 @@ pub async fn handle_model_picker_interaction(
                             )
                             .await?
                         };
-                        let saved = persist_model_picker(
-                            &target.shared,
-                            &target.token,
-                            target_channel_id,
-                            &p,
-                            next,
-                        )
-                        .await?;
-                        Ok((answering, saved))
+                        Ok((answering, save.await?))
                     })
                     .await
                     .map_err(std::io::Error::other)?;
@@ -303,6 +302,7 @@ pub async fn handle_model_picker_interaction(
 #[cfg(test)]
 #[path = "model_picker_interaction/truthful_tests"]
 mod truthful_tests {
+    use super::super::actions::model_options::persist_model_picker_notice;
     use super::*;
 
     #[cfg(unix)]

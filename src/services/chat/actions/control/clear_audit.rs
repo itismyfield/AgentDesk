@@ -1,5 +1,7 @@
-use crate::domain::ids::ChannelId;
+use crate::domain::ids::{ChannelId, UserId};
+use crate::services::chat::{Data, SharedData, status::HealthRegistry};
 use sqlx::PgPool;
+use std::sync::Arc;
 
 use super::clear_report::ClearReport;
 use crate::db::discord_audit::{self, Event};
@@ -32,8 +34,16 @@ pub enum ClearCommand {
 }
 
 pub(in crate::services::chat) enum ClearRequester<'a> {
-    Discord(crate::domain::ids::UserId, bool),
-    Http(&'a crate::services::chat::status::HealthRegistry, &'a str),
+    Discord {
+        data: &'a Data,
+        author: UserId,
+        author_is_bot: bool,
+    },
+    Http {
+        registry: &'a HealthRegistry,
+        selected: &'a Arc<SharedData>,
+        actor: &'a str,
+    },
 }
 
 pub(super) struct ClearAudit<'a> {
@@ -244,10 +254,12 @@ mod command {
         ) -> anyhow::Result<ClearReport> {
             self.clear_open(
                 io,
-                &data.shared,
-                &data.provider,
                 channel,
-                ClearRequester::Discord(author, author_is_bot),
+                ClearRequester::Discord {
+                    data,
+                    author,
+                    author_is_bot,
+                },
             )
             .await
         }
@@ -255,14 +267,16 @@ mod command {
         pub(in crate::services::chat) async fn clear_open(
             self,
             io: &TurnIo,
-            shared: &Arc<SharedData>,
-            provider: &ProviderKind,
             channel: ChannelId,
             requester: ClearRequester<'_>,
         ) -> anyhow::Result<ClearReport> {
-            let actor = match requester {
-                ClearRequester::Discord(author, _) => author.get().to_string(),
-                ClearRequester::Http(_, actor) => actor.to_owned(),
+            let (shared, provider, actor) = match requester {
+                ClearRequester::Discord { data, author, .. } => {
+                    (&data.shared, &data.provider, author.get().to_string())
+                }
+                ClearRequester::Http {
+                    selected, actor, ..
+                } => (selected, &selected.provider, actor.to_owned()),
             };
             let mut report =
                 Box::pin(self.clone().run(io, shared, provider, channel, &actor)).await?;
@@ -279,7 +293,7 @@ mod command {
                     continue;
                 }
                 let (port, target) = match requester {
-                    ClearRequester::Discord(author, author_is_bot) => {
+                    ClearRequester::Discord { author, author_is_bot, .. } => {
                         let Ok(target) = shared.channel_runtime(channel, &p).await else {
                             continue;
                         };
@@ -291,7 +305,7 @@ mod command {
                         }
                         (port, target.shared)
                     }
-                    ClearRequester::Http(registry, _) => registry
+                    ClearRequester::Http { registry, .. } => registry
                         .channel_runtime(channel, Some(p.as_str()))
                         .await
                         .map_err(|error| {
@@ -301,8 +315,8 @@ mod command {
                 };
                 let clear = self.clone().run(&port, &target, &p, channel, &actor);
                 let result = Box::pin(clear).await.map_err(|error| match requester {
-                    ClearRequester::Discord(..) => error,
-                    ClearRequester::Http(..) => {
+                    ClearRequester::Discord { .. } => error,
+                    ClearRequester::Http { .. } => {
                         anyhow::anyhow!("{} 대화 초기화에 실패했어요. {error}", p.display_name())
                     }
                 })?;

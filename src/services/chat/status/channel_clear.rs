@@ -4,7 +4,7 @@ use crate::domain::outbound::intent::direct_intent;
 use crate::services::chat::actions::{
     ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
-    control::{ClearReport, clear_audit::ClearRequester},
+    control::clear_audit::ClearRequester,
 };
 use crate::services::chat::models::{
     launch::channel_overrides, selectable_models, settings::set_model,
@@ -83,6 +83,12 @@ pub enum ChannelClearError {
     Runtime(String),
 }
 
+pub(super) enum ClearScope<'a> {
+    Channel(&'a HealthRegistry),
+    Provider,
+    Forwarded(&'static str),
+}
+
 impl HealthRegistry {
     pub async fn invalidate_selector(
         &self,
@@ -139,37 +145,31 @@ impl HealthRegistry {
             Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io(channel_id)))
                 .await?;
         }
-        if provider.is_some() || forwarded.is_some() || bot.is_some() {
-            let (io, shared) = self.channel_runtime(channel_id, provider).await?;
-            if bot.is_some_and(|token| token != shared.token_hash) {
-                return Err(ChannelClearError::Runtime("owner".into()));
+        let mut kind = self.channel_provider(channel_id, provider).await?;
+        let scope = if provider.is_none() && forwarded.is_none() && bot.is_none() {
+            let id = channel_id.get();
+            let parent = crate::services::chat::session_runtime::known_thread_parent(channel_id)
+                .unwrap_or(id);
+            let workers = self.provider_runtimes().await;
+            let pool = workers.iter().find_map(|worker| worker.pg_pool.as_ref());
+            let ai = crate::db::agents::shared_channel_providers(pool, id, parent)
+                .await
+                .map_err(|error| ChannelClearError::Runtime(error.to_string()))?;
+            if let Some(current) = ai.chosen.into_iter().next() {
+                kind = current;
             }
-            let clear =
-                Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded);
-            return Ok(at_clear_request(floor, clear).await);
-        }
-        let bound = self.bound_channel_provider(channel_id).await?;
-        let id = channel_id.get();
-        let parent =
-            crate::services::chat::session_runtime::known_thread_parent(channel_id).unwrap_or(id);
-        let workers = self.provider_runtimes().await;
-        let pool = workers.iter().find_map(|worker| worker.pg_pool.as_ref());
-        let ai = crate::db::agents::shared_channel_providers(pool, id, parent)
+            ClearScope::Channel(self)
+        } else {
+            forwarded.map_or(ClearScope::Provider, ClearScope::Forwarded)
+        };
+        let (io, shared) = resolve_existing_channel_runtime(self, channel_id, &kind)
             .await
-            .map_err(|error| ChannelClearError::Runtime(error.to_string()))?;
-        let selected = ai.chosen.first().unwrap_or(&bound);
-        let (io, shared) = self
-            .channel_runtime(channel_id, Some(selected.as_str()))
-            .await?;
-        let clear = ClearCommand::Http { reason }.clear_open(
-            &io,
-            &shared,
-            &shared.provider,
-            channel_id,
-            ClearRequester::Http(self, actor),
-        );
-        let result = at_clear_request(floor, clear).await;
-        Ok(Self::clear_outcome(&shared, channel_id, false, result).await)
+            .map_err(ChannelClearError::Runtime)?;
+        if bot.is_some_and(|token| token != shared.token_hash) {
+            return Err(ChannelClearError::Runtime("owner".into()));
+        }
+        let clear = Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, scope);
+        Ok(at_clear_request(floor, clear).await)
     }
 
     async fn discover_thread(
@@ -186,10 +186,14 @@ impl HealthRegistry {
         checked.map_err(|error| ChannelClearError::Runtime(error.to_string()))
     }
 
-    async fn bound_channel_provider(
+    async fn channel_provider(
         &self,
         channel_id: ChannelId,
+        provider: Option<&str>,
     ) -> Result<ProviderKind, ChannelClearError> {
+        if let Some(name) = provider {
+            return ProviderKind::from_str(name).ok_or(ChannelClearError::ProviderUnknown);
+        }
         let binding = || {
             resolve_role_binding(&SettingsChannel::of(channel_id, None)).and_then(|b| b.provider)
         };
@@ -206,10 +210,7 @@ impl HealthRegistry {
         channel_id: ChannelId,
         provider: Option<&str>,
     ) -> Result<(TurnIo, Arc<SharedData>), ChannelClearError> {
-        let provider = match provider {
-            Some(name) => ProviderKind::from_str(name).ok_or(ChannelClearError::ProviderUnknown)?,
-            None => self.bound_channel_provider(channel_id).await?,
-        };
+        let provider = self.channel_provider(channel_id, provider).await?;
         resolve_existing_channel_runtime(self, channel_id, &provider)
             .await
             .map_err(ChannelClearError::Runtime)
@@ -316,21 +317,29 @@ impl HealthRegistry {
         channel_id: ChannelId,
         actor: &str,
         reason: String,
-        forwarded: Option<&'static str>,
+        scope: ClearScope<'_>,
     ) -> ChannelClearOutcome {
-        let command = forwarded.map_or(ClearCommand::Http { reason }, ClearCommand::Forwarded);
-        let result = command
-            .run(io, shared, &shared.provider, channel_id, actor)
-            .await;
-        Self::clear_outcome(shared, channel_id, forwarded.is_some(), result).await
-    }
-
-    async fn clear_outcome(
-        shared: &Arc<SharedData>,
-        channel_id: ChannelId,
-        forwarded: bool,
-        result: anyhow::Result<ClearReport>,
-    ) -> ChannelClearOutcome {
+        let command = match scope {
+            ClearScope::Forwarded(command) => ClearCommand::Forwarded(command),
+            _ => ClearCommand::Http { reason },
+        };
+        let result = if let ClearScope::Channel(registry) = scope {
+            command
+                .clear_open(
+                    io,
+                    channel_id,
+                    ClearRequester::Http {
+                        registry,
+                        selected: shared,
+                        actor,
+                    },
+                )
+                .await
+        } else {
+            command
+                .run(io, shared, &shared.provider, channel_id, actor)
+                .await
+        };
         let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
         {
             Ok(report) => {
@@ -366,7 +375,7 @@ impl HealthRegistry {
         if !cleared {
             tracing::warn!(%channel_id, refused, ?failed, ?reason, "channel clear not confirmed");
         }
-        let posted = if forwarded {
+        let posted = if matches!(scope, ClearScope::Forwarded(_)) {
             None
         } else {
             shared.deliver(direct_intent(channel_id, &notice, false)).await.inspect_err(|error| {

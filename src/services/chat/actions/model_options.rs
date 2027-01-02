@@ -57,6 +57,7 @@ pub fn build_model_picker_option_specs(
     options
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn persist_model_picker_notice(
     shared: &std::sync::Arc<crate::services::chat::SharedData>,
     token: &str,
