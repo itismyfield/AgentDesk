@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
 use crate::services::agy_acp::recorded_steering::SteeringOffer;
+use crate::services::chat::input::busy_send::acp_steer;
 use crate::services::chat::input::dispatch::replay_admission::{
     self as admission, ReplayPreflight, StartStop,
 };
@@ -21,7 +22,6 @@ pub(super) struct Request<'a> {
 
 impl Request<'_> {
     pub(super) async fn steer(&self) -> Option<SteeringOffer> {
-        use crate::services::chat::input::busy_send::acp_steer;
         if !acp_steer::steerable(&self.shared.provider, self.channel.get()) {
             return None;
         }
@@ -34,7 +34,7 @@ impl Request<'_> {
             self.reservation.user_msg_id().get(),
             self.text,
             async {
-                Some(input_payload::headless_steering(
+                Some(acp_steer::headless_steering(
                     self.reservation.user_msg_id(),
                     self.owner,
                     self.owner_name,
@@ -66,7 +66,7 @@ impl Request<'_> {
                 "queued input cannot preserve delivery options".into(),
             ));
         }
-        let entry = input_payload::headless_input(
+        let entry = acp_steer::headless_input(
             self.reservation.user_msg_id(),
             self.owner,
             self.text,

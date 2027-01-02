@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::agy_acp::recorded_steering::active_for;
 use crate::services::chat::agy_delivery::pending_for;
+use crate::services::chat::input::busy_send::acp_steer;
 use crate::services::chat::input::start::intake_turn::replay_start::OwnedEnd;
 use crate::services::imsg_reply::agy_input::{
     ClaimedInput, RestoreError, bound_row, restore_bound,
@@ -64,7 +65,6 @@ pub(super) async fn wait_for_turn(
     use crate::domain::{human_input::is_discord_key, ids::MessageId};
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
     use crate::services::chat::agy_delivery::projection::save_steering;
-    use crate::services::chat::input::busy_send::acp_steer;
     use crate::services::chat::runtime_store::dispatched;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(false);
@@ -211,7 +211,7 @@ async fn queued_input(
                 .or(source)
                 .unwrap_or("system");
             let owner = ctx["request_owner"].as_u64().unwrap_or(item.author_id);
-            Ok(Some(input_payload::headless_steering(
+            Ok(Some(acp_steer::headless_steering(
                 item.message_id.into(),
                 owner.into(),
                 name,

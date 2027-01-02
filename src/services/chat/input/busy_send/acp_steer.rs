@@ -1,7 +1,9 @@
 use super::dispatched::record_joined;
 use super::live::{BusyOffer, LiveText, body, offerable, readiness};
+use crate::domain::ids::{MessageId, UserId};
 use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::recorded_steering;
+use crate::services::chat::input::{answer_style::build_headless_trigger_context, input_payload};
 use crate::services::chat::queue::input_owner::restart_gate::inflight;
 use crate::services::chat::{Data, SharedData};
 use crate::services::session_host::surface_policy::uses_relay;
@@ -39,6 +41,45 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer>
 pub(in crate::services::chat::input) fn steerable(provider: &ProviderKind, channel: u64) -> bool {
     uses_relay(provider, channel)
         && crate::services::chat::agy_delivery::custody_for(channel, provider.as_str())
+}
+
+pub(in crate::services::chat::input) fn headless_input(
+    message: MessageId,
+    owner: UserId,
+    text: &str,
+    source: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+) -> Intervention {
+    crate::services::chat::mailbox_ops::soft_input(
+        message,
+        owner,
+        crate::services::chat::decision_drain::turn_input(text),
+        metadata,
+        Some("http_start"),
+        build_headless_trigger_context(source, metadata),
+    )
+}
+
+pub(in crate::services::chat::input) fn headless_steering(
+    message: MessageId,
+    owner: UserId,
+    name: &str,
+    text: &str,
+    source: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+) -> (String, Intervention) {
+    let input = headless_input(message, owner, text, source, metadata);
+    let mut metadata = metadata.cloned();
+    if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
+        fields.remove("human_input");
+    }
+    let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
+    let context = build_headless_trigger_context(source, metadata.as_ref());
+    let body = input_payload::render_input_chunks(&[], context, input.text.clone());
+    (
+        input_payload::steering_frame("http_start", owner.get(), name, &body),
+        input,
+    )
 }
 
 pub async fn offer_seat(

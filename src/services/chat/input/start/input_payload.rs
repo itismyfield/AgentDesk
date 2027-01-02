@@ -50,45 +50,6 @@ pub fn steering_frame(source: &str, author: u64, name: &str, body: &str) -> Stri
     )
 }
 
-pub(super) fn headless_input(
-    message: MessageId,
-    owner: UserId,
-    text: &str,
-    source: Option<&str>,
-    metadata: Option<&serde_json::Value>,
-) -> crate::services::turn_orchestrator::Intervention {
-    crate::services::chat::mailbox_ops::soft_input(
-        message,
-        owner,
-        crate::services::chat::decision_drain::turn_input(text),
-        metadata,
-        Some("http_start"),
-        build_headless_trigger_context(source, metadata),
-    )
-}
-
-pub(super) fn headless_steering(
-    message: MessageId,
-    owner: UserId,
-    name: &str,
-    text: &str,
-    source: Option<&str>,
-    metadata: Option<&serde_json::Value>,
-) -> (String, crate::services::turn_orchestrator::Intervention) {
-    let input = headless_input(message, owner, text, source, metadata);
-    let mut metadata = metadata.cloned();
-    if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
-        fields.remove("human_input");
-    }
-    let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
-    let context = build_headless_trigger_context(source, metadata.as_ref());
-    let body = render_input_chunks(&[], context, input.text.clone());
-    (
-        steering_frame("http_start", owner.get(), name, &body),
-        input,
-    )
-}
-
 pub fn render_input_chunks(
     uploads: &[String],
     context: impl IntoIterator<Item = String>,
