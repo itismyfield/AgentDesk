@@ -378,3 +378,32 @@ async fn batched_sync_results_remain_terminal_across_collector_reads() {
         collector::Background::Clear
     );
 }
+#[tokio::test]
+async fn unmatched_subagent_stop_does_not_block_background_state() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    let channel = r.ctx.channel_id.unwrap();
+    let nonce = &r.ctx.execution_nonce;
+    let pending = || collector::pending_child(&r.session, channel, nonce);
+    complete_parent(&r);
+    stop(&r, "unmatched-child").await;
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+    assert!(!pending());
+    launch(&r, "live-child");
+    complete_parent(&r);
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::ChildPending
+    );
+    assert!(pending());
+    stop(&r, "live-child").await;
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+    assert!(!pending());
+    collector::forget_for_tests(&r.session);
+}
