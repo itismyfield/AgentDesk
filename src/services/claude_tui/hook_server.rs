@@ -775,4 +775,120 @@ pub(crate) mod tests {
         hook(HookEventKind::SubagentStop, &json!({"agent_id":"child-a"}));
         assert!(choice_request(&nonce, matching).is_none());
     }
+
+    #[tokio::test]
+    async fn permission_end_reports_expired_immediately_after_decide_and_drop() {
+        use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let channel = 91_032_521u64;
+        let ctx = BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: Utc::now(),
+            execution_nonce: nonce.clone(),
+            tmux_session: "adk-claude-test".into(),
+            channel_id: Some(channel),
+            owner_runtime_root: "/tmp".into(),
+            host: None,
+            expected_native_session_id: None,
+            launch_mode: "fresh".into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            relay_receipts::RELAY_REQUEST_ID_HEADER,
+            uuid::Uuid::new_v4().to_string().parse().unwrap(),
+        );
+        let wait_permission = async || {
+            await_within(
+                async {
+                    loop {
+                        if let Some(found) = permission("claude", channel, None) {
+                            break found;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                },
+                WAIT_CAP,
+            )
+            .await
+        };
+
+        let call = json!({
+            "prompt_id": "turn",
+            "tool_name": "Bash",
+            "tool_input": { "command": "mkdir fifth" }
+        });
+        let answered_live =
+            hook_event::Permission::receive(&headers, Utc::now(), &ctx, "parent", &call).unwrap();
+        let answered_ctx = ctx.clone();
+        let answered_call = call.clone();
+        let answered_task = tokio::spawn(async move {
+            hook_event::ask(&answered_ctx, channel, answered_call, answered_live, || {
+                true
+            })
+            .await
+        });
+        let (_, (answered_seq, answered_id, _)) = wait_permission().await;
+        let mut answered_written =
+            decide(&nonce, answered_seq, &answered_id, json!("allow")).unwrap();
+        assert_eq!(
+            await_within(answered_written.recv(), WAIT_CAP).await,
+            Some(true)
+        );
+        assert!(
+            await_within(answered_task, WAIT_CAP)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let live =
+            hook_event::Permission::receive(&headers, Utc::now(), &ctx, "parent", &call).unwrap();
+        let ask_ctx = ctx.clone();
+        let ask_call = call.clone();
+        let ask_task = tokio::spawn(async move {
+            hook_event::ask(&ask_ctx, channel, ask_call, live, || true).await
+        });
+        let (seen_nonce, (seq, request_id, _)) = wait_permission().await;
+        assert_eq!(seen_nonce, nonce);
+        let mut written = decide(&nonce, seq, &request_id, json!("allow")).unwrap();
+        note_choice_hook(&nonce, &HookEventKind::PermissionDenied, &call, Utc::now());
+        assert_eq!(permission_end(&request_id), Some("expired"));
+        assert_eq!(permission_end(&answered_id), None);
+        assert_eq!(await_within(written.recv(), WAIT_CAP).await, None);
+        assert_eq!(
+            await_within(ask_task, WAIT_CAP).await.unwrap(),
+            Some(json!({}))
+        );
+
+        let dropped_call = json!({
+            "prompt_id": "turn",
+            "tool_name": "Bash",
+            "tool_input": { "command": "mkdir sixth" }
+        });
+        let dropped_live =
+            hook_event::Permission::receive(&headers, Utc::now(), &ctx, "parent", &dropped_call)
+                .unwrap();
+        let drop_ctx = ctx.clone();
+        let drop_payload = dropped_call.clone();
+        let drop_task = tokio::spawn(async move {
+            hook_event::ask(&drop_ctx, channel, drop_payload, dropped_live, || true).await
+        });
+        let (_, (_, dropped_id, _)) = wait_permission().await;
+        drop_task.abort();
+        let _ = drop_task.await;
+        note_choice_hook(
+            &nonce,
+            &HookEventKind::PermissionDenied,
+            &dropped_call,
+            Utc::now(),
+        );
+        assert_eq!(permission_end(&dropped_id), Some("expired"));
+    }
 }
