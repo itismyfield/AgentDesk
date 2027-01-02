@@ -81,6 +81,19 @@ pub(crate) mod recovery_tests {
         serde_json::Value,
         Vec<String>,
     ) {
+        seal_with_inputs(root, prompt, seconds, &[])
+    }
+
+    pub(crate) fn seal_with_inputs(
+        root: &std::path::Path,
+        prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
+        seconds: Option<i64>,
+        inputs: &[String],
+    ) -> (
+        crate::db::turns::TerminalOutcome,
+        serde_json::Value,
+        Vec<String>,
+    ) {
         let (key, execution) = prompt.ownership();
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
@@ -88,7 +101,7 @@ pub(crate) mod recovery_tests {
             key,
             revision: NonZeroU64::MIN,
         };
-        let source = (execution, &[][..], None);
+        let source = (execution, inputs, None);
         let mut live =
             LiveReplay::reserve_recorded(root, &gate, epoch, lease, source, None).unwrap();
         live.capture(root, &prompt.output, prompt.terminal.as_ref())

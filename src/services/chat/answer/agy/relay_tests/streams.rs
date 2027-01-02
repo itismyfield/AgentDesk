@@ -5490,6 +5490,87 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
     .await;
 }
 
+#[tokio::test]
+async fn provider_generation_error_body_fails_without_raw_english_across_all_dialects() {
+    use crate::services::chat::agy_delivery::recovery_tests::seal_with_inputs;
+
+    let ended = json!({"stopReason": "end_turn"});
+    let routine_inputs = vec![format!("routine:{}:once", Uuid::new_v4())];
+    for dialect in Dialect::ALL {
+        for raw in [
+            "response encountered a generation error",
+            "Output retries exhausted after 4 attempts",
+        ] {
+            let (outcome, journal, to_post) =
+                sealed(dialect, &[text(raw)], ended.clone(), None).await;
+            assert_eq!(outcome, TerminalOutcome::Failed, "{dialect:?} {raw}");
+            assert!(to_post.is_empty(), "{dialect:?} {raw} {to_post:?}");
+            let (body, footer) = shown(&journal);
+            assert!(
+                body.is_none_or(|b| !b.contains(raw)),
+                "{dialect:?} leaked {body:?}"
+            );
+            assert!(
+                footer.starts_with("-# 답변 실행 실패"),
+                "{dialect:?} {footer}"
+            );
+            assert!(!footer.contains(raw), "{dialect:?} {footer}");
+        }
+        let work = async {
+            for (updates, ending) in [
+                (
+                    vec![tool(), text("response encountered a generation error")],
+                    ended.clone(),
+                ),
+                (vec![tool()], ended.clone()),
+                (
+                    vec![text("partial error text")],
+                    json!({"code": -32603, "message": "Output retries exhausted after 4 attempts"}),
+                ),
+            ] {
+                let mut stream = Stream::start(dialect).await;
+                let request = stream.relay.request(None);
+                let (done, _) = stream
+                    .turn(request, async |agent| {
+                        let id = agent.open().await;
+                        for update in updates {
+                            agent.update(update).await;
+                        }
+                        if ending.get("code").is_some() {
+                            agent.refuse(id, ending).await;
+                        } else {
+                            agent.reply(id, ending).await;
+                        }
+                    })
+                    .await;
+                done.unwrap();
+                let prompt = snapshot(&stream.relay, stream.relay.key);
+                let (outcome, journal, to_post) =
+                    seal_with_inputs(stream.root.path(), &prompt, None, &routine_inputs);
+                assert_eq!(outcome, TerminalOutcome::Failed, "{dialect:?}");
+                assert!(to_post.is_empty(), "{dialect:?} {to_post:?}");
+                let (body, footer) = shown(&journal);
+                assert!(
+                    body.is_none_or(|b| !b.contains("generation error")
+                        && !b.contains("Output retries exhausted")
+                        && !b.contains("partial error text")),
+                    "{dialect:?} {body:?}"
+                );
+                assert!(
+                    footer.starts_with("-# 답변 실행 실패") && footer.contains("최종 실패"),
+                    "{dialect:?} {footer}"
+                );
+            }
+        };
+        await_within(work, WAIT_CAP).await;
+
+        let prose = "분석 결과입니다. 로그는 response encountered a generation error 였습니다.";
+        let (outcome, _, to_post) = sealed(dialect, &[text(prose)], ended.clone(), None).await;
+        assert_eq!(outcome, TerminalOutcome::Completed, "{dialect:?}");
+        assert_eq!(to_post, [prose]);
+    }
+}
+
 mod refusal_tests;
 
 mod auto_tests;

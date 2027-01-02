@@ -3621,6 +3621,190 @@ async fn accepted_routine_answer_failure_is_settled_once_without_restarting_the_
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn routine_answer_retry_and_prestart_retained_and_oneshot_settle_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::routines::store::RoutineLifecycle;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let routines = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), HEAD);
+
+    for (case, one_shot, retried, before_start, retained, outcome) in [
+        (
+            "retry-ok",
+            false,
+            true,
+            false,
+            false,
+            TerminalOutcome::Completed,
+        ),
+        (
+            "retry-fail",
+            false,
+            true,
+            false,
+            false,
+            TerminalOutcome::Failed,
+        ),
+        (
+            "prestart-fail",
+            false,
+            false,
+            true,
+            false,
+            TerminalOutcome::Failed,
+        ),
+        (
+            "retained-fail",
+            false,
+            false,
+            false,
+            true,
+            TerminalOutcome::Failed,
+        ),
+        (
+            "oneshot-fail",
+            true,
+            true,
+            false,
+            false,
+            TerminalOutcome::Failed,
+        ),
+    ] {
+        let mut new = routine(&script, "fresh", None);
+        if !one_shot {
+            new.schedule = Some("@every 1h".into());
+        }
+        let row = routines
+            .attach_routine_with_choice(
+                new,
+                Some(&ExecutionDefinition {
+                    mode: RoutineExecutionMode::Channel,
+                    runner: RunnerSpec::quickjs(&script),
+                }),
+                3,
+                &ProviderChoice {
+                    provider: Some("claude".into()),
+                    model: None,
+                },
+                None,
+                RoutineLifecycle {
+                    one_shot,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mock = input_discord_at(PARENT, 6_553_000, None, vec![]).await;
+        let mut bot = InputBotHttp::new(mock.http.clone());
+        bot.route = ("claude", PARENT);
+        let (_, outcomes) = run_due_tick(&routines, &loader, Some(&bot), None, 1, true)
+            .await
+            .unwrap();
+        assert_eq!(outcomes.len(), 1, "{case}");
+        assert_eq!(
+            outcomes[0].status, "succeeded",
+            "{case}: {:?}",
+            outcomes[0].error
+        );
+        let run = routines.list_runs(&row.id, 1).await.unwrap().pop().unwrap();
+        let origin = bot.starts.lock().unwrap()[0].origin_id.clone();
+        let confirmed = Utc::now();
+        let started = if before_start {
+            confirmed.to_rfc3339()
+        } else {
+            (confirmed - Duration::seconds(1)).to_rfc3339()
+        };
+        let mut origins = vec![origin.clone()];
+        if retried {
+            origins.push(format!("{origin}#answer-retry"));
+        }
+        let actual = format!("answer-{case}-{}", run.id);
+        let logical = PARENT.to_string();
+        record_turn_receipt(
+            &pool,
+            &TurnReceipt {
+                turn_id: &actual,
+                channel_id: &logical,
+                agent_id: Some("boot-agent"),
+                provider: "claude",
+                session_key: (!before_start).then_some("test-answer-session"),
+                started_at: Some(&started),
+                consumed_origin_ids: &origins,
+                outcome,
+                confirmed_at: confirmed,
+            },
+        )
+        .await
+        .unwrap();
+        if retained {
+            sqlx::query(
+                "UPDATE turns SET retained_reason = 'start_rejected: fixture' WHERE turn_id = $1",
+            )
+            .bind(&actual)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let restarted = store(&pool);
+        assert_eq!(restarted.settle_agent_answers().await.unwrap(), 1, "{case}");
+        let settled = restarted
+            .list_runs(&row.id, 1)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let failed = outcome == TerminalOutcome::Failed || retained;
+        assert_eq!(
+            settled.status,
+            if failed { "failed" } else { "succeeded" },
+            "{case}"
+        );
+        assert_eq!(
+            settled.error.as_deref(),
+            failed.then_some("routine_answer_failed"),
+            "{case}"
+        );
+        assert_eq!(settled.retry_count, i32::from(retried), "{case}");
+        let attempts = settled.attempts.as_array().unwrap();
+        if retried {
+            let last = attempts.last().unwrap();
+            assert_eq!(last["event"], "answer_retry", "{case} {attempts:?}");
+            assert_eq!(last["kind"], "answer_retry", "{case} {attempts:?}");
+            assert_eq!(last["outcome"], settled.status, "{case} {attempts:?}");
+        }
+        let current = restarted.get_routine(&row.id).await.unwrap().unwrap();
+        if failed {
+            assert_eq!(
+                current.last_result.as_deref(),
+                Some("routine_answer_failed"),
+                "{case}"
+            );
+        }
+        if one_shot {
+            assert_eq!(current.status, "paused", "{case}");
+            assert_eq!(current.pause_reason.as_deref(), Some("failure"), "{case}");
+            assert!(
+                restarted
+                    .resume_routine(
+                        &row.id,
+                        Some(Some(Utc::now() + Duration::hours(1))),
+                        Default::default(),
+                    )
+                    .await
+                    .unwrap(),
+                "{case}"
+            );
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn second_start_answers_once_and_recurring_failure_waits_for_the_regular_time_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
