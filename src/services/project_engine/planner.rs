@@ -12,6 +12,7 @@ use super::tool::{Runner, pause_restricted};
 use super::triage::Held;
 use super::{ACTOR, Engine, agent, cancel, decision, end, work};
 use crate::config::{Config, WorkspaceConfig};
+use crate::db::dispatched_sessions::hosted_execution::thread_unoccupied;
 use crate::db::projects::events::record;
 use crate::db::projects::runs::{self, Open, Seat};
 use crate::db::projects::{self, Control, Project, evals};
@@ -185,6 +186,7 @@ struct Room {
     trusted: BTreeSet<String>,
     routes: BTreeMap<(String, String), ChannelProfiles>,
     credentials: BTreeMap<(String, String), Result<BTreeSet<String>, W>>,
+    refused: BTreeMap<(String, String), bool>,
     project_accounts: BTreeMap<bool, Result<(), W>>,
     leader: String,
     picking: BTreeMap<Uuid, usize>,
@@ -544,6 +546,7 @@ impl Room {
             .as_ref()
             .map_err(|why| *why)?;
         let (mut ready, mut known, mut refused) = (Vec::new(), false, W::NoCandidate);
+        let mut retry = Vec::new();
         let board = stage
             .filter(|_| run.is_none() && open.workspace().is_some_and(|by| !by.clouds.is_empty()))
             .map(|_| open.case.board());
@@ -575,6 +578,11 @@ impl Room {
         let run = run.or(prospect.as_ref());
         let digest = run.map(|run| run.input_digest.as_str());
         for node in self.hosts(open) {
+            let last = self.refused.get(&(node.clone(), provider.into()));
+            if last == Some(&true) {
+                refused = refused.min(W::ProviderLogin);
+                continue;
+            }
             if let Some(name) = node.strip_prefix("cloud:") {
                 let Some((stage, digest)) = stage.zip(digest) else {
                     continue;
@@ -610,8 +618,9 @@ impl Room {
                 continue;
             }
             match self.login_on(&node, provider, profiles.as_deref(), makes) {
-                Ok(checked) => {
-                    known |= checked;
+                Ok(false) if last.is_some() => retry.push(node),
+                Ok(_) => {
+                    known |= last.is_none();
                     ready.push(node);
                 }
                 Err(why) => refused = refused.min(why),
@@ -619,6 +628,9 @@ impl Room {
         }
         if ready.iter().any(|node| node.starts_with("cloud:")) {
             ready.retain(|node| self.available(node));
+        }
+        if !ready.iter().any(|node| self.available(node)) {
+            ready.append(&mut retry);
         }
         if ready.is_empty() {
             Err(refused)
@@ -660,6 +672,9 @@ impl Room {
 
 impl Engine {
     async fn deliver(&self, config: &Config) -> Result<()> {
+        if let Some(bots) = &self.bots {
+            bots.drop_ended_runs(&self.pool).await;
+        }
         if self.node == agent::THREADS {
             return Ok(());
         }
@@ -998,6 +1013,20 @@ impl Engine {
                     .insert((id.into(), provider.clone()), ready);
             }
         }
+        let refused: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT r.node_id, r.executor->>'provider', bool_or(r.check_after > now())
+             FROM stage_runs r WHERE r.node_id <> 'threads' AND r.outcome = 'not_started'
+               AND r.verdict->'report'->>'provider_wait' = 'provider_login'
+               AND NOT EXISTS (SELECT 1 FROM stage_runs ok WHERE ok.node_id = r.node_id
+                     AND ok.executor->>'provider' = r.executor->>'provider'
+                     AND ok.outcome IN ('passed', 'rejected') AND ok.settled_at > r.settled_at)
+               AND NOT EXISTS (SELECT 1 FROM sessions s JOIN turns t USING (session_key)
+                     WHERE s.instance_id = r.node_id AND t.provider = r.executor->>'provider'
+                       AND t.terminal_outcome = 'completed' AND t.finished_at > r.settled_at) GROUP BY 1, 2",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        room.refused = (refused.into_iter().map(|(node, by, now)| ((node, by), now))).collect();
         if room.routes.keys().any(|(_, provider)| provider == "claude")
             && project_accounts_enabled()
         {
@@ -1035,10 +1064,13 @@ impl Engine {
                     (false, Some(started)) => started,
                     _ => continue,
                 };
+                let host = run.node_id.as_deref().filter(|n| *n != agent::THREADS);
+                let usable = host.is_some()
+                    && matches!(room.login(open, by, false, None, None), Ok((_, true)));
                 let key = (&open.project.id, &by.provider);
                 let (_, _, latest) = logins.entry(key).or_insert(initial);
                 if latest.is_none_or(|(seen, _)| at > seen) {
-                    *latest = Some((at, failed.then_some(by)));
+                    *latest = Some((at, (failed && !usable).then_some(by)));
                 }
             }
             let pipeline = &open.case.definition;
@@ -1193,6 +1225,13 @@ impl Engine {
             .await?;
         }
         if worker.is_some() && lost {
+            let thread = agent::thread_of(run).unwrap_or_default();
+            if cancelling
+                && let Some(by) = run.agent()
+                && thread_unoccupied(&self.pool, thread, &by.provider, by.agent.as_deref()).await?
+            {
+                return end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await;
+            }
             if agent::overdue(open, run) {
                 return self
                     .stalled(config, run, "실행 노드가 오프라인이에요")

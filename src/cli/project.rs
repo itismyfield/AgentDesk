@@ -156,11 +156,16 @@ impl Seat {
 
 #[derive(Subcommand)]
 enum ItemCommand {
-    #[command(about = "Send one finished stage back to be made again")]
+    #[command(
+        about = "Send one finished stage back to be made again, or run one failed tool stage again"
+    )]
     Redo {
         project: String,
         item: String,
-        #[arg(long, help = "Stage that made the result")]
+        #[arg(
+            long,
+            help = "Stage that made the result, or the tool stage that failed"
+        )]
         stage: String,
         #[arg(long, default_value = "", help = "Element key of a repeated stage")]
         key: String,

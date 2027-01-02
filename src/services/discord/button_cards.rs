@@ -16,7 +16,7 @@ use axum::http::StatusCode as Code;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
-    ModalInteraction, User,
+    Message, ModalInteraction, User,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -768,11 +768,13 @@ async fn project(
         return Ok(cards::displayed(pool, token, shown, View::Hidden).await?);
     };
     let mut body = json!(rendered.message);
-    if token == receipt::answer_token(card.card_message_id as u64) {
-        let message = adk_runtime::services::discord_http::admitted(http.get_message(
-            poise::serenity_prelude::ChannelId::new(card.channel_id as u64),
-            poise::serenity_prelude::MessageId::new(card.card_message_id as u64),
-        ))
+    let id = ChannelId::new(card.channel_id as u64);
+    let message = MessageId::new(card.card_message_id as u64);
+    let agent_channel = (token == receipt::answer_token(message.get())).then_some(id);
+    if agent_channel.is_some() {
+        let message = adk_runtime::services::discord_http::admitted(
+            http.get_message(ids::sdk_channel(id), ids::sdk_message(message)),
+        )
         .await;
         let message = match message {
             Err(e) if super::decision_forums::status(&e) == Some(404) => {
@@ -788,19 +790,12 @@ async fn project(
             cards::displayed(pool, token, shown, View::Hidden).await?;
             return Ok(());
         }
-        let mut rows = body["components"][0]["components"].take();
-        for (i, row) in rows.as_array_mut().into_iter().flatten().enumerate() {
-            if row["type"] == 10 {
-                let id = format!("a2c:{token}:{}:line{i}", card.revision);
-                *row = json!({"type":1,"components":[{"type":2,"style":2,"disabled":true,
-                    "custom_id":id,"label":row["content"]}]});
-            }
-        }
-        body = if card.closed || card.delivery_state != "idle" {
-            json!({"components":[]})
-        } else {
-            json!({"components":rows})
-        };
+        body = auto::edit(
+            card,
+            phase,
+            &message,
+            body["components"][0]["components"].take(),
+        );
     } else if card.automatic && card.closed {
         body = json!({"content":"계정이 바뀌어 자동으로 이어 가요","embeds":[],"components":[]});
     } else if token == continuation_token(card.card_message_id as u64)
@@ -818,10 +813,9 @@ async fn project(
     } else if resend_message(token).is_some() && card.closed {
         body["components"] = json!([{"type":10,"content":"다시 보냈어요."}]);
     }
-    let id = ChannelId::new(card.channel_id as u64);
-    let message = MessageId::new(card.card_message_id as u64);
     let activity = pg_wakeup::subscribe_thread(pool, id.get());
-    let view = match dispatch_channel_edit(http, id, message, body).await {
+    let edit = super::http::patch_message::<Message>(http, id, message, body, agent_channel);
+    let view = match edit.await {
         Ok(_) => View::Shown,
         Err(e) if super::http::is_archived_thread(&e) => {
             if !card.closed {
@@ -968,9 +962,9 @@ pub async fn component(
     if !i.data.custom_id.starts_with("a2c:") {
         return Ok(false);
     }
-    i.defer_ephemeral(ctx).await?;
+    i.defer(ctx).await?;
     let answer = match select(&ctx.http, i, data).await {
-        Ok(true) => super::decisions::discussion::RECORDED,
+        Ok(true) => return Ok(true),
         Ok(false) if i.data.custom_id.starts_with(RESEND_ID) => {
             "이미 처리했거나 다시 보낼 권한이 없어요."
         }
@@ -984,7 +978,6 @@ pub async fn component(
             }
         }
     };
-    i.edit_response(ctx, text_reply::edit().content(answer))
-        .await?;
+    super::picker_components::private_followup(ctx, i, answer).await?;
     Ok(true)
 }

@@ -181,7 +181,26 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
     .merge(project_runs(state))
 }
 
-pub(in crate::server::routes) fn device_reads(
+pub(in crate::server::routes) fn device_routes(
+    access: crate::config::MobileAccess,
+    dashboard: DashboardState,
+    ticket: MethodRouter<AppState>,
+    socket: MethodRouter<AppState>,
+) -> Vec<(&'static str, MethodRouter<AppState>)> {
+    let mut routes = Vec::new();
+    if access >= crate::config::MobileAccess::Read {
+        routes.extend(device_reads(ticket, socket));
+    }
+    if access >= crate::config::MobileAccess::Talk {
+        routes.extend(device_talks());
+    }
+    if access >= crate::config::MobileAccess::Manage {
+        routes.extend(device_manages(dashboard));
+    }
+    routes
+}
+
+fn device_reads(
     ticket: MethodRouter<AppState>,
     socket: MethodRouter<AppState>,
 ) -> [(&'static str, MethodRouter<AppState>); 7] {
@@ -202,6 +221,58 @@ pub(in crate::server::routes) fn device_reads(
         ),
         ("/api/auth/ws-ticket", ticket),
         (mobile::SOCKET, socket),
+    ]
+}
+
+fn device_talks() -> [(&'static str, MethodRouter<AppState>); 5] {
+    [
+        (
+            "/api/agents/{id}/turn/deliver",
+            post(agents_turn_deliver::deliver_turn_input),
+        ),
+        ("/api/agents/{id}/turn/stop", post(agents::stop_agent_turn)),
+        (
+            "/api/channels/{id}/clear",
+            post(channel_clear_api::clear_channel),
+        ),
+        (
+            "/api/channels/{id}/queued-inputs",
+            get(queued_inputs_api::list_queued_inputs),
+        ),
+        (
+            "/api/channels/{id}/queued-inputs/cancel",
+            post(queued_inputs_api::cancel_queued_inputs),
+        ),
+    ]
+}
+
+fn device_manages(dashboard: DashboardState) -> [(&'static str, MethodRouter<AppState>); 7] {
+    [
+        (
+            "/api/channels/{id}/settings",
+            get(channel_clear_api::get_settings).post(channel_clear_api::channel_settings),
+        ),
+        (
+            "/api/decision-inbox",
+            get(decision_inbox::list).with_state(dashboard.clone()),
+        ),
+        (
+            "/api/decision-inbox/{request_id}",
+            get(decision_inbox::detail).with_state(dashboard.clone()),
+        ),
+        (
+            "/api/decision-inbox/{request_id}/selection",
+            post(decision_inbox::select).with_state(dashboard.clone()),
+        ),
+        (
+            "/api/decision-inbox/{request_id}/opinions",
+            post(decision_inbox::opine).with_state(dashboard),
+        ),
+        ("/api/automations", get(queued_inputs_api::list_automations)),
+        (
+            "/api/automations/control",
+            post(queued_inputs_api::control_automations),
+        ),
     ]
 }
 

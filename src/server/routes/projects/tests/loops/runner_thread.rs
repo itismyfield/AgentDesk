@@ -760,6 +760,7 @@ async fn resume_thread(fault: Option<StartFault>) {
                 .unwrap()
                 .is_empty()
         );
+        ended_inputs_leave_the_queue(&world, &shared, &registry, &runs, child).await;
     }
     if let Some(StartFault::Setting { stop }) = fault {
         refused_setting(
@@ -912,6 +913,55 @@ async fn refused_setting(
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(lines("claude.prompted"), usize::from(!stop));
     assert_eq!(told(), 1);
+}
+
+async fn ended_inputs_leave_the_queue(
+    world: &World,
+    shared: &Arc<chat::SharedData>,
+    registry: &Arc<chat::status::HealthRegistry>,
+    runs: &[Value],
+    channel: u64,
+) {
+    use crate::services::turn_orchestrator::{
+        QueuePersistenceContext, queued_head::v2::origin::live_origins, test_support::queue_item,
+    };
+    let mailbox = shared.mailbox(channel.into());
+    let context = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+    mailbox
+        .v2_ensure_channel(&context, channel.into())
+        .await
+        .unwrap();
+    let ended = |run: &Value| format!("project-run:{}", run["id"].as_str().unwrap());
+    let other = format!("project-run:{}", uuid::Uuid::new_v4());
+    let inputs = [
+        (910_000_000_001, None),
+        (910_000_000_002, Some(ended(&runs[0]))),
+        (910_000_000_003, Some(other.clone())),
+        (910_000_000_004, Some(format!("{}:2", ended(&runs[1])))),
+    ];
+    for (id, origin) in &inputs {
+        let metadata = origin
+            .as_ref()
+            .map(|origin| json!({"human_input": {"origin_id": origin}}));
+        let context = json!({"origin": "headless", "metadata": metadata});
+        let input = queue_item(channel, *id, 1, 5, format!("글 {id}"));
+        mailbox
+            .v2_admit_ticket_with_context(input, format!("ticket-{id}"), context)
+            .await
+            .unwrap();
+    }
+    assert_eq!(live_origins("claude", channel).unwrap().len(), 3);
+    for _ in 0..2 {
+        let engine = tick_engine(world, Some(registry.clone()));
+        run_worker_until(world, engine, std::future::ready(())).await;
+        let waiting = chat::queue::waiting_inputs::list_waiting_inputs(&mailbox)
+            .await
+            .unwrap();
+        let ids: Vec<_> = waiting.iter().map(|input| input.message_id).collect();
+        assert_eq!(ids, [inputs[2].0, inputs[0].0]);
+        let origins = live_origins("claude", channel).unwrap();
+        assert_eq!(origins, [(inputs[2].0, other.clone(), false)]);
+    }
 }
 
 async fn expect_relay_start(

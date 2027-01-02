@@ -84,8 +84,15 @@ pub(super) fn session_token(headers: &HeaderMap) -> Option<&str> {
     cookie(headers, SESSION_COOKIE)
 }
 
-pub(super) fn same_origin(rule: &OriginRule, headers: &HeaderMap) -> AppResult<bool> {
-    let origin = (rule.0)(headers).ok_or_else(origin_mismatch)?;
+pub(super) fn same_origin<'a>(
+    rule: &OriginRule,
+    presented: impl Into<Presented<'a>>,
+) -> AppResult<bool> {
+    let presented = presented.into();
+    if presented.device.is_some() {
+        return Ok(false);
+    }
+    let origin = (rule.0)(presented.headers).ok_or_else(origin_mismatch)?;
     Ok(origin.starts_with("https://"))
 }
 
@@ -160,18 +167,46 @@ async fn presented<'a>(
         .map(|user| (token, user)))
 }
 
-pub(super) async fn signed_in(
+#[derive(Clone, Copy)]
+pub(super) struct Presented<'a> {
+    pub headers: &'a HeaderMap,
+    pub device: Option<DeviceUser>,
+}
+
+impl<'a> Presented<'a> {
+    pub fn new(headers: &'a HeaderMap, device: Option<axum::Extension<DeviceUser>>) -> Self {
+        Self {
+            headers,
+            device: device.map(|axum::Extension(device)| device),
+        }
+    }
+}
+
+impl<'a> From<&'a HeaderMap> for Presented<'a> {
+    fn from(headers: &'a HeaderMap) -> Self {
+        Self {
+            headers,
+            device: None,
+        }
+    }
+}
+
+pub(super) async fn signed_in<'a>(
     state: &DashboardState,
-    headers: &HeaderMap,
+    presented: impl Into<Presented<'a>>,
 ) -> AppResult<Option<SignedIn>> {
+    let presented = presented.into();
+    if let Some(device) = presented.device {
+        return device_user(state, device).await;
+    }
     let pool = state.pool()?;
-    match presented(pool, headers).await? {
+    match self::presented(pool, presented.headers).await? {
         Some(session) => SignedIn::admitted(pool, state, session).await.map(Some),
         None => Ok(None),
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::server) struct DeviceUser(pub Uuid);
 
 pub(in crate::server) async fn device_user(
@@ -368,13 +403,15 @@ impl From<Unresolved> for AppError {
     }
 }
 
-pub(super) async fn resolve(
+pub(super) async fn resolve<'a>(
     state: &DashboardState,
-    headers: &HeaderMap,
+    presented: impl Into<Presented<'a>>,
 ) -> Result<RequestActor, Unresolved> {
+    let presented = presented.into();
     let pool = state.pool()?;
-    let session = presented(pool, headers).await?;
-    let claimed = headers
+    let session = self::presented(pool, presented.headers).await?;
+    let claimed = presented
+        .headers
         .get("x-agent-id")
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
@@ -386,6 +423,15 @@ pub(super) async fn resolve(
             .then(|| id.to_string()),
         None => None,
     };
+    if let Some(device) = presented.device {
+        if session.is_some() || agent.is_some() || claimed.is_some() {
+            return Err(Unresolved::Ambiguous);
+        }
+        return match device_user(state, device).await? {
+            Some(user) => Ok(RequestActor::User(Box::new(user))),
+            None => Err(Unresolved::Required),
+        };
+    }
     match (session, agent) {
         (Some(_), Some(_)) => Err(Unresolved::Ambiguous),
         (Some(session), None) => {
@@ -397,16 +443,16 @@ pub(super) async fn resolve(
     }
 }
 
-pub(super) async fn require_owner(
+pub(super) async fn require_owner<'a>(
     state: &DashboardState,
-    headers: &HeaderMap,
+    presented: impl Into<Presented<'a>>,
 ) -> AppResult<SignedIn> {
-    require_connected(state, headers, true).await
+    require_connected(state, presented, true).await
 }
 
-pub(super) async fn require_connected(
+pub(super) async fn require_connected<'a>(
     state: &DashboardState,
-    headers: &HeaderMap,
+    presented: impl Into<Presented<'a>>,
     owner_only: bool,
 ) -> AppResult<SignedIn> {
     let session_required = || {
@@ -417,7 +463,7 @@ pub(super) async fn require_connected(
             "connect this device before making this change",
         )
     };
-    match resolve(state, headers).await {
+    match resolve(state, presented).await {
         Ok(RequestActor::User(user)) if user.is_owner || (!owner_only && user.is_connected) => {
             Ok(*user)
         }

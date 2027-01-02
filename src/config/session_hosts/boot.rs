@@ -164,6 +164,13 @@ pub(crate) fn hosting_request(
     .copied()
 }
 
+pub(crate) fn bound_to_another(provider: &str, channel: u64) -> bool {
+    let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
+    let bound = |id: &String| hosting.requests[id].contains_key(&Some(channel));
+    let mut owners = hosting.requests.keys().filter(|id| bound(id)).peekable();
+    owners.peek().is_some() && owners.all(|id| id != provider)
+}
+
 pub(crate) fn screen_bindings() -> BTreeMap<u64, Vec<String>> {
     let hosting = HOSTING.read().unwrap_or_else(PoisonError::into_inner);
     let mut channels = BTreeMap::new();
