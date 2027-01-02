@@ -3056,19 +3056,8 @@ async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_
         assert!(notices[0].contains("여러 번 다시 해 봤지만 시작하지 못했어요."));
         assert!(notices[0].contains("예약 작업이 멈췄어요."));
     }
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn refused_thread_creation_fails_at_once_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    insert_boot_agent(&pool).await;
-    let store = store(&pool);
-    let temp = tempfile::tempdir().unwrap();
-    let (loader, script) = input_script(temp.path(), "brief");
-    let (id, _) = attach_start_retry(&store, &script, RoutineExecutionMode::Thread, None).await;
+    let (id, _) =
+        attach_start_retry(&store(&pool), &script, RoutineExecutionMode::Thread, None).await;
     let mock = MockDiscord::start_with(Arc::new(|_, path| {
         path.ends_with("/threads").then(|| {
             (
@@ -3080,7 +3069,7 @@ async fn refused_thread_creation_fails_at_once_pg() {
     .await;
     let bot = InputBotHttp::new(mock.http.clone());
     let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
-    let (claimed, _) = run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, false)
+    let (claimed, _) = run_due_tick(&store(&pool), &loader, Some(&bot), Some(&logger), 1, false)
         .await
         .unwrap();
     assert_eq!(claimed, 1);

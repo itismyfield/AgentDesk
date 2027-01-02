@@ -100,25 +100,43 @@ impl RoutineInputTarget {
 
 type InputLive = dyn Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync;
 
-pub struct RoutineInputClaim(Box<InputLive>);
+enum InputClaim {
+    Routine { store: RoutineStore, run_id: String },
+    Custom(Box<InputLive>),
+}
+
+pub struct RoutineInputClaim(InputClaim);
 
 impl RoutineInputClaim {
     pub fn new(
         live: impl Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync + 'static,
     ) -> Self {
-        Self(Box::new(live))
+        Self(InputClaim::Custom(Box::new(live)))
     }
 
     pub fn routine(store: RoutineStore, run_id: String) -> Self {
-        Self::new(move || {
-            let (store, run_id) = (store.clone(), run_id.clone());
-            Box::pin(async move { store.input_admission_live(&run_id).await })
-        })
+        Self(InputClaim::Routine { store, run_id })
+    }
+
+    pub fn is_routine(&self) -> bool {
+        matches!(self.0, InputClaim::Routine { .. })
     }
 
     pub async fn check(&self) -> Result<()> {
-        if !(self.0)().await? {
-            anyhow::bail!("input claim is no longer live");
+        let live = match &self.0 {
+            InputClaim::Routine { store, run_id } => store.input_admission_live(run_id).await?,
+            InputClaim::Custom(live) => live().await?,
+        };
+        anyhow::ensure!(live, "input claim is no longer live");
+        Ok(())
+    }
+
+    pub async fn check_in_tx(&self, conn: &mut sqlx::PgConnection) -> Result<()> {
+        if let InputClaim::Routine { run_id, .. } = &self.0 {
+            anyhow::ensure!(
+                RoutineStore::input_admission_live_on(conn, run_id).await?,
+                "input claim is no longer live"
+            );
         }
         Ok(())
     }

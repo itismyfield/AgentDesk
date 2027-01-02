@@ -643,6 +643,13 @@ pub fn local_writer_pending(provider: &str, channel: u64, route: &IntakeRoute) -
             .unwrap_or_else(|| Observed::now(provider, channel).wait().is_some())
 }
 
+pub fn unclaimed_foreign(provider: &str, channel: u64, route: &IntakeRoute) -> bool {
+    *route == writer_unready(channel)
+        && super::with_boot_channels(|boot| boot?.execution_for(channel, provider)).is_none()
+        && remote_writer(provider, channel).is_some()
+        && host::channel_startup_failure(channel).is_none()
+}
+
 pub fn startup_failed(provider: &str, channel: u64) -> bool {
     host::channel_startup_failure(channel).is_some()
         && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))

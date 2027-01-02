@@ -4,9 +4,11 @@ use crate::services::routines::execution_mode::RunAi;
 
 pub const INPUT_LOCK: &str = "routine_input";
 
-fn named_run(origin: &str) -> Option<(Option<&str>, Option<&str>)> {
-    let named = origin.strip_prefix("routine:")?;
-    Some(match named.split_once(":run:") {
+pub async fn bind_run_turn(pool: &PgPool, origin: &str, turn_id: &str) -> sqlx::Result<()> {
+    let Some(named) = origin.strip_prefix("routine:") else {
+        return Ok(());
+    };
+    let (routine, run) = match named.split_once(":run:") {
         Some((routine, run)) => (Some(routine), Some(run)),
         None => (
             named
@@ -14,42 +16,13 @@ fn named_run(origin: &str) -> Option<(Option<&str>, Option<&str>)> {
                 .or_else(|| named.rsplit_once(":seq:").map(|(id, _)| id)),
             None,
         ),
-    })
-}
-
-macro_rules! running_origin {
-    () => {
-        " status = 'running'
-         AND (id = $1 OR (id = (SELECT in_flight_run_id FROM routines WHERE id = $2)
-              AND ($1::text IS NULL OR run_spec->>'input_origin' = $3)))"
     };
-}
-
-pub async fn hold_run(conn: &mut PgConnection, origin: &str) -> sqlx::Result<()> {
-    let Some((routine, run)) = named_run(origin) else {
-        return Ok(());
-    };
-    sqlx::query(concat!(
-        "SELECT id FROM routine_runs WHERE",
-        running_origin!(),
-        " FOR SHARE"
-    ))
-    .bind(run)
-    .bind(routine)
-    .bind(origin)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-pub async fn bind_run_turn(pool: &PgPool, origin: &str, turn_id: &str) -> sqlx::Result<()> {
-    let Some((routine, run)) = named_run(origin) else {
-        return Ok(());
-    };
-    sqlx::query(concat!(
-        "UPDATE routine_runs SET turn_id = $4 WHERE",
-        running_origin!()
-    ))
+    sqlx::query(
+        "UPDATE routine_runs SET turn_id = $4
+         WHERE status = 'running'
+           AND (id = $1 OR (id = (SELECT in_flight_run_id FROM routines WHERE id = $2)
+                AND ($1::text IS NULL OR run_spec->>'input_origin' = $3)))",
+    )
     .bind(run)
     .bind(routine)
     .bind(origin)

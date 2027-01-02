@@ -1,6 +1,6 @@
 use crate::logging::pg_census;
 use crate::services::chat::*;
-use crate::services::routines::discord_port::RoutineTurnStartRequest;
+use crate::services::routines::discord_port::RoutineInputClaim;
 use crate::services::tui_o::channel_policy::BootChannels;
 use crate::services::tui_o::{
     cutover::{self, intake_route::site_executor},
@@ -209,22 +209,25 @@ pub(in crate::services::chat) async fn claim_routine(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,
     (parent, channel): (u64, u64),
-    request: &RoutineTurnStartRequest,
+    admission: &RoutineInputClaim,
 ) -> Result<(), String> {
     use crate::services::cluster::intake_router_hook::owner_record::{
         AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, custody, read_latest_owner_in_tx,
     };
-    use crate::services::routines::store::hold_run;
+    let denied = |error: anyhow::Error| error.to_string();
+    let name = provider.as_str();
     let Some(snapshot) = cutover::boot_snapshot() else {
-        return Ok(());
+        return admission.check().await.map_err(denied);
     };
     let Ok(local) = super::instance::local_id(snapshot.configured_id(), Duration::ZERO).await
     else {
-        return Ok(());
+        return admission.check().await.map_err(denied);
     };
-    let name = provider.as_str();
     if site_executor(name, parent).is_none_or(|home| home == local) {
-        return Ok(());
+        return admission.check().await.map_err(denied);
+    }
+    if !admission.is_routine() {
+        admission.check().await.map_err(denied)?;
     }
     let identity = OwnerIdentity::new(name, &channel.to_string());
     let unavailable = |error: sqlx::Error| error.to_string();
@@ -236,31 +239,22 @@ pub(in crate::services::chat) async fn claim_routine(
         .await
         .map_err(unavailable)?
         .filter(|owner| owner.status == "active");
-    match owner {
-        Some(owner) if owner.owner_instance_id != local => {
-            return Err(format!(
-                "channel execution owner is {}",
-                owner.owner_instance_id
-            ));
-        }
-        Some(_) => {}
-        None => {
-            hold_run(&mut tx, &request.origin_id)
-                .await
-                .map_err(unavailable)?;
-            request
-                .admission
-                .check()
-                .await
-                .map_err(|error| error.to_string())?;
-            if let AcquireOutcome::Blocked { reason } =
-                acquire_owner_in_tx(&mut tx, &identity, &local)
-                    .await
-                    .map_err(unavailable)?
-            {
-                return Err(reason);
-            }
-        }
+    if let Some(other) = owner
+        .as_ref()
+        .filter(|owner| owner.owner_instance_id != local)
+    {
+        return Err(format!(
+            "channel execution owner is {}",
+            other.owner_instance_id
+        ));
+    }
+    admission.check_in_tx(&mut tx).await.map_err(denied)?;
+    if owner.is_none()
+        && let AcquireOutcome::Blocked { reason } = acquire_owner_in_tx(&mut tx, &identity, &local)
+            .await
+            .map_err(unavailable)?
+    {
+        return Err(reason);
     }
     tx.commit().await.map_err(unavailable)?;
     let _refresh = snapshot.lock_execution_refresh(channel).await;
