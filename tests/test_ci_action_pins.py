@@ -139,17 +139,22 @@ class CiWorkflowTests(unittest.TestCase):
             (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\n')
             (root / "src/lib.rs").write_text(
                 "#[cfg(test)]\nmod tests {\n"
+                "    mod helper {\n"
+                "        pub fn open_db() { TestPostgresDb::create(); }\n"
+                "    }\n"
                 "    #[test]\n    fn opens() {\n"
                 "        fn check() { connect(); }\n"
                 "        fn connect() { TestPostgresDb::create(); }\n"
                 "        check();\n    }\n"
+                "    #[test]\n    fn wrapped() {\n"
+                "        helper::\n            open_db();\n    }\n"
                 "    #[test]\n    fn plain() {\n"
                 "        fn unused() { TestPostgresDb::create(); }\n"
                 "        assert!(true);\n    }\n}\n")
             inventory = rust_test_sources.lib_inventory(root)
-            self.assertEqual(set(inventory.tests), {"tests::opens", "tests::plain"})
+            self.assertEqual(set(inventory.tests), {"tests::opens", "tests::wrapped", "tests::plain"})
             classified = pg_test_classifier.discover_pg_inventory(root, inventory=inventory)
-            self.assertEqual(set(classified.tests), {"tests::opens"})
+            self.assertEqual(set(classified.tests), {"tests::opens", "tests::wrapped"})
 
 
 class MainBuildReuseTests(unittest.TestCase):
