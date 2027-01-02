@@ -1627,10 +1627,10 @@ async fn card_click_prompt_omits_internal_identifiers_and_keeps_human_text_pg() 
                 {"id":"l","component":"Text","text":label}]),
         )
     };
-    async fn press(
+    async fn press<'a>(
         pool: &sqlx::PgPool,
-        p: &str,
-        at: At<'_>,
+        p: &'a str,
+        at: At<'a>,
         by: By<'_>,
         input: Input,
     ) -> Option<String> {
@@ -1647,13 +1647,15 @@ async fn card_click_prompt_omits_internal_identifiers_and_keeps_human_text_pg() 
         .unwrap();
         row.and_then(|v| v["text"].as_str().map(str::to_owned))
     }
-    let loc = |token, revision, index, ch, msg| At {
-        token,
-        revision,
-        index,
-        channel: ChannelId::new(ch),
-        message: MessageId::new(msg),
-    };
+    fn loc(token: &str, revision: i64, index: usize, ch: u64, msg: u64) -> At<'_> {
+        At {
+            token,
+            revision,
+            index,
+            channel: ChannelId::new(ch),
+            message: MessageId::new(msg),
+        }
+    }
 
     let cases = [
         (
