@@ -769,7 +769,13 @@ impl ChannelRecentContextManifestInput {
                             continue;
                         }
                     } else if !boundary.allows_input(&m)
-                        || !crate::db::turns::discord_input_recorded(pool, ch, n).await?
+                        || !crate::db::turns::discord_input_recorded_except(
+                            pool,
+                            ch,
+                            n,
+                            (!reset).then_some(p),
+                        )
+                        .await?
                     {
                         continue;
                     }

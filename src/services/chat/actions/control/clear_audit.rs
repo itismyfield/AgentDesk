@@ -31,6 +31,11 @@ pub enum ClearCommand {
     Forwarded(&'static str),
 }
 
+pub(in crate::services::chat) enum ClearRequester<'a> {
+    Discord(crate::domain::ids::UserId, bool),
+    Http(&'a crate::services::chat::status::HealthRegistry, &'a str),
+}
+
 pub(super) struct ClearAudit<'a> {
     pool: &'a PgPool,
     key: String,
@@ -218,7 +223,7 @@ impl<'a> ClearAudit<'a> {
 mod command {
     use super::super::clear_report::{ClearReport, RemoteClear};
     use super::super::{clear_channel_session_state, clear_with_audit as clear};
-    use super::{ClearAudit, ClearCommand, ClearOwnerRefused};
+    use super::{ClearAudit, ClearCommand, ClearOwnerRefused, ClearRequester};
     use crate::domain::{
         ids::{ChannelId, UserId},
         provider::ProviderKind,
@@ -237,9 +242,30 @@ mod command {
             author: UserId,
             author_is_bot: bool,
         ) -> anyhow::Result<ClearReport> {
-            let (shared, provider) = (&data.shared, &data.provider);
-            let actor = author.get();
-            let report = Box::pin(self.clone().run(io, shared, provider, channel, actor)).await?;
+            self.clear_open(
+                io,
+                &data.shared,
+                &data.provider,
+                channel,
+                ClearRequester::Discord(author, author_is_bot),
+            )
+            .await
+        }
+
+        pub(in crate::services::chat) async fn clear_open(
+            self,
+            io: &TurnIo,
+            shared: &Arc<SharedData>,
+            provider: &ProviderKind,
+            channel: ChannelId,
+            requester: ClearRequester<'_>,
+        ) -> anyhow::Result<ClearReport> {
+            let actor = match requester {
+                ClearRequester::Discord(author, _) => author.get().to_string(),
+                ClearRequester::Http(_, actor) => actor.to_owned(),
+            };
+            let mut report =
+                Box::pin(self.clone().run(io, shared, provider, channel, &actor)).await?;
             let Some(pool) = &shared.pg_pool else {
                 return Ok(report);
             };
@@ -247,24 +273,46 @@ mod command {
                 return Ok(report);
             }
             for p in super::super::super::session_choices::PROVIDERS {
-                if p == *provider {
-                    continue;
-                }
-                let Ok(target) = shared.channel_runtime(channel, &p).await else {
-                    continue;
-                };
-                let Some(port) = target.shared.turn_io(channel) else {
-                    continue;
-                };
-                if !target.shared.accepts_command(author, author_is_bot).await
+                if p == *provider
                     || !crate::db::agents::has_open_session(pool, channel.get(), p.as_str()).await?
                 {
                     continue;
                 }
-                let clear = self.clone().run(&port, &target.shared, &p, channel, actor);
-                let result = Box::pin(clear).await?;
+                let (port, target) = match requester {
+                    ClearRequester::Discord(author, author_is_bot) => {
+                        let Ok(target) = shared.channel_runtime(channel, &p).await else {
+                            continue;
+                        };
+                        let Some(port) = target.shared.turn_io(channel) else {
+                            continue;
+                        };
+                        if !target.shared.accepts_command(author, author_is_bot).await {
+                            continue;
+                        }
+                        (port, target.shared)
+                    }
+                    ClearRequester::Http(registry, _) => registry
+                        .channel_runtime(channel, Some(p.as_str()))
+                        .await
+                        .map_err(|error| {
+                            tracing::warn!(%channel, ?p, ?error, "open session unavailable for clear");
+                            anyhow::anyhow!("{}에 연결할 수 없어 해당 대화를 초기화하지 못했어요.", p.display_name())
+                        })?,
+                };
+                let clear = self.clone().run(&port, &target, &p, channel, &actor);
+                let result = Box::pin(clear).await.map_err(|error| match requester {
+                    ClearRequester::Discord(..) => error,
+                    ClearRequester::Http(..) => {
+                        anyhow::anyhow!("{} 대화 초기화에 실패했어요. {error}", p.display_name())
+                    }
+                })?;
                 if !result.confirmed() {
                     return Ok(result);
+                }
+                report.turn_removed |= result.turn_removed;
+                report.retried.extend(result.retried);
+                if let (Some(all), Some(discarded)) = (&mut report.discarded, result.discarded) {
+                    all.extend(discarded);
                 }
             }
             let state = crate::db::agents::channel_snapshot(pool, channel.get()).await?;

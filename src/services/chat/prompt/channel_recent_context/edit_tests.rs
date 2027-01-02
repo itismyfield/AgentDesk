@@ -193,7 +193,7 @@ async fn returning_ai_reads_missed_turns_once_on_synthetic_resume_pg() -> anyhow
     use crate::domain::provider::ProviderKind::Antigravity;
     use crate::services::chat::messenger::post_url;
 
-    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -278,8 +278,34 @@ async fn returning_ai_reads_missed_turns_once_on_synthetic_resume_pg() -> anyhow
         first
     );
     reply(Codex, mock::BOT_ID + 1, n + 6, "late-result").await?;
+    #[cfg(unix)]
+    {
+        use crate::services::chat::finish::test_support::native_turn::{
+            SupplyCapture, b2b_active, effect_fixture_at, native_poll, primary_rows, r3_boot,
+            receipt_target,
+        };
+        let base = _runtime.path().canonicalize()?;
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let shared = r3_boot(&base, &authority, &pool, 1);
+        let (fixture, _, _owner) = effect_fixture_at(
+            &shared,
+            &base.join("runtime/resumed.json"),
+            ch,
+            synthetic,
+            true,
+            receipt_target(&shared, &base, ch).await,
+        )
+        .await;
+        b2b_active(&fixture, &shared).await;
+        drop(primary_rows(&fixture, false));
+        let mut capture = SupplyCapture::new(&fixture, &base.join("writer"), true);
+        native_poll(&mut capture, &shared).await;
+    }
+    #[cfg(not(unix))]
     visible(&pool, ch, "claude", &[synthetic], None).await?;
     let snapshot = channel_snapshot(&pool, ch).await?;
+    assert_eq!(snapshot["read"]["claude"]["seen"], n + 5);
     assert_eq!(snapshot["last"], n + 6);
     assert_eq!(snapshot["consumed"], n + 3);
     assert!(!can_join_turn(&pool, ch, "claude").await);
@@ -288,7 +314,7 @@ async fn returning_ai_reads_missed_turns_once_on_synthetic_resume_pg() -> anyhow
     assert!(next.rendered_context.contains("late-result"));
     visible(&pool, ch, "claude", &[n + 7], None).await?;
     let own = editor_session(&pool, &Claude, root).await?;
-    for id in [n + 8, n + 9] {
+    for id in [n + 8, n + 10] {
         assert!(can_join_turn(&pool, ch, "claude").await);
         record_input(&pool, &Claude, own, id, "joined", &[]).await?;
         state.seed_history_message(mock::history_message_json(id, "joined", false));
@@ -296,10 +322,19 @@ async fn returning_ai_reads_missed_turns_once_on_synthetic_resume_pg() -> anyhow
     }
     assert!(can_join_turn(&pool, ch, "claude").await);
     assert!(
-        history(n + 10, true)
+        history(n + 11, true)
             .await?
             .1
             .is_none_or(|h| h.rendered_context.is_empty())
+    );
+    visible(&pool, ch, "claude", &[n + 11], None).await?;
+    reply(Codex, mock::BOT_ID + 1, n + 9, "older-result").await?;
+    let late = history(n + 12, true).await?.1.unwrap();
+    assert!(late.rendered_context.contains("older-result"));
+    assert!(
+        !late.rendered_context.contains("joined"),
+        "{}",
+        late.rendered_context
     );
     server.abort();
     pool.close().await;

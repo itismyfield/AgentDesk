@@ -534,6 +534,12 @@ mod channel_clear_api {
                         !status.is_success() && body["cleared"] == false,
                         "unreachable Antigravity must not be reported as cleared: {status} {body}"
                     );
+                    assert!(
+                        body["reason"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(Antigravity.display_name())),
+                        "{body}"
+                    );
                     assert!(open("antigravity").await);
                 }
                 Scope::All => {

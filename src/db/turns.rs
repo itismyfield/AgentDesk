@@ -423,17 +423,35 @@ async fn find_completed_turn_ids(
 }
 
 pub async fn discord_input_recorded(pool: &PgPool, channel: u64, message: u64) -> Result<bool> {
-    let recorded = format!("SELECT {}", input_recorded_sql("$1::TEXT"));
+    discord_input_recorded_except(pool, channel, message, None).await
+}
+
+pub async fn discord_input_recorded_except(
+    pool: &PgPool,
+    channel: u64,
+    message: u64,
+    provider: Option<&str>,
+) -> Result<bool> {
+    let found = input_recorded_sql_where(
+        "$1::TEXT",
+        "($2::TEXT IS NULL OR provider IS DISTINCT FROM $2)",
+    );
+    let recorded = format!("SELECT {found}");
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(recorded))
         .bind(discord_turn_id(channel, message))
+        .bind(provider)
         .fetch_one(pool)
         .await?)
 }
 
 pub(crate) fn input_recorded_sql(turn_id: &str) -> String {
+    input_recorded_sql_where(turn_id, "TRUE")
+}
+
+fn input_recorded_sql_where(turn_id: &str, condition: &str) -> String {
     let recorded = format!(
-        "turn_id = {turn_id}
-            OR consumed_origin_ids && ARRAY[{turn_id}, 'dlg:' || {turn_id} || '#delivered']::TEXT[]"
+        "{condition} AND (turn_id = {turn_id}
+            OR consumed_origin_ids && ARRAY[{turn_id}, 'dlg:' || {turn_id} || '#delivered']::TEXT[])"
     );
     format!(
         "EXISTS (SELECT 1 FROM turns WHERE {recorded}

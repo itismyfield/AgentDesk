@@ -4,6 +4,7 @@ use crate::domain::outbound::intent::direct_intent;
 use crate::services::chat::actions::{
     ClearCommand,
     channel_settings::{ChannelSetting, SettingResult, Target},
+    control::{ClearReport, clear_audit::ClearRequester},
 };
 use crate::services::chat::models::{
     launch::channel_overrides, selectable_models, settings::set_model,
@@ -138,12 +139,37 @@ impl HealthRegistry {
             Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io(channel_id)))
                 .await?;
         }
-        let (io, shared) = self.channel_runtime(channel_id, provider).await?;
-        if bot.is_some_and(|token| token != shared.token_hash) {
-            return Err(ChannelClearError::Runtime("owner".into()));
+        if provider.is_some() || forwarded.is_some() || bot.is_some() {
+            let (io, shared) = self.channel_runtime(channel_id, provider).await?;
+            if bot.is_some_and(|token| token != shared.token_hash) {
+                return Err(ChannelClearError::Runtime("owner".into()));
+            }
+            let clear =
+                Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded);
+            return Ok(at_clear_request(floor, clear).await);
         }
-        let clear = Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded);
-        Ok(at_clear_request(floor, clear).await)
+        let bound = self.bound_channel_provider(channel_id).await?;
+        let id = channel_id.get();
+        let parent =
+            crate::services::chat::session_runtime::known_thread_parent(channel_id).unwrap_or(id);
+        let workers = self.provider_runtimes().await;
+        let pool = workers.iter().find_map(|worker| worker.pg_pool.as_ref());
+        let ai = crate::db::agents::shared_channel_providers(pool, id, parent)
+            .await
+            .map_err(|error| ChannelClearError::Runtime(error.to_string()))?;
+        let selected = ai.chosen.first().unwrap_or(&bound);
+        let (io, shared) = self
+            .channel_runtime(channel_id, Some(selected.as_str()))
+            .await?;
+        let clear = ClearCommand::Http { reason }.clear_open(
+            &io,
+            &shared,
+            &shared.provider,
+            channel_id,
+            ClearRequester::Http(self, actor),
+        );
+        let result = at_clear_request(floor, clear).await;
+        Ok(Self::clear_outcome(&shared, channel_id, false, result).await)
     }
 
     async fn discover_thread(
@@ -160,22 +186,30 @@ impl HealthRegistry {
         checked.map_err(|error| ChannelClearError::Runtime(error.to_string()))
     }
 
+    async fn bound_channel_provider(
+        &self,
+        channel_id: ChannelId,
+    ) -> Result<ProviderKind, ChannelClearError> {
+        let binding = || {
+            resolve_role_binding(&SettingsChannel::of(channel_id, None)).and_then(|b| b.provider)
+        };
+        if let Some(provider) = binding() {
+            return Ok(provider);
+        }
+        let workers = self.provider_runtimes().await.into_iter();
+        Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io(channel_id))).await?;
+        binding().ok_or(ChannelClearError::ProviderUnknown)
+    }
+
     pub async fn channel_runtime(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,
     ) -> Result<(TurnIo, Arc<SharedData>), ChannelClearError> {
-        let binding = || {
-            resolve_role_binding(&SettingsChannel::of(channel_id, None)).and_then(|b| b.provider)
+        let provider = match provider {
+            Some(name) => ProviderKind::from_str(name).ok_or(ChannelClearError::ProviderUnknown)?,
+            None => self.bound_channel_provider(channel_id).await?,
         };
-        let mut kind = provider.map_or_else(binding, ProviderKind::from_str);
-        if provider.is_none() && kind.is_none() {
-            let workers = self.provider_runtimes().await.into_iter();
-            Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io(channel_id)))
-                .await?;
-            kind = binding();
-        }
-        let provider = kind.ok_or(ChannelClearError::ProviderUnknown)?;
         resolve_existing_channel_runtime(self, channel_id, &provider)
             .await
             .map_err(ChannelClearError::Runtime)
@@ -284,9 +318,19 @@ impl HealthRegistry {
         reason: String,
         forwarded: Option<&'static str>,
     ) -> ChannelClearOutcome {
-        let provider = &shared.provider;
         let command = forwarded.map_or(ClearCommand::Http { reason }, ClearCommand::Forwarded);
-        let result = command.run(io, shared, provider, channel_id, actor).await;
+        let result = command
+            .run(io, shared, &shared.provider, channel_id, actor)
+            .await;
+        Self::clear_outcome(shared, channel_id, forwarded.is_some(), result).await
+    }
+
+    async fn clear_outcome(
+        shared: &Arc<SharedData>,
+        channel_id: ChannelId,
+        forwarded: bool,
+        result: anyhow::Result<ClearReport>,
+    ) -> ChannelClearOutcome {
         let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
         {
             Ok(report) => {
@@ -322,7 +366,7 @@ impl HealthRegistry {
         if !cleared {
             tracing::warn!(%channel_id, refused, ?failed, ?reason, "channel clear not confirmed");
         }
-        let posted = if forwarded.is_some() {
+        let posted = if forwarded {
             None
         } else {
             shared.deliver(direct_intent(channel_id, &notice, false)).await.inspect_err(|error| {
@@ -336,7 +380,7 @@ impl HealthRegistry {
             discarded_count,
             failed,
             reason,
-            provider: provider.as_str().to_string(),
+            provider: shared.provider.as_str().to_string(),
             notice,
             notice_message_id: posted.map(|message| message.get().to_string()),
         }
