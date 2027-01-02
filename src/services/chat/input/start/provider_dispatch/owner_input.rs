@@ -885,6 +885,10 @@ impl OwnerTurn {
         self.finish_claim(QueueOwner::fail_claimed_locally).await;
     }
 
+    pub(in crate::services::chat) async fn release_to_peer(self) {
+        self.finish_claim(QueueOwner::transfer_claimed_inputs).await;
+    }
+
     pub async fn complete_locally(self) {
         self.finish_claim(QueueOwner::complete_claimed_locally)
             .await;
