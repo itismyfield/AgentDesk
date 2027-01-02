@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProjectItemPanel } from "./ProjectItemPanel";
+import ProjectOrder from "./ProjectOrder";
 import ProjectTaskList from "./ProjectTaskList";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
 
@@ -29,18 +30,18 @@ const buttons = () => [...container.querySelectorAll("button")];
 const button = (name: string) => buttons().find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name)!;
 const click = (name: string) => act(async () => button(name).click());
 const settle = (ms = 20) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-const card = (id: string) => container.querySelector<HTMLElement>(`[data-order-id="${id}"]`);
+const card = (id: string) => container.querySelector<HTMLElement>(`[data-task-id="${id}"]`);
 const input = (el: HTMLInputElement, text: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, text);
   el.dispatchEvent(new Event("input", { bubbles: true }));
 });
-const show = async (cursor: string | null = null, selectedId: string | null = null) => {
+const show = async (cursor: string | null = null, selectedId: string | null = null, View: typeof ProjectTaskList | typeof ProjectOrder = ProjectTaskList) => {
   project = projectFixture({ counts: { total: items.length, active: items.length, done: 0, todo: 0, waiting: 0, pending: 0 },
     controls: { event_seq: 1, sessions: 0, unknown: 0, external: 0, unsettled: 0, edit_denied: null, graph_denied: null,
       can_resume: false, can_start: false, stop_modes: [], tasks: items } });
   const cards = items.map(({ depends_on, stages, ...card }) => card);
   await act(async () => root.render(<QueryClientProvider client={client}>
-    <ProjectTaskList project={project} board={{ items: cards, finishedCursor: cursor, finishedPages: 1 }}
+    <View project={project} board={{ items: cards, finishedCursor: cursor, finishedPages: 1 }}
       onOpen={opened} onMoreFinished={more} selectedId={selectedId} today="2026-12-20" language="ko" tr={(ko) => ko} />
   </QueryClientProvider>));
   await settle();
@@ -69,36 +70,34 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("lines up linked items by what they wait for and lights only the picked item's links", async () => {
+it("lines up linked items by what they wait for and links the most awaited item until another is picked", async () => {
   items = [task("A"), task("B", ["A"]), task("C", ["A", "B", "done"]), task("D", ["done"]), task("E", ["F"]), task("F"),
     { ...task("done"), status: "done" }, { ...task("gone", ["A"]), status: "cancelled" }];
-  await show();
+  await show(null, null, ProjectOrder);
   expect(container.textContent).toContain("A 뒤에 2개가 기다려요");
   expect(container.textContent).toContain("이어진 일감 5개 · 따로 가는 일감 1개");
-  expect(card("A")).toBeNull();
-  await click("일감 순서");
-  expect([...container.querySelectorAll("h3")].map((heading) => [heading.textContent, [...heading.parentElement!.querySelectorAll<HTMLElement>("[data-order-id]")].map(({ dataset }) => dataset.orderId)]))
+  expect([...container.querySelectorAll("h3")].map((heading) => [heading.textContent, [...heading.parentElement!.querySelectorAll<HTMLElement>("[data-task-id]")].map(({ dataset }) => dataset.taskId)]))
     .toEqual([["먼저2", ["A", "F"]], ["그다음2", ["B", "E"]], ["마지막1", ["C"]]]);
   expect(card("A")!.textContent).toContain("2개가 기다림");
   expect(card("C")!.textContent).toContain("A, B 기다림");
   const links = () => container.querySelectorAll("[data-order-link]").length;
-  const near = () => [...container.querySelectorAll<HTMLElement>('[data-near="true"]')].map(({ dataset }) => dataset.orderId);
-  expect([links(), near()]).toEqual([0, []]);
+  const near = () => [...container.querySelectorAll<HTMLElement>('[data-near="true"]')].map(({ dataset }) => dataset.taskId);
+  expect([links(), near()]).toEqual([2, []]);
   await act(async () => card("A")!.focus());
   expect([links(), near()]).toEqual([2, ["A", "B", "C"]]);
   await act(async () => card("A")!.blur());
-  expect([links(), near()]).toEqual([0, []]);
+  expect([links(), near()]).toEqual([2, []]);
   await act(async () => card("E")!.click());
   expect(opened).toHaveBeenCalledWith("E");
-  await show(null, "E");
+  await show(null, "E", ProjectOrder);
   expect([links(), near()]).toEqual([1, ["F", "E"]]);
   expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
 });
 
-it("hides the item order when nothing waits for another item", async () => {
+it("says so when nothing waits for another item", async () => {
   items = [task("A"), task("B", ["done"]), { ...task("done"), status: "done" }];
-  await show();
-  expect(button("일감 순서")).toBeUndefined();
+  await show(null, null, ProjectOrder);
+  expect(container.textContent).toContain("이어진 일감이 없어요.");
 });
 
 it("orders all unfinished tasks before paging and restores the status list after filtering", async () => {
