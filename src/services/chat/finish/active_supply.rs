@@ -1021,7 +1021,10 @@ impl Port {
             .and_then(|entry| entry.attribution.as_ref())
             .into_iter()
             .flat_map(|attr| attr.originals())
-            .filter(|&m| crate::domain::human_input::is_real_discord_message_id_value(m))
+            .filter(|&m| {
+                is_discord_message(m)
+                    || crate::domain::human_input::is_synthetic_headless_message_id_raw(m)
+            })
             .collect();
         drop(owner);
         if kind == ReceiptKind::User
@@ -1057,7 +1060,10 @@ impl Port {
             .await
             .map_err(|e| e.to_string())?;
         }
-        for message in messages.into_iter().filter(|_| evidence.joined) {
+        for message in messages
+            .into_iter()
+            .filter(|&m| evidence.joined && is_discord_message(m))
+        {
             self.shared
                 .turn_view_reconciler
                 .confirm_joined(&self.shared, self.channel, message)

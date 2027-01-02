@@ -9,8 +9,8 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::chat::models::is_default_picker_value;
 
-use super::actions::channel_settings::save_failed;
-use super::actions::model_options::persist_model_picker_notice;
+use super::actions::channel_settings::{SettingOutcome, save_failed};
+use super::actions::model_options::{persist_model_picker, persist_model_picker_notice};
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
 
@@ -177,35 +177,60 @@ pub async fn handle_model_picker_interaction(
                 if action == ModelPickerAction::Auto {
                     return save_auto_model_mode(data, target_channel_id, user_id, user_name).await;
                 }
-                let other = if p == provider {
-                    None
-                } else {
-                    Some(
-                        current
-                            .authorized_target(target_channel_id, user_id, user_name, &p)
-                            .await
-                            .map_err(std::io::Error::other)?,
+                if p == provider {
+                    return persist_model_picker_notice(
+                        &current.shared,
+                        &current.token,
+                        target_channel_id,
+                        &p,
+                        next,
                     )
-                };
-                let target = other.as_ref().unwrap_or(current);
-                let prepare = persist_model_picker_notice(
-                    &target.shared,
-                    &target.token,
-                    target_channel_id,
-                    &p,
-                    next,
-                );
-                if other.is_none() {
-                    return prepare.await;
+                    .await;
                 }
-                let saved = current
-                    .choose(target_channel_id, &p, async { Ok(prepare.await?) })
+                let target = current
+                    .authorized_target(target_channel_id, user_id, user_name, &p)
                     .await
                     .map_err(std::io::Error::other)?;
-                Ok(format!(
-                    "진행 중인 답이 끝나면 {}가 다음 글부터 답합니다. {saved}",
-                    p.display_name()
-                ))
+                let (answering, (outcome, saved)) = current
+                    .choose(target_channel_id, &p, async {
+                        let shared = &current.shared;
+                        let pool = shared.pg_pool.as_ref().ok_or("채널 저장소가 없습니다.")?;
+                        let answering = if let Some(mailbox) =
+                            shared.mailbox_peek(target_channel_id)
+                            && mailbox.has_blocking_active_turn().await.unwrap_or(false)
+                        {
+                            true
+                        } else {
+                            crate::db::agents::answering(
+                                pool,
+                                target_channel_id.get(),
+                                provider.as_str(),
+                            )
+                            .await?
+                        };
+                        let saved = persist_model_picker(
+                            &target.shared,
+                            &target.token,
+                            target_channel_id,
+                            &p,
+                            next,
+                        )
+                        .await?;
+                        Ok((answering, saved))
+                    })
+                    .await
+                    .map_err(std::io::Error::other)?;
+                let timing = if answering {
+                    "지금 답은 기존 AI가 마쳐요. "
+                } else {
+                    ""
+                };
+                let name = p.display_name();
+                Ok(if matches!(outcome, SettingOutcome::Unchanged) {
+                    format!("{timing}다음 글부터 {name}가 답해요.")
+                } else {
+                    format!("{timing}{name}가 답하도록 바꿨어요. {saved}")
+                })
             }
             .await;
             if result.is_ok() {

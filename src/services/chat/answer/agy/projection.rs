@@ -525,14 +525,22 @@ impl Projection for AgyProjection {
                 return Err(error);
             }
         }
-        let messages = std::iter::once(id)
+        use crate::domain::human_input::{
+            is_real_discord_message_id_value, is_synthetic_headless_message_id_raw,
+        };
+        let completed = outcome == crate::db::turns::TerminalOutcome::Completed;
+        let received: Vec<_> = std::iter::once(id)
             .chain(steered.iter().copied())
-            .filter(|id| {
-                (!self.0.provider.stream_only()
-                    || stopped
-                    || outcome == crate::db::turns::TerminalOutcome::Completed)
-                    && crate::domain::human_input::is_real_discord_message_id_value(*id)
+            .filter(|&m| {
+                (completed || stopped || !self.0.provider.stream_only())
+                    && is_real_discord_message_id_value(m)
+                    || completed && is_synthetic_headless_message_id_raw(m)
             })
+            .collect();
+        let messages = received
+            .iter()
+            .copied()
+            .filter(|&m| is_real_discord_message_id_value(m))
             .collect();
         let delivery = crate::services::turn_orchestrator::native_settlement::Delivery {
             channel,
@@ -594,15 +602,9 @@ impl Projection for AgyProjection {
             let agent = live_agent(Some(pool), channel, name, key).await;
             notify(pool, channel, ("deleted", &turn, agent.as_deref())).await;
         }
-        crate::db::agents::visible(
-            pool,
-            channel,
-            provider,
-            &delivery.messages.iter().copied().collect::<Vec<_>>(),
-            None,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        crate::db::agents::visible(pool, channel, provider, &received, None)
+            .await
+            .map_err(|e| e.to_string())?;
         if let Some(recorded) = recorded {
             recorded.show();
         }

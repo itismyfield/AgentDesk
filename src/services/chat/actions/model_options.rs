@@ -64,10 +64,22 @@ pub async fn persist_model_picker_notice(
     provider: &ProviderKind,
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
+    persist_model_picker(shared, token, channel, provider, next)
+        .await
+        .map(|(_, notice)| notice)
+}
+
+pub async fn persist_model_picker(
+    shared: &std::sync::Arc<crate::services::chat::SharedData>,
+    token: &str,
+    channel: ChannelId,
+    provider: &ProviderKind,
+    next: Option<Option<String>>,
+) -> std::io::Result<super::channel_settings::SettingResult> {
     use super::channel_settings::SettingOutcome::{Failed, Refused};
     match save_model(shared, token, channel, provider, next).await {
         Ok((Failed | Refused, notice)) => Err(std::io::Error::other(notice)),
-        Ok((_, notice)) => Ok(notice),
+        Ok(saved) => Ok(saved),
         Err((_, error)) => Err(error),
     }
 }

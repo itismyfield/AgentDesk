@@ -396,7 +396,8 @@ fn render_block(pairs: &[(String, String)]) -> String {
 
 use super::super::ids;
 use crate::db::agents::{
-    channel_clear_floor, channel_history_floor, channel_snapshot, update_channel,
+    channel_clear_floor, channel_has_unread, channel_history_floor, channel_snapshot,
+    update_channel,
 };
 use crate::services::chat::shared_state::HistoryFloor;
 use adk_runtime::services::discord_http::admitted;
@@ -697,33 +698,44 @@ impl ChannelRecentContextManifestInput {
         let state = channel_snapshot(pool, ch).await?;
         let r = &state["read"][p];
         let pending = &r["pending"];
-        let discord = !state["provider"].is_null()
-            && crate::domain::human_input::is_real_discord_message_id_value(id);
+        use crate::domain::human_input::{
+            is_real_discord_message_id_value, is_synthetic_headless_message_id_raw,
+        };
+        let discord = !state["provider"].is_null() && is_real_discord_message_id_value(id);
+        let previous = r["session"].as_str();
+        let reset = session.is_none() || previous.is_some_and(|old| Some(old) != session);
+        let wanted = reset || r["seen"].is_null() || channel_has_unread(&state, p);
+        let resume_synthetic =
+            is_synthetic_headless_message_id_raw(id) && state["provider"] == p && !reset && wanted;
+        let selected = discord || resume_synthetic;
         if pending["id"] == id
             && pending.get("revision").is_none()
             && state["floor_from_input"].is_u64()
             && pending["high"] == state["floor_from_input"]
         {
             anyhow::ensure!(
-                !discord || (state["provider"] == p && state["previous"].is_null()),
+                !selected || (state["provider"] == p && state["previous"].is_null()),
                 "채널 담당이 변경됐습니다."
             );
             return Ok((true, None));
         }
         let restoring = state["floor_from_input"] == false;
-        if !discord && !restoring {
+        if !selected && !restoring {
             return Ok((false, None));
         }
-        let previous = r["session"].as_str();
-        let reset = session.is_none() || previous.is_some_and(|old| Some(old) != session);
-        let floor = channel_history_floor(&state).unwrap_or_else(|| id.saturating_sub(1));
+        let floor = channel_history_floor(&state).unwrap_or_else(|| {
+            if discord {
+                id.saturating_sub(1)
+            } else {
+                r["seen"].as_u64().unwrap_or_default()
+            }
+        });
         let seen = r["seen"].as_u64().filter(|_| !reset).unwrap_or(floor);
         let high = state["last"].as_u64().unwrap_or_default();
         let mut after = r["from"].as_u64().unwrap_or(seen).min(seen).max(floor);
         let mut rows = History::new();
         let mut turns = Vec::new();
         let mut guild = None;
-        let wanted = reset || r["seen"].is_null() || !r["from"].is_null();
         if !restoring && wanted && after < high {
             let boundary = HistoryFloor::from_state(pool, ch, &state).await?;
             after = after.max(boundary.human);
@@ -752,8 +764,8 @@ impl ChannelRecentContextManifestInput {
                             (m.author.bot && id == m.author.id.get()).then_some(provider.as_str())
                         })
                     });
-                    if responder.is_some() {
-                        if !boundary.allows(&m) {
+                    if let Some(author) = responder {
+                        if !reset && author == p || !boundary.allows(&m) {
                             continue;
                         }
                     } else if !boundary.allows_input(&m)
@@ -797,7 +809,7 @@ impl ChannelRecentContextManifestInput {
         let first = update_channel(pool, ch, |s| {
             if s["floor"] != state["floor"]
                 || s["floor_from_input"] != state["floor_from_input"]
-                || discord && (s["provider"] != p || !s["previous"].is_null())
+                || selected && (s["provider"] != p || !s["previous"].is_null())
             {
                 return None;
             }
@@ -820,6 +832,13 @@ impl ChannelRecentContextManifestInput {
         let mut result = Self::disabled("channel_history");
         result.rendered_context = quoted(&rows, ch, guild, post_url, reset, files.as_deref());
         result.pair_count = rows.len();
+        if !reset {
+            result.allow_launch_previous = true;
+            result.restart_pairs = Some(RestartPairs {
+                fresh: false,
+                pairs: Vec::new(),
+            });
+        }
         Ok((false, Some(result)))
     }
 }

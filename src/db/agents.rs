@@ -974,6 +974,22 @@ pub async fn finish_switch_with_background(
     .await
 }
 
+pub fn channel_has_unread(state: &Value, provider: &str) -> bool {
+    let reader = &state["read"][provider];
+    if reader["from"].is_u64() {
+        return true;
+    }
+    let Some(seen) = reader["seen"].as_u64() else {
+        return false;
+    };
+    [("last", "last_provider"), ("consumed", "consumed_provider")]
+        .into_iter()
+        .any(|(id, author)| {
+            state[id].as_u64().is_some_and(|m| m > seen)
+                && state[author].as_str().is_some_and(|p| p != provider)
+        })
+}
+
 pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u64>) -> Result<()> {
     update_channel(pool, id, |s| {
         for &m in ids {
@@ -983,20 +999,36 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
             if let Some(bot) = bot {
                 s["bots"][p] = bot.into();
             } else {
-                s["consumed"] = m.max(s["consumed"].as_u64().unwrap_or_default()).into();
-                let r = &mut s["read"][p];
-                if r["pending"]["id"] == m {
-                    r["seen"] = r["pending"]["high"].clone();
-                    r["session"] = r["pending"]["session"].clone();
-                    if r["pending"]["revision"] == r["revision"] {
+                if s["read"][p]["pending"]["id"] == m && allows_channel_input(s, p) {
+                    let r = &mut s["read"][p];
+                    let mut pending = r["pending"].take();
+                    r["seen"] = pending["high"].take();
+                    r["session"] = pending["session"].take();
+                    if pending["revision"] == r["revision"] {
                         r["from"] = Value::Null;
-                    } else if !r["pending"]["from"].is_null() {
-                        r["from"] = r["pending"]["from"].take();
+                    } else if pending["from"].is_u64() {
+                        r["from"] = pending["from"].take();
                     }
-                    r["pending"] = Value::Null;
+                }
+                if crate::domain::human_input::is_synthetic_headless_message_id_raw(m) {
+                    continue;
+                }
+                let reader = &mut s["read"][p];
+                if reader["seen"].as_u64().is_some_and(|seen| m > seen)
+                    && reader["pending"].is_null()
+                    && !channel_has_unread(s, p)
+                {
+                    s["read"][p]["seen"] = m.into();
+                }
+                if m > s["consumed"].as_u64().unwrap_or_default() {
+                    s["consumed"] = m.into();
+                    s["consumed_provider"] = p.into();
                 }
             }
-            s["last"] = m.max(s["last"].as_u64().unwrap_or_default()).into();
+            if m > s["last"].as_u64().unwrap_or_default() {
+                s["last"] = m.into();
+                s["last_provider"] = p.into();
+            }
             if let Some(readers) = s["read"].as_object_mut() {
                 for (name, r) in readers {
                     if name != p {
@@ -1080,7 +1112,7 @@ pub async fn can_join_turn(pool: &PgPool, channel: u64, provider: &str) -> bool 
         let taken = &read["pending"];
         allows_channel_input(&state, provider)
             && state["reset"][provider] != true
-            && (read["from"].is_null()
+            && (!channel_has_unread(&state, provider)
                 || taken.is_object()
                     && taken["from"].is_null()
                     && taken.get("revision") == Some(&read["revision"]))

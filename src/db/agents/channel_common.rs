@@ -498,6 +498,9 @@ pub async fn channel_snapshot(pool: &PgPool, channel: u64) -> Result<Value> {
 
 pub(super) fn choose_channel_ai(state: &mut Value, current: &ProviderKind, target: &ProviderKind) {
     if target != current {
+        if let Some(reader) = state["read"].get_mut(current.as_str()) {
+            reader["pending"] = Value::Null;
+        }
         let previous = channel_provider(state, "previous").unwrap_or_else(|| current.clone());
         state["previous"] = if &previous == target {
             Value::Null
