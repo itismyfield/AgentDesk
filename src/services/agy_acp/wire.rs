@@ -370,6 +370,55 @@ pub(super) fn approval_outcome(p: &Value, option: Option<&str>) -> Value {
     }
 }
 
+pub(super) fn is_approval_outcome(result: &Value, p: &Value, option: Option<&str>) -> bool {
+    let expected = approval_outcome(p, option);
+    if opens_link(p) {
+        result["action"] == expected["action"]
+    } else {
+        result["outcome"] == expected["outcome"]
+    }
+}
+
+pub(super) fn has_refusal_reason(result: &Value) -> bool {
+    result["_meta"]["reason"]
+        .as_str()
+        .is_some_and(|reason| !reason.trim().is_empty())
+}
+
+pub(super) fn headless_refusal_outcome(p: &Value, allowed_cwd: &str) -> Value {
+    let (deny, what) = match approval(p) {
+        ChoiceRequest::Approval {
+            detail,
+            description,
+            deny,
+            ..
+        } => {
+            let summary = match description {
+                Some(desc) if !detail.contains('\n') && !desc.trim().is_empty() => desc,
+                _ => detail,
+            };
+            let rendered = CardText::Permission.render(&summary, &mut CardChanges::default());
+            let collapsed = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+            (deny, bounded(&collapsed))
+        }
+        _ => (None, "권한 요청".to_owned()),
+    };
+    let mut outcome = approval_outcome(p, deny.as_deref());
+    let reason = format!(
+        "무인 프로젝트 실행에서는 추가 권한 승인을 받을 수 없어 요청을 거절했습니다. 거절된 요청: {what}. 허용된 작업 폴더: {allowed_cwd}. 허용된 작업 폴더 안에서 추가 권한이 필요 없는 방법으로 작업을 이어 가세요."
+    );
+    if let Some(map) = outcome.as_object_mut() {
+        map.insert(
+            "_meta".to_owned(),
+            json!({
+                "reason": reason,
+                "allowedWorkingDirectory": allowed_cwd,
+            }),
+        );
+    }
+    outcome
+}
+
 fn shown_whole(text: &str) -> bool {
     let mut changes = CardChanges::default();
     let shown = CardText::Permission.render(text, &mut changes);

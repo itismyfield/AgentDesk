@@ -4277,6 +4277,7 @@ fn screen_prompt<'a>(
         effort: None,
         cswap_account: None,
         fast: None,
+        project: false,
     }
 }
 
