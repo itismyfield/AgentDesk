@@ -1139,10 +1139,8 @@ impl Engine {
         let mut recovered = Vec::new();
         for ((id, provider), (open, history)) in logins {
             let key = format!("project:{id}:login:{provider}");
-            if let Some(subject) = history
-                .missing
-                .or(history.latest.and_then(|(_, failed)| failed))
-            {
+            let failure = history.latest.and_then(|(_, failed)| failed);
+            if let Some(subject) = history.missing.or(failure.filter(|_| !history.verified)) {
                 if let Err(error) = self.tell_login(config, &open.project, subject, &key).await {
                     tracing::warn!(%error, "project login notice failed");
                 }
