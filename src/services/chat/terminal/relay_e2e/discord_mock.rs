@@ -125,6 +125,7 @@ pub struct DiscordMockState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecisionFixture {
     Answer,
+    Choice(&'static str),
     Error,
     Timeout,
 }
@@ -633,6 +634,24 @@ impl DiscordMockState {
     }
 }
 
+fn decision_choice_response(choice: &str) -> Response {
+    let probabilities: serde_json::Map<String, Value> = ["하", "중", "상", "극상"]
+        .into_iter()
+        .map(|key| (key.to_owned(), json!(if key == choice { 1.0 } else { 0.0 })))
+        .collect();
+    Json(json!({
+        "answers": {
+            "q": {
+                "type": "choice",
+                "choice": choice,
+                "confidence": 1.0,
+                "probabilities": probabilities,
+            }
+        }
+    }))
+    .into_response()
+}
+
 pub fn decision_request_has_first_text(body: &Value) -> bool {
     body.pointer("/input/0/text")
         .and_then(Value::as_str)
@@ -695,11 +714,14 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 }
             }));
             return match fixture {
-                DecisionFixture::Answer => Json(json!({"answers":{"q":{
-                    "type":"choice","choice":"중","confidence":1.0,
-                    "probabilities":{"하":0.0,"중":1.0,"상":0.0,"극상":0.0}
-                }}}))
-                .into_response(),
+                DecisionFixture::Answer => decision_choice_response("중"),
+                DecisionFixture::Choice(choice) if expected.contains(&choice) => {
+                    decision_choice_response(choice)
+                }
+                DecisionFixture::Choice(_) => {
+                    state.reject("unexpected decision fixture choice".into());
+                    StatusCode::BAD_REQUEST.into_response()
+                }
                 DecisionFixture::Error => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
                 DecisionFixture::Timeout => {
                     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
