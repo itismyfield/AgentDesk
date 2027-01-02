@@ -541,6 +541,7 @@ class CellResetTest(unittest.TestCase):
         self.codex_writer = {"provider": "codex", "channel_id": "333", "accepts": True, "session_host": HC}
         self.writers = [self.claude_writer, self.codex_writer]
         self.writers_after_e1 = None
+        self.detail_statuses = []
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -561,7 +562,11 @@ class CellResetTest(unittest.TestCase):
                     if (fixture.writers_after_e1 is not None and injected.exists()
                             and "E-1" in injected.read_text().splitlines()):
                         writers = fixture.writers_after_e1
-                    self.reply({"status": "healthy", "degraded_reasons": [], "fully_recovered": True,
+                    status = fixture.detail_statuses.pop(0) if fixture.detail_statuses else fixture.detail_status
+                    self.reply({"status": "degraded" if status == 503 else "healthy",
+                        "degraded_reasons": ["db_slow"] if status == 503 else [],
+                        "fully_recovered": True,
+                        "global_active": 0, "global_finalizing": 0,
                         "session_cores": {"hc/local": fixture.core_status}, "providers": [
                         {"name": "claude", "runtime_role": "gateway", "connected": True}],
                         "tui_o_writer_readiness": writers, "mailboxes": [
@@ -574,7 +579,7 @@ class CellResetTest(unittest.TestCase):
                         for provider, channel in (("claude", "222"), ("codex", "333"))
                         if channel not in fixture.absent_mailboxes
                         and fixture.calls.count(("GET", self.path, None)) > fixture.unobserved_detail_reads.get(channel, 0)
-                    ], "persisted_queues": fixture.persisted_queues}, fixture.detail_status)
+                    ], "persisted_queues": fixture.persisted_queues}, status)
                 elif self.path == "/api/sessions":
                     self.reply({"sessions": fixture.sessions})
                 elif self.path == "/api/rate-limits?channel_id=333" and fixture.codex_exhausted:
@@ -641,6 +646,37 @@ class CellResetTest(unittest.TestCase):
         self.assertEqual(self.preflight(), 2)
         self.assertIn("HTTP 202", self.output.getvalue())
         self.assertEqual(self.mutations(), [])
+
+    def test_preflight_and_cell_reset_retry_transient_503_then_pass(self):
+        self.identities = {"claude": None, "codex": None}
+        self.sessions = []
+        self.detail_statuses = [503, 200]
+        with patch.object(driver.time, "sleep"), redirect_stdout(self.output):
+            rc = turn_smoke.main(["preflight", "--base-url", self.base_url, "--cell", "claude-hc",
+                                  "--channel-id", "222", "--queue-runtime-root", str(self.root),
+                                  "--deadline-s", "5"])
+        self.assertEqual(rc, 0, self.output.getvalue())
+
+        self.output = io.StringIO()
+        self.detail_status = 503
+        with redirect_stdout(self.output):
+            rc = turn_smoke.main(["preflight", "--base-url", self.base_url, "--cell", "claude-hc",
+                                  "--channel-id", "222", "--queue-runtime-root", str(self.root),
+                                  "--deadline-s", "0"])
+        self.assertEqual(rc, 2, self.output.getvalue())
+        self.assertIn("503", self.output.getvalue())
+
+        self.output = io.StringIO()
+        self.detail_status = 200
+        self.detail_statuses = [200, 503, 200]
+        detail_out, sessions_out = self.root / "detail-503.json", self.root / "sessions-503.json"
+        with patch.object(driver.time, "sleep"), redirect_stdout(self.output):
+            rc = turn_smoke.main(["cell-reset", "--deadline-s", "5", "--base-url", self.base_url,
+                                  "--config", str(self.config), "--queue-runtime-root", str(self.root),
+                                  "--cell", "claude-hc", "--health-detail-output", str(detail_out),
+                                  "--sessions-output", str(sessions_out)])
+        self.assertEqual(rc, 0, self.output.getvalue())
+        self.assertEqual(json.loads(detail_out.read_text())["status"], "healthy")
 
     def test_unreachable_core_does_not_allow_clear(self):
         self.core_status = "unreachable"
