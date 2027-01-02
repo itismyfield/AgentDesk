@@ -4694,6 +4694,96 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn login_notice_posts_once_across_restart_until_recovery_pg() {
+    let both = ["left", "right"];
+    let told = async |world: &World| -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'project_login'",
+        )
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap()
+    };
+    for provider in ["claude", "codex"] {
+        let (mut world, config) = computers_for(&both, provider).await;
+        let login = async |world: &World, node: &str, found: bool| {
+            sqlx::query(
+                "UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,ARRAY['execution_readiness','providers',$3,'credential_profiles','default'],to_jsonb($2)) WHERE instance_id=$1",
+            )
+            .bind(node)
+            .bind(found)
+            .bind(provider)
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        };
+        for node in both {
+            login(&world, node, false).await;
+        }
+        world.add("code", "one", "초안").await;
+        plan_with(&world, &config, &both).await;
+        world.waits("code", "one", "provider_login").await;
+        assert_eq!(told(&world).await, 1, "{provider}");
+
+        sqlx::query(
+            "UPDATE worker_nodes SET capabilities = capabilities #- '{execution_readiness,providers}'",
+        )
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+        plan_with(&world, &config, &[]).await;
+        plan_with(&world, &config, &both).await;
+        for node in both {
+            ready_input_worker(&world.site.pool, node, provider).await;
+            login(&world, node, false).await;
+        }
+        plan_with(&world, &config, &both).await;
+        assert_eq!(told(&world).await, 1, "{provider}");
+
+        login(&world, "left", true).await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(placed(&world, &["one"]).await, [at("left")], "{provider}");
+        for node in both {
+            login(&world, node, false).await;
+        }
+        plan_with(&world, &config, &both).await;
+        assert_eq!(told(&world).await, 2, "{provider}");
+
+        login(&world, "left", true).await;
+        plan_with(&world, &config, &both).await;
+        let turn = wake_at(&mut world, "left").await.unwrap();
+        world.write(&turn).await;
+        sqlx::query(
+            "UPDATE worker_nodes SET capabilities = capabilities #- '{execution_readiness,providers}'",
+        )
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+        world.add("code", "two", "초안").await;
+        plan_with(&world, &config, &both).await;
+        let first_node = placed(&world, &["two"]).await[0].clone().unwrap();
+        let order = if first_node == "left" {
+            ["left", "right"]
+        } else {
+            ["right", "left"]
+        };
+        for node in order {
+            *world.setup_failure.lock().unwrap() = Some("invalid_grant");
+            assert!(wake_at(&mut world, node).await.is_none());
+            assert!(world.setup_failure.lock().unwrap().is_none());
+            plan_with(&world, &config, &both).await;
+        }
+        world.waits("code", "two", "provider_login").await;
+        assert_eq!(told(&world).await, 3, "{provider}");
+        plan_with(&world, &config, &[]).await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(told(&world).await, 3, "{provider}");
+        world.site.close().await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn a_workspace_with_one_computer_never_uses_another_pg() {
     let both = ["left", "right"];
     let (mut world, config) = computers(&["left"]).await;
