@@ -1,5 +1,3 @@
-use crate::services::chat::formatting::text_reply;
-
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 
@@ -7,12 +5,12 @@ use super::publication::Audience;
 use super::{followup, publication, runtime};
 use crate::db::decisions::discussion::{self as store, Admission, Source};
 use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
+use crate::services::chat::picker_components::private_followup;
 use crate::services::chat::settings::bot_settings_allow_channel;
 use crate::services::chat::{Data, Error, SharedData};
 use crate::services::tui_input::human_frame::author_name;
 
 const PAGE: u8 = 100;
-pub(in crate::services::chat) const RECORDED: &str = "선택을 기록했어요.";
 pub(in crate::services::chat) const REFUSED: &str = "지금은 이 선택을 받을 수 없어요.";
 
 async fn clicked(
@@ -56,9 +54,9 @@ pub async fn component(
     if !click.data.custom_id.starts_with(publication::BUTTON) {
         return Ok(false);
     }
-    let ack = click.defer_ephemeral(ctx).await;
+    let ack = click.defer(ctx).await;
     let answer = match select(click, &data.shared).await {
-        Ok(Selection::Recorded) => RECORDED.to_owned(),
+        Ok(Selection::Recorded) => return Ok(ack.map(|()| true)?),
         Ok(Selection::Undecided) => {
             "아직 확정하지 않았어요. 목록에서 고른 뒤 `이대로 결정`을 눌러 주세요.".to_owned()
         }
@@ -70,8 +68,7 @@ pub async fn component(
         }
     };
     ack?;
-    let edit = text_reply::edit().content(answer);
-    click.edit_response(ctx, edit).await?;
+    private_followup(ctx, click, answer).await?;
     Ok(true)
 }
 
@@ -158,7 +155,7 @@ pub async fn select(
                 });
             }
             runtime::wake();
-            return Ok(Selection::Undecided);
+            return Ok(Selection::Recorded);
         }
         (_, 1) if open && request.draft.is_empty() => return Ok(Selection::Undecided),
         (_, 0 | 1) => request.draft.clone(),
