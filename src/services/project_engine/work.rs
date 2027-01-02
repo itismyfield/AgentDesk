@@ -343,7 +343,7 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
             {"key": "b", "label": "둘째", "detail": "둘째를 고르면 일어나는 일"}]},
     ]);
     brief["submit_waiting"] = json!(
-        "사람의 답변, 승인, 기기 연결이나 사람이 처리할 시각을 기다릴 때는 needs_decision으로 묻고 pending으로 미루지 마세요."
+        "사람의 답변, 승인, 기기 연결이나 사람이 처리할 시각을 기다릴 때는 needs_decision으로 묻고 pending으로 미루지 마세요. 기기 잠금 해제 요청은 owner_device를 true로 적고, 잠금을 풀고 계속하는 선택지의 key는 go로 쓰세요."
     );
     if stage.is_some_and(|stage| verifies(stage, run)) {
         brief["verification"] = json!({

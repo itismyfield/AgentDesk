@@ -1,23 +1,24 @@
-# Code Comment Language Policy
+# Code Comment Policy
 
-All new or modified code comments and doc-comments must be written in English.
+New code comments are prohibited across the repository. Explain rationale and
+context in commit messages, PR descriptions, and issues instead.
 
-## Existing Comments
+## Allowed Exceptions
 
-Do not bulk-translate existing comments; doing so pollutes `git blame`. Translate
-an existing comment only when you are already substantively editing that
-specific line or block for another reason.
+Only three kinds of comments may be added:
 
-## Rationale
+- `SAFETY:` justifications required for `unsafe` blocks.
+- License and copyright notices.
+- Tool-consumed markers registered in [`scripts/comment_markers.txt`](../../scripts/comment_markers.txt)
+  (and CLI doc attributes read by `clap` or `poise` code generation).
 
-A substantial minority of non-test source files mix Korean and English comments
-(~11% of non-test `.rs` files contain Korean in comments; ~25% contain Korean
-anywhere including string literals), creating inconsistency and making
-cross-model review harder.
+Write any allowed exception comment or required doc-comment in English. Do not
+bulk-translate existing comments, because doing so pollutes `git blame`.
 
-## Scope
+## CI Enforcement
 
-This is a human and agent authoring policy, not a CI-enforced gate. It does not
-retroactively enforce changes to existing comments. Test files and user-facing
-strings or messages are out of scope; this policy covers only code comments and
-doc-comments.
+CI enforces this rule on added diff lines in Rust (`.rs`) and TypeScript
+(`.ts`, `.tsx`) files through
+[`scripts/ci/checks.d/0670-new-production-file-comment-ratio-gate.sh`](../../scripts/ci/checks.d/0670-new-production-file-comment-ratio-gate.sh)
+(`scripts/check_new_file_comment_ratio.py` and `scripts/strip_comments.py`).
+User-facing strings and messages are out of scope.

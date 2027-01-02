@@ -1,7 +1,9 @@
 use super::{
-    AUTO_DIFFICULTIES, AUTO_USUAL_DIFFICULTY, AutoTier, auto_models, effort, effort_capability,
-    in_auto_tier, model_without_effort, named_effort,
+    AUTO_DIFFICULTIES, AUTO_USUAL_DIFFICULTY, AutoTier, auto_difficulty, auto_models, effort,
+    effort_capability, highest_requires_work, in_auto_tier, live_auto_models_config,
+    model_without_effort, named_effort,
 };
+use crate::config::AutoModelsConfig;
 pub use crate::db::agents::ConversationRoute;
 use crate::db::agents::{self, AutoPlan, ChannelAssignment};
 use crate::domain::{
@@ -22,10 +24,7 @@ use std::sync::LazyLock;
 use tokio::time::{Duration, Instant, timeout_at};
 
 pub(in crate::services::chat) fn work(agent: &str) -> bool {
-    matches!(
-        agent,
-        "adk-dashboard" | "project-agentdesk" | "project-agentmanager" | "mobile-dive" | "wtfw"
-    ) || agent.starts_with("ch-") && !agent.ends_with("-reviewer")
+    live_auto_models_config().is_work_agent(agent)
 }
 
 const API: Scope = Scope {
@@ -33,7 +32,6 @@ const API: Scope = Scope {
 };
 const CHOICE_BUDGET: Duration = Duration::from_millis(3900);
 const SAVE_MARGIN: Duration = Duration::from_millis(500);
-const SIMILAR_LEAD: f64 = 5.0;
 
 pub fn available() -> bool {
     installed().is_some_and(|gate| gate.availability(&API).is_ok())
@@ -111,21 +109,27 @@ pub(in crate::services::chat) fn private(agent: &str) -> bool {
     PRIVATE.is_match(agent)
 }
 
-fn work_channel(agent: &str) -> bool {
+fn work_channel_with(settings: &AutoModelsConfig, agent: &str) -> bool {
     static PRIVATE_WORD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r"(?i)(?:^|[^a-z])(?:{PRIVATE_ASCII})(?:$|[^a-z])|{PRIVATE_KO}"
         ))
         .unwrap()
     });
-    work(agent) && !PRIVATE_WORD.is_match(agent)
+    settings.is_work_agent(agent) && !PRIVATE_WORD.is_match(agent)
 }
 
-fn readable(agent: &str, opener: &Opener<'_>, allowed: &[String], owner: Option<u64>) -> bool {
+fn readable_with(
+    settings: &AutoModelsConfig,
+    agent: &str,
+    opener: &Opener<'_>,
+    allowed: &[String],
+    owner: Option<u64>,
+) -> bool {
     match opener {
         Opener::Routine => true,
         Opener::Person { actor, .. } => {
-            work(agent) && !private(agent)
+            settings.is_work_agent(agent) && !private(agent)
                 || owner == Some(actor.get()) && allowed.iter().any(|id| id == agent)
         }
     }
@@ -138,10 +142,14 @@ fn first_message(readable: bool, text: &str) -> Option<String> {
 
 type Candidate = [String; 3];
 
-fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> {
+fn candidates_with(
+    settings: &AutoModelsConfig,
+    channel: ChannelId,
+    providers: &[ProviderKind],
+) -> Vec<Candidate> {
     let mut choices = Vec::new();
     for provider in providers.iter().filter(|p| p.is_supported()) {
-        for entry in auto_models(provider) {
+        for entry in auto_models(settings, provider) {
             let model = entry.value.as_ref();
             let levels = effort_capability::for_model(provider, Some(model), channel, None);
             let suffix = named_effort(provider, model);
@@ -155,15 +163,14 @@ fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> 
     choices
 }
 
-fn model_for(
+fn model_for_with(
+    settings: &AutoModelsConfig,
     provider: &ProviderKind,
     agent: &str,
     difficulty: &str,
     rows: &[Candidate],
 ) -> Option<Candidate> {
-    let (_, _, tier, strength, _) = AUTO_DIFFICULTIES
-        .iter()
-        .find(|(name, ..)| *name == difficulty)?;
+    let rule = auto_difficulty(settings, difficulty)?;
     let newest = |model: &str| {
         let version: Vec<u32> = model
             .split(|c: char| !c.is_ascii_alphanumeric())
@@ -171,39 +178,33 @@ fn model_for(
             .collect();
         Reverse((version.is_empty(), version))
     };
-    let tier = if provider
-        .descriptor()
-        .ok()?
-        .model_tiers
-        .highest_requires_work
-        && !work_channel(agent)
+    let tier = if highest_requires_work(settings, provider)? && !work_channel_with(settings, agent)
     {
         AutoTier::Middle
     } else {
-        *tier
+        rule.tier
     };
     let [_, lead, _] = rows
         .iter()
-        .filter(|[_, model, _]| in_auto_tier(provider, tier, model))
+        .filter(|[_, model, _]| in_auto_tier(settings, provider, tier, model))
         .min_by_key(|[_, model, _]| newest(model))?;
     let family = model_without_effort(provider, lead);
     let rank = |level: &str| effort::LEVELS.iter().position(|known| *known == level);
-    let wanted = strength.and_then(rank).unwrap_or(effort::LEVELS.len());
+    let wanted = rule.effort.and_then(rank).unwrap_or(effort::LEVELS.len());
     rows.iter()
         .filter(|[_, model, _]| model_without_effort(provider, model) == family)
         .min_by_key(|[_, _, level]| rank(level).unwrap_or(0).abs_diff(wanted))
         .cloned()
 }
 
-fn company(
+fn company_with(
+    settings: &AutoModelsConfig,
     leads: &[(ProviderKind, Option<f64>)],
     usual: &ProviderKind,
     difficulty: &str,
 ) -> (usize, &'static str) {
-    let first = AUTO_DIFFICULTIES
-        .iter()
-        .find(|(name, ..)| *name == difficulty)
-        .and_then(|(.., first)| *first)
+    let first = auto_difficulty(settings, difficulty)
+        .and_then(|rule| rule.first_company)
         .and_then(|first| {
             leads
                 .iter()
@@ -215,6 +216,7 @@ fn company(
         .enumerate()
         .filter_map(|(at, (_, lead))| Some((at, (*lead)?)))
         .max_by(|(_, a), (_, b)| a.total_cmp(b));
+    let similar_lead = settings.effective_similar_lead();
     match (first, most) {
         _ if leads.len() == 1 => (0, "only"),
         (Some(first), _) => (first, "hardest"),
@@ -224,7 +226,7 @@ fn company(
                 if usual != most
                     && leads[usual]
                         .1
-                        .is_some_and(|lead| top - lead <= SIMILAR_LEAD) =>
+                        .is_some_and(|lead| top - lead <= similar_lead) =>
             {
                 (usual, "usual")
             }
@@ -233,12 +235,13 @@ fn company(
     }
 }
 
-async fn judged_difficulty(
+async fn judged_difficulty_with(
+    settings: &AutoModelsConfig,
     gate: &DecisionGate,
     (agent, readable): (&str, bool),
     text: &str,
 ) -> Option<String> {
-    let channel = if work_channel(agent) {
+    let channel = if work_channel_with(settings, agent) {
         "개발·업무"
     } else {
         "개인·생활"
@@ -265,13 +268,14 @@ async fn judged_difficulty(
     }
 }
 
-async fn difficulty(
+async fn difficulty_with(
+    settings: &AutoModelsConfig,
     gate: Option<&DecisionGate>,
     (agent, readable): (&str, bool),
     text: &str,
     deadline: Instant,
 ) -> String {
-    let judged = async { judged_difficulty(gate?, (agent, readable), text).await };
+    let judged = async { judged_difficulty_with(settings, gate?, (agent, readable), text).await };
     timeout_at(deadline, judged)
         .await
         .ok()
@@ -495,9 +499,17 @@ async fn choose(
         return None;
     }
     let verified_ms = started.elapsed().as_millis();
+    let config = crate::config_live_reload::current();
+    let settings = config
+        .as_deref()
+        .map(|config| config.discord.auto_models.clone())
+        .unwrap_or_default();
     let providers: Vec<_> = verified.iter().map(|(p, _)| p.clone()).collect();
     let channel = input.channel;
-    let catalog = tokio::task::spawn_blocking(move || candidates(channel, &providers));
+    let catalog_settings = settings.clone();
+    let catalog = tokio::task::spawn_blocking(move || {
+        candidates_with(&catalog_settings, channel, &providers)
+    });
     let gate = installed().map(|gate| gate.as_ref());
     let owner = match registry
         .shared_for_provider_on_channel(current, input.parent)
@@ -506,11 +518,10 @@ async fn choose(
         Some(shared) => shared.settings.read().await.owner_user_id,
         None => None,
     };
-    let config = crate::config_live_reload::current();
     let allowed = config
         .as_deref()
         .map_or(&[][..], |config| &config.discord.auto_reads_owner_text);
-    let readable = readable(input.agent, &input.opener, allowed, owner);
+    let readable = readable_with(&settings, input.agent, &input.opener, allowed, owner);
     let settle = deadline - SAVE_MARGIN;
     let recheck = futures::future::join_all(verified.into_iter().map(|(p, profile)| async move {
         let current = timeout_at(settle, candidate_profile(registry, input, &p, danger)).await;
@@ -519,7 +530,7 @@ async fn choose(
             .then_some((p, profile))
     }));
     let (level, verified) = tokio::join!(
-        difficulty(gate, (input.agent, readable), input.text, settle),
+        difficulty_with(&settings, gate, (input.agent, readable), input.text, settle),
         recheck
     );
     let judged_ms = started.elapsed().as_millis();
@@ -537,7 +548,8 @@ async fn choose(
                 .filter(|[p, model, _]| p == provider.as_str() && !at_limit(&provider, model))
                 .cloned()
                 .collect();
-            let [_, model, effort] = model_for(&provider, input.agent, &level, &offered)?;
+            let [_, model, effort] =
+                model_for_with(&settings, &provider, input.agent, &level, &offered)?;
             Some((provider, profile, model, effort))
         })
         .collect();
@@ -548,7 +560,7 @@ async fn choose(
         .iter()
         .map(|(provider, profile, model, _)| (provider.clone(), lead(provider, profile, model)))
         .collect();
-    let (at, basis) = company(&leads, usual, &level);
+    let (at, basis) = company_with(&settings, &leads, usual, &level);
     let (provider, _, model, effort) = picks.swap_remove(at);
     tracing::info!(
         ai = provider.as_str(),

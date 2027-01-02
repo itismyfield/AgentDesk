@@ -37,11 +37,19 @@ RUNNER_MODULES='{"gateway":false,"dashboard":false,"admin_api":false,"leader_ser
 FULL_MODULES='{"gateway":true,"dashboard":true,"admin_api":true,"leader_services":true}'
 HEALTH_JSON=""
 HEALTH_STATUS=200
+HEALTH_STATUSES=""
+DETAIL_JSON='{"status":"healthy","fully_recovered":true}'
+DETAIL_STATUS=200
+DETAIL_STATUSES=""
 ADMIN_STATUS=404
 SESSIONS_STATUS=200
-# Fake transport: /api/health serves HEALTH_JSON, admin-router paths ADMIN_STATUS.
+POST_DEPLOY_SMOKE_GATEWAY_READY_S=2
+POST_DEPLOY_SMOKE_API_503_INTERVAL_S=1
+export POST_DEPLOY_SMOKE_GATEWAY_READY_S POST_DEPLOY_SMOKE_API_503_INTERVAL_S
+CURL_COUNT_FILE="$TMP_ROOT/curl.counts"
+sleep() { SECONDS=$((SECONDS + ${1:-1})); }
 curl() {
-    local out="" url="" status=200 body='{}'
+    local out="" url="" status=200 body='{}' path call_idx
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -o) out="$2"; shift 2; continue ;;
@@ -49,8 +57,28 @@ curl() {
         esac
         shift
     done
-    case "${url#http://"${ADK_DEFAULT_LOOPBACK}:${REL_PORT}"}" in
-        /api/health) status="$HEALTH_STATUS"; body="$HEALTH_JSON" ;;
+    path="${url#http://"${ADK_DEFAULT_LOOPBACK}:${REL_PORT}"}"
+    printf '%s\n' "$path" >> "$CURL_COUNT_FILE"
+    call_idx=$(grep -cxF "$path" "$CURL_COUNT_FILE")
+    case "$path" in
+        /api/health)
+            if [ -n "$HEALTH_STATUSES" ]; then
+                status=$(printf '%s\n' "$HEALTH_STATUSES" | cut -d, -f"$call_idx")
+                [ -n "$status" ] || status="${HEALTH_STATUSES##*,}"
+            else
+                status="$HEALTH_STATUS"
+            fi
+            if [ "$status" = "503" ]; then body='{"status":"degraded","degraded_reasons":["db_slow"]}'; else body="$HEALTH_JSON"; fi
+            ;;
+        /api/health/detail)
+            if [ -n "$DETAIL_STATUSES" ]; then
+                status=$(printf '%s\n' "$DETAIL_STATUSES" | cut -d, -f"$call_idx")
+                [ -n "$status" ] || status="${DETAIL_STATUSES##*,}"
+            else
+                status="$DETAIL_STATUS"
+            fi
+            if [ "$status" = "503" ]; then body='{"status":"degraded","degraded_reasons":["db_slow"]}'; else body="$DETAIL_JSON"; fi
+            ;;
         /api/sessions) status="$SESSIONS_STATUS" ;;
         /api/agents | /api/claude-accounts | /api/docs) status="$ADMIN_STATUS" ;;
     esac
@@ -76,6 +104,7 @@ run_probe() {
     ADMIN_STATUS="$2"
     SESSIONS_STATUS="${3:-200}"
     POST_DEPLOY_SMOKE_FAILURES=()
+    : > "$CURL_COUNT_FILE"
     probe_rc=0
     _post_deploy_smoke_probe_apis > "$probe_out" 2>&1 || probe_rc=$?
 }
@@ -134,6 +163,37 @@ expect_admin_failures "(e) runner admin 500" 500
 run_probe "{\"cluster_standby\":false,\"modules\":${RUNNER_MODULES}}" 404 404
 grep -qF 'FAIL: core API /api/sessions: expected HTTP 200, got 404' "$probe_out" \
     || fail_test "a runner /api/sessions 404 must stay a failure"
+
+HEALTH_STATUSES="503,200"
+DETAIL_STATUSES="503,200"
+DETAIL_JSON='{"status":"healthy","fully_recovered":true,"recovered_marker":true}'
+run_probe "{\"cluster_standby\":false,\"modules\":${FULL_MODULES}}" 200 200
+HEALTH_STATUSES=""
+DETAIL_STATUSES=""
+[ "$probe_rc" -eq 0 ] || fail_test "(t1) transient 503->200 on health endpoints must pass (rc=$probe_rc, out=$(cat "$probe_out"))"
+[ "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -eq 0 ] || fail_test "(t1) transient 503->200 must record 0 failures, got ${#POST_DEPLOY_SMOKE_FAILURES[@]}"
+[ -n "$POST_DEPLOY_SMOKE_HEALTH_BODY" ] && grep -q '"gateway":true' "$POST_DEPLOY_SMOKE_HEALTH_BODY" \
+    || fail_test "(t1) recovered /api/health 200 body must be preserved"
+[ -n "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" ] && grep -q '"recovered_marker":true' "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" \
+    || fail_test "(t1) recovered /api/health/detail 200 body must be preserved"
+
+DETAIL_STATUS=503
+run_probe "{\"cluster_standby\":false,\"modules\":${FULL_MODULES}}" 200 200
+DETAIL_STATUS=200
+[ "$probe_rc" -ne 0 ] || fail_test "(t2) persistent 503 on /api/health/detail must fail"
+[ "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -eq 1 ] || fail_test "(t2) persistent 503 must record exactly 1 failure, got ${#POST_DEPLOY_SMOKE_FAILURES[@]}"
+grep -qF 'FAIL: core API /api/health/detail: expected HTTP 200, got 503' "$probe_out" \
+    || fail_test "(t2) persistent 503 must report 503 failure"
+[ -z "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" ] || fail_test "(t2) persistent 503 must leave detail body unset"
+
+DETAIL_STATUS=500
+run_probe "{\"cluster_standby\":false,\"modules\":${FULL_MODULES}}" 200 200
+DETAIL_STATUS=200
+[ "$probe_rc" -ne 0 ] || fail_test "(t3) HTTP 500 on /api/health/detail must fail"
+[ "$(grep -cxF '/api/health/detail' "$CURL_COUNT_FILE")" -eq 1 ] \
+    || fail_test "(t3) HTTP 500 must fail immediately without retry"
+grep -qF 'FAIL: core API /api/health/detail: expected HTTP 200, got 500' "$probe_out" \
+    || fail_test "(t3) HTTP 500 must report 500 failure"
 
 health_path="$TMP_ROOT/health.json"
 relay_out="$TMP_ROOT/relay.out"

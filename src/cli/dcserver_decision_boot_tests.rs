@@ -182,3 +182,117 @@ fn startup_lookup_logs_once_with_fixed_availability_and_sigterm_restore() {
     unrelated.kill().unwrap();
     unrelated.wait().unwrap();
 }
+
+#[test]
+fn fixture_declaration_accepts_family_allowlist_and_rejects_unlisted_fields() {
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let yaml_path = root.join("agentdesk.yaml");
+    let write_yaml = |value: &Value| {
+        std::fs::write(&yaml_path, serde_yaml::to_string(value).unwrap()).unwrap();
+    };
+    let agent = |id: &str, name: &str, channel: &str| {
+        json!({
+            "id": id,
+            "name": name,
+            "provider": "codex",
+            "channels": {
+                "codex": {
+                    "id": channel,
+                    "name": id,
+                    "workspace": root.join("work"),
+                    "prompt_file": root.join("prompt.md"),
+                    "runtime": "tui",
+                    "model": "gpt-5-codex",
+                    "reasoning_effort": "medium"
+                }
+            }
+        })
+    };
+    let base = json!({
+        "server": {"port": 18791, "host": "127.0.0.1"},
+        "cluster": {"instance_id": "single-node"},
+        "discord": {
+            "guild_id": "940487400000009",
+            "owner_id": 940_487_400_000_002u64,
+            "bots": {
+                "provider": {"provider": "claude", "token": "fake-claude"},
+                "provider_2": {"provider": "codex", "token": "fake-codex"},
+                "command": {"token": "fake-announce"},
+                "notify": {"token": "fake-notify"}
+            }
+        },
+        "providers": {"codex": {"runtime": "tui"}},
+        "agents": [agent("scenario", "Scenario", "940487400000001")],
+        "session_hosts": {"herdr_core": {"default_endpoint": "local", "endpoints": {"local": {
+            "execution_node": "single-node",
+            "socket_path": root.join("run/hc.sock")
+        }}}},
+        "github": {"repos": [], "sync_interval_minutes": 0},
+        "data": {"dir": root.join("data")},
+        "database": {"enabled": true},
+        "config_hot_reload": false
+    });
+    write_yaml(&base);
+    assert_eq!(fixture_declaration::validate(root, &yaml_path), Ok(()));
+
+    let mut family = base.clone();
+    family["agents"] = json!([
+        agent("family-allowed", "Family Allowed", "940487400000001"),
+        agent("family-blocked", "Family Blocked", "940487400000011"),
+        agent("life-allowed", "Life Allowed", "940487400000012")
+    ]);
+    family["discord"]["auto_reads_owner_text"] = json!(["family-allowed", "life-allowed"]);
+    family["discord"]["bots"]["provider_2"]["auth"] = json!({
+        "allowed_user_ids": [940_487_400_000_010u64]
+    });
+    write_yaml(&family);
+    assert_eq!(fixture_declaration::validate(root, &yaml_path), Ok(()));
+
+    for mutate in [
+        (|v: &mut Value| {
+            v["discord"]["auto_reads_owner_text"] = json!(["undeclared-agent"]);
+        }) as fn(&mut Value),
+        |v| {
+            v["discord"]["auto_reads_owner_text"] = json!(["family-allowed", "family-allowed"]);
+        },
+        |v| {
+            v["discord"]["bots"]["provider_2"]["auth"]["allow_all_users"] = json!(true);
+        },
+        |v| {
+            v["discord"]["bots"]["provider_2"]["auth"]["allowed_user_ids"] = json!([]);
+        },
+        |v| {
+            v["discord"]["bots"]["provider_2"]["auth"]["allowed_user_ids"] = json!([0]);
+        },
+        |v| {
+            v["agents"][1]["channels"]["codex"]["id"] = json!("940487400000001");
+        },
+        |v| {
+            v["agents"][1]["id"] = json!("family-allowed");
+        },
+        |v| {
+            v["agents"][0]["channels"]["codex"]["workspace"] = json!("/tmp/outside");
+        },
+        |v| {
+            v["server"]["host"] = json!("0.0.0.0");
+        },
+        |v| {
+            v["discord"]["bots"]["provider_2"]["token"] = json!("real-token");
+        },
+        |v| {
+            v["projects"] = json!({"pick_order_command": ["/usr/bin/false"]});
+        },
+    ] {
+        let mut tampered = family.clone();
+        mutate(&mut tampered);
+        write_yaml(&tampered);
+        assert_eq!(
+            fixture_declaration::validate(root, &yaml_path),
+            Err(fixture_declaration::REJECTED),
+            "{tampered}"
+        );
+    }
+}

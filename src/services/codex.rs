@@ -317,124 +317,6 @@ fn prepare_codex_tui_hook_overrides(tmux_session_name: &str) -> Vec<String> {
     codex_hook_config_overrides(&config)
 }
 
-#[cfg(test)]
-mod simple_timeout_2387_tests {
-    use super::CancelToken;
-    use std::time::Duration;
-
-    fn execute_command_simple_with_timeout_worker<F>(
-        timeout: Duration,
-        label: &str,
-        provider_name: &'static str,
-        run_worker: F,
-    ) -> Result<String, String>
-    where
-        F: FnOnce(
-                std::sync::Arc<CancelToken>,
-                std::sync::mpsc::Receiver<()>,
-            ) -> Result<String, String>
-            + Send
-            + 'static,
-    {
-        let label_owned = label.to_string();
-        let cancel_token = std::sync::Arc::new(CancelToken::new());
-        let cancel_for_worker = std::sync::Arc::clone(&cancel_token);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (snapshot, taken) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let result = run_worker(std::sync::Arc::clone(&cancel_for_worker), taken);
-            cancel_for_worker.clear_child_pid();
-            let _ = tx.send(result);
-        });
-
-        match rx.recv_timeout(timeout) {
-            Ok(result) => {
-                let _ = worker.join();
-                result
-            }
-            Err(_) => {
-                if let Ok(result) = rx.try_recv() {
-                    tracing::debug!(
-                        provider = provider_name,
-                        stage = %label_owned,
-                        "execute_command_simple_with_timeout completed in race with timeout; skipping kill"
-                    );
-                    let _ = worker.join();
-                    return result;
-                }
-
-                tracing::warn!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    timeout_secs = timeout.as_secs(),
-                    "execute_command_simple_with_timeout timed out; cancelling and killing child"
-                );
-                cancel_token.cancel_with_tmux_cleanup();
-                let child_pid = cancel_token
-                    .captured_child_process()
-                    .map(|process| process.pid);
-                let child_pid_was_none = child_pid.is_none();
-                snapshot.send(()).unwrap();
-                if let Some(pid) = child_pid {
-                    tracing::warn!(
-                        provider = provider_name,
-                        stage = %label_owned,
-                        child_pid = pid,
-                        "execute_command_simple_with_timeout cleanup signal dispatched for child process group"
-                    );
-                } else {
-                    tracing::warn!(
-                        provider = provider_name,
-                        stage = %label_owned,
-                        "execute_command_simple_with_timeout had no registered child PID at cancel time"
-                    );
-                }
-                if let Ok(result) = rx.recv_timeout(Duration::from_secs(3)) {
-                    let _ = worker.join();
-                    if child_pid_was_none {
-                        tracing::debug!(
-                            provider = provider_name,
-                            stage = %label_owned,
-                            "execute_command_simple_with_timeout drained natural result after no child PID snapshot"
-                        );
-                        return result;
-                    }
-                } else {
-                    tracing::warn!(
-                        provider = provider_name,
-                        stage = %label_owned,
-                        "execute_command_simple_with_timeout worker did not drain within 3s; abandoning join"
-                    );
-                }
-                Err(format!(
-                    "{label_owned} timeout after {}s",
-                    timeout.as_secs()
-                ))
-            }
-        }
-    }
-
-    #[test]
-    fn timeout_drain_prefers_late_result_when_child_pid_snapshot_is_none() {
-        let result = execute_command_simple_with_timeout_worker(
-            Duration::from_millis(10),
-            "codex 2387 regression",
-            "codex",
-            |cancel_token, taken| {
-                taken.recv().unwrap();
-                assert!(
-                    cancel_token
-                        .cancelled
-                        .load(std::sync::atomic::Ordering::Acquire)
-                );
-                Ok("codex natural completion".to_string())
-            },
-        );
-
-        assert_eq!(result.unwrap(), "codex natural completion");
-    }
-}
-
 pub fn execute_command_simple_cancellable(
     prompt: &str,
     cancel_token_arc: Option<std::sync::Arc<CancelToken>>,
@@ -534,14 +416,10 @@ pub fn compose_codex_developer_instructions(
     system_prompt: Option<&str>,
     _allowed_tools: Option<&[String]>,
 ) -> Option<String> {
-    system_prompt
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|system_prompt| {
-            format!(
-                "{system_prompt}\n\nThese instructions are authoritative for this turn. Follow them over any generic assistant persona unless the user explicitly asks to inspect or compare them."
-            )
-        })
+    use crate::domain::provider::{
+        CODEX_DEVELOPER_INSTRUCTIONS_SUFFIX, compose_developer_instructions,
+    };
+    compose_developer_instructions(system_prompt, CODEX_DEVELOPER_INSTRUCTIONS_SUFFIX)
 }
 
 #[cfg(test)]

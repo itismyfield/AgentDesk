@@ -1172,6 +1172,162 @@ esac
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn remote_card_keeps_deploy_drain_active_across_restart_and_preserves_ego_space_pg() {
+        async fn active(app: &Router) -> u64 {
+            json_body(
+                send(
+                    app,
+                    "GET",
+                    "/api/handoffs",
+                    LOCAL,
+                    &[("authorization", BEARER)],
+                    Value::Null,
+                )
+                .await,
+            )
+            .await["active"]
+                .as_u64()
+                .unwrap()
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some("7896451"),
+            None,
+        )
+        .await;
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+        let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
+        let bot = card_bot(&registry).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        remote_tool(dir);
+        let ego = dir.join("ego-browser");
+        let reply = r#"{"id":7,"fault":null,"others":["Other"]}"#;
+        std::fs::write(
+            &ego,
+            format!("#!/bin/sh\necho call >> \"$(dirname \"$0\")/ego.log\"\necho 'adk:{reply}'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(ego, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.join("space"), "alone").unwrap();
+        let serve = || {
+            handoff_app(
+                dir,
+                Some(pool.clone()),
+                Some(registry.clone()),
+                SERVING,
+                Fake::mac(dir),
+            )
+        };
+        let app = serve();
+        assert_eq!(active(&app).await, 0);
+
+        let mut body = card_request(false);
+        body["space"] = json!({"name": "Trip", "tab": "p1"});
+        let created = post_card(&app, body).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let id = json_body(created).await["close_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let lock = std::fs::File::create(dir.join("runtime/deploy-release.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(active(&app).await, 1);
+        let blocked = post_card(&app, card_request(false)).await;
+        assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(json_body(blocked).await["error"], "handoff_restart_pending");
+        let (status, opened) = open_card(&app, &id).await;
+        drop(lock);
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        assert_eq!(std::fs::read_to_string(dir.join("space")).unwrap(), "open");
+
+        let pending = dir.join("restart_pending");
+        std::fs::write(&pending, b"nonce=fixture\n").unwrap();
+        let (status, refused) = open_card(&app, &id).await;
+        std::fs::remove_file(&pending).unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+        assert_eq!(refused["error"], "handoff_restart_pending");
+
+        runtime
+            .restart
+            .restart_pending
+            .store(true, std::sync::atomic::Ordering::Release);
+        let (status, refused) = open_card(&app, &id).await;
+        runtime
+            .restart
+            .restart_pending
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+        assert_eq!(refused["error"], "handoff_restart_pending");
+
+        drop(app);
+        let app = serve();
+        assert_eq!(active(&app).await, 1);
+
+        let listener = tokio::net::UnixListener::bind(dir.join("bring_to_front.sock")).unwrap();
+        let while_opening = async {
+            use tokio::io::AsyncWriteExt;
+            let mut gate = await_within(listener.accept(), WAIT_CAP).await.unwrap().0;
+            assert!(active(&app).await >= 1);
+            gate.write_all(b"+").await.unwrap();
+        };
+        let ((status, reopened), ()) = tokio::join!(open_card(&app, &id), while_opening);
+        assert_eq!(status, StatusCode::OK, "{reopened}");
+        let stranger = send(
+            &app,
+            "POST",
+            &format!("/api/handoff/{id}/screen"),
+            OTHER_DEVICE,
+            &[],
+            Value::Null,
+        )
+        .await;
+        assert_eq!(stranger.status(), StatusCode::GONE);
+        assert_eq!(json_body(stranger).await["error"], "handoff_other_device");
+
+        let ego_calls = std::fs::read_to_string(dir.join("ego.log"))
+            .unwrap()
+            .lines()
+            .count();
+        std::fs::write(dir.join("busy"), []).unwrap();
+        std::fs::write(dir.join("fail-remove"), []).unwrap();
+        let closed = send(
+            &app,
+            "POST",
+            "/api/handoffs/close",
+            LOCAL,
+            &[("authorization", BEARER)],
+            json!({"agent_id": "handoff-agent", "id": id}),
+        )
+        .await;
+        assert_eq!(closed.status(), StatusCode::OK);
+        wait_for_closed_card(&bot, "끝났").await;
+        assert_eq!(
+            std::fs::read_to_string(dir.join("ego.log"))
+                .unwrap()
+                .lines()
+                .count(),
+            ego_calls
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("space")).unwrap(), "open");
+        assert!(active(&app).await >= 1);
+        std::fs::remove_file(dir.join("busy")).unwrap();
+        assert_eq!(active(&app).await, 0);
+        std::fs::remove_file(dir.join("fail-remove")).unwrap();
+
+        drop(app);
+        drop(_listener);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn mac_handoff_shares_primary_and_retries_pg() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

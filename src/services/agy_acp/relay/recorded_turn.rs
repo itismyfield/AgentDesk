@@ -58,9 +58,6 @@ pub trait RecordedObserver: Send {
     fn typing_bot(&self) -> Option<&str> {
         None
     }
-    fn waits_for_commands(&self) -> bool {
-        false
-    }
     fn on_handed_off(&mut self) {}
 
     fn follow_until_terminal(&self) -> bool {
@@ -92,6 +89,10 @@ pub trait RecordedObserver: Send {
     }
 
     fn may_recover(&self) -> bool {
+        false
+    }
+
+    fn published_within(&mut self, _: &output::RecordedPrompt) -> bool {
         false
     }
 
@@ -958,6 +959,7 @@ struct ScreenTurn {
     started: bool,
     answered: bool,
     over: bool,
+    until: Option<u64>,
     last: u64,
     inputs: Vec<(u64, String)>,
     stopping: Option<ScreenStop>,
@@ -1030,6 +1032,7 @@ impl ScreenTurn {
 
     fn apply(&mut self, step: Step, answer: &mut output::TurnOutput, steered: &mut BTreeSet<u64>) {
         let result = step.kind == "GENERIC" || step.kind == "SYSTEM_MESSAGE";
+        self.over |= self.until.is_some_and(|end| step.end > end);
         if self.over && !(self.stopping.is_some() && result && !self.tools.is_empty()) {
             return;
         }
@@ -1080,6 +1083,13 @@ impl ScreenTurn {
                             .push((answer.body.len(), output::Activity::Thought(thought)));
                     }
                     say(answer, &step.content, !self.answered);
+                    if self.answered
+                        && !step.content.trim().is_empty()
+                        && !crate::utils::format::is_no_reply_only(&step.content)
+                    {
+                        answer.opening_answered = true;
+                        answer.answered_inputs.clone_from(steered);
+                    }
                 }
                 for (index, call) in step.tool_calls.iter().enumerate() {
                     let id = format!("{}:{index}", step.step_index);
@@ -1453,15 +1463,25 @@ impl Screen {
         }
         let log = Log::of(folder, id).ok_or("invalid agy screen conversation")?;
         let conversation = uuid::Uuid::parse_str(id).map_err(error)?;
-        let turn = ScreenTurn {
-            wanted: squash(user),
-            after: Some(start),
-            inputs,
-            notices: notices.into(),
-            ..ScreenTurn::default()
-        };
         let owner = (key, header.execution_nonce);
-        let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
+        let begin = || {
+            let turn = ScreenTurn {
+                wanted: squash(user),
+                after: Some(start),
+                inputs: inputs.clone(),
+                notices: notices.clone().into(),
+                ..ScreenTurn::default()
+            };
+            let session = (conversation, id.to_owned());
+            let prompt = output::RecordedPrompt::begun(owner, session, (1, 0));
+            (turn, prompt)
+        };
+        let until = match screen::read(log.clone()).await {
+            Ok((_, steps)) => self.answered_end(begin(), steps, observer).await,
+            Err(_) => None,
+        };
+        let (mut turn, prompt) = begin();
+        turn.until = until;
         begin_display((Path::new(""), header, key), authority, Dialect::Agy, None);
         let _typing = TypingOwner::new(owner, authority.1, observer.typing_bot());
         let stop = recovery_cancel(cancel, key);
@@ -1469,6 +1489,32 @@ impl Screen {
         let input = (turn, log, prompt);
         let run = self.follow(input, &seat, Some(&stop), authority.1, observer);
         while_owned(updates, run).await
+    }
+
+    async fn answered_end(
+        &self,
+        (mut turn, mut prompt): (ScreenTurn, output::RecordedPrompt),
+        steps: Vec<Step>,
+        observer: &mut impl RecordedObserver,
+    ) -> Option<u64> {
+        use output::{RecordedTerminal, StopReason};
+        let (mut read, mut until) = (0, None);
+        for step in steps {
+            let matched = turn.inputs.len() == prompt.steered.len() && turn.notices.is_empty();
+            if step.kind == "SYSTEM_MESSAGE" && turn.answered && !turn.over && matched {
+                let end = RecordedTerminal::Stop(StopReason::EndTurn);
+                prompt.terminal = Some((turn.last.saturating_add(1), end));
+                if observer.published_within(&prompt) {
+                    until = Some(read);
+                }
+                prompt.terminal = None;
+            }
+            read = step.end;
+            turn.apply(step, &mut prompt.output, &mut prompt.steered);
+        }
+        let until = until?;
+        let finished = turn.answered && (turn.over || self.at_rest().await);
+        (!finished).then_some(until)
     }
 
     async fn follow(
@@ -1549,9 +1595,10 @@ impl Screen {
             let expired = rests_for(REST_WAIT);
             let matched = turn.inputs.len() == prompt.steered.len();
             let complete = readable && (gone || !log.partial);
-            let terminal = if let Some(force) =
-                request.filter(|_| !turn.over || turn.stopping.is_some())
-            {
+            let answered = turn.answered && (turn.over || resting);
+            let terminal = if complete && answered && matched && turn.stopping.is_none() {
+                Some(RecordedTerminal::Stop(StopReason::EndTurn))
+            } else if let Some(force) = request.filter(|_| !turn.over || turn.stopping.is_some()) {
                 let stopped = turn
                     .stop(self, &seen, force, rests_for(POLL * 2))
                     .await?
@@ -1570,17 +1617,9 @@ impl Screen {
                     }
                 }
                 stopped
-            } else if !complete
-                || joined
-                || (observer.waits_for_commands()
-                    && turn.answered
-                    && turn.tools.iter().any(|tool| tool.task.is_some())
-                    && !gone)
-            {
+            } else if !complete || joined {
                 None
-            } else if turn.answered
-                && (turn.over && matched || !turn.over && resting && (matched || expired || gone))
-            {
+            } else if answered && !turn.over && (expired || gone) {
                 Some(RecordedTerminal::Stop(StopReason::EndTurn))
             } else if resumed && !turn.started && (gone || expired) {
                 *open = false;

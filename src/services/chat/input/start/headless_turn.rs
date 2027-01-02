@@ -381,19 +381,22 @@ pub async fn start_reserved_headless_turn_admitted(
     if !reservation.opening {
         crate::services::chat::increment_global_active(shared, "headless_turn_start");
     }
-    let state = {
+    let existing = {
         let mut data = shared.core.lock().await;
-        if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id)
+        load_session_runtime_state(&mut data.sessions, channel_id)
             .filter(|s| thread.accepts(&s.2))
-        {
-            if let Some(channel_name) = resolved_channel_name_for_session.as_ref()
-                && let Some(session) = data.sessions.get_mut(&channel_id)
-                && session.channel_name.is_none()
-            {
-                session.channel_name = Some(channel_name.clone());
-            }
-            info
-        } else {
+            .inspect(|_| {
+                if let Some(channel_name) = resolved_channel_name_for_session.as_ref()
+                    && let Some(session) = data.sessions.get_mut(&channel_id)
+                    && session.channel_name.is_none()
+                {
+                    session.channel_name = Some(channel_name.clone());
+                }
+            })
+    };
+    let (state, auto_start_provider_isolated) = match existing {
+        Some(info) => (info, false),
+        None => {
             let workspace = thread.cwd.clone().or_else(|| {
                 resolve_headless_workspace(
                     channel_id,
@@ -407,7 +410,6 @@ pub async fn start_reserved_headless_turn_admitted(
                 .map(std::path::Path::new)
                 .filter(|p| p.is_dir())
             else {
-                drop(data);
                 drop(session_transition_guard);
                 unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
                 #[cfg(unix)]
@@ -423,22 +425,90 @@ pub async fn start_reserved_headless_turn_admitted(
                 .canonicalize()
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|_| workspace_path.display().to_string());
-            let session = data.session_entry(channel_id);
-            session.current_path = Some(canonical.clone());
-            if session.channel_name.is_none() {
-                session.channel_name = resolved_channel_name_for_session;
-            }
-            session.channel_id = Some(channel_id.get());
-            session.last_active = tokio::time::Instant::now();
-            (
-                session.session_id.clone(),
-                session.memento_context_loaded,
-                canonical,
+            #[cfg(unix)]
+            let resident = owner.as_ref().and_then(OwnerTurn::resident);
+            #[cfg(not(unix))]
+            let resident = None;
+            let deadline = crate::utils::bridge_deadline::current();
+            let isolate = super::provider_isolation::requires_provider_worktree_isolation(
+                channel_id,
+                resolved_channel_name_for_session.as_deref(),
+            );
+            let (wt_info, isolated) = select_auto_start_folder(
+                (shared.pg_pool.as_ref(), &shared.token_hash, &provider),
+                &shared.core,
+                (
+                    channel_id,
+                    target_channel.get(),
+                    early_thread_parent.is_some() || expected_parent.is_some(),
+                ),
+                (
+                    resolved_channel_name_for_session.as_deref(),
+                    &canonical,
+                    thread.cwd.as_deref(),
+                    isolate,
+                ),
+                resident,
+                deadline,
             )
+            .await;
+            let selected_wt = wt_info.is_some() || thread.workspace.is_some();
+            let eff_path = wt_info
+                .as_ref()
+                .map_or_else(|| canonical.clone(), |wt| wt.worktree_path.clone());
+            let (info, isolated, raced) = {
+                let mut data = shared.core.lock().await;
+                if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id)
+                    .filter(|s| thread.accepts(&s.2))
+                {
+                    (info, false, true)
+                } else {
+                    let session = data.session_entry(channel_id);
+                    session.current_path = Some(eff_path.clone());
+                    if session.channel_name.is_none() {
+                        session.channel_name = resolved_channel_name_for_session;
+                    }
+                    session.channel_id = Some(channel_id.get());
+                    session.last_active = tokio::time::Instant::now();
+                    session.worktree = wt_info;
+                    if isolated {
+                        session.clear_provider_session();
+                        session.memento_context_loaded = false;
+                    }
+                    (
+                        (
+                            session.session_id.clone(),
+                            session.memento_context_loaded,
+                            eff_path.clone(),
+                        ),
+                        isolated,
+                        false,
+                    )
+                }
+            };
+            if !raced
+                && selected_wt
+                && let Some(key) = build_adk_session_key(shared, channel_id, &provider, None).await
+            {
+                super::super::super::session_runtime::restore_cwd::persist_session_cwd_to_db(
+                    shared, &provider, &key, channel_id, &eff_path, deadline,
+                )
+                .await;
+                if isolated {
+                    super::super::super::adk_session::clear_provider_session_id(
+                        &key,
+                        shared.api_port,
+                    )
+                    .await;
+                }
+            }
+            (info, isolated)
         }
     };
     let reason = if state.0.is_some() {
         "runtime_cached_provider_session"
+    } else if auto_start_provider_isolated {
+        "provider_channel_worktree_isolated"
     } else {
         "no_runtime_provider_session"
     };

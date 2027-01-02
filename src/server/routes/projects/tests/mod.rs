@@ -20,6 +20,8 @@ mod board;
 #[cfg(unix)]
 mod loops;
 #[cfg(unix)]
+mod owner_channel;
+#[cfg(unix)]
 mod rules;
 #[cfg(unix)]
 mod waits;

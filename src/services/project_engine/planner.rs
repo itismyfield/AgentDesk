@@ -58,13 +58,24 @@ async fn pick_provider(argv: &[String], item: &str, ask: &PickRequest) -> Option
     let out = pick_order_command(argv, &args).await?;
     let out = String::from_utf8_lossy(&out);
     let mut lines = out.lines();
-    let provider = ProviderKind::from_str(lines.next()?.split_whitespace().next()?)?;
+    let mut tokens = lines.next()?.split_whitespace();
+    let provider = ProviderKind::from_str(tokens.next()?)?;
+    let valid = |token: &&str| {
+        !token.is_empty() && !token.starts_with('-') && !token.contains(char::is_whitespace)
+    };
+    let model = tokens.next().filter(valid).map(str::to_owned);
+    let effort = tokens.next().filter(valid).map(str::to_owned);
     let reason = lines.map(str::trim).find(|line| !line.is_empty());
     let reason = reason.map(|line| {
         let line = crate::utils::redact::redact_known_secrets(line);
         line.chars().take(PICK_REASON_LIMIT).collect()
     });
-    Some(Picked { provider, reason })
+    Some(Picked {
+        provider,
+        model,
+        effort,
+        reason,
+    })
 }
 
 async fn pick_order_command(argv: &[String], request: &[&str]) -> Option<Vec<u8>> {
@@ -203,7 +214,7 @@ pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send
     refresh_provider_pressure_from_db(&engine.pool).await;
     let engine = &engine;
     let tick = |mut refusals, config: Arc<Config>| async move {
-        let next = engine.plan_tick(&config, &mut refusals).await;
+        let next = Box::pin(engine.plan_tick(&config, &mut refusals)).await;
         (refusals, next)
     };
     each_wakeup(wakeups, most, CloseRefusals::new(), tick).await;
@@ -527,7 +538,12 @@ impl Room {
             });
         }
         let taken = self.open.iter().filter(|run| !self.parked(run));
-        Ok(taken.filter(|run| run.agent() == Some(by)).count())
+        Ok(taken
+            .filter(|run| {
+                run.agent()
+                    .is_some_and(|other| other.subject() == by.subject())
+            })
+            .count())
     }
 
     fn login(
@@ -738,7 +754,8 @@ impl Engine {
     }
 
     pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
-        self.plan_tick(config, &mut CloseRefusals::new()).await
+        let mut refusals = CloseRefusals::new();
+        Box::pin(self.plan_tick(config, &mut refusals)).await
     }
 
     async fn archive_lanes(&self) -> Result<()> {
@@ -791,7 +808,7 @@ impl Engine {
         let mut next = None;
         for reviews in [false, true] {
             if reviews {
-                next = self.plan(config, &opened, &mut room).await;
+                next = Box::pin(self.plan(config, &opened, &mut room)).await;
             }
             room.slots = room.spare(config, reviews);
             for open in &opened {
@@ -801,7 +818,7 @@ impl Engine {
                     if deferred != reviews {
                         continue;
                     }
-                    let tended = self.tend(config, open, run, &offline, &mut room);
+                    let tended = Box::pin(self.tend(config, open, run, &offline, &mut room));
                     let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
                     if let Err(error) = tended.map_err(Error::from).flatten() {
                         tracing::warn!(run = %run.id, %error, "project run not advanced");
@@ -825,15 +842,15 @@ impl Engine {
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {
             if project.live()
-                && let Err(error) = self
-                    .goals(config, project, |provider| room.admit_review(provider, 1))
-                    .await
+                && let Err(error) =
+                    Box::pin(self.goals(config, project, |provider| room.admit_review(provider, 1)))
+                        .await
             {
                 tracing::warn!(project=%project.id,%error,"goal review deferred");
             }
             if project.live() {
                 let admit = |name: &str| room.admit_review(name, 0);
-                let told = self.tell_items(config, project, admit);
+                let told = Box::pin(self.tell_items(config, project, admit));
                 let told = tokio::time::timeout(TEND_LIMIT, told).await;
                 if let Err(error) = told.map_err(Error::from).flatten() {
                     tracing::warn!(project = %project.id, %error, "project items not told");
@@ -845,12 +862,12 @@ impl Engine {
             let admit = |name: &str| room.admit_review(name, 1);
             if project.live()
                 && self.bots.is_some()
-                && let Err(error) = self.rules(config, project, admit).await
+                && let Err(error) = Box::pin(self.rules(config, project, admit)).await
             {
                 tracing::warn!(project=%project.id,%error,"rule review deferred");
             }
         }
-        self.close_sessions(&opened, &projects, refusals).await?;
+        Box::pin(self.close_sessions(&opened, &projects, refusals)).await?;
         Ok(next)
     }
 
@@ -1109,8 +1126,15 @@ impl Engine {
         by: &Candidate,
         key: &str,
     ) -> Result<()> {
-        let (agent, provider) = by.subject();
-        let (bot, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
+        let (worker, provider) = by.subject();
+        let (bot, channel) = if project.owner_channel_id.is_some() {
+            let owner = decision::asker(config, project);
+            let route = agent::owner_route(&self.pool, owner, Some(project), None).await?;
+            let channel = route.target();
+            (route.0, channel)
+        } else {
+            agent::parent_of(&self.pool, worker, Some(provider)).await?
+        };
         let guide = W::ProviderLogin.label().split_once('\n');
         let (title, page) = (format!("{provider} 계정"), page(config, &project.id, None));
         let card = CardNotice {
@@ -1136,7 +1160,7 @@ impl Engine {
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
             let admit = |provider: &str| room.admit_review(provider, usize::from(!reviewing(run)));
-            return self.tend_decision(config, open, run, admit).await;
+            return Box::pin(self.tend_decision(config, open, run, admit)).await;
         }
         let stopping = open.project.control == Control::Stopping;
         let hurried = stopping && open.project.stop_mode == Some(StopMode::Immediate);
@@ -1145,7 +1169,7 @@ impl Engine {
             return cancel(&self.pool, config, run).await;
         }
         if run.cloud().is_some() {
-            return self.tend_cloud(config, open, run, room).await;
+            return Box::pin(self.tend_cloud(config, open, run, room)).await;
         }
         let worker = run
             .node_id
@@ -1319,8 +1343,7 @@ impl Engine {
         let node = worker.unwrap_or(&room.leader);
         let strained = room.strained.contains(node);
         let slots = room.slots.on(node);
-        self.tend_thread(config, open, run, by, (slots, danger, strained))
-            .await
+        Box::pin(self.tend_thread(config, open, run, by, (slots, danger, strained))).await
     }
 
     async fn tend_cloud(
