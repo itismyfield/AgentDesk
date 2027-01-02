@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::domain::ids::MessageId;
 use futures::future::BoxFuture;
 
-use super::relay_e2e::{self, RelayE2eHarness};
+use super::relay_e2e::{self, GatewayEvent, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::chat::input::boot_probe::override_boot_effect_for_tests;
 use crate::services::chat::mailbox_finish::unwind_unstarted_turn;
@@ -23,8 +23,9 @@ fn started(starts: &Arc<AtomicUsize>, least: usize) -> impl FnMut() -> BoxFuture
     }
 }
 
-#[tokio::test]
-async fn local_model_observation_wakes_idle_durable_queue_through_production_workers_pg() {
+pub async fn local_model_observation_wakes_idle_durable_queue_through_production_workers_pg(
+    receive: GatewayEvent,
+) {
     let mut db = None;
     let mut harness = RelayE2eHarness::start_bound_on(async {
         let fixture = TestPostgresDb::create().await;
@@ -40,7 +41,11 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     let a = harness.hold_turn(A_MESSAGE_ID).await;
 
     harness
-        .deliver_user_message(B_MESSAGE_ID, "B must survive as durable pending intake")
+        .deliver_user_message(
+            B_MESSAGE_ID,
+            "B must survive as durable pending intake",
+            receive,
+        )
         .await
         .expect("B traverses FullEvent intake");
     let queued_b = harness.mailbox().await;

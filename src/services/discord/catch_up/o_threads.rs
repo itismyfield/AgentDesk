@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use crate::services::chat::ids::{channel_info, prompt_origin};
+use crate::services::chat::ids::channel_info;
+use crate::services::chat::shared_state::ReceivedMessage;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GuildId, GuildPagination, Message};
 
@@ -169,16 +170,15 @@ pub(super) fn policy_channel(provider: &ProviderKind, channel: u64) -> u64 {
     }
 }
 
-pub(super) fn has_attachments(message: &Message) -> bool {
+pub(super) fn has_attachments(message: &ReceivedMessage<'_>) -> bool {
+    let channel = message.turn.channel.get();
     !message.attachments.is_empty()
-        && (input::receive::is_forwarded(message)
-            || agy_parent(message.channel_id.get()).is_some()
-            || cutover::with_boot_channels(|boot| {
-                boot.is_some_and(|b| b.kind(message.channel_id.get()).is_some())
-            }))
+        && (message.turn.forwarded
+            || agy_parent(channel).is_some()
+            || cutover::with_boot_channels(|boot| boot.is_some_and(|b| b.kind(channel).is_some())))
 }
 
-pub(super) fn classification_text(text: &str, message: &Message) -> String {
+pub(super) fn classification_text(text: &str, message: &ReceivedMessage<'_>) -> String {
     if text.is_empty() && has_attachments(message) {
         return message.attachments[0].filename.clone();
     }
@@ -189,6 +189,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     (channel_id, observed, target): (ChannelId, ClaimObservation, Option<&Data>),
     msg: &Message,
+    received: &ReceivedMessage<'_>,
     intervention_text: &str,
     already_noticed: bool,
     consumed: &consumed_commands::ConsumedCommands,
@@ -200,15 +201,15 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         ..
     } = context.deps;
     let queued_generation = crate::services::chat::runtime_store::process_generation();
-    let message_id = ids::message_id(msg.id);
+    let (turn, message_id) = (&received.turn, received.turn.message);
     let source_generation = SourceMessageQueuedGeneration::new(message_id, queued_generation);
     let reply_context = match api.discord_http() {
-        Some(http) => input::receive::build_reply_context(http, channel_id, msg).await,
+        Some(http) => (api.reader().reply_context)(http, channel_id, msg).await,
         None => None,
     };
     let mut intervention = Intervention {
-        author_id: ids::user_id(msg.author.id),
-        author_is_bot: msg.author.bot,
+        author_id: turn.author,
+        author_is_bot: turn.author_is_bot,
         message_id,
         queued_generation,
         source_message_ids: vec![message_id],
@@ -226,9 +227,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         merge_consecutive: false,
         pending_uploads: Vec::new(),
     }
-    .with_verified_human_origin(
-        ids::channel_id(msg.channel_id) == channel_id && prompt_origin(msg).verified_human(),
-    );
+    .with_verified_human_origin(turn.channel == channel_id && turn.human_origin);
     let enqueue = async move {
         let refuse = |error: String| MailboxEnqueueOutcome {
             persistence_error: Some(error),
@@ -242,8 +241,11 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         } else {
             (shared, provider)
         };
-        if has_attachments(msg) {
-            match input::dispatch::attachment::prepare_catch_up_uploads(shared, provider, msg).await
+        if has_attachments(received) {
+            let at = (turn.channel, message_id);
+            let files = &received.attachments;
+            match input::dispatch::attachment::prepare_catch_up_uploads(shared, provider, at, files)
+                .await
             {
                 Ok(uploads) => intervention.pending_uploads = uploads,
                 Err(error) => return refuse(error),

@@ -677,7 +677,7 @@ pub async fn refresh_routine_cards(
     Ok(pending)
 }
 
-pub(super) async fn component(
+pub async fn component(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,

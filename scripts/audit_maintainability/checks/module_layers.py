@@ -21,6 +21,19 @@ SDK_PACKAGES = {"serenity", "poise", "adk-discord"}
 SDK_MANIFESTS = {"Cargo.toml", "crates/adk-chat/Cargo.toml", "crates/adk-discord/Cargo.toml"}
 CARD_ANSWER_ROUTE = re.compile(r"src/server/routes/(?:mobile|agents_turn_deliver)(?:/.+)?\.rs")
 CARD_ANSWER_FORBIDDEN = ("adk_discord", "services::discord", "chat::button_cards", "chat::session_choice")
+COMMON_INPUT_POLICIES = {
+    "src/services/chat/input/admission.rs",
+    "src/services/chat/input/queue_effects.rs",
+    "src/services/chat/actions/text_command_match.rs",
+    "src/services/chat/actions/control/clear_audit.rs",
+    "src/services/chat/queue/input_owner/ingress.rs",
+    "src/services/chat/state/parts.rs",
+}
+INPUT_POLICY_FORBIDDEN = (
+    "adk_discord", "services::discord", "input::receive", "super::receive",
+    "poise", "serenity", "serenity_prelude",
+)
+RECEIVE_ADAPTER_SOURCE = re.compile(r"(?:^|/)discord/receive(?:\.rs|/(?:component_events|gate|queue_effects|remote_agent|reply_context)\.rs)$")
 RUST_PATH = re.compile(r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*")
 EXTERNAL_ROOTS = {"std", "core", "alloc", "Self", "Vec", "String", "Box", "Option", "Result"}
 
@@ -619,13 +632,13 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
 
 
 def sdk_declarations(repo):
-    """Yield Discord dependencies outside the allowed manifests and card answer routes that reach Discord."""
+    """Yield forbidden Discord dependencies, card answer and common input policy paths."""
     manifest = repo / "Cargo.toml"
     root = tomllib.loads(manifest.read_text("utf-8")) if manifest.is_file() else {}
     shared = root.get("workspace", {}).get("dependencies", {})
     for path, cargo in workspace_packages(repo, root):
         relative = path.resolve().relative_to(repo.resolve()).as_posix()
-        if relative in SDK_MANIFESTS:
+        if relative in SDK_MANIFESTS and relative != "crates/adk-chat/Cargo.toml":
             continue
         for table in (cargo, *cargo.get("target", {}).values()):
             for section in ("dependencies", "dev-dependencies", "build-dependencies"):
@@ -633,9 +646,60 @@ def sdk_declarations(repo):
                     if isinstance(spec, dict) and spec.get("workspace") is True:
                         spec = shared.get(name)
                     package = spec.get("package", name) if isinstance(spec, dict) else name
-                    if package in SDK_PACKAGES:
+                    if package in SDK_PACKAGES and (
+                        relative not in SDK_MANIFESTS or package == "adk-discord"
+                    ):
                         yield relative, f"Discord SDK `{package}` declared in {section} as `{name}`"
     yield from _card_answer_reaches(repo)
+    yield from _common_input_reaches(repo)
+
+
+def _written_paths(tokens):
+    text = _code(tokens)
+    paths = {"::".join(re.split(r"\s*::\s*", found[0])) for found in RUST_PATH.finditer(text)}
+    for tree in USE_TREE.finditer(text):
+        paths.update("::".join(name for name, _ in path) for path in _use_paths(text, *tree.span("tree")))
+    return paths
+
+
+def _mounts_receive_adapter(tokens):
+    for index, token in enumerate(tokens):
+        span = attribute_span(tokens, index)
+        if span is not None:
+            for at in range(span[0] + 1, span[1] - 2):
+                name, equals, path = tokens[at:at + 3]
+                if name.kind == "ident" and name.value == "path" and equals.value == "=" and path.kind == "string":
+                    if RECEIVE_ADAPTER_SOURCE.search(path.value):
+                        return True
+        if token.kind == "ident" and token.value == "include" and [t.value for t in tokens[index + 1:index + 3]] == ["!", "("]:
+            depth = 1
+            for item in tokens[index + 3:]:
+                if item.kind == "string" and RECEIVE_ADAPTER_SOURCE.search(item.value):
+                    return True
+                if item.kind == "punct":
+                    depth += (item.value == "(") - (item.value == ")")
+                if depth == 0:
+                    break
+    return False
+
+
+def _common_input_reaches(repo):
+    for source in sorted((repo / "src/services/chat").rglob("*.rs")) + [repo / "src/adk_chat_lib.rs"]:
+        relative = source.relative_to(repo).as_posix()
+        if relative == "src/services/chat/mod.rs" or not source.is_file():
+            continue
+        raw = read_text(source)
+        policy = relative in COMMON_INPUT_POLICIES
+        if not policy and ("discord/receive" not in raw or ("path" not in raw and "include" not in raw)):
+            continue
+        tokens = rust_tokens(raw, extended=True)
+        if policy:
+            paths = _written_paths(tokens)
+            for forbidden in INPUT_POLICY_FORBIDDEN:
+                if any(f"::{forbidden}::" in f"::{path}::" for path in paths):
+                    yield relative, f"common input policy reaches Discord code: `{forbidden}`"
+        if _mounts_receive_adapter(tokens):
+            yield relative, "common chat remounts Discord receive adapter"
 
 
 def _card_answer_reaches(repo):
@@ -643,10 +707,7 @@ def _card_answer_reaches(repo):
         relative = source.relative_to(repo).as_posix()
         if is_test_rs(source) or not CARD_ANSWER_ROUTE.fullmatch(relative):
             continue
-        text = _code(rust_tokens(read_text(source), extended=True))
-        paths = {"::".join(re.split(r"\s*::\s*", found[0])) for found in RUST_PATH.finditer(text)}
-        for tree in USE_TREE.finditer(text):
-            paths.update("::".join(name for name, _ in path) for path in _use_paths(text, *tree.span("tree")))
+        paths = _written_paths(rust_tokens(read_text(source), extended=True))
         for forbidden in CARD_ANSWER_FORBIDDEN:
             if any(f"::{forbidden}::" in f"::{path}::" for path in paths):
                 yield relative, f"card answer route reaches Discord code: `{forbidden}`"

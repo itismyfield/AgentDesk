@@ -1509,7 +1509,12 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                     f.live(provider.clone()).await.unwrap();
                     deliver_gateway(f, &gateway_message(f)).await;
                     await_within(
-                        catch_up::catch_up_missed_messages(&history.http, &f.shared, &provider),
+                        catch_up::catch_up_missed_messages(
+                            &history.http,
+                            crate::services::chat::messenger::READER,
+                            &f.shared,
+                            &provider,
+                        ),
                         WAIT_CAP,
                     )
                     .await;
@@ -1546,6 +1551,7 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                 await_within(
                     Box::pin(catch_up::catch_up_missed_messages(
                         &history.http,
+                        crate::services::chat::messenger::READER,
                         &f.shared,
                         &provider,
                     )),
@@ -1569,7 +1575,12 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                     Some(f.message)
                 );
                 await_within(
-                    catch_up::catch_up_missed_messages(&history.http, &f.shared, &provider),
+                    catch_up::catch_up_missed_messages(
+                        &history.http,
+                        crate::services::chat::messenger::READER,
+                        &f.shared,
+                        &provider,
+                    ),
                     WAIT_CAP,
                 )
                 .await;
@@ -1596,7 +1607,7 @@ async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() 
             let (http, shared) = (history.http.clone(), f.shared.clone());
             let mut catchup = CatchUpTask(tokio::spawn(async move {
                 crate::services::chat::catch_up::catch_up_missed_messages(
-                    &http, &shared, &ProviderKind::Claude,
+                    &http, crate::services::chat::messenger::READER, &shared, &ProviderKind::Claude,
                 ).await;
             }));
             tokio::time::timeout(Duration::from_secs(5), history.state.entered.notified())

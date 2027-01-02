@@ -299,7 +299,8 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
                     if shared.restart.channel_recovery.get().is_some()
                         || shared.restart.reconcile_done.load(Ordering::Acquire)
                     {
-                        catch_up_missed_messages(&http, &shared, &provider).await;
+                        catch_up_missed_messages(&http, crate::inbound::READER, &shared, &provider)
+                            .await;
                     }
                 },
                 async || {

@@ -186,7 +186,7 @@ mod tests {
                         let payload = json!({
                             "anchorCount": 1,
                             "anchors": {"permanent": [{"content": content}]},
-                            "injectionText": format!("[ANCHOR MEMORY]\n- {content}")
+                            "injectionText": "[SYSTEM HINT]\n- ordinary hint"
                         });
                         json!({"content": [{"type": "text", "text": payload.to_string()}]})
                     };
