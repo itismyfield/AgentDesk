@@ -193,20 +193,23 @@ fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
         let config = read_json(&root.join("config/agentdesk.yaml")).unwrap();
         environment::load_for_test(&root, &manifest, &config).is_ok()
     };
-    let data = root.join("home/.adk/profiles/claude/test-claude");
+    let data = login_test_support::claude_profile(&home, 2);
     assert!(loads(login(slots::MODE, &data)));
     assert!(loads(login("default_active", &data)));
     for operating in [
         home.join(".claude"),
         home.join(".claude-swap-backup"),
         slot.clone(),
-        slots::directory(&home, "claude", 3),
+        root.join("home/.adk/profiles/claude/test-claude"),
+        login_test_support::claude_profile(&home, 3),
     ] {
         assert!(!loads(login(slots::MODE, &operating)), "{operating:?}");
     }
     assert!(!loads(login("default_active", &slot)));
 
     std::fs::create_dir_all(&slot).unwrap();
+    std::os::unix::fs::symlink(home.join(".claude"), &data).unwrap();
+    assert!(!loads(login(slots::MODE, &data)));
     std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!slots::claude_logged_in(&slot));
     let credentials = slot.join(".credentials.json");

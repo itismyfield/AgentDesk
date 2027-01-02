@@ -137,7 +137,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Compare the tested candidate with the last platform pass
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-        run: python3 scripts/ci/platform_candidate.py report "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$CANDIDATE_SHA" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/platform_candidate.py report "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$CANDIDATE_SHA" | tee -a "$GITHUB_STEP_SUMMARY"

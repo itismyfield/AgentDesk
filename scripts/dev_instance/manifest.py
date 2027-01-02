@@ -15,7 +15,8 @@ from pathlib import Path
 import yaml
 
 from .config import (_native_codex, build_config, build_org, check_claude_slot, check_codex_slot,
-                     declared_hosts, provider_home, validate_claude_login, validate_codex_login, provider_runtime_path)
+                     claude_launch_profile, claude_workspace, declared_hosts, provider_home, validate_claude_login,
+                     validate_codex_login, provider_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, _write_private, create_layout, instance_root, read_regular_text,
                     require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
 from .lease import seat_key
@@ -189,10 +190,7 @@ def child_environment(manifest, ambient):
     if not same_json(manifest, expected):
         raise InstanceError("child environment differs from its declaration")
     if "claude_login" in manifest:
-        login = manifest["claude_login"]
-        if sys.platform.startswith("linux") and login["config_dir"] != str(provider_home(root, "claude")):
-            raise InstanceError("Claude runtime data must stay inside the instance")
-        check_claude_slot(login)
+        check_claude_slot(manifest["claude_login"])
     if "codex_login" in manifest:
         _check_codex_runtime(manifest["codex_login"])
     environment = {"PATH": provider_runtime_path(safe_absolute(manifest["worktree"]), bool({"claude_login", "codex_login"} & manifest.keys())),
@@ -302,8 +300,8 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
     root = instance_root(base, instance_id)
     if claude_login is not None:
         claude_login = _claude_login_for_root(claude_login, root)
+        _skip_claude_onboarding(claude_login)
         check_claude_slot(claude_login)
-        claude_login["config_dir"] = str(provider_home(root, "claude"))
     if codex_login is not None:
         codex_login = validate_codex_login(codex_login, root)
         check_codex_slot(codex_login)
@@ -315,12 +313,20 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def initialize():
-        _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login)
+        _initialize_files(root, manifest, profile, instance_id, codex_login)
         if acp_agents:
             _install_acp_agents(root, manifest, ambient)
 
     create_layout(root, initialize)
     return manifest
+
+
+def _skip_claude_onboarding(login):
+    profile = claude_launch_profile(login)
+    for directory in (profile.parent, profile, claude_workspace(None, login)):
+        safe_absolute(directory).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not (profile / ".claude.json").exists():
+        write_private_json(profile, ".claude.json", {"hasCompletedOnboarding": True, "theme": "dark"})
 
 
 def _check_codex_runtime(login):
@@ -379,7 +385,7 @@ def _prompt_templates(manifest):
         raise InstanceError("committed prompt templates must be regular UTF-8 files") from None
 
 
-def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login):
+def _initialize_files(root, manifest, profile, instance_id, codex_login):
     for path, text in _prompt_templates(manifest).items():
         for parent in reversed(path.parents):
             (root / parent).mkdir(mode=0o700, exist_ok=True)
@@ -388,12 +394,6 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
         relative = provider_home(root, "codex").relative_to(root) / "auth.json"
         _write_private(root, relative, check_codex_slot(codex_login, read=True), private=True)
         _check_codex_runtime(codex_login)
-    if claude_login is not None:
-        write_private_json(root, provider_home(root, "claude").relative_to(root) / ".claude.json",
-                           {"hasCompletedOnboarding": True, "theme": "dark",
-                            "projects": {str(root / "home/workspaces/claude"): {"hasTrustDialogAccepted": True}}})
-        write_private_json(root, provider_home(root, "claude").relative_to(root) / "settings.json",
-                           {"skipDangerousModePermissionPrompt": True})
     for relative in HOST_DIRS:
         (root / relative).mkdir(mode=0o700)
     role = _role_fixture(manifest)
@@ -402,7 +402,8 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
             (root / "home/workspaces" / provider).mkdir(mode=0o700)
         write_private_text(root, f"config/agents/{provider}.md",
                            role if provider == "claude" and role is not None else "Isolated test agent.\n")
-    config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+    config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], instance_id,
+                          manifest.get("claude_login"))
     tool = _goal_tool(manifest)
     if tool is not None:
         (root / "goal-tools").mkdir(mode=0o700)
@@ -428,7 +429,8 @@ def declare_move(manifest, phase):
     profile = {**profile, "features": {**features, "move_phase": phase}}
     validate_profile(profile)
     updated = {**manifest, "profile": profile}
-    config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], root.name)
+    config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], root.name,
+                          manifest.get("claude_login"))
     for path, data in (("config/agentdesk.yaml", config),
                        ("config/org.yaml", build_org(root, profile, manifest.get("claude_login"))),
                        (RECEIPT_NAME, receipt_for(updated)), (MANIFEST_NAME, updated)):
@@ -505,7 +507,8 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
             if "codex_login" in manifest:
                 _check_codex_runtime(manifest["codex_login"])
             config = read_yaml(root / "config/agentdesk.yaml")
-            declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+            declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id,
+                                    manifest.get("claude_login"))
             if declared["config_hot_reload"]:
                 config = _without_display_defaults(config)
             if not same_json(config, declared):

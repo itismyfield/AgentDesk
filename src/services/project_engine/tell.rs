@@ -66,10 +66,10 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
         links.into_iter().flatten(),
     );
     let removed = || format!("담당이 순서에서 뺀 앞 일감은 {}예요", removed(notice));
-    let returned = |by: &Json<Returned>| {
-        let reason = work::shown(&by.0.reason).unwrap_or_else(|| "이유 표시 생략".into());
-        format!("마지막으로 되돌아온 이유: {reason}")
-    };
+    let shown = |why: &str| work::shown(why).unwrap_or_else(|| "이유 표시 생략".into());
+    let returned =
+        |by: &Json<Returned>| format!("마지막으로 되돌아온 이유: {}", shown(&by.0.reason));
+    let failure = |why: &str| format!("마지막 실패 이유: {}", shown(why));
     CardNotice {
         stage: notice.stage.clone(),
         count: match &*notice.what {
@@ -79,7 +79,8 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
         },
         reason: (notice.removed.as_ref().map(|_| removed()))
             .or_else(|| notice.wait_reason.as_ref().map(|by| by.0.label().into()))
-            .or_else(|| notice.returned.as_ref().map(returned)),
+            .or_else(|| notice.returned.as_ref().map(returned))
+            .or_else(|| notice.failure_reason.as_deref().map(failure)),
         ..CardNotice::new(&notice.what, title, Some(&project.name), links)
     }
 }
