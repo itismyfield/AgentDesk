@@ -1115,7 +1115,9 @@ fn switching_ai_keeps_the_running_command_then_closes_the_departed_terminal_pg()
         probe_before_postlude(Box::new(move || {
             Box::pin(async move {
                 use crate::services::session_host::terminal_choice::SwitchInProgress;
-                use crate::services::session_host::terminal_switch::{interrupted, restore_choices};
+                use crate::services::session_host::terminal_switch::{
+                    interrupted, restore_choices,
+                };
                 restore_choices(&pool).await.unwrap();
                 let available = SwitchInProgress::check(CHANNEL).is_ok();
                 let replay = interrupted(&pool, &Codex).await.unwrap();
