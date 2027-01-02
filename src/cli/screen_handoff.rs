@@ -28,7 +28,7 @@ pub(crate) struct Args {
     blocked: Option<String>,
     #[arg(
         long,
-        help = "Instead of --tried and --blocked: payment, verification (a code sent to the phone or an approval on the phone), captcha or trust. Try the autofill-login skill first for logins and terms"
+        help = "Instead of --tried and --blocked: payment, verification, captcha or trust (try autofill-login first for logins)"
     )]
     human_only: Option<String>,
     #[arg(long, help = "Unique part of the window title")]
@@ -38,7 +38,7 @@ pub(crate) struct Args {
     #[arg(
         long,
         requires = "channel",
-        help = "Only post if this text appears in the active view. Use a unique phrase from the page. For ego lite use --ego-space instead"
+        help = "Required for browser cards unless --ego-space is set. Verified before posting and when opened"
     )]
     expect_text: Option<String>,
     #[arg(
@@ -46,7 +46,7 @@ pub(crate) struct Args {
         requires = "channel",
         requires = "ego_tab",
         conflicts_with = "expect_text",
-        help = "Exact ego lite task space name. The space opens when the user presses the button, so do not call task.handOff() first"
+        help = "Exact ego lite task space name (required with --ego-tab for ego lite cards; do not call task.handOff() first)"
     )]
     ego_space: Option<String>,
     #[arg(
@@ -260,7 +260,11 @@ fn window_choices<'a>(message: &str, windows: impl Iterator<Item = (i32, u64, &'
     result
 }
 
-fn choose(rows: &[Value], args: &Args, title: Option<&str>) -> Result<Option<(i32, u64)>, String> {
+fn choose(
+    rows: &[Value],
+    args: &Args,
+    title: Option<&str>,
+) -> Result<Option<(i32, u64, bool)>, String> {
     let candidates = rows.iter().filter_map(|row| {
         let id = row["window_id"].as_u64()?;
         let pid = i32::try_from(row["pid"].as_i64()?).ok()?;
@@ -273,20 +277,25 @@ fn choose(rows: &[Value], args: &Args, title: Option<&str>) -> Result<Option<(i3
         {
             return None;
         }
-        Some((pid, id, row["title"].as_str().unwrap_or_default()))
+        Some((pid, id, row))
     });
-    let matching = candidates.clone().filter(|(_, id, name)| {
+    let matching = candidates.clone().filter(|(_, id, row)| {
+        let name = row["title"].as_str().unwrap_or_default();
         args.window_id == Some(*id)
             || title.is_some_and(|text| !text.trim().is_empty() && name.contains(text))
     });
     let mut found = matching.clone();
-    if let Some((pid, id, _)) = found.next() {
+    if let Some((pid, id, row)) = found.next() {
         if found.next().is_none() {
-            return Ok(Some((pid, id)));
+            let browser = crate::server::routes::desktop_handoff::is_browser_window(row, None);
+            return Ok(Some((pid, id, browser)));
         }
         let message = "일치하는 창이 여럿이에요. --window-id로 골라 주세요.";
         return Err(if args.title.is_some() {
-            window_choices(message, matching)
+            window_choices(
+                message,
+                matching.map(|(pid, id, row)| (pid, id, row["title"].as_str().unwrap_or_default())),
+            )
         } else {
             message.into()
         });
@@ -299,7 +308,7 @@ fn choose(rows: &[Value], args: &Args, title: Option<&str>) -> Result<Option<(i3
     }
     Err(window_choices(
         "제목과 일치하는 창이 없어요. 열린 창 중 하나를 --window-id로 골라 주세요.",
-        candidates,
+        candidates.map(|(pid, id, row)| (pid, id, row["title"].as_str().unwrap_or_default())),
     ))
 }
 
@@ -348,7 +357,18 @@ fn select(
             .ok_or(error)
         });
         let rows = reply.map_err(|e| e.to_string())?;
-        if let Some((pid, window)) = choose(&rows, args, title)? {
+        if let Some((pid, window, browser)) = choose(&rows, args, title)? {
+            let missing_browser_target = args
+                .expect_text
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+                && args
+                    .ego_space
+                    .as_deref()
+                    .is_none_or(|name| name.trim().is_empty());
+            if args.channel.is_some() && browser && missing_browser_target {
+                return Err(crate::server::routes::desktop_handoff::BROWSER_TARGET_REQUIRED.into());
+            }
             let mut terminal = None;
             if let Some((temp, _)) = launched.take() {
                 let ready = temp.path().join("handoff.command.ready");
@@ -570,5 +590,73 @@ echo '{"windows":[{"window_id":41,"pid":7,"title":"새 탭"},
         assert_eq!(select_window(&driver, "--window-id", "53"), Ok((9, 53)));
         let error = select_window(&driver, "--window-id", "68").unwrap_err();
         assert!(!error.contains("새 탭") && !error.contains("본문"));
+    }
+
+    #[test]
+    fn browser_window_card_requires_expect_text_or_ego_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = fake_driver(
+            dir.path(),
+            r#"
+echo '{"windows":[
+  {"window_id":11,"pid":101,"title":"로그인","bundle_id":"com.apple.Safari"},
+  {"window_id":12,"pid":102,"title":"예약","app":"ego lite"},
+  {"window_id":13,"pid":103,"title":"결제","app_name":"Google Chrome"},
+  {"window_id":14,"pid":104,"title":"Safari - zsh","bundle_id":"com.apple.Terminal","app":"Terminal"},
+  {"window_id":15,"pid":105,"title":"메모","app":"Obsidian","bundle_id":"md.obsidian"}
+]}'
+"#,
+        );
+        let run_select = |extra: &[&str]| {
+            let mut argv = vec!["screen-handoff", "--agent", "test"];
+            argv.extend_from_slice(extra);
+            let Cli { args } = Cli::try_parse_from(argv).unwrap();
+            select(&args, Some(&driver), || Ok(())).map(|(pid, window, _)| (pid, window))
+        };
+        for (wid, expected) in [
+            ("11", Err("--expect-text")),
+            ("12", Err("--ego-space")),
+            ("13", Err("--expect-text")),
+            ("14", Ok((104, 14))),
+            ("15", Ok((105, 15))),
+        ] {
+            let result = run_select(&["--channel", "42", "--task", "확인", "--window-id", wid]);
+            match expected {
+                Ok(target) => assert_eq!(result, Ok(target), "window {wid}"),
+                Err(needle) => {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(needle), "window {wid}: {error}");
+                }
+            }
+        }
+        assert_eq!(
+            run_select(&[
+                "--channel",
+                "42",
+                "--task",
+                "확인",
+                "--window-id",
+                "11",
+                "--expect-text",
+                "본인 확인",
+            ]),
+            Ok((101, 11))
+        );
+        assert_eq!(
+            run_select(&[
+                "--channel",
+                "42",
+                "--task",
+                "확인",
+                "--window-id",
+                "12",
+                "--ego-space",
+                "trip",
+                "--ego-tab",
+                "p1",
+            ]),
+            Ok((102, 12))
+        );
+        assert_eq!(run_select(&["--window-id", "11"]), Ok((101, 11)));
     }
 }
