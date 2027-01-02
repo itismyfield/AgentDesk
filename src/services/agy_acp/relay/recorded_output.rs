@@ -678,7 +678,7 @@ impl PromptReader {
                 let cancelled = |m: &&mut Steering| m.cancelled.is_some_and(|late| late || early);
                 for member in fold.members.values_mut().filter(cancelled) {
                     member.result = Some(Steered::Joined);
-                    member.confirm(prompt, fold.session.turn.dialect);
+                    member.confirm(prompt, &mut fold.session.turn);
                 }
             }
             reader.ready = prompt.key == key
@@ -915,7 +915,7 @@ impl Fold {
                     if member.written.replace(*complete).is_some() {
                         return Err(invalid("duplicate agy steering write result"));
                     }
-                    member.confirm(prompt, self.session.turn.dialect);
+                    member.confirm(prompt, &mut self.session.turn);
                 }
             }
             Record::Accepted { epoch, action } if entry.span.start != start => {
@@ -1085,6 +1085,11 @@ impl Fold {
                                 RecordedTerminal::Refused
                             }
                         };
+                        if !dialect.streams()
+                            && matches!(&stop, RecordedTerminal::Stop(reason) if reason.completed())
+                        {
+                            self.session.turn.answered_inputs.insert(key.id.get());
+                        }
                         if self.foreground.replace((entry.span.end, stop)).is_some() {
                             return Err(invalid("duplicate agy prompt response"));
                         }
@@ -1105,7 +1110,7 @@ impl Fold {
                         if member.result.replace(answer).is_some() {
                             return Err(invalid("duplicate agy steering response"));
                         }
-                        member.confirm(prompt, dialect);
+                        member.confirm(prompt, &mut self.session.turn);
                     }
                 }
             }
@@ -1137,7 +1142,8 @@ struct Steering {
 }
 
 impl Steering {
-    fn confirm(&self, prompt: &mut RecordedPrompt, dialect: Dialect) {
+    fn confirm(&self, prompt: &mut RecordedPrompt, output: &mut TurnOutput) {
+        let dialect = output.dialect;
         let answer = self.result.filter(|_| self.written == Some(true));
         if matches!(answer, Some(Steered::Joined)) && self.start > prompt.last_generation {
             prompt.stopped_inputs.insert(self.message);
@@ -1148,6 +1154,9 @@ impl Steering {
             Some(Steered::Joined | Steered::Started) => {
                 prompt.steered.insert(self.message);
                 prompt.instruction = prompt.instruction.max(Some(self.start));
+                if !dialect.streams() && answer == Some(Steered::Started) {
+                    output.answered_inputs.insert(self.message);
+                }
                 return;
             }
             _ => return,

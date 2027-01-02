@@ -955,6 +955,12 @@ async fn steering_waits_for_the_recorded_outcome() {
     for (dialect, answer, expected, stop) in [
         (Dialect::Claude, Some("injected"), Steered::Joined, None),
         (
+            Dialect::Claude,
+            Some("startedNewTurn"),
+            Steered::Started,
+            None,
+        ),
+        (
             Dialect::Codex,
             Some("startedNewTurn"),
             Steered::Started,
@@ -1071,6 +1077,7 @@ async fn steering_waits_for_the_recorded_outcome() {
                 let prompt=snapshot(relay,relay.key);
                 assert!(prompt.user_stopped() && prompt.steered.contains(&404));
                 assert_eq!(prompt.stopped_inputs.contains(&404),mode=="quiet");
+                assert!(prompt.output.answered_inputs.is_empty());
                 return;
             }
             let status = crate::services::chat::watch::supervisor::status(CHANNEL).unwrap();
@@ -1082,6 +1089,11 @@ async fn steering_waits_for_the_recorded_outcome() {
                 prompt.steered.contains(&404),
                 matches!(expected, Steered::Joined | Steered::Started),
                 "{answer:?}"
+            );
+            assert!(
+                prompt.output.answered_inputs.is_empty(),
+                "{dialect:?} {answer:?}: {:?}",
+                prompt.output.answered_inputs
             );
         })
         .await;

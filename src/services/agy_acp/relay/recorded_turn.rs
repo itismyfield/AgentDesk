@@ -1030,7 +1030,13 @@ impl ScreenTurn {
         self.shown = Some(text);
     }
 
-    fn apply(&mut self, step: Step, answer: &mut output::TurnOutput, steered: &mut BTreeSet<u64>) {
+    fn apply(
+        &mut self,
+        step: Step,
+        opening: std::num::NonZeroU64,
+        answer: &mut output::TurnOutput,
+        steered: &mut BTreeSet<u64>,
+    ) {
         let result = step.kind == "GENERIC" || step.kind == "SYSTEM_MESSAGE";
         self.over |= self.until.is_some_and(|end| step.end > end);
         if self.over && !(self.stopping.is_some() && result && !self.tools.is_empty()) {
@@ -1087,8 +1093,8 @@ impl ScreenTurn {
                         && !step.content.trim().is_empty()
                         && !crate::utils::format::is_no_reply_only(&step.content)
                     {
-                        answer.opening_answered = true;
-                        answer.answered_inputs.clone_from(steered);
+                        answer.answered_inputs.insert(opening.get());
+                        answer.answered_inputs.extend(steered.iter().copied());
                     }
                 }
                 for (index, call) in step.tool_calls.iter().enumerate() {
@@ -1421,7 +1427,7 @@ impl Screen {
                 if cancelled && planner {
                     say(&mut prompt.output, &row.content, false);
                 }
-                turn.apply(row, &mut prompt.output, &mut prompt.steered);
+                turn.apply(row, key.id, &mut prompt.output, &mut prompt.steered);
                 if cancelled || failed {
                     let stop = Stop(StopReason::Cancelled);
                     terminal = Some(if cancelled { stop } else { Refused });
@@ -1510,7 +1516,7 @@ impl Screen {
                 prompt.terminal = None;
             }
             read = step.end;
-            turn.apply(step, &mut prompt.output, &mut prompt.steered);
+            turn.apply(step, prompt.ownership().0.id, &mut prompt.output, &mut prompt.steered);
         }
         let until = until?;
         let finished = turn.answered && (turn.over || self.at_rest().await);
@@ -1555,7 +1561,7 @@ impl Screen {
                 caught_up = true;
                 turn.restore_notices(&mut prompt.output);
                 for step in steps {
-                    turn.apply(step, &mut prompt.output, &mut prompt.steered);
+                    turn.apply(step, owner.0.id, &mut prompt.output, &mut prompt.steered);
                 }
             }
             let request = cancel
@@ -4485,6 +4491,7 @@ for line in sys.stdin:
                     "content": content, "tool_calls": vec![(); tools]});
                 turn.apply(
                     serde_json::from_value(step).unwrap(),
+                    NonZeroU64::MIN,
                     &mut heard,
                     &mut BTreeSet::new(),
                 );
