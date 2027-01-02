@@ -5,6 +5,7 @@ import {
 } from "../api/authState";
 import { getDashboardSession } from "../api/dashboardAuth";
 import { useI18n } from "../i18n";
+import { SecretField } from "../components/common/SecretField";
 import { CURRENT_PASSWORD_INPUT_SEMANTICS } from "../lib/credentialInputSemantics";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
 
@@ -71,11 +72,8 @@ export function DashboardAuthGate({ children }: { children: ReactNode }) {
         <p className="mb-5 text-sm text-[var(--fg-muted)]" role="status">
           {localizeAuthMessage(auth.message, tr)}
         </p>
-        <label className="mb-2 block text-sm" htmlFor="dashboard-token">{tr("서버 토큰", "Server token")}</label>
-        <input id="dashboard-token" type="password" {...CURRENT_PASSWORD_INPUT_SEMANTICS}
-          className="mb-4 w-full rounded border border-[var(--line)] bg-[var(--bg)] p-3 text-[var(--fg)]"
-          value={input} onChange={(event) => setInput(event.target.value)}
-          required />
+        <SecretField id="dashboard-token" label={tr("서버 토큰", "Server token")} tr={tr} {...CURRENT_PASSWORD_INPUT_SEMANTICS}
+          className="mb-4" value={input} onChange={(event) => setInput(event.target.value)} required />
         <button type="submit"
           className="min-h-11 w-full rounded-[var(--r-sm)] bg-[var(--accent)] px-4 py-3 font-medium text-[var(--accent-ink)]">
           {tr("로그인", "Sign in")}

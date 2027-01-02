@@ -11,6 +11,8 @@ import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { CardBoundary } from "../common/CardBoundary";
 import { Cap, CardSkeleton, KitCard, MeterBar, StatusDot } from "../common/KitPrimitives";
 import { Drawer } from "../common/overlay/Drawer";
+import { useChildDraftGuard } from "../../lib/useDraftLeaveGuard";
+import { DiscardEditsDialog } from "../common/DiscardEditsDialog";
 import { DrawerDockContext } from "../common/overlay/DrawerDock";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { DetailDockPane, useDetailDock } from "./detailDock";
@@ -155,6 +157,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
   const stale = query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching;
   const locked = !wsConnected || !online || stale;
   const scope = useProjectScope();
+  const guard = useChildDraftGuard();
   const placed = useRef(false);
   useEffect(() => {
     if (!project || !scope || placed.current) return;
@@ -232,7 +235,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
                   size="sm"
                   aria-label={tr("프로젝트 보기", "Project view")}
                   value={view}
-                  onChange={(next) => update("view", next === "board" ? null : next, true)}
+                  onChange={(next) => guard.confirmLeave(() => update("view", next === "board" ? null : next, true))}
                   options={[
                     { value: "board", label: tr("보드", "Board") },
                     { value: "list", label: tr("목록", "List") },
@@ -244,12 +247,13 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
             </div>
             <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("일감", "items")} isKo={isKo}>
               {view === "timeline" ? <ProjectTimeline project={project} tr={tr} />
-                : view === "pipeline" ? <PipelineEditor key={project.id} project={project} locked={locked} isKo={isKo} tr={tr} />
+                : view === "pipeline" ? <PipelineEditor key={project.id} project={project} locked={locked} isKo={isKo} tr={tr} report={guard.report} />
                 : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} connected={wsConnected} online={online} locked={locked} />}
             </CardBoundary>
             {view === "pipeline" ? (
               <CardBoundary name={tr("정의 이력", "the definition history")} isKo={isKo}><PipelineHistory projectId={id} isKo={isKo} tr={tr} /></CardBoundary>
             ) : null}
+            <DiscardEditsDialog guard={guard} tr={tr} />
           </>
         ) : null}
       </div>
