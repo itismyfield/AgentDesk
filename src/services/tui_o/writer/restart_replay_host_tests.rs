@@ -290,24 +290,9 @@ fn check_legacy_backfill(retired: bool) {
     assert_eq!(warmed_records, [2, 2]);
 }
 
-#[tokio::test]
-async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
+async fn deliver_captured(harness: &Harness) {
     use crate::services::tui_o::writer::{actor::Actor, progress::Publisher};
 
-    let (harness, source, _) = fixture(0);
-    let through = std::fs::metadata(&source.path).unwrap().len();
-    append(
-        &source.path,
-        b"{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":5}\n",
-    );
-    let mut capture = SourceCapture::open(source.clone(), through).unwrap();
-    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
-        panic!("missing Claude turn end")
-    };
-    harness
-        .channel()
-        .append_spool(&batch, &capture.prefix_hash())
-        .unwrap();
     harness.gate.acquired();
     let mut writer = harness.writer();
     let ledger = writer.store().ledger();
@@ -325,6 +310,80 @@ async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
     actor.deliver_owed_for_test(&Publisher::new(CHANNEL)).await;
     drop(actor);
     p5::set_test_root(None);
+}
+
+fn capture_more(harness: &Harness, source: &SourceId, rows: &[&[u8]]) {
+    let mut store = harness.channel();
+    let cursor = store.cursor(source).unwrap();
+    let mut capture =
+        SourceCapture::reopen(source.clone(), cursor.captured_through, &cursor.prefix_hash)
+            .unwrap();
+    append(&source.path, &rows.concat());
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("rows must be captured");
+    };
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+}
+
+#[tokio::test]
+async fn restart_inside_an_answer_replays_only_what_follows_the_settled_history() {
+    let prompt = b"{\"type\":\"user\",\"uuid\":\"ask\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n";
+    let ended = b"{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":5}\n";
+    let tool = b"{\"type\":\"assistant\",\"uuid\":\"u-call\",\"apiBlockIndex\":0,\"message\":{\"id\":\"call\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}\n";
+    let result = b"{\"type\":\"user\",\"uuid\":\"u-result\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"ok\"}]}}\n";
+    for history in [20, 200] {
+        let (harness, source, _) = fixture(history);
+        capture_more(&harness, &source, &[ended]);
+        deliver_captured(&harness).await;
+        capture_more(
+            &harness,
+            &source,
+            &[prompt, &row("sent", "already sent"), tool, result],
+        );
+        deliver_captured(&harness).await;
+        capture_more(&harness, &source, &[&row("waiting", "not sent yet")]);
+        assert!(harness.port.posts().contains(&"already sent".to_owned()));
+
+        let (owed, _, event) = replay_linked(&harness);
+        assert_eq!(event.details.records, 5, "history={history}");
+
+        let path = ledger_path(&harness);
+        let full: String = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+                if let Some(coord) = entry["entry"]["settled_coord"].as_object_mut() {
+                    coord.remove("replay");
+                }
+                format!("{entry}\n")
+            })
+            .collect();
+        std::fs::write(&path, full).unwrap();
+        let (expected, _, event) = replay_linked(&harness);
+        assert!(event.details.records > history as u64);
+        assert!(!expected.is_empty());
+        assert_eq!(owed, expected);
+    }
+}
+
+#[tokio::test]
+async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
+    let (harness, source, _) = fixture(0);
+    let through = std::fs::metadata(&source.path).unwrap().len();
+    append(
+        &source.path,
+        b"{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":5}\n",
+    );
+    let mut capture = SourceCapture::open(source.clone(), through).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("missing Claude turn end")
+    };
+    harness
+        .channel()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    deliver_captured(&harness).await;
 
     let cursor = harness._runtime.path().join(format!(
         "o_store/{CHANNEL}/cursor/{}.json",
