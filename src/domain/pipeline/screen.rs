@@ -11,6 +11,20 @@ use super::run::{
 use super::verdict::{Refusal, Report, Status};
 
 impl Definition {
+    fn screen_mandatory(&self, stage: &Stage) -> bool {
+        let split_only = self.splitter().is_some() && !self.before_split.contains(&stage.id);
+        (!stage.optional() || split_only) && stage.level.is_none()
+    }
+
+    pub fn screen_locked(&self, stage: &Stage) -> bool {
+        let Some(gate) = &self.screen_check else {
+            return false;
+        };
+        let commit = self.stage(&gate.review).and_then(Stage::judges);
+        let land = self.stage(&gate.check).and_then(Stage::judges);
+        commit == Some(stage.id.as_str()) || land == Some(stage.id.as_str())
+    }
+
     pub(super) fn valid_screen_check(&self) -> bool {
         let Some(gate) = &self.screen_check else {
             return true;
@@ -24,7 +38,6 @@ impl Definition {
         let Some(confirm) = self.stage(&gate.confirm) else {
             return false;
         };
-        let mandatory = |stage: &Stage| !stage.optional() && stage.level.is_none();
         let commit = review.judges().and_then(|id| self.stage(id));
         let land = check.judges().and_then(|id| self.stage(id));
         [&gate.review, &gate.check, &gate.confirm]
@@ -34,7 +47,7 @@ impl Definition {
             == 3
             && review.role().is_some()
             && commit.is_some_and(|stage| {
-                mandatory(stage)
+                self.screen_mandatory(stage)
                     && stage.drafts() == 1
                     && stage.maker().is_some_and(|maker| {
                         maker.each.is_none()
@@ -44,7 +57,7 @@ impl Definition {
             })
             && check.tool().is_some()
             && land.is_some_and(|stage| {
-                mandatory(stage)
+                self.screen_mandatory(stage)
                     && stage.tool().is_some()
                     && stage.single_data_output().is_some()
                     && stage.maker().is_some_and(|maker| maker.each.is_none())
@@ -55,9 +68,10 @@ impl Definition {
             && confirm.needs.contains(&gate.review)
             && confirm.needs.contains(&gate.check)
             && [check, confirm].into_iter().all(|stage| {
-                mandatory(stage) && stage.judge().is_some_and(|judge| judge.skip_if.is_none())
+                self.screen_mandatory(stage)
+                    && stage.judge().is_some_and(|judge| judge.skip_if.is_none())
             })
-            && mandatory(review)
+            && self.screen_mandatory(review)
     }
 
     pub fn screen_landing_rules(&self, rules: &LandingRules) -> bool {
@@ -92,8 +106,7 @@ impl Definition {
             && rules.input == format!("{}.{output}", land.id)
             && merges.all(|stage| {
                 stage.maker().is_some_and(|maker| maker.each.is_none())
-                    && !stage.optional()
-                    && stage.level.is_none()
+                    && self.screen_mandatory(stage)
                     && stage.needs.contains(&land.id)
             })
     }

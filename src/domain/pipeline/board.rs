@@ -98,7 +98,9 @@ impl Case {
         let optional = maker.filter(|maker| maker.optional());
         optional.is_some_and(|maker| {
             let handed = || !self.definition.before_split.contains(&maker.id);
-            self.spec.skip.contains(&maker.id) || handed() && self.split().is_some()
+            let manual =
+                self.spec.skip.contains(&maker.id) && !self.definition.screen_locked(maker);
+            manual || handed() && self.split().is_some()
         }) || self.outside_level(stage)
     }
 

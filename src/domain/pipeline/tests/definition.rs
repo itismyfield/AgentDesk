@@ -456,8 +456,8 @@ fn screen_gate_refuses_definitions_that_can_bypass_verification() {
     for (stage, patch) in [
         ("devverify", json!({"needs": ["pre_devverify"]})),
         ("screen_confirm", json!({"needs": ["review"]})),
-        ("screen_confirm", json!({"judges":"implement"})),
-        ("land", json!({"optional":true})),
+        ("screen_confirm", json!({"judges": "implement"})),
+        ("land", json!({"level": "high"})),
     ] {
         let mut bad = source.clone();
         let target = bad["stages"]
@@ -474,6 +474,53 @@ fn screen_gate_refuses_definitions_that_can_bypass_verification() {
             "{stage}"
         );
     }
+    let mut flat = source.clone();
+    let stages = flat["stages"].as_array_mut().unwrap();
+    stages[0]["outputs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("items");
+    for stage in &mut stages[1..] {
+        stage.as_object_mut().unwrap().remove("optional");
+    }
+    assert!(
+        refusals(&flat, "agentdesk").is_empty(),
+        "{:?}",
+        refusals(&flat, "agentdesk")
+    );
+    let land = flat["stages"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|by| by["id"] == "land")
+        .unwrap();
+    land["optional"] = json!(true);
+    assert!(
+        refusals(&flat, "agentdesk")
+            .iter()
+            .any(|p| p.code == "screen_gate_invalid"),
+        "non-split optional land"
+    );
+    let mut flow = Flow::of(source.clone(), "agentdesk", 0);
+    flow.case.spec.skip = vec![
+        "design".to_owned(),
+        "implement".to_owned(),
+        "land".to_owned(),
+    ];
+    assert!(
+        flow.case
+            .skipped(flow.case.definition.stage("design").unwrap())
+    );
+    assert!(
+        !flow
+            .case
+            .skipped(flow.case.definition.stage("implement").unwrap())
+    );
+    assert!(
+        !flow
+            .case
+            .skipped(flow.case.definition.stage("land").unwrap())
+    );
     let rules: LandingRules = serde_json::from_value(
         json!({"tools":["merge_pr"],"verifier":"devverify","input":"land.pr","screen_check":true}),
     )

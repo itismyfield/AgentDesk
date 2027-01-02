@@ -36,9 +36,6 @@ fn screen_code_source() -> Value {
         json!({"review":"review", "check":"devverify", "confirm":"screen_confirm"});
     let stages = source["stages"].as_array_mut().unwrap();
     for stage in stages.iter_mut() {
-        if matches!(stage["id"].as_str(), Some("implement" | "land" | "merge")) {
-            stage["optional"] = json!(false);
-        }
         if stage["id"] == "devverify" {
             stage["needs"] = json!(["pre_devverify", "review"]);
         }
