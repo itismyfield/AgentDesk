@@ -124,6 +124,23 @@ fn setup_failure(reason: &str) -> bool {
     )
 }
 
+async fn notify_replace_wait(shared: &Arc<SharedData>, state: &ExecutionContext) {
+    if let Some((channel, reply_to, correlation)) = replace_wait_target(state)
+        && let Err(error) = shared
+            .lifecycle_notice(
+                channel,
+                reply_to,
+                REPLACE_WAIT_NOTICE,
+                correlation,
+                "replace_required_background_wait".into(),
+                Some("세션 교체 대기"),
+            )
+            .await
+    {
+        tracing::warn!(channel_id = state.channel_id, %error, "replace wait notice failed");
+    }
+}
+
 fn replace_wait_target(state: &ExecutionContext) -> Option<(ChannelId, Option<MessageId>, String)> {
     if state.silent_turn {
         return None;
@@ -172,20 +189,7 @@ pub async fn stop_unowned_setup(
             Err(error.to_string().into())
         }
         SetupError::Failed(ref why) if why == REPLACE_REQUIRED_WAIT => {
-            if let Some((channel, reply_to, correlation)) = replace_wait_target(state)
-                && let Err(error) = shared
-                    .lifecycle_notice(
-                        channel,
-                        reply_to,
-                        REPLACE_WAIT_NOTICE,
-                        correlation,
-                        "replace_required_background_wait".into(),
-                        Some("세션 교체 대기"),
-                    )
-                    .await
-            {
-                tracing::warn!(channel_id = state.channel_id, %error, "replace wait notice failed");
-            }
+            notify_replace_wait(shared, state).await;
             Err(error.to_string().into())
         }
         _ => Err(error.to_string().into()),
@@ -255,20 +259,7 @@ pub async fn settle_owner_setup(
             owner.settle(OwnedEnd::NextTurn).await
         }
         SetupError::Failed(why) if why == REPLACE_REQUIRED_WAIT => {
-            if let Some((channel, reply_to, correlation)) = replace_wait_target(state)
-                && let Err(error) = shared
-                    .lifecycle_notice(
-                        channel,
-                        reply_to,
-                        REPLACE_WAIT_NOTICE,
-                        correlation,
-                        "replace_required_background_wait".into(),
-                        Some("세션 교체 대기"),
-                    )
-                    .await
-            {
-                tracing::warn!(channel_id = state.channel_id, %error, "replace wait notice failed");
-            }
+            notify_replace_wait(shared, state).await;
             owner.settle(OwnedEnd::NextTurn).await;
         }
         SetupError::Failed(why) if !setup_failure(&why) => owner.settle(OwnedEnd::NextTurn).await,

@@ -147,7 +147,7 @@ impl Spec {
                     .env
                     .iter()
                     .any(|(k, v)| k == CONTEXT_ENV && Path::new(v) == expected)
-                && spec.writer_active() == Ok(true))
+                && matches!(spec.writer_active(), Ok(true)))
             .then_some(spec.cwd)
         })
     }

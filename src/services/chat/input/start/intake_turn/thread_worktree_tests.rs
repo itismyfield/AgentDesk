@@ -260,6 +260,7 @@ async fn thread_folder_kept_across_restart_and_entries_pg() -> anyhow::Result<()
     use crate::services::turn_orchestrator::{
         PendingQueueItem, queued_head::v2::source_admission::Admitted, test_support::queue_item,
     };
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use axum::http::Method;
     use serde_json::json;
     use std::sync::atomic::Ordering;
@@ -422,35 +423,35 @@ async fn thread_folder_kept_across_restart_and_entries_pg() -> anyhow::Result<()
         OwnerTurn::claimed_for_test(&shared, channel).await.0
     };
     let run_discord =
-        |provider: &ProviderKind,
-         channel: ChannelId,
-         msg: u64,
-         starts: &mut tokio::sync::mpsc::UnboundedReceiver<(u64, u64, bool)>| {
+        async |provider: &ProviderKind,
+               channel: ChannelId,
+               msg: u64,
+               starts: &mut tokio::sync::mpsc::UnboundedReceiver<(u64, u64, bool)>| {
             let shared = make_shared(provider);
-            let provider = provider.clone();
             let io = io.clone();
-            async move {
-                shared.settings.write().await.provider = provider.clone();
-                let owner = admit_and_claim(shared.clone(), channel, msg).await;
-                let deps = IntakeDeps {
-                    io,
-                    cache: None,
-                    ctx_for_chained_dispatch: None,
-                    shared: &shared,
-                    token: "test-token",
-                };
-                let req = intake_request(channel.get(), msg);
-                handle_text_message(&deps, req, (None, None, Some(owner)), Vec::new(), false)
-                    .await
-                    .unwrap();
-                assert_eq!(starts.recv().await, Some((channel.get(), msg, true)));
-                let core = shared.core.lock().await;
-                let session = &core.sessions[&channel];
-                (
-                    session.current_path.clone().unwrap(),
-                    session.worktree.is_some(),
-                )
-            }
+            shared.settings.write().await.provider = provider.clone();
+            let owner = admit_and_claim(shared.clone(), channel, msg).await;
+            let deps = IntakeDeps {
+                io,
+                cache: None,
+                ctx_for_chained_dispatch: None,
+                shared: &shared,
+                token: "test-token",
+            };
+            let req = intake_request(channel.get(), msg);
+            handle_text_message(&deps, req, (None, None, Some(owner)), Vec::new(), false)
+                .await
+                .unwrap();
+            assert_eq!(
+                await_within(starts.recv(), WAIT_CAP).await,
+                Some((channel.get(), msg, true))
+            );
+            let core = shared.core.lock().await;
+            let session = &core.sessions[&channel];
+            (
+                session.current_path.clone().unwrap(),
+                session.worktree.is_some(),
+            )
         };
     let run_headless =
         |provider: &ProviderKind, channel: ChannelId, parent: ChannelId, msg: u64| {
@@ -567,7 +568,6 @@ async fn thread_folder_kept_across_restart_and_entries_pg() -> anyhow::Result<()
         &launch_cfg,
         "core".into(),
         Path::new("/bin/true"),
-        None,
     )?;
     let _relay = Relay::create(relay_launch.dir(), relay_launch.header().clone())?;
     let lock_file = std::fs::File::open(relay_launch.dir().parent().unwrap())?;

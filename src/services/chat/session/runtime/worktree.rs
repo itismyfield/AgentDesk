@@ -153,7 +153,7 @@ async fn live_session_cwd(
     use crate::services::chat::session_canonical_identity::lookup_hosted;
     use crate::services::chat::session_locator::before_deadline;
     use crate::services::session_host::{
-        HostSessionRef, InteractiveSessionHost, registry,
+        HostSessionRef, registry,
         thread_host::{RecordedSeat, recorded_seat},
     };
 
@@ -192,7 +192,7 @@ async fn live_session_cwd(
             }
             if record.is_recorded() {
                 let spec = crate::services::hosted_launch::relay_spec(&record)?;
-                return (spec.writer_active() == Ok(true))
+                return (matches!(spec.writer_active(), Ok(true)))
                     .then(|| spec.cwd().display().to_string());
             }
             return registry::working_dir(&record).map(|p| p.display().to_string());
