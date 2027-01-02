@@ -515,7 +515,7 @@ pub enum IntakeSource {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::chat) enum Arrival {
     Live,
-    Returned(u64),
+    Returned(Option<u64>),
     Recovered {
         restarting: bool,
         observed: crate::services::turn_orchestrator::ClaimObservation,
@@ -583,7 +583,9 @@ async fn admit_raw(
         .with_current_mailbox(channel, |handle| async move {
             let persistence = shared.queue_persistence_context(provider);
             if !adopt_on(&persistence, channel, &handle).await? {
-                let (Arrival::Queued, Some(pool)) = (arrival, &shared.pg_pool) else {
+                let (Arrival::Queued | Arrival::Returned(None), Some(pool)) =
+                    (arrival, &shared.pg_pool)
+                else {
                     return Ok(None);
                 };
                 let selection = crate::db::agents::channel_selection(pool, channel.get())
@@ -594,6 +596,34 @@ async fn admit_raw(
                 }
                 handle.v2_ensure_channel(&persistence, channel).await?;
             }
+            let message = raw.message_id.get();
+            if let Arrival::Returned(resumed) = arrival
+                && !crate::domain::human_input::is_discord_key(message)
+            {
+                let (author, text) = (raw.author_id.get(), raw.text.clone());
+                let generation = handle
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                        owner.return_handed_off(message, resumed, |context, generation| {
+                            let mut item = super::routine::synthetic_item(
+                                message,
+                                channel.get(),
+                                &text,
+                                author,
+                                generation,
+                            )?;
+                            item.author_is_bot =
+                                !super::origin::InputOrigin::from_context(Some(context))
+                                    .is_person();
+                            Ok(item)
+                        })
+                    })
+                    .await?;
+                return Ok(Some((
+                    (Intake::Accepted, Some(generation), false, None),
+                    handle,
+                )));
+            }
             let mut original = original(provider, channel, None, raw)?;
             let (history, observed) = match arrival {
                 Arrival::Recovered {
@@ -601,7 +631,7 @@ async fn admit_raw(
                     observed,
                 } => (restarting, Some(observed)),
                 Arrival::Transfer => (true, None),
-                Arrival::Returned(turn) => {
+                Arrival::Returned(Some(turn)) => {
                     original.item.resumed_from = Some(turn);
                     (true, None)
                 }

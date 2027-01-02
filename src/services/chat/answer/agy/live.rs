@@ -1114,6 +1114,12 @@ impl<'a> LiveReplay<'a> {
         display: Option<String>,
     ) -> Result<Plan, Error> {
         let output = prompt.map(|p| &p.output);
+        let answered_inputs = seal
+            .steered
+            .iter()
+            .copied()
+            .filter(|id| output.is_some_and(|out| out.answered_inputs.contains(id)))
+            .collect();
         let mut plan = Plan::record_with_display(
             seal,
             self.origin,
@@ -1143,6 +1149,7 @@ impl<'a> LiveReplay<'a> {
                 thoughts,
                 final_start,
                 prompt.is_some_and(RecordedPrompt::permission_timeout),
+                answered_inputs,
             )
         })
         .map_err(damage)?;
