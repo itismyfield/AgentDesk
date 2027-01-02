@@ -9,6 +9,7 @@ import { useI18n } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
 import { WorkflowCanvas } from "../../kit/pro/workflow-canvas";
+import { useReportDraft } from "../../lib/useDraftLeaveGuard";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { Cap, CardSkeleton, KitCard } from "../common/KitPrimitives";
 import { onLiveSignal, paced } from "../../lib/liveChanges";
@@ -87,7 +88,7 @@ export function DraftError({ ai, tr }: { ai: ReturnType<typeof useNaturalDraft>;
 
 const NEEDS_DEVICE = new Set(["user_session_required", "actor_required"]);
 
-export default function PipelineEditor({ project, locked, isKo, tr }: { project: Project; locked: boolean; isKo: boolean; tr: Tr }) {
+export default function PipelineEditor({ project, locked, isKo, tr, report }: { project: Project; locked: boolean; isKo: boolean; tr: Tr; report: (dirty: boolean) => void }) {
   const { id: projectId, stage_counts: counts } = project;
   const client = useQueryClient();
   const query = usePipeline(projectId);
@@ -96,6 +97,7 @@ export default function PipelineEditor({ project, locked, isKo, tr }: { project:
   const ai = useNaturalDraft();
   const [goal, setGoal] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  useReportDraft(draft !== null, report);
   const [connecting, setConnecting] = useState<Draft | null>(null);
   const [selected, select] = useState<string>();
   const [choice, setChoice] = useState<{ base: Editable; group?: SharedUse; revision?: number } | null>(null);

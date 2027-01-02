@@ -404,6 +404,30 @@ it("keeps the candidate that skips rework apart when two land on the same agent"
   expect(moved.stages[0].run.candidates).toEqual([{ ...spare, rework: false }, spare]);
 });
 
+it("asks before a tab or a link drops the pipeline draft", async () => {
+  await openGraph();
+  await tab("보드");
+  expect(container.querySelector('[data-testid="pipeline-editor"]')).toBeNull();
+  await tab("파이프라인");
+  await settle();
+  await click(card("implement"));
+  await fill("표시 이름", "만들기");
+  const link = document.body.appendChild(Object.assign(document.createElement("a"), { href: "/calendar" }));
+  const followed = vi.fn((event: Event) => event.preventDefault());
+  link.addEventListener("click", followed);
+  for (const leave of [() => tab("보드"), () => click(link)]) {
+    await leave();
+    expect(document.querySelector("dialog[open]")?.textContent).toContain("저장하지 않은 내용이 있어요.");
+    await click(button("계속 편집"));
+    expect(field("표시 이름").value).toBe("만들기");
+  }
+  expect(followed).not.toHaveBeenCalled();
+  await click(link);
+  await click(button("버리고 나가기"));
+  expect(followed).toHaveBeenCalledOnce();
+  link.remove();
+});
+
 it("closes the stage settings with Escape right after picking a stage", async () => {
   await openGraph();
   await click(card("implement"));

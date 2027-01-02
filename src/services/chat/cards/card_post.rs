@@ -42,7 +42,8 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
             .await
         {
             CardPostReconcile::Found(message_id) => message_id,
-            CardPostReconcile::Ambiguous(reason)
+            CardPostReconcile::Missing(reason)
+            | CardPostReconcile::Ambiguous(reason)
             | CardPostReconcile::Transient(reason)
             | CardPostReconcile::Permanent(reason) => {
                 store::mark_failure(pool, claimed, &reason)

@@ -3725,7 +3725,7 @@ fn survey_answers_once_in_one_card() {
                 _ = hook.wait() => panic!("the question left without waiting for its card"),
             };
             let labels: Vec<_> = buttons(&first).into_iter().map(|b| b.0).collect();
-            assert_eq!(labels, ["1. allow", "2. deny"]);
+            assert_eq!(labels, ["1. allow", "2. deny", "직접 쓰기"]);
             assert!(!desk.press_as((78, false), 1, &first, 1).await);
             if parent.is_some() {
                 use crate::services::chat::questions::{Input, Press, accept::app_answer};
@@ -3858,7 +3858,7 @@ fn survey_answers_once_in_one_card() {
             assert!(!desk.press(2, &card, 0).await);
             if parent.is_some() {
                 asks["tool_use_id"] = json!("q3");
-                let late = permission_hook(desk, endpoint, &asks, None).await;
+                let late = permission_hook(desk, endpoint.clone(), &asks, None).await;
                 let late = await_within(late.wait_with_output(), WAIT_CAP).await;
                 assert_eq!(answered(&late.unwrap()), [Value::Null; 0]);
             }
@@ -3868,6 +3868,90 @@ fn survey_answers_once_in_one_card() {
             let other = await_within(other.wait_with_output(), WAIT_CAP).await;
             child["tool_input"]["answers"] = json!({"Which color?":"A, A, B"});
             assert_eq!(answered(&other.unwrap()), [child["tool_input"].take()]);
+
+            let taken = "이미 답했거나 닫힌 선택이에요.";
+            let long = "답이 길어 보내지 않았어요. 카드에서 더 짧게 적어 주세요.";
+            let next = "답을 골랐어요. 카드에서 다음 질문에 답해 주세요.";
+            let sending = "답을 전달하는 중이에요. 결과는 카드에 표시할게요.";
+            let text = " 첫 줄 \"Main\", 'Next'\n둘째 줄, {\"written\":1} ";
+            let mut open = json!({"prompt_id":"turn","tool_name":tool,"tool_input":{"questions":[
+                {"question":"Which name?","options":[{"label":"Main"},{"label":"Next"}]},
+                {"question":"Which notes?","multiSelect":true,
+                    "options":[{"label":"Short"},{"label":"Long"}]}]}});
+            desk.hook("PreToolUse", tool, Some("q5"), open.clone())
+                .await;
+            let hook = permission_hook(desk, endpoint.clone(), &open, None).await;
+            let first = desk.shown(4).await;
+            let old = desk.write((77, true), 4, &first, "Main").await;
+            assert_eq!(old, taken);
+            desk.write((78, false), 4, &first, "Main").await;
+            let huge = "가".repeat(1400);
+            assert_eq!(desk.write((77, false), 4, &first, &huge).await, long);
+            assert_eq!(controls(&desk.shown(4).await), controls(&first));
+            let name = if parent.is_some() {
+                let wide = "나".repeat(900);
+                assert_eq!(desk.write((77, false), 4, &first, &wide).await, next);
+                wide
+            } else {
+                assert_eq!(desk.write((77, false), 4, &first, "Main").await, next);
+                "Main".to_owned()
+            };
+            let stale = desk.write((77, false), 4, &first, "late").await;
+            assert_eq!(stale, taken);
+            let second = desk.renewed(4, &first).await;
+            desk.stop().await;
+            cut.notify_one();
+            await_within(gone.notified(), WAIT_CAP).await;
+            desk.serving = tokio::spawn(super::super::session_choice::follow(
+                Arc::downgrade(&desk.rig.shared),
+                ProviderKind::Claude,
+            ));
+            back.notify_one();
+            let again = desk.renewed(4, &second).await;
+            assert!(again.to_string().contains("Which notes?"), "{again}");
+            let notes = if parent.is_some() {
+                let over = "다".repeat(900);
+                assert_eq!(desk.write((77, false), 4, &again, &over).await, long);
+                assert_eq!(desk.write((77, false), 4, &again, text).await, sending);
+                text
+            } else {
+                assert!(desk.choose(4, &again, &["0", "1"]).await);
+                "Short, Long"
+            };
+            assert_eq!(desk.write((77, false), 4, &again, "twice").await, taken);
+            let sent = await_within(hook.wait_with_output(), WAIT_CAP).await;
+            open["tool_input"]["answers"] = json!({"Which name?":name,"Which notes?":notes});
+            assert_eq!(answered(&sent.unwrap()), [open["tool_input"].clone()]);
+            desk.closed_with(4, "접수").await;
+            desk.hook("PostToolUse", tool, Some("q5"), open.take())
+                .await;
+
+            let mut plain = json!({"prompt_id":"turn","tool_input":{"questions":[
+                {"question":"Which relay?","options":[{"label":"Old"},{"label":"New"}]}]}});
+            desk.hook("PreToolUse", tool, Some("q6"), plain.clone())
+                .await;
+            let hook = desk.permission(tool, plain.clone());
+            let card = desk.shown(5).await;
+            let labels: Vec<_> = buttons(&card).into_iter().map(|b| b.0).collect();
+            assert_eq!(labels, ["1. Old", "2. New"]);
+            assert!(desk.press(5, &card, 0).await);
+            plain["tool_input"]["answers"] = json!({"Which relay?":"Old"});
+            let reply = await_within(hook, WAIT_CAP).await.unwrap();
+            let decision = &reply["hookSpecificOutput"]["decision"];
+            assert_eq!(decision["updatedInput"], plain["tool_input"]);
+            desk.hook("PostToolUse", tool, Some("q6"), plain.take())
+                .await;
+
+            let mut single = json!({"prompt_id":"turn","tool_name":tool,"tool_input":{"questions":[
+                {"question":"Which title?","options":[{"label":"Plain"}]}]}});
+            desk.hook("PreToolUse", tool, Some("q7"), single.clone())
+                .await;
+            let hook = permission_hook(desk, endpoint, &single, None).await;
+            let card = desk.shown(6).await;
+            assert_eq!(desk.write((77, false), 6, &card, text).await, sending);
+            let sent = await_within(hook.wait_with_output(), WAIT_CAP).await;
+            single["tool_input"]["answers"] = json!({"Which title?":text});
+            assert_eq!(answered(&sent.unwrap()), [single["tool_input"].take()]);
             assert!(desk.keys().is_empty());
             server.abort();
         });
@@ -6361,10 +6445,13 @@ async fn answer_buttons_60() {
             } else {
                 assert!(answers.len() >= 2 && answers.iter().all(|s| text.contains(s)));
             }
-            Surface::publication(&snapshot)
-                .unwrap()
-                .card(&answer_token(8), 1, Phase::Live)
-                .unwrap();
+            discord_a2ui::card(
+                &Surface::publication(&snapshot).unwrap(),
+                &answer_token(8),
+                1,
+                Phase::Live,
+            )
+            .unwrap();
             hits += 1;
         }
     }

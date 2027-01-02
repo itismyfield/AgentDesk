@@ -167,15 +167,15 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
     );
   };
 
+  const emptyStages = empty ? (
+    <Button variant="ghost" size="sm" className="w-fit" aria-expanded={everyStage} onClick={() => setEveryStage(!everyStage)}>
+      {everyStage ? tr("빈 단계 숨기기", "Hide empty stages") : tr(`빈 단계 ${empty}개 보기`, `Show ${empty} empty stages`)}
+    </Button>
+  ) : null;
+
   return (
     <div data-testid="project-board" className="grid min-w-0 gap-3">
-      <TaskFilterBar filter={filter} tr={tr}>
-        {empty ? (
-          <Button variant="ghost" size="sm" aria-expanded={everyStage} onClick={() => setEveryStage(!everyStage)}>
-            {everyStage ? tr("빈 단계 숨기기", "Hide empty stages") : tr(`빈 단계 ${empty}개 보기`, `Show ${empty} empty stages`)}
-          </Button>
-        ) : null}
-      </TaskFilterBar>
+      <TaskFilterBar filter={filter} tr={tr}>{phone ? null : emptyStages}</TaskFilterBar>
       {empty === columns.length ? <Cap className="block py-8 text-center">{filter.filtered ? tr("맞는 일감이 없어요.", "No item matches.") : tr("아직 일감이 없어요.", "No items yet.")}</Cap> : null}
       <BoardMotion
         placement={placement}
@@ -214,6 +214,7 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
           );
         })}
       </BoardMotion>
+      {phone ? emptyStages : null}
     </div>
   );
 }

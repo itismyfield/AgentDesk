@@ -489,6 +489,7 @@ struct CloseRun<'a> {
     next_due_at: Option<Option<DateTime<Utc>>>,
     preserve_due: bool,
     consume_failed_due: bool,
+    retry_start: bool,
     pause_routine: bool,
     pause_reason: Option<&'a str>,
     decision: Option<&'a NewRequest<'a>>,
@@ -510,15 +511,26 @@ impl RoutineStore {
         &self,
         run_id: &str,
     ) -> Result<bool> {
-        Ok(sqlx::query_scalar(concat!(
-            "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
+        Self::input_admission_live_on(self.pool(), run_id).await
+    }
+
+    pub(in crate::services::routines) async fn input_admission_live_on<'e>(
+        executor: impl PgExecutor<'e>,
+        run_id: &str,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, bool>(concat!(
+            "SELECT TRUE FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
              WHERE rr.id = $1 AND rr.status = 'running' AND rr.action = 'agent'
-             AND r.status = 'enabled' AND r.in_flight_run_id = rr.id AND rr.lease_expires_at > clock_timestamp()
-             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()) AND ", rest_until!(), " IS NULL)"
+             AND r.status = 'enabled' AND r.in_flight_run_id = rr.id
+             AND rr.lease_expires_at > clock_timestamp()
+             AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()) AND ",
+            rest_until!(),
+            " IS NULL FOR SHARE OF rr, r"
         ))
         .bind(run_id)
-        .fetch_one(self.pool())
-        .await?)
+        .fetch_optional(executor)
+        .await?
+        .is_some())
     }
 
     async fn extend_run_lease(&self, run_id: &str, claim_input: bool) -> Result<bool> {

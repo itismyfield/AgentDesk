@@ -114,7 +114,7 @@ pub(super) enum ManualDeliveryOutcome {
     },
 }
 
-pub(super) fn post_status(
+pub(crate) fn post_status(
     error: &DispatchMessagePostError,
     transient: &'static str,
 ) -> &'static str {
@@ -511,7 +511,7 @@ impl SerenityManualOutboundClient {
         handoff: &HandoffPost,
     ) -> Result<String, DispatchMessagePostError> {
         use crate::services::chat::{
-            a2ui::DiscordMessage,
+            discord_a2ui::DiscordMessage,
             http::{HANDOFF_TAG, handoff_input},
             ids,
         };

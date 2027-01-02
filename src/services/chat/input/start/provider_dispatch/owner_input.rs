@@ -862,6 +862,10 @@ impl OwnerTurn {
     }
 
     pub async fn hold_before_submit(self, reason: &str) {
+        self.hold_before_submit_refusal(NoKey::from(reason)).await;
+    }
+
+    pub async fn hold_before_submit_refusal(self, reason: NoKey) {
         let (front, number) = (self.claim.front().clone(), self.claim.number());
         let hold = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -874,7 +878,7 @@ impl OwnerTurn {
         if let Err(error) = hold.await {
             tracing::warn!(message_id = self.claim.front().1.message_id, %error, "intake claim hold failed");
         }
-        self.defer_before_submit(reason);
+        self.defer(Failure::before_key(reason));
     }
 
     fn defer(self, refusal: Failure) {

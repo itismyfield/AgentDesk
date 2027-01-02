@@ -392,7 +392,7 @@ async fn notify(
         OutboxMessage {
             target,
             content,
-            bot: super::event::BOT,
+            bot: crate::domain::bot_role::UtilityBotRole::Notify.alias(),
             source: "lifecycle_notifier",
             reason_code: Some(reason),
             session_key: Some(session),

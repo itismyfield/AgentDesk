@@ -6,8 +6,6 @@ mod cluster_intake_worker_o_route;
 mod cluster_intake_worker_owner_fence_pg;
 #[path = "services/cluster/intake_worker/replay_hold_tests.rs"]
 mod cluster_intake_worker_replay_hold;
-#[path = "services/cluster/intake_router_hook/owner_record/event_tests.rs"]
-mod cluster_owner_record_event;
 #[path = "services/chat/session/canonical/krx_services_dl_tests/intake_worker_executor_tests.rs"]
 pub(crate) mod intake_worker_executor_tests;
 #[path = "services/session_forwarding/probe/tests.rs"]

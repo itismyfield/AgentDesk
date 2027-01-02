@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::domain::provider::SharedKnowledgePlacement;
 
 pub mod retry_prompt_context;
 
@@ -21,12 +22,17 @@ pub fn build_memory_injection_plan(
 ) -> MemoryInjectionPlan {
     let shared_knowledge = crate::services::chat::shared_memory::load_shared_knowledge()
         .filter(|_| dispatch_profile == DispatchProfile::Full);
-    let (shared_knowledge_for_context, shared_knowledge_for_system_prompt) =
-        if matches!(provider, ProviderKind::Claude) {
-            (None, shared_knowledge)
-        } else {
+    let placement = provider
+        .descriptor()
+        .map_or(SharedKnowledgePlacement::InitialTurnContext, |entry| {
+            entry.shared_knowledge_placement
+        });
+    let (shared_knowledge_for_context, shared_knowledge_for_system_prompt) = match placement {
+        SharedKnowledgePlacement::SystemPrompt => (None, shared_knowledge),
+        SharedKnowledgePlacement::InitialTurnContext => {
             (shared_knowledge.filter(|_| !has_session_id), None)
-        };
+        }
+    };
 
     MemoryInjectionPlan {
         shared_knowledge_for_context,
@@ -203,14 +209,19 @@ mod tests {
             );
         }
 
-        let fresh = build_memory_injection_plan(&ProviderKind::Codex, false, DispatchProfile::Full);
-        assert_eq!(
-            fresh.shared_knowledge_for_context.as_deref(),
-            Some(expected)
-        );
-        assert_eq!(fresh.sak_for_system_prompt(), None);
-        let resumed =
-            build_memory_injection_plan(&ProviderKind::Codex, true, DispatchProfile::Full);
-        assert_eq!(resumed.shared_knowledge_for_context, None);
+        for provider in [
+            ProviderKind::Codex,
+            ProviderKind::Antigravity,
+            ProviderKind::Unsupported("other".into()),
+        ] {
+            let fresh = build_memory_injection_plan(&provider, false, DispatchProfile::Full);
+            assert_eq!(
+                fresh.shared_knowledge_for_context.as_deref(),
+                Some(expected)
+            );
+            assert_eq!(fresh.sak_for_system_prompt(), None);
+            let resumed = build_memory_injection_plan(&provider, true, DispatchProfile::Full);
+            assert_eq!(resumed.shared_knowledge_for_context, None);
+        }
     }
 }

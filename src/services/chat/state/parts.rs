@@ -225,7 +225,7 @@ type OpenThreadPort = for<'a> fn(
     ChannelId,
     String,
     ThreadOpen,
-) -> PortFuture<'a, Result<ChannelId, String>>;
+) -> PortFuture<'a, Result<ChannelId, (u16, String)>>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
 impl SharedData {

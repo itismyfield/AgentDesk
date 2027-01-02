@@ -1,5 +1,6 @@
 use super::recommendation::{actions, option_label};
-use crate::services::chat::a2ui::{CATALOG, DiscordMessage, Surface};
+use crate::services::chat::a2ui::{CATALOG, Surface};
+use crate::services::chat::discord_a2ui::{self, DiscordMessage};
 use crate::services::chat::ids;
 use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
@@ -361,10 +362,15 @@ async fn post_images<T: serde::de::DeserializeOwned>(
     sent.json().await.map_err(refused)
 }
 
+pub fn post_url(post: &requests::Publication) -> Option<String> {
+    let (guild, thread) = (post.guild_id.as_ref()?, post.forum_thread_id.as_ref()?);
+    Some(format!("https://discord.com/channels/{guild}/{thread}"))
+}
+
 pub fn chat_reply(post: &requests::Publication) -> Option<Value> {
     let thread = post.forum_thread_id.as_deref()?;
-    let forum = match &post.guild_id {
-        Some(guild) => format!("[결정 포럼](<https://discord.com/channels/{guild}/{thread}>)"),
+    let forum = match post_url(post) {
+        Some(url) => format!("[결정 포럼](<{url}>)"),
         None => format!("결정 포럼 <#{thread}>"),
     };
     Some(json!({
@@ -795,7 +801,7 @@ fn controls(request: &RequestRow, ids: &[String]) -> Result<[Value; 2], Error> {
     let surface = Surface::new(&json!({"version":"1.0", "createSurface":{
         "surfaceId":"decision", "catalogId":CATALOG, "components":[picker],
         "dataModel":{"draft":draft.collect::<Vec<_>>()}}}))?;
-    let mut menu = json!(surface.render(|_| ids[0].clone())?.message);
+    let mut menu = json!(discord_a2ui::render(&surface, |_| ids[0].clone())?.message);
     let recommended = request.options.iter().any(|option| option.recommended);
     let buttons: Vec<_> = actions(recommended)
         .filter_map(|(index, label)| {
