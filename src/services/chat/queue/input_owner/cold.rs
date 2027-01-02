@@ -1,4 +1,5 @@
 use super::drive::during_grant;
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::grant_fence::GrantFence;
 use crate::services::claude_tui::owner_input;
 use crate::services::tui_input::human_frame::history::v2 as history;
@@ -127,7 +128,7 @@ pub(super) async fn observe<O: Send + 'static>(
             if reserved.is_some_and(|reserved| reserved != key) {
                 return Err("another attempt holds the queue front".into());
             }
-            if !matches!(key.attempt.provider.as_str(), "claude" | "codex")
+            if !ProviderKind::supports_tui_hosting_canonical_id(&key.attempt.provider)
                 || key.attempt.target.execution().is_none()
             {
                 return Err("provider_unsupported".into());

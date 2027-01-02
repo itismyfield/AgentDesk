@@ -255,12 +255,18 @@ impl<'a> MakeWriter<'a> for RedactingStdout {
 }
 
 pub fn redact_log_text(text: &str) -> String {
-    crate::utils::redact::redact_known_secrets(text)
+    adk_base::redact::redact_text(text)
 }
 
-fn redacted_log_bytes(buf: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(buf);
-    redact_log_text(&text).into_bytes()
+fn redacted_log_bytes(buf: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    use std::borrow::Cow;
+    match String::from_utf8_lossy(buf) {
+        Cow::Borrowed(text) => match adk_base::redact::redact_cow(text) {
+            Cow::Borrowed(clean) => Cow::Borrowed(clean.as_bytes()),
+            Cow::Owned(masked) => Cow::Owned(masked.into_bytes()),
+        },
+        Cow::Owned(text) => Cow::Owned(redact_log_text(&text).into_bytes()),
+    }
 }
 
 impl<W: Write> Write for RedactingIoGuard<W> {
@@ -425,9 +431,10 @@ mod rotation_tests {
     fn redacted_log_bytes_masks_registered_plain_secret() {
         crate::utils::redact::register_known_secret("disk-log-secret");
 
-        let redacted = String::from_utf8(redacted_log_bytes(
-            b"connection error carried disk-log-secret into Display",
-        ))
+        let redacted = String::from_utf8(
+            redacted_log_bytes(b"connection error carried disk-log-secret into Display")
+                .into_owned(),
+        )
         .unwrap();
 
         assert_eq!(redacted, "connection error carried *** into Display");

@@ -411,15 +411,18 @@ curl --fail-with-body --silent --show-error \
   "$ADK_URL/api/campaigns/session-continuity" | jq '.campaign'
 ```
 
-A read-modify-write operation that saves a quota pause with a fenced revision:
+A read-modify-write operation that saves a quota pause with a fenced revision.
+Set `RETRY_AT` to the intended retry time in RFC3339 form: a newly blocked node
+requires both a valid `wait` reference and `due_at`.
 
 ```sh
 curl --fail-with-body --silent --show-error \
   -H "Authorization: Bearer $ADK_AUTH_TOKEN" \
   "$ADK_URL/api/campaigns/session-continuity" |
-  jq '.campaign | .expected_revision = .revision | .status = "paused" |
+  jq --arg retry_at "$RETRY_AT" '.campaign | .expected_revision = .revision | .status = "paused" |
       (.nodes[] | select(.id == "implement")) |=
       (.status = "blocked" | .blocker = "Provider quota exhausted" |
+       .wait = {kind: "time", ref: $retry_at} | .due_at = $retry_at |
        .next_action = "Resume the recorded validation command with a new session; inspect evidence before rerunning side effects.")' |
   curl --fail-with-body --silent --show-error -X PUT \
     -H "Authorization: Bearer $ADK_AUTH_TOKEN" \

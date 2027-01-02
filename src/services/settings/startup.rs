@@ -107,7 +107,7 @@ pub fn connect_options(config: &Config) -> Result<Option<PgConnectOptions>, Stri
         return PgConnectOptions::from_str(&url).map(Some).map_err(|error| {
             format!(
                 "parse DATABASE_URL {}: {error}",
-                crate::utils::redact::mask_dsn_password(&url)
+                adk_base::redact::mask_dsn_password(&url)
             )
         });
     }

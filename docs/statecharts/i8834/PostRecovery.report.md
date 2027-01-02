@@ -12,14 +12,14 @@
 |---|---|
 | 일반·헤드리스 입력과 재개 | `chat/input/start/intake_turn/agy_recorded.rs:498–515,583–622` → `A/producer.rs:1269–1303,1533–1570`에서 실제 종료를 확인한다. |
 | 도구 변경·번역 완료 | `A/producer.rs:1508–1522` → `A/live.rs:394–404,454–473,519–536`에서 닫힌 위치는 재개하지 않는다. |
-| 기동·재연결·채널 인계 | `discord/connect/spawns.rs:234–258`, `discord/connect/recovery_flush.rs:17–52` → `D/agy/recovery.rs:85–158` → `A/recovery_ports.rs:118–157`. |
+| 기동·재연결·채널 인계 | `discord/connect/spawns.rs:234–258`, `discord/connect/recovery_flush.rs:17–52` → `D/agy/recovery.rs`의 `adopt_restarted_turns`, `recover_pending` → `A/recovery_ports.rs:118–157`. |
 | 주기 복구·전체 확인 | `discord/connect.rs:136` → `discord/connect/spawns.rs:212–221,261–299` → `D/agy/recovery.rs:33–82`. 세 공급자의 에이전트 봇도 확인한다. 입력 재수집과 유휴 세션 정리 대상은 유지한다. |
 | 실행 중인 공식 중계·agy 화면 | `A/boot_recovery.rs:295–329,402–418` → `A/recovery.rs:205–329,610–632`. 읽기와 게시를 함께 진행한다. |
 | 종료 계획이 있는 턴·중계 없는 복구 | `A/boot_recovery.rs:421–429,483–533` → `A/recovery.rs:864–923`. 보유 중인 잠금과 실행 정보를 그대로 넘겨 한 번 순회한다. |
 | 자율 턴·직접 입력한 agy 화면 | `A/autonomous.rs:198–251,308–379`, `A/autonomous/screens.rs:151–191`. 종료 전 일시 보류에도 다음 변화를 관찰한다. |
 | 기록형 실제 전송·조회 | `A/recovery_ports.rs:45–110`, `D/agy.rs:74–84,109–193,211–230`, `discord/answer_port.rs:260–348`. 소유권·저장 실패는 중지한다. |
 | Claude·Codex 화면 전송·재시작 | `O/store/ledger/piece.rs:115–121`, `O/store/ledger.rs:474–500`, `O/writer/deliver.rs:793–965`, `O/writer/deliver/prepared.rs:277–316`. 요약 외 도구와 첫 조각에 생각 표지가 있는 글에만 적용한다. 과거 거절도 같은 판정이다. 재시작한 생각은 한 번 조회해 유일한 글의 번호를 채택한다. 도구 줄은 조회하지 않는다. |
-| 화면의 지연·재시도·재게시 | `O/writer/actor/expiry.rs:106`, `O/writer/local_retry.rs:132–180`, `O/repost/runner.rs:546–555`, `O/writer/stale_backlog.rs:379–399`. 두 시점 확인 뒤 전송 직전에 원문에서 답변으로 확인한 키를 보호한다. 종료한 생각은 원장에 제외를 기록한다. 열린 턴의 생각 표시도 다시 보내지 않으며 출처 미확인 처리는 유지한다. |
+| 화면의 지연·재시도·재게시 | `O/writer/actor/expiry.rs:106`, `O/writer/local_retry.rs`의 `retry_local_with_boot_hold`, `O/repost/runner.rs:546–555`, `O/writer/stale_backlog.rs:379–399`. 두 시점 확인 뒤 전송 직전에 원문에서 답변으로 확인한 키를 보호한다. 종료한 생각은 원장에 제외를 기록한다. 열린 턴의 생각 표시도 다시 보내지 않으며 출처 미확인 처리는 유지한다. |
 | 취소·명시적 초기화·완료 확인 | `A/boot_recovery.rs:615–633,741–742`, `A/recovery.rs:663–742`, `O/store/agy_delivery.rs:329–335,607–632`. 초기화는 턴을 포기하며 전송 성공으로 기록하지 않는다. |
 
 ## 모델 전이와 구현
