@@ -1106,7 +1106,7 @@ async fn task_inline_and_completion_payloads_reach_discord_in_their_own_format()
         (
             7_340_973,
             task("build", "killed", "<result>done</result>"),
-            Some(0x95A5A6),
+            Some(16_705_372),
         ),
         (
             7_340_974,

@@ -812,9 +812,11 @@ fn tick_engine(
 
 #[cfg(unix)]
 async fn item_lines(world: &world::World) -> Vec<String> {
+    let mut config = (*world.site.config).clone();
+    config.cluster.api_base_url = Some("https://desk.example.com".into());
     for _ in 0..3 {
         tick_engine(world, Some(world.bots()))
-            .tick(&world.site.config)
+            .tick(&config)
             .await
             .unwrap();
     }
@@ -840,16 +842,29 @@ async fn item_lines(world: &world::World) -> Vec<String> {
             "{content}"
         );
         let links = card["links"].as_array().unwrap();
-        let linked = |label: &str| links.iter().any(|link| link[0] == label);
-        let needed = match card["kind"].as_str().unwrap() {
-            "merges" => {
-                assert!(card["items"][0]["url"].is_string(), "{card}");
-                return content;
+        assert!(links.len() <= 1, "{card}");
+        let button = links.first().map(|link| link[0].as_str().unwrap());
+        let body = card["body"].as_str().unwrap_or_default();
+        let order = ["결정 보기", "PR 보기", "작업 대화 보기", "일감 보기"];
+        let first = order
+            .into_iter()
+            .find(|label| button == Some(*label) || body.contains(*label));
+        assert_eq!(button, first, "{card}");
+        if let Some(label) = button {
+            assert!(!body.contains(label), "{card}");
+        }
+        match card["kind"].as_str().unwrap() {
+            "merges" => assert!(card["items"][0]["url"].is_string(), "{card}"),
+            "stalled" => {
+                assert_eq!(button, Some("작업 대화 보기"), "{card}");
+                assert_eq!(
+                    body,
+                    "[일감 보기](<https://desk.example.com/projects?id=code&item=old>)"
+                );
             }
-            "stalled" | "returned" => "작업 대화 보기",
-            _ => return content,
-        };
-        assert!(linked(needed), "{card}");
+            "returned" => assert_eq!(button, Some("작업 대화 보기"), "{card}"),
+            _ => {}
+        }
         content
     };
     rows.into_iter().map(line).collect()

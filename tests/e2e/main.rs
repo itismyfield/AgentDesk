@@ -104,7 +104,12 @@ mod scenario {
                 .unwrap()
                 .iter()
                 .filter(|m| m["channel_id"] == channel && m["author"]["bot"] == true)
-                .map(|m| discord_mock::message_text(m).to_owned())
+                .map(|m| {
+                    m["components"][0]["components"][0]["content"]
+                        .as_str()
+                        .unwrap_or_else(|| discord_mock::message_text(m))
+                        .to_owned()
+                })
                 .collect()
         }
     }

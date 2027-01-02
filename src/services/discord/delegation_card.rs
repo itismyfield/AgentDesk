@@ -19,7 +19,7 @@ use crate::domain::message_split::{
 };
 use crate::domain::outbound::{
     alert_origin::mailbox_content,
-    outbox::{AWAY, CardNotice},
+    outbox::{AWAY, CardItem, CardNotice},
 };
 use crate::services::agents::delegation::{
     Actor, CARD_TEXT_LIMIT, Click, Delegation, DelegationControl, DelegationOrigin, RequestStage,
@@ -254,15 +254,19 @@ fn notice_payload(notice: &CardNotice, guild: &str, key: &str, plain: bool) -> V
         );
         (label, url)
     });
+    let linked_item = |item: &CardItem, limit| {
+        let title = notice_text(&item.title, limit);
+        format!("{title} [PR 보기](<{}>)", item.url)
+    };
     let mut payload = if plain {
         let links: String = links
             .map(|(label, url)| format!("\n[{label}](<{url}>)"))
             .collect();
         let written = |limit| {
-            let items = notice.items.iter().map(|item| {
-                let title = notice_text(&item.title, limit);
-                format!("\n{title} [PR 보기](<{}>)", item.url)
-            });
+            let items = notice
+                .items
+                .iter()
+                .map(|item| format!("\n{}", linked_item(item, limit)));
             mailbox_content(
                 &format!("{head}{}{links}", items.collect::<String>()),
                 &nonce[..24],
@@ -274,7 +278,10 @@ fn notice_payload(notice: &CardNotice, guild: &str, key: &str, plain: bool) -> V
         json!({"content":text,"allowed_mentions":{"parse":[]}})
     } else {
         let button = |label: &str, url: &str| json!({"type":2,"style":5,"label":label,"url":url});
-        let items = notice.items.iter().map(|item| {
+        let items = notice.items.iter().enumerate().map(|(index, item)| {
+            if index > 0 {
+                return json!({"type":10,"content":linked_item(item, ITEM_UNITS)});
+            }
             let title = json!({"type":10,"content":notice_text(&item.title, ITEM_UNITS)});
             json!({"type":9,"components":[title],"accessory":button("PR 보기", &item.url)})
         });

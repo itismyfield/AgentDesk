@@ -55,16 +55,27 @@ pub(super) fn page(config: &Config, project: &str, item: Option<&str>) -> Option
 
 fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
     let link = |label: &str, url: &Option<String>| Some((label.to_owned(), url.clone()?));
-    let decision = link("결정 보기", &notice.decision);
-    let place = decision.is_none().then(|| {
-        let thread = link("작업 대화 보기", &notice.thread);
-        thread.or_else(|| page(config, &project.id, Some(&notice.item)))
-    });
-    let links = [decision, link("PR 보기", &notice.pr), place.flatten()];
-    let (title, links) = (
-        work::shown_title(&notice.title),
-        links.into_iter().flatten(),
-    );
+    let mut links = [
+        link("결정 보기", &notice.decision),
+        link("PR 보기", &notice.pr),
+        link("작업 대화 보기", &notice.thread),
+        page(config, &project.id, Some(&notice.item)),
+    ]
+    .into_iter()
+    .flatten();
+    let button = links.next();
+    let body = links
+        .map(|(label, url)| {
+            if let Some(id) = url.strip_prefix("<#").and_then(|s| s.strip_suffix('>')) {
+                let Some(guild) = config.onboarding.effective_guild_id(&config.discord) else {
+                    return format!("{label} {url}");
+                };
+                return format!("[{label}](<https://discord.com/channels/{guild}/{id}>)");
+            }
+            format!("[{label}](<{url}>)")
+        })
+        .collect::<Vec<_>>();
+    let title = work::shown_title(&notice.title);
     let removed = || format!("담당이 순서에서 뺀 앞 일감은 {}예요", removed(notice));
     let shown = |why: &str| work::shown(why).unwrap_or_else(|| "이유 표시 생략".into());
     let returned =
@@ -81,7 +92,8 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
             .or_else(|| notice.wait_reason.as_ref().map(|by| by.0.label().into()))
             .or_else(|| notice.returned.as_ref().map(returned))
             .or_else(|| notice.failure_reason.as_deref().map(failure)),
-        ..CardNotice::new(&notice.what, title, Some(&project.name), links)
+        body: (!body.is_empty()).then(|| body.join(" · ")),
+        ..CardNotice::new(&notice.what, title, Some(&project.name), button)
     }
 }
 

@@ -951,8 +951,14 @@ async fn notice_cards_post_once_through_restart_refusal_and_lost_receipt_pg() {
     let registry = discord.registry().await;
     let hidden = ["fixture", "value"].join("-");
     let title = format!("제목 password={hidden}");
+    let decision = "https://discord.com/channels/1234/5678/9012";
+    let body = concat!(
+        "[PR 보기](<https://github.com/lab/repo/pull/7>) · ",
+        "[작업 대화 보기](<https://discord.com/channels/1234/5555>) · ",
+        "[일감 보기](<https://desk.example.com/projects?id=lab&item=doc>)"
+    );
     let card = serde_json::json!({"version":2,"kind":"person","stage":"리뷰","title":title,"project":"문서",
-        "links":[["PR 보기","https://github.com/lab/repo/pull/7"]]});
+        "links":[["결정 보기",decision]],"body":body});
     let died = async |id: i64, started: bool| {
         sqlx::query(
             "UPDATE message_outbox SET status='processing', claim_owner='dead', sent_at=NULL,
@@ -978,6 +984,14 @@ async fn notice_cards_post_once_through_restart_refusal_and_lost_receipt_pg() {
     died(id, false).await;
     assert_eq!(status_after(&pool, &registry, id).await, "sent");
     assert_eq!(posts(), 1, "a restart after the post finds the card");
+    let sent = discord.posts();
+    let parts = sent[0].1["components"][0]["components"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(shown(parts[0]["content"].as_str().unwrap()).contains(body));
+    let buttons = parts[1]["components"].as_array().unwrap();
+    assert_eq!(buttons.len(), 1);
+    assert_eq!(buttons[0]["label"], "결정 보기");
+    assert_eq!(buttons[0]["url"], decision);
 
     let id = notice_row(&pool, "before-post", card.clone()).await;
     died(id, true).await;
@@ -1022,7 +1036,8 @@ async fn notice_cards_post_once_through_restart_refusal_and_lost_receipt_pg() {
             text.starts_with("`리뷰에 답해 주세요`\n**제목 password="),
             "{text}"
         );
-        assert!(text.contains("https://github.com/lab/repo/pull/7") && !text.contains(&hidden));
+        assert!(text.contains(body) && !text.contains(&hidden));
+        assert!(text.contains(&format!("[결정 보기](<{decision}>)")));
         died(id, true).await;
         assert_eq!(status_after(&pool, &registry, id).await, "sent");
         assert_eq!(posts(), before + 2, "the text is not sent again");
@@ -1074,9 +1089,18 @@ async fn a_merge_card_keeps_every_item_through_edits_deletion_and_restart_pg() {
     };
     let links = |body: &serde_json::Value| -> Vec<u64> {
         let parts = body["components"][0]["components"].as_array().unwrap();
-        let urls = parts
-            .iter()
-            .filter_map(|by| by["accessory"]["url"].as_str());
+        let first = &parts[1]["accessory"];
+        assert_eq!(first["label"], "PR 보기");
+        let rest = parts[2..].iter().map(|part| {
+            assert_eq!(part["type"], 10);
+            let text = part["content"].as_str().unwrap();
+            text.split_once("[PR 보기](<")
+                .unwrap()
+                .1
+                .strip_suffix(">)")
+                .unwrap()
+        });
+        let urls = std::iter::once(first["url"].as_str().unwrap()).chain(rest);
         urls.map(|url| url.rsplit('/').next().unwrap().parse().unwrap())
             .collect()
     };
