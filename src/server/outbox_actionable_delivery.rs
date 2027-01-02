@@ -4,7 +4,7 @@ use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
 use crate::services::chat::outbound::send_gate::ManualDeliveryAttempt;
 use crate::services::chat::status::HealthRegistry;
-use session_notice::deliver_with_bot;
+use session_notice::{deliver_with_bot, routine_thread_owner};
 
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
@@ -146,37 +146,6 @@ pub(super) async fn deliver(
     )
     .await
     .into()
-}
-
-async fn routine_thread_owner(
-    registry: &HealthRegistry,
-    pg_pool: &PgPool,
-    row: &PendingMessageOutboxRow,
-) -> Result<Option<String>, (String, String)> {
-    if row.source != "routine-runtime"
-        || row.bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
-    {
-        return Ok(None);
-    }
-    let Some(thread) = row
-        .target
-        .strip_prefix("channel:")
-        .and_then(|id| id.parse::<u64>().ok())
-    else {
-        return Ok(None);
-    };
-    match crate::services::routines::discord_log::routine_thread_delivery_bot(
-        pg_pool, registry, thread,
-    )
-    .await
-    {
-        None => Ok(None),
-        Some(Ok(owner)) => Ok(Some(owner)),
-        Some(Err(unread)) if unread.transient => {
-            Err(("503 Service Unavailable".into(), unread.message))
-        }
-        Some(Err(unread)) => Err(("422 Unprocessable Entity".into(), unread.message)),
-    }
 }
 
 pub(super) fn failure_action(
