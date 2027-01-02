@@ -97,8 +97,8 @@ function subscribeToSeoulDate(notify: () => void) {
   };
 }
 
-function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, language, tr }: {
-  query: UseQueryResult<Board, unknown>; projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr;
+function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, language, tr, connected, online, locked }: {
+  query: UseQueryResult<Board, unknown>; projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr; connected: boolean; online: boolean; locked: boolean;
 }) {
   const client = useQueryClient();
   const project = useProject(projectId).data;
@@ -132,7 +132,7 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
           <Drawer open onClose={close} ariaLabel={label} width="min(520px, 100vw)">
             <div className="-mt-1 mb-1 flex justify-end"><IconButton key={selectedId} autoFocus variant="ghost" size="sm" icon={<X aria-hidden />} label={tr("상세 닫기", "Close details")} onClick={close} /></div>
             <CardBoundary key={selectedId} name={tr("일감 내용", "the item")} isKo={language === "ko"}>
-              <ProjectItemPanel project={project} id={selectedId} listed={board?.items.find((item) => item.id === selectedId)} today={today} language={language} tr={tr} />
+              <ProjectItemPanel project={project} id={selectedId} listed={board?.items.find((item) => item.id === selectedId)} today={today} language={language} tr={tr} connected={connected} online={online} locked={locked} />
             </CardBoundary>
           </Drawer>
         ) : null}
@@ -245,7 +245,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
             <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("일감", "items")} isKo={isKo}>
               {view === "timeline" ? <ProjectTimeline project={project} tr={tr} />
                 : view === "pipeline" ? <PipelineEditor key={project.id} project={project} locked={locked} isKo={isKo} tr={tr} />
-                : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
+                : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} connected={wsConnected} online={online} locked={locked} />}
             </CardBoundary>
             {view === "pipeline" ? (
               <CardBoundary name={tr("정의 이력", "the definition history")} isKo={isKo}><PipelineHistory projectId={id} isKo={isKo} tr={tr} /></CardBoundary>
