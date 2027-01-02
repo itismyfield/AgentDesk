@@ -52,13 +52,13 @@ pub struct ChannelPublication {
     pub reply_bot_user_id: u64,
 }
 
-const LEGACY_PICKUPS: [&str; 3] = ["pickle", "pickle-b", "muse"];
+const BUILTIN_PICKUPS: [&str; 4] = ["pickle", "pickle-b", "muse", "gemini"];
 
 pub fn pull_services() -> Vec<&'static str> {
-    let mut services = LEGACY_PICKUPS.to_vec();
+    let mut services = BUILTIN_PICKUPS.to_vec();
     if let Some(boot) = BOOT.get() {
         services.extend(boot.config.bindings.iter().filter_map(|b| {
-            (b.writer_user_id.is_some() && !LEGACY_PICKUPS.contains(&b.service.as_str()))
+            (b.writer_user_id.is_some() && !BUILTIN_PICKUPS.contains(&b.service.as_str()))
                 .then_some(b.service.as_str())
         }));
     }
@@ -69,13 +69,23 @@ pub fn is_pull(service: &str) -> bool {
     pull_services().contains(&service)
 }
 
+pub fn request_timeout_secs(service: &str, personal: bool) -> i32 {
+    if service == "gemini" {
+        7200
+    } else if personal {
+        2400
+    } else {
+        600
+    }
+}
+
 impl RemoteBinding {
     pub fn personal(&self) -> bool {
         self.service == "grokbot" || self.pickup()
     }
 
     fn pickup(&self) -> bool {
-        self.writer_user_id.is_some() || LEGACY_PICKUPS.contains(&self.service.as_str())
+        self.writer_user_id.is_some() || BUILTIN_PICKUPS.contains(&self.service.as_str())
     }
 
     pub fn admits_writer(&self, author: u64, owner: Option<u64>) -> bool {
@@ -124,6 +134,11 @@ impl RemoteBinding {
             "grokbot" => writer.is_none() && bot == Some(service),
             "pickle" | "muse" => (writer.is_none() || writer == owner) && bot == Some(service),
             "pickle-b" => writer.is_some() && writer != owner && bot == Some("pickle"),
+            "gemini" => {
+                (writer.is_none() || writer == owner)
+                    && bot.is_some_and(crate::domain::bot_role::is_valid_bot_name)
+                    && self.publication.is_none()
+            }
             _ if writer.is_some() => {
                 let name = service.replace('-', "");
                 service.starts_with(|c: char| c.is_ascii_lowercase())
