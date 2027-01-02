@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use super::etag::revalidated;
 use super::request_actor::{
-    DashboardState, OriginRule, SignedIn, require_connected, same_origin, signed_in,
+    DashboardState, DeviceUser, OriginRule, Presented, SignedIn, require_connected, same_origin,
+    signed_in,
 };
 use super::respond::{
     cursor_position, database_unavailable, default_limit, next_cursor, page_limit, refusal,
@@ -121,12 +122,13 @@ fn personal(session: Option<SignedIn>, mut response: Response) -> AppResult<Resp
 
 pub(super) async fn list(
     State(state): State<DashboardState>,
+    device: Option<Extension<DeviceUser>>,
     headers: HeaderMap,
     query: Result<Query<InboxQuery>, QueryRejection>,
 ) -> AppResult<Response> {
     let query = strict_query(query)?;
     let limit = page_limit(query.limit)?;
-    let session = signed_in(&state, &headers).await?;
+    let session = signed_in(&state, Presented::new(&headers, device)).await?;
     let who = viewer(&session);
     let scope = json!([query.status.lifecycle(), who]);
     let before = cursor_position(&scope, query.cursor.as_deref())?;
@@ -152,10 +154,12 @@ pub(super) async fn list(
 
 pub(super) async fn detail(
     State(state): State<DashboardState>,
+    device: Option<Extension<DeviceUser>>,
     headers: HeaderMap,
     Path(request_id): Path<String>,
 ) -> AppResult<Response> {
-    let (_, session, decision) = visible(&state, &headers, &request_id).await?;
+    let (_, session, decision) =
+        visible(&state, Presented::new(&headers, device), &request_id).await?;
     personal(
         session,
         revalidated(&headers, DecisionDetailResponse { decision })?,
@@ -164,11 +168,11 @@ pub(super) async fn detail(
 
 async fn visible(
     state: &DashboardState,
-    headers: &HeaderMap,
+    presented: Presented<'_>,
     request_id: &str,
 ) -> AppResult<(Uuid, Option<SignedIn>, Entry)> {
     let id = Uuid::try_parse(request_id).map_err(|_| not_found())?;
-    let session = signed_in(state, headers).await?;
+    let session = signed_in(state, presented).await?;
     let entry = inbox::detail(state.pool()?, id, viewer(&session))
         .await
         .map_err(database_unavailable)?
@@ -186,7 +190,7 @@ pub(super) async fn image(
 ) -> AppResult<Response> {
     use axum::http::header;
     use axum::response::IntoResponse;
-    let (id, session, _) = visible(&state, &headers, &request_id).await?;
+    let (id, session, _) = visible(&state, Presented::from(&headers), &request_id).await?;
     if index >= crate::services::chat::decisions::images::COUNT {
         return Err(not_found());
     }
@@ -288,12 +292,14 @@ pub(super) enum Selection {
 pub(super) async fn select(
     State(state): State<DashboardState>,
     Extension(origin): Extension<OriginRule>,
+    device: Option<Extension<DeviceUser>>,
     headers: HeaderMap,
     Path(request_id): Path<String>,
     body: Result<Json<Selection>, JsonRejection>,
 ) -> AppResult<Response> {
-    same_origin(&origin, &headers)?;
-    let owner = require_connected(&state, &headers, false).await?;
+    let presented = Presented::new(&headers, device);
+    same_origin(&origin, presented)?;
+    let owner = require_connected(&state, presented, false).await?;
     let answer = record_selection(&state, &owner, &request_id, body).await;
     Ok(owner.answer(answer))
 }
@@ -359,12 +365,14 @@ pub(super) struct Opinion {
 pub(super) async fn opine(
     State(state): State<DashboardState>,
     Extension(origin): Extension<OriginRule>,
+    device: Option<Extension<DeviceUser>>,
     headers: HeaderMap,
     Path(request_id): Path<String>,
     body: Result<Json<Opinion>, JsonRejection>,
 ) -> AppResult<Response> {
-    same_origin(&origin, &headers)?;
-    let owner = require_connected(&state, &headers, false).await?;
+    let presented = Presented::new(&headers, device);
+    same_origin(&origin, presented)?;
+    let owner = require_connected(&state, presented, false).await?;
     let answer = record_opinion(&state, &owner, &request_id, body).await;
     Ok(owner.answer(answer))
 }

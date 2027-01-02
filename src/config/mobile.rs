@@ -1,12 +1,14 @@
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum MobileAccess {
     #[default]
     None,
     Read,
+    Talk,
+    Manage,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]

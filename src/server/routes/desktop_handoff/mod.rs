@@ -746,7 +746,13 @@ async fn ask_to_prepare(state: &AppState, card: &Value, failure: &Value) -> bool
     let raw = payload.to_string().into();
     let caller = HumanInputCaller::CompletedHandoff;
     let target = Path(agent.to_owned());
-    let sent = deliver_turn_input(caller, State(state.clone()), target, HeaderMap::new(), raw);
+    let sent = deliver_turn_input(
+        caller.into(),
+        State(state.clone()),
+        target,
+        HeaderMap::new(),
+        raw,
+    );
     resume_status(sent.await, &payload["channel_id"]).0 == "delivered"
 }
 
@@ -957,7 +963,8 @@ async fn complete(
                 let headers = HeaderMap::new();
                 let raw = payload.to_string().into();
                 let send =
-                    deliver_turn_input(caller, State(state.clone()), target, headers, raw).await;
+                    deliver_turn_input(caller.into(), State(state.clone()), target, headers, raw)
+                        .await;
                 let retryable = send.0.is_server_error();
                 let outcome = resume_status(send, &payload["channel_id"]);
                 if retryable && outcome.0 == "failed" {
