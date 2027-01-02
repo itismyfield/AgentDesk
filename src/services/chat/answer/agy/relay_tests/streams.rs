@@ -5572,7 +5572,7 @@ async fn provider_generation_error_body_fails_without_raw_english_across_all_dia
 }
 
 #[tokio::test]
-async fn routine_answer_retries_once_in_same_session_without_re_running_tools() {
+async fn routine_answer_retries_once_in_same_session_and_aborts_on_tool_call() {
     use crate::services::chat::agy_delivery::recovery_tests::seal_with_inputs;
 
     async fn routine_turn(
@@ -5797,7 +5797,12 @@ async fn routine_answer_retries_once_in_same_session_without_re_running_tools() 
                         .await;
                     let cancel = agent.frame().await;
                     assert_eq!(cancel["method"], "session/cancel", "{dialect:?} {cancel}");
-                    agent.reply(id2, json!({"stopReason": "cancelled"})).await;
+                    if dialect == Dialect::Agy {
+                        agent.say("already ran before cancel").await;
+                        agent.end(id2).await;
+                    } else {
+                        agent.reply(id2, json!({"stopReason": "cancelled"})).await;
+                    }
                 })
                 .await
                 .unwrap();
@@ -5811,6 +5816,16 @@ async fn routine_answer_retries_once_in_same_session_without_re_running_tools() 
                     seal_with_inputs(stream.root.path(), &prompt, None, &routine_inputs);
                 assert_eq!(outcome, TerminalOutcome::Failed, "{dialect:?}");
                 assert!(to_post.is_empty(), "{dialect:?} {to_post:?}");
+                let (body, footer) = shown(&journal);
+                assert!(
+                    body.is_none_or(|b| !b.contains("already ran before cancel")),
+                    "{dialect:?} {body:?}"
+                );
+                assert!(
+                    footer.starts_with("-# 답변 실행 실패")
+                        && footer.contains("한 번 다시 시도했지만 최종 실패"),
+                    "{dialect:?} {footer}"
+                );
                 assert!(
                     !journal["live"]["cards"].to_string().contains("rm -rf"),
                     "{dialect:?}"

@@ -9,12 +9,12 @@ stateDiagram-v2
     state "기존 카드에 종결 표시" as Shown
     Ready --> Pending : Accept / 기존 입력 한 번 수용
     Pending --> Pending : Restart / 답 확인 전 상태 유지
-    Pending --> Retrying : StartAnswerRetry / 생성 오류 시 권한 거절·도구 차단 답 전용 1회 재시도
-    Retrying --> Evidence : FinishAnswerRetry / 1회 재시도 성공 또는 최종 실패 근거 저장
+    Pending --> Retrying : StartAnswerRetry / 생성 오류 시 권한 거절·도구 감지 중단 조건으로 답만 1회 재시도
+    Retrying --> Evidence : FinishAnswerRetry or AbortRetryOnTool / 1회 재시도 완료·실패 또는 도구 감지 즉시 중단 실패 근거 저장
     Pending --> Evidence : CompleteFirst or FailWithoutRetry / 첫 시도 완료 또는 비재시도 실패
     Evidence --> Evidence : Duplicate or Restart / 같은 근거 유지
     Evidence --> Normal : Project / 완료 정산(재시도 시 retry_count·attempts 반영)
     Evidence --> Failed : Project / 실패 종결(retry_count·attempts·1회성 pause_reason 반영)
     Failed --> Shown : Render / 기존 카드 결과 변경
-    Failed --> Failed : Restart / 새 예약 입력 및 도구 재호출 없음
+    Failed --> Failed : Restart / 새 예약 입력 및 추가 재시도 없음
     Shown --> Shown : Duplicate or Restart / 기존 게시 기록 유지
