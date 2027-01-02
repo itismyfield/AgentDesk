@@ -108,7 +108,9 @@ pub async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &Provide
         return;
     };
     let token = &shared.token_hash;
-    super::owner_execution::prepare_queued(shared.pg_pool.as_ref(), provider, &channels).await;
+    let pool = shared.pg_pool.as_ref();
+    let reads = super::owner_execution::read_limit(pool);
+    super::owner_execution::prepare_queued(pool, provider, &channels, &reads).await;
     for (channel, http) in ready {
         let Ok(Some(snapshot)) = read_channel_queue(provider, token, channel) else {
             continue;
@@ -140,31 +142,15 @@ pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKi
             .into_iter()
             .filter(|channel| shared.restart_work_in_scope(*channel, RestartWork::Owner))
             .collect();
-        super::owner_execution::prepare_queued(shared.pg_pool.as_ref(), provider, &channels).await;
-        #[cfg(windows)]
-        let (native, ordinary) = (Vec::new(), channels.iter().copied().collect::<Vec<_>>());
-        #[cfg(unix)]
-        let owners = shared.restart.native_channel_owners.get();
-        #[cfg(unix)]
-        let (native, ordinary): (Vec<_>, Vec<_>) = channels.iter().copied().partition(|channel| {
-            *provider == ProviderKind::Claude
-                && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
-                    || owners.is_some_and(|owners| owners.knows(channel.get())))
-        });
+        let pool = shared.pg_pool.as_ref();
+        let reads = &super::owner_execution::read_limit(pool);
         let recover = |channel| async move {
+            super::owner_execution::prepare_queued(pool, provider, &[channel].into(), reads).await;
             crate::services::chat::input::start::provider_dispatch::owner_recover(shared, channel)
                 .await;
             shared.finish_restart_work(channel, RestartWork::Owner);
         };
-        futures::future::join(
-            futures::future::join_all(native.into_iter().map(recover)),
-            async {
-                for channel in ordinary {
-                    recover(channel).await;
-                }
-            },
-        )
-        .await;
+        futures::future::join_all(channels.iter().copied().map(recover)).await;
         for channel in shared.remaining_restart_work(RestartWork::Owner) {
             shared.finish_restart_work(channel, RestartWork::Owner);
         }
