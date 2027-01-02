@@ -383,36 +383,34 @@ async fn assert_destination_start(
     starts: &mut tokio::sync::mpsc::UnboundedReceiver<(u64, u64, bool)>,
 ) {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::chat::status::HostedReadyChannel;
     use crate::services::tui_o::{cutover::test_override, ownership};
 
+    assert!(
+        matches!(
+            shared.provider,
+            ProviderKind::Codex | ProviderKind::Antigravity
+        ),
+        "unexpected destination AI"
+    );
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     assert!(starts.try_recv().is_err());
-    let outcome = match shared.provider {
-        ProviderKind::Codex => {
-            let _host = HostedReadyChannel::codex_on(channel.get(), &local);
-            start_front_once(shared, http, channel).await
-        }
-        ProviderKind::Antigravity => {
-            let _enabled = crate::services::agy_acp::relay::steering_tests::enable();
-            let _host = crate::config::session_hosts::force_for_test(
-                Some(&local),
-                &[(channel.get(), &local)],
-            );
-            let _boot =
-                test_override::force_channels(&[(channel.get(), RuntimeHandoffKind::ClaudeTui)]);
-            let gate = ownership::gate(shared.provider.as_str());
-            gate.acquired();
-            crate::services::chat::agy_delivery::boot_recovery::scan_journal_custody(
-                &shared.provider,
-            )
-            .unwrap();
-            let result = start_front_once(shared, http, channel).await;
-            gate.lost();
-            result
-        }
-        _ => panic!("unexpected destination AI"),
-    };
+    crate::services::session_host::terminal_switch::restore_mode(
+        shared.pg_pool.as_ref().unwrap(),
+        channel.get(),
+    )
+    .await
+    .unwrap();
+    let _enabled = (shared.provider == ProviderKind::Antigravity)
+        .then(crate::services::agy_acp::relay::steering_tests::enable);
+    let _host =
+        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
+    let _boot = test_override::force_channels(&[(channel.get(), RuntimeHandoffKind::ClaudeTui)]);
+    let gate = ownership::gate(shared.provider.as_str());
+    gate.acquired();
+    crate::services::chat::agy_delivery::boot_recovery::scan_journal_custody(&shared.provider)
+        .unwrap();
+    let outcome = start_front_once(shared, http, channel).await;
+    gate.lost();
     assert_eq!(
         outcome,
         Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
