@@ -78,6 +78,7 @@ fn router_with_capture(
         creation_root,
         backend,
         cards: Default::default(),
+        opening: Default::default(),
     });
     let mut recovery = tokio::task::JoinSet::new();
     let wake = state
@@ -564,8 +565,46 @@ async fn create(
         .into_response())
 }
 
-async fn active(Extension(sessions): Extension<Sessions>) -> Json<Value> {
-    Json(json!({"active": sessions.live().len()}))
+async fn active_remote_cards(state: &AppState, desktop: &driver::Desktop) -> usize {
+    let Ok(dir) = desktop.path(driver::CARDS) else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut hashes = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(hash) = name.to_str() else {
+            continue;
+        };
+        if hash.len() == 64 && hex::decode_to_slice(hash, &mut [0; 32]).is_ok() {
+            hashes.push(hash.to_owned());
+        }
+    }
+    let Some(pool) = state.pg_pool_ref() else {
+        return hashes.len();
+    };
+    let mut count = 0;
+    for hash in hashes {
+        if !matches!(shared_config::remote_handoff(pool, &hash).await, Ok(None)) {
+            count += 1;
+        }
+    }
+    count
+}
+
+async fn active(
+    State(state): State<AppState>,
+    Extension(sessions): Extension<Sessions>,
+) -> Json<Value> {
+    let local = sessions.live().len();
+    let remote = active_remote_cards(&state, &sessions.desktop).await;
+    let viewing = usize::from(remote == 0 && sessions.desktop.viewing_active().await);
+    Json(json!({"active": local + remote.max(viewing)}))
 }
 
 fn link_origin(state: &AppState) -> Option<reqwest::Url> {
@@ -688,7 +727,9 @@ async fn open_screen(
 async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
     let asked = Instant::now();
     let limit = asked + forwarding::SCREEN_OPEN_TIMEOUT - std::time::Duration::from_secs(3);
+    let opening_guard = sessions.desktop.begin_open();
     let opening = async move {
+        let _opening = opening_guard;
         let waited = tokio::time::timeout_at(limit, sessions.desktop.cards.lock()).await;
         let mut cards = waited.map_err(|_| driver::still_preparing())?;
         if let Some(same) = cards
