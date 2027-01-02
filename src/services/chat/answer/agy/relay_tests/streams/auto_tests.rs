@@ -132,7 +132,7 @@ async fn check_streams(cwd: &Path) {
         assert_eq!(Dialect::named(request.provider.as_str()), Some(dialect));
         within(async {
             let mut stream=Stream::start_on(dialect,id,cwd).await;
-            let recorded=recorded_request(stream.relay.key,&request,None);
+            let recorded=recorded_request(stream.relay.key,&request,None,&[]);
             assert_eq!(recorded.cswap_account,profile.map(|_|"fixture"));
             let (done,seen)=stream.turn(recorded,async |agent:&mut Agent| {
                 agent.greet().await;

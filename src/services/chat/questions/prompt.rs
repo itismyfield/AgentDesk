@@ -88,7 +88,7 @@ impl Prompt {
         let mut terminal_only = false;
         let mut text = format!("{title}\n");
         for (at, (label, about)) in options.into_iter().enumerate() {
-            let (name, detail) = if window.owner.provider == ProviderKind::Antigravity.as_str()
+            let (name, detail) = if ProviderKind::stream_only_canonical_id(&window.owner.provider)
                 && !about.trim().is_empty()
             {
                 self.names
@@ -311,7 +311,7 @@ pub(crate) fn permission_prompt(
     let record = window.record.as_ref()?;
     if !window.folder_trust()
         || record.says("multiple prompts")
-        || !matches!(window.owner.provider.as_str(), "claude" | "codex")
+        || !ProviderKind::supports_tui_hosting_canonical_id(&window.owner.provider)
     {
         return None;
     }
@@ -367,7 +367,7 @@ pub(crate) fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let message = record.map_or("", |r| r.message());
     let choice = window.question.as_ref().map(|q| &q.request);
     let kind = match choice {
-        None if window.owner.provider == ProviderKind::Antigravity.as_str()
+        None if ProviderKind::stream_only_canonical_id(&window.owner.provider)
             && record.is_some_and(|r| r.kind == Some(Permission)) =>
         {
             return None;

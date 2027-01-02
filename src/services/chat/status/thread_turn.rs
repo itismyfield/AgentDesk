@@ -288,8 +288,7 @@ impl ThreadTurnRuntime {
             HostedLookup::Missing => HostedRecord::Legacy,
             _ => return Err("thread_host_unverified"),
         };
-        if *provider != ProviderKind::Antigravity && session_host::surface_policy::relayed(channel)
-        {
+        if !provider.stream_only() && session_host::surface_policy::relayed(channel) {
             return Ok(match record {
                 HostedRecord::Known(row) if row.state == HostedState::Bound => {
                     match session_host::registry::execution_ended(&row).await {
@@ -310,9 +309,7 @@ impl ThreadTurnRuntime {
             });
         let host = turn_host::for_turn(Some(pool), provider, channel, Some(&key)).await;
         match (record, host) {
-            (_, TurnHost::Refused(reason))
-                if cfg!(windows) && *provider == ProviderKind::Antigravity =>
-            {
+            (_, TurnHost::Refused(reason)) if cfg!(windows) && provider.stream_only() => {
                 Err(reason.reason_code())
             }
             #[cfg(unix)]
