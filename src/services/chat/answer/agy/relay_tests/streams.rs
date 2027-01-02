@@ -252,6 +252,7 @@ impl Stream {
             resume: Some(self.agent.session()),
             cancel: None,
             budget: WAIT_CAP,
+            project: false,
         }
     }
 
@@ -4127,6 +4128,279 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
             assert!(body.contains("finished") && body.matches("요청을 거절했어요").count() == refusals, "{body}");
         }).await;
     }
+}
+
+fn watch_cards(
+    channel: u64,
+    provider: &'static str,
+) -> (Arc<AtomicBool>, tokio::task::JoinHandle<()>) {
+    use crate::services::agent_protocol::choice::CHOICE_REQUESTS;
+    use crate::services::agy_acp::relay::launch::recorded_state_for;
+    use std::sync::atomic::Ordering;
+
+    let opened = Arc::new(AtomicBool::new(false));
+    let seen = opened.clone();
+    let mut requests = CHOICE_REQUESTS.subscribe();
+    requests.borrow_and_update();
+    let task = tokio::spawn(async move {
+        while requests.changed().await.is_ok() {
+            if recorded_state_for(channel, provider).is_some_and(|turn| turn.question.is_some()) {
+                seen.store(true, Ordering::SeqCst);
+            }
+        }
+    });
+    (opened, task)
+}
+
+fn assert_headless_refusal(frame: &Value, id: &str, deny: Option<&str>, needle: &str, cwd: &str) {
+    assert_eq!(frame["id"], id);
+    let expected = match deny {
+        Some(opt) => json!({"outcome": "selected", "optionId": opt}),
+        None => json!({"outcome": "cancelled"}),
+    };
+    assert_eq!(frame["result"]["outcome"], expected, "{frame}");
+    let reason = frame["result"]["_meta"]["reason"]
+        .as_str()
+        .expect("missing refusal reason");
+    assert!(reason.contains(needle) && reason.contains(cwd), "{reason}");
+    assert_eq!(frame["result"]["_meta"]["allowedWorkingDirectory"], cwd);
+}
+
+#[tokio::test]
+async fn headless_project_permissions_reject_immediately_with_reason_and_keep_human_cards() {
+    use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+    use crate::services::agy_acp::relay::launch::recorded_state_for;
+    use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
+    use crate::services::chat::agy_delivery::producer::recorded_request;
+    use std::sync::atomic::Ordering;
+
+    let make_raw = |dialect: Dialect, cwd: &Path| ProviderTurnRequest {
+        provider: dialect.provider(),
+        prompt: "project work".into(),
+        system_prompt: None,
+        tool_policy: ToolPolicy::default(),
+        model: None,
+        effort: None,
+        fast: None,
+        compact_percent: None,
+        env: Vec::new(),
+        code_mode: None,
+        working_directory: cwd.to_owned(),
+        timeout: WAIT_CAP,
+        auth_overlay: ProviderAuthOverlay::default_for(dialect.provider()),
+    };
+    let opt = |kind: &str, id: &str| json!({"kind": kind, "optionId": id});
+    let exec = |id: &str| json!({"toolCallId": id, "kind": "execute", "rawInput": {"command": "ls /outside"}});
+    for (offset, dialect, tool_call, options, deny, needle) in [
+        (
+            1_u64,
+            Dialect::Claude,
+            exec("c1"),
+            vec![
+                opt("allow_once", "allow-once"),
+                opt("reject_once", "reject"),
+            ],
+            Some("reject"),
+            "ls /outside",
+        ),
+        (
+            2,
+            Dialect::Codex,
+            exec("c2"),
+            vec![
+                opt("allow_once", "accept"),
+                opt("reject_once", "decline"),
+                opt("reject_once", "cancel"),
+            ],
+            Some("decline"),
+            "ls /outside",
+        ),
+        (
+            3,
+            Dialect::Agy,
+            exec("c3"),
+            vec![
+                opt("allow_once", "allow-once"),
+                opt("reject_once", "reject"),
+            ],
+            Some("reject"),
+            "ls /outside",
+        ),
+        (
+            4,
+            Dialect::Claude,
+            json!({"toolCallId": "p1", "kind": "switch_mode"}),
+            vec![opt("allow_once", "exit-plan-bypass")],
+            None,
+            "switch_mode",
+        ),
+    ] {
+        within(async {
+            let channel = 8_834_710 + offset;
+            let mut stream = Stream::with_gate(
+                dialect,
+                channel,
+                Path::new("/tmp"),
+                Arc::new(OwnershipGate::default()),
+            )
+            .await;
+            let cwd = stream.relay.launch.cwd().to_str().unwrap().to_owned();
+            let raw = make_raw(dialect, stream.relay.launch.cwd());
+            let inputs = vec![format!("project-run:{}", Uuid::new_v4())];
+            let request = recorded_request(stream.relay.key, &raw, None, &inputs);
+            assert!(request.project);
+            let (opened_card, watcher) = watch_cards(channel, dialect.id());
+            let (done, seen) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.open().await;
+                    let sid = agent.session();
+                    agent
+                        .peer
+                        .send(json!({"jsonrpc":"2.0","id":"perm","method":"session/request_permission","params":{"sessionId":sid,"options":options,"toolCall":tool_call}}))
+                        .await;
+                    let frame = tokio::time::timeout(Duration::from_secs(2), agent.frame())
+                        .await
+                        .expect("expected immediate refusal without card wait");
+                    assert_headless_refusal(&frame, "perm", deny, needle, &cwd);
+                    assert!(
+                        recorded_state_for(channel, dialect.id())
+                            .is_none_or(|turn| turn.question.is_none())
+                    );
+                    agent.say("continued in allowed cwd").await;
+                    agent.end(id).await;
+                })
+                .await;
+            watcher.abort();
+            done.unwrap();
+            assert!(!opened_card.load(Ordering::SeqCst), "{dialect:?}");
+            let prompt = snapshot(&stream.relay, stream.relay.key);
+            assert!(prompt.completed() && !prompt.permission_timeout());
+            assert_eq!(seen.terminal.as_deref(), Some("continued in allowed cwd"));
+        })
+        .await;
+    }
+
+    within(async {
+        let channel = 8_834_715;
+        let mut stream = Stream::with_gate(
+            Dialect::Claude,
+            channel,
+            Path::new("/tmp"),
+            Arc::new(OwnershipGate::default()),
+        )
+        .await;
+        let raw = make_raw(Dialect::Claude, stream.relay.launch.cwd());
+        let request = recorded_request(stream.relay.key, &raw, None, &[]);
+        assert!(!request.project);
+        let (done, seen) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                let sid = agent.session();
+                agent
+                    .peer
+                    .send(json!({"jsonrpc":"2.0","id":"human-perm","method":"session/request_permission","params":{"sessionId":sid,"options":[opt("allow_once","allow-once"),opt("reject_once","reject")],"toolCall":exec("h1")}}))
+                    .await;
+                until(|| {
+                    recorded_state_for(channel, Dialect::Claude.id())
+                        .is_some_and(|turn| turn.question.is_some())
+                })
+                .await;
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), agent.frame())
+                        .await
+                        .is_err()
+                );
+                let current = recorded_state_for(channel, Dialect::Claude.id()).unwrap();
+                current.permission_shown();
+                assert!(current.pick("deny".into(), || {}).is_some());
+                let frame = agent.frame().await;
+                assert_eq!(frame["id"], "human-perm");
+                assert_eq!(
+                    frame["result"],
+                    json!({"outcome": {"outcome": "selected", "optionId": "reject"}})
+                );
+                agent.say("human denied").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        assert_eq!(seen.terminal.as_deref(), Some("human denied"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn recovered_headless_project_turn_still_rejects_permissions_without_card() {
+    use std::sync::atomic::Ordering;
+
+    within(async {
+        let channel = 8_834_716;
+        let mut stream = Stream::with_gate(
+            Dialect::Claude,
+            channel,
+            Path::new("/tmp"),
+            Arc::new(OwnershipGate::default()),
+        )
+        .await;
+        let authority = (stream.gate.as_ref(), stream.epoch);
+        let (relay, agent) = (&stream.relay, &mut stream.agent);
+        let cwd = relay.launch.cwd().to_str().unwrap().to_owned();
+        let source = (relay.launch.dir(), relay.launch.header(), relay.key);
+        let written = Arc::new(Notify::new());
+        let mut seen = Observation {
+            written: Some(written.clone()),
+            ..Observation::default()
+        };
+        let request = RecordedRequest {
+            project: true,
+            ..relay.request(None)
+        };
+        let prompt = tokio::select! {
+            done = prompt_recorded(&relay.launch, request, authority, &mut seen) =>
+                panic!("the first driver ended early: {done:?}"),
+            id = async {
+                let id = agent.open().await;
+                written.notified().await;
+                id
+            } => id,
+        };
+        let open = snapshot(relay, relay.key);
+        assert!(open.terminal.is_none());
+        stream.gate.lost();
+        let authority = (stream.gate.as_ref(), stream.gate.acquired());
+        let (opened_card, watcher) = watch_cards(channel, Dialect::Claude.id());
+        let mut observer = Observation::default();
+        let recover = async {
+            loop {
+                if let Some(done) = recover_prompt(source, &open, None, authority, &mut observer)
+                    .await
+                    .unwrap()
+                {
+                    break done;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let drive = async {
+            let sid = agent.session();
+            agent
+                .peer
+                .send(json!({"jsonrpc":"2.0","id":"rec-perm","method":"session/request_permission","params":{"sessionId":sid,"options":[{"kind":"allow_once","optionId":"allow-once"},{"kind":"reject_once","optionId":"reject"}],"toolCall":{"toolCallId":"rec-1","kind":"execute","rawInput":{"command":"ls /outside"}}}}))
+                .await;
+            let frame = tokio::time::timeout(Duration::from_secs(2), agent.frame())
+                .await
+                .expect("expected immediate refusal after recovery");
+            assert_headless_refusal(&frame, "rec-perm", Some("reject"), "ls /outside", &cwd);
+            agent.say("recovered and continued").await;
+            agent.end(prompt).await;
+        };
+        let (done, ()) = tokio::join!(recover, drive);
+        watcher.abort();
+        assert!(!opened_card.load(Ordering::SeqCst));
+        assert!(done.completed() && !done.permission_timeout());
+        assert_eq!(done.output.body, "recovered and continued");
+    })
+    .await;
 }
 
 async fn asks_with_visible_actions(agent: &mut Agent) {
