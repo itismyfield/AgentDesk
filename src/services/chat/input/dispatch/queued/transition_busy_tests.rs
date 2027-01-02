@@ -1321,14 +1321,21 @@ async fn queued_before_self_delivery_routes_at_the_front_then_starts_once_pg() {
     assert!(starts.try_recv().is_err());
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg() {
+#[derive(Clone, Copy, Debug)]
+enum WatchedHoldKind {
+    UnstartedReceipt,
+    WriterBlocked,
+    DeferredOpenRoute,
+    StaleSessionOwners,
+}
+
+async fn assert_watched_hold_waits_for_route_change_pg(kind: WatchedHoldKind) {
     use crate::db::intake_outbox as outbox;
     use crate::services::chat::queue::cancel_backstop_test_support::{
         run_owner_wake_for_tests, set_owner_wake_for_tests,
     };
     use crate::services::chat::queue::input_owner::drive::{Drive, wake};
-    use crate::services::cluster::intake_router_hook::owner_record::custody;
+    use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct WakeReset(ChannelId);
@@ -1338,8 +1345,23 @@ async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg()
         }
     }
 
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut f = Fixture::new(8_093_400).await;
+    let (channel_id, raw) = match kind {
+        WatchedHoldKind::UnstartedReceipt => (8_093_400, routed_original()),
+        WatchedHoldKind::WriterBlocked => (8_093_450, item(8_093_451)),
+        WatchedHoldKind::DeferredOpenRoute => (8_093_500, item(8_093_501)),
+        WatchedHoldKind::StaleSessionOwners => (8_093_600, item(8_093_601)),
+    };
+    let mut f = Fixture::new(channel_id).await;
+    let _routing = matches!(
+        kind,
+        WatchedHoldKind::DeferredOpenRoute | WatchedHoldKind::StaleSessionOwners
+    )
+    .then(|| {
+        crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "ADK_INTAKE_ROUTING_MODE",
+            "enforce".as_ref(),
+        )
+    });
     f.shared
         .http
         .cached_bot_token
@@ -1368,10 +1390,63 @@ async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg()
         Ok(IntakeExecution::Executed)
     });
 
-    let raw = routed_original();
     f.enqueue(raw.clone()).await;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let id = stage_routed(&f, &local, None).await;
+    let pool = f.shared.pg_pool.as_ref().unwrap().clone();
+    let mut staged_id = None;
+    let mut foreign = None;
+    let mut open_route_id = None;
+    match kind {
+        WatchedHoldKind::UnstartedReceipt => {
+            staged_id = Some(stage_routed(&f, &local, None).await);
+        }
+        WatchedHoldKind::WriterBlocked => {
+            foreign = Some(
+                crate::services::tui_o::cutover::test_override::force_foreign(
+                    &[(
+                        channel_id,
+                        crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+                    )],
+                    "remote-node",
+                ),
+            );
+        }
+        WatchedHoldKind::DeferredOpenRoute => {
+            register_routing_agent(&f).await;
+            let mut payload = output::tests::payload(&f.channel.to_string(), "8093502", &local);
+            payload.provider = f.provider.as_str().into();
+            let id = outbox::insert_pending(&pool, &payload, 1, None)
+                .await
+                .unwrap();
+            let open =
+                outbox::claim_pending_for_target(&pool, &local, f.provider.as_str(), "worker")
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(open.id, id);
+            assert!(
+                outbox::mark_accepted(&pool, open.id, "worker")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                outbox::mark_spawned(&pool, open.id, "worker")
+                    .await
+                    .unwrap()
+            );
+            open_route_id = Some(id);
+        }
+        WatchedHoldKind::StaleSessionOwners => {
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
+                 VALUES ('stale-owner-8093600', 'codex', $1, 'stale-node', 'idle', NOW())",
+            )
+            .bind(f.channel.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
 
     let attempts = Arc::new(AtomicUsize::new(0));
     let (pass_tx, mut pass_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1404,57 +1479,225 @@ async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg()
     wake(drive.clone());
     let (count, err) = tokio::time::timeout(Duration::from_secs(5), pass_rx.recv())
         .await
-        .expect("first unstarted-receipt pass completes")
+        .expect("first watched-hold pass completes")
         .expect("pass channel open");
-    assert_eq!(count, 1);
+    assert_eq!(count, 1, "{kind:?}");
     assert!(
         err.as_deref()
             .is_some_and(|detail| detail.contains("owner_front_not_admitted")),
-        "unexpected first pass outcome: {err:?}"
+        "{kind:?}: unexpected first pass outcome: {err:?}"
     );
-    assert!(f.shared.restart.queue_release_waits.contains_key(&channel));
-    assert!(starts.try_recv().is_err());
-    assert_eq!(f.items().await.len(), 1);
+    assert!(
+        f.shared.restart.queue_release_waits.contains_key(&channel),
+        "{kind:?}: release watch must be armed"
+    );
+    assert!(starts.try_recv().is_err(), "{kind:?}");
+    assert_eq!(f.items().await.len(), 1, "{kind:?}");
 
     let repeated = tokio::time::timeout(Duration::from_secs(4), pass_rx.recv()).await;
     assert!(
         repeated.is_err(),
-        "unchanged unstarted receipt must not recheck in a loop: {repeated:?}"
+        "{kind:?}: unchanged watched hold must not recheck in a loop: {repeated:?}"
     );
-    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(attempts.load(Ordering::SeqCst), 1, "{kind:?}");
 
-    let pool = f.shared.pg_pool.as_ref().unwrap();
-    assert!(
-        custody::promote(pool, id, &local, None, custody::SwitchReadiness::Wait)
+    match kind {
+        WatchedHoldKind::UnstartedReceipt => {
+            let id = staged_id.unwrap();
+            assert!(
+                custody::promote(&pool, id, &local, None, custody::SwitchReadiness::Wait)
+                    .await
+                    .unwrap()
+            );
+            let row =
+                outbox::claim_pending_for_target(&pool, &local, f.provider.as_str(), "worker")
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(row.id, id);
+            f.writer
+                .get_or_init(|| ready_delivery_writer(&pool, &row))
+                .await;
+            assert!(
+                outbox::mark_accepted(&pool, row.id, "worker")
+                    .await
+                    .unwrap()
+            );
+            assert!(outbox::mark_spawned(&pool, row.id, "worker").await.unwrap());
+        }
+        WatchedHoldKind::WriterBlocked => {
+            drop(foreign.take());
+            sqlx::query(
+                "INSERT INTO sessions (session_key, channel_id, provider, status)
+                 VALUES ('writer-released-8093450', $1, 'codex', 'idle')",
+            )
+            .bind(channel.to_string())
+            .execute(&pool)
             .await
-            .unwrap()
-    );
-    let row = outbox::claim_pending_for_target(pool, &local, f.provider.as_str(), "worker")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.id, id);
-    f.writer
-        .get_or_init(|| ready_delivery_writer(pool, &row))
-        .await;
-    assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
-    assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
+            .unwrap();
+        }
+        WatchedHoldKind::DeferredOpenRoute => {
+            let id = open_route_id.unwrap();
+            assert!(outbox::mark_done(&pool, id, "worker").await.unwrap());
+        }
+        WatchedHoldKind::StaleSessionOwners => {
+            sqlx::query(
+                "UPDATE sessions SET status = 'disconnected' WHERE session_key = 'stale-owner-8093600'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
 
     let started = tokio::time::timeout(Duration::from_secs(5), starts.recv())
         .await
         .expect("released route wakes and starts the queued front");
     assert_eq!(
         started,
-        Some((channel.get(), raw.message_id.get(), Some(id)))
+        Some((channel.get(), raw.message_id.get(), staged_id)),
+        "{kind:?}"
     );
-    assert!(starts.try_recv().is_err());
+    if !matches!(kind, WatchedHoldKind::UnstartedReceipt) {
+        let (second_count, second_err) =
+            tokio::time::timeout(Duration::from_secs(5), pass_rx.recv())
+                .await
+                .expect("second pass completes after route change")
+                .expect("pass channel open");
+        assert_eq!(second_count, 2, "{kind:?}");
+        assert!(second_err.is_none(), "{kind:?}: {second_err:?}");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "{kind:?}");
+    }
+    assert!(starts.try_recv().is_err(), "{kind:?}");
     let settled = tokio::time::timeout(Duration::from_secs(5), async {
         while !f.items().await.is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
-    assert!(settled.is_ok(), "started front leaves the queue");
+    assert!(settled.is_ok(), "{kind:?}: started front leaves the queue");
     drop(hub);
     f.shared.mailboxes.remove_fixture_for_test(channel);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    for kind in [
+        WatchedHoldKind::UnstartedReceipt,
+        WatchedHoldKind::WriterBlocked,
+        WatchedHoldKind::DeferredOpenRoute,
+        WatchedHoldKind::StaleSessionOwners,
+    ] {
+        assert_watched_hold_waits_for_route_change_pg(kind).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unwatched_blocked_hold_keeps_recheck_without_release_watch() {
+    use crate::services::chat::queue::input_owner::drive::{Drive, wake};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
+    let _routing = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "ADK_INTAKE_ROUTING_MODE",
+        "enforce".as_ref(),
+    );
+    let _config = local_admission_config_after_shared_test_env_lock(root.path());
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let channel_id = 8_093_700;
+    let _hosted = HostedReadyChannel::codex_on(channel_id, &local);
+    let channel = ChannelId::new(channel_id);
+    let mut shared =
+        crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(None);
+    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+    Arc::get_mut(&mut shared).unwrap().owner_wake = |_, _| {};
+    shared.settings.write().await.provider = ProviderKind::Codex;
+    shared
+        .http
+        .cached_bot_token
+        .set("r1-test-token".into())
+        .unwrap();
+    shared.restart.reconcile_done.store(true, Ordering::Relaxed);
+    chat::finish::native_prepare::fixtures::activate(&shared, root.path());
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .insert(channel, session(root.path()));
+    let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let http = Arc::new(
+        serenity::HttpBuilder::new("r1-test-token")
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let _rest = chat::state::test_rest::install(http);
+
+    let raw = item(8_093_701);
+    let mailbox = shared.mailbox(channel);
+    let persistence = chat::queue_persistence_context(&shared, &ProviderKind::Codex, channel);
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let input = ingress::original(&ProviderKind::Codex, channel, None, &raw).unwrap();
+    assert!(matches!(
+        input.admit(&mailbox).await,
+        chat::queue::input_owner::admission::Admission::Accepted(_)
+    ));
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let (pass_tx, mut pass_rx) = tokio::sync::mpsc::unbounded_channel();
+    let drive_shared = shared.clone();
+    let seen = attempts.clone();
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        mailbox,
+        channel: channel.get(),
+        settled: None,
+        notice: None,
+        handoff: Arc::new(move |front| {
+            let shared = drive_shared.clone();
+            let seen = seen.clone();
+            let pass_tx = pass_tx.clone();
+            Box::pin(async move {
+                let result = chat::input::start::start_idle_for_test(shared, channel, front).await;
+                let count = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                let error = result.as_ref().err().map(|e| e.as_str().to_owned());
+                let _ = pass_tx.send((count, error));
+                result
+            })
+        }),
+    });
+
+    wake(drive);
+    let (first_count, first_err) = tokio::time::timeout(Duration::from_secs(5), pass_rx.recv())
+        .await
+        .expect("first unwatched-blocked pass completes")
+        .expect("pass channel open");
+    assert_eq!(first_count, 1);
+    assert!(
+        first_err
+            .as_deref()
+            .is_some_and(|detail| detail.contains("owner_front_not_admitted")),
+        "unexpected first pass outcome: {first_err:?}"
+    );
+    assert!(
+        !shared.restart.queue_release_waits.contains_key(&channel),
+        "unwatched hold without a wake signal must not arm a duplicate release watch"
+    );
+
+    let (second_count, _) = tokio::time::timeout(Duration::from_secs(4), pass_rx.recv())
+        .await
+        .expect("unwatched hold must keep its recheck loop")
+        .expect("pass channel open");
+    assert_eq!(second_count, 2);
+    assert!(attempts.load(Ordering::SeqCst) >= 2);
+    shared.mailboxes.remove_fixture_for_test(channel);
 }
