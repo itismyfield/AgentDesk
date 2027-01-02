@@ -1,9 +1,8 @@
 use super::{
     AUTO_DIFFICULTIES, AUTO_USUAL_DIFFICULTY, AutoTier, auto_difficulty, auto_models, effort,
-    effort_capability, highest_requires_work, in_auto_tier, live_auto_models_config,
-    model_without_effort, named_effort,
+    effort_capability, highest_requires_work, in_auto_tier, model_without_effort, named_effort,
 };
-use crate::config::AutoModelsConfig;
+use crate::config::{AutoModelsConfig, Config, SecretaryScope};
 pub use crate::db::agents::ConversationRoute;
 use crate::db::agents::{self, AutoPlan, ChannelAssignment};
 use crate::domain::{
@@ -24,7 +23,15 @@ use std::sync::LazyLock;
 use tokio::time::{Duration, Instant, timeout_at};
 
 pub(in crate::services::chat) fn work(agent: &str) -> bool {
-    live_auto_models_config().is_work_agent(agent)
+    let config = crate::config_live_reload::current();
+    let secretary = config.as_deref().is_some_and(|config| {
+        config.secretary_scope(0, Some(agent)) == Some(SecretaryScope::Agent)
+    });
+    let settings = config
+        .as_deref()
+        .map(|config| config.discord.auto_models.clone())
+        .unwrap_or_default();
+    !secretary && work_channel_with(&settings, agent)
 }
 
 const API: Scope = Scope {
@@ -100,8 +107,8 @@ fn sensitive_message(text: &str) -> bool {
             })
 }
 
-const PRIVATE_ASCII: &str = "family|secretary|assistant|personal|obiseo|reviewer|life";
-const PRIVATE_KO: &str = "가족|비서|체험단|생활";
+const PRIVATE_ASCII: &str = "family|secretary|assistant|personal|obiseo|reviewer|life|daily";
+const PRIVATE_KO: &str = "가족|비서|체험단|생활|일상|개인";
 
 pub(in crate::services::chat) fn private(agent: &str) -> bool {
     static PRIVATE: LazyLock<Regex> =
@@ -119,7 +126,21 @@ fn work_channel_with(settings: &AutoModelsConfig, agent: &str) -> bool {
     settings.is_work_agent(agent) && !PRIVATE_WORD.is_match(agent)
 }
 
-fn readable_with(
+fn secretary_channel(config: Option<&Config>, agent: &str, parent: ChannelId) -> bool {
+    config.is_some_and(|config| config.secretary_scope(parent.get(), Some(agent)).is_some())
+}
+
+fn channel_is_work(
+    config: Option<&Config>,
+    settings: &AutoModelsConfig,
+    agent: &str,
+    parent: ChannelId,
+) -> bool {
+    !secretary_channel(config, agent, parent) && work_channel_with(settings, agent)
+}
+
+fn readable_channel(
+    secretary: bool,
     settings: &AutoModelsConfig,
     agent: &str,
     opener: &Opener<'_>,
@@ -129,7 +150,7 @@ fn readable_with(
     match opener {
         Opener::Routine => true,
         Opener::Person { actor, .. } => {
-            settings.is_work_agent(agent) && !private(agent)
+            !secretary && settings.is_work_agent(agent) && !private(agent)
                 || owner == Some(actor.get()) && allowed.iter().any(|id| id == agent)
         }
     }
@@ -163,10 +184,10 @@ fn candidates_with(
     choices
 }
 
-fn model_for_with(
+fn model_for_channel(
     settings: &AutoModelsConfig,
     provider: &ProviderKind,
-    agent: &str,
+    work_channel: bool,
     difficulty: &str,
     rows: &[Candidate],
 ) -> Option<Candidate> {
@@ -178,8 +199,7 @@ fn model_for_with(
             .collect();
         Reverse((version.is_empty(), version))
     };
-    let tier = if highest_requires_work(settings, provider)? && !work_channel_with(settings, agent)
-    {
+    let tier = if highest_requires_work(settings, provider)? && !work_channel {
         AutoTier::Middle
     } else {
         rule.tier
@@ -192,7 +212,10 @@ fn model_for_with(
     let rank = |level: &str| effort::LEVELS.iter().position(|known| *known == level);
     let wanted = rule.effort.and_then(rank).unwrap_or(effort::LEVELS.len());
     rows.iter()
-        .filter(|[_, model, _]| model_without_effort(provider, model) == family)
+        .filter(|[_, model, _]| {
+            model_without_effort(provider, model) == family
+                && in_auto_tier(settings, provider, tier, model)
+        })
         .min_by_key(|[_, _, level]| rank(level).unwrap_or(0).abs_diff(wanted))
         .cloned()
 }
@@ -235,13 +258,12 @@ fn company_with(
     }
 }
 
-async fn judged_difficulty_with(
-    settings: &AutoModelsConfig,
+async fn judged_difficulty_for(
     gate: &DecisionGate,
-    (agent, readable): (&str, bool),
+    (work_channel, readable): (bool, bool),
     text: &str,
 ) -> Option<String> {
-    let channel = if work_channel_with(settings, agent) {
+    let channel = if work_channel {
         "개발·업무"
     } else {
         "개인·생활"
@@ -268,14 +290,13 @@ async fn judged_difficulty_with(
     }
 }
 
-async fn difficulty_with(
-    settings: &AutoModelsConfig,
+async fn difficulty_for(
     gate: Option<&DecisionGate>,
-    (agent, readable): (&str, bool),
+    (work_channel, readable): (bool, bool),
     text: &str,
     deadline: Instant,
 ) -> String {
-    let judged = async { judged_difficulty_with(settings, gate?, (agent, readable), text).await };
+    let judged = async { judged_difficulty_for(gate?, (work_channel, readable), text).await };
     timeout_at(deadline, judged)
         .await
         .ok()
@@ -521,7 +542,16 @@ async fn choose(
     let allowed = config
         .as_deref()
         .map_or(&[][..], |config| &config.discord.auto_reads_owner_text);
-    let readable = readable_with(&settings, input.agent, &input.opener, allowed, owner);
+    let secretary = secretary_channel(config.as_deref(), input.agent, input.parent);
+    let is_work = channel_is_work(config.as_deref(), &settings, input.agent, input.parent);
+    let readable = readable_channel(
+        secretary,
+        &settings,
+        input.agent,
+        &input.opener,
+        allowed,
+        owner,
+    );
     let settle = deadline - SAVE_MARGIN;
     let recheck = futures::future::join_all(verified.into_iter().map(|(p, profile)| async move {
         let current = timeout_at(settle, candidate_profile(registry, input, &p, danger)).await;
@@ -530,7 +560,7 @@ async fn choose(
             .then_some((p, profile))
     }));
     let (level, verified) = tokio::join!(
-        difficulty_with(&settings, gate, (input.agent, readable), input.text, settle),
+        difficulty_for(gate, (is_work, readable), input.text, settle),
         recheck
     );
     let judged_ms = started.elapsed().as_millis();
@@ -549,7 +579,7 @@ async fn choose(
                 .cloned()
                 .collect();
             let [_, model, effort] =
-                model_for_with(&settings, &provider, input.agent, &level, &offered)?;
+                model_for_channel(&settings, &provider, is_work, &level, &offered)?;
             Some((provider, profile, model, effort))
         })
         .collect();
