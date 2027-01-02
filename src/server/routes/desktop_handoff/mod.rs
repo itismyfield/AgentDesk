@@ -201,23 +201,10 @@ fn marker_present(path: &FsPath) -> Result<bool, HandoffError> {
     }
 }
 
-fn deployment_open(
+fn deploy_lock_open(
     root: &FsPath,
     configured_lock: Option<&FsPath>,
 ) -> Result<Option<std::fs::File>, HandoffError> {
-    use crate::services::chat::restart_terminal_proof::{
-        RestartTerminalProof, file_nonce, terminal_proof,
-    };
-    let pending = root.join("restart_pending");
-    if marker_present(&pending)?
-        && !(std::fs::symlink_metadata(&pending)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 65536)
-            && file_nonce(&pending).is_some_and(|nonce| {
-                terminal_proof(root, &nonce) == RestartTerminalProof::Cancelled
-            }))
-    {
-        return Err(HandoffError::Restarting);
-    }
     let default_lock = root.join("runtime/deploy-release.lock");
     let path = configured_lock.unwrap_or(&default_lock);
     let mut directory = path.as_os_str().to_os_string();
@@ -244,23 +231,42 @@ fn deployment_open(
     }
 }
 
-async fn permit_creation(
+async fn permit_open<'a>(
     state: &AppState,
-    sessions: &Sessions,
-) -> Result<Option<std::fs::File>, HandoffError> {
+    sessions: &'a Sessions,
+) -> Result<&'a FsPath, HandoffError> {
+    use crate::services::chat::restart_terminal_proof::{
+        RestartTerminalProof, file_nonce, terminal_proof,
+    };
     if let Some(registry) = state.health_registry.as_ref()
         && registry.restart_in_progress().await
     {
         return Err(HandoffError::Restarting);
     }
-    deployment_open(
-        sessions
-            .desktop
-            .creation_root
-            .as_deref()
-            .ok_or(HandoffError::Restarting)?,
-        sessions.deploy_lock.as_deref(),
-    )
+    let root = sessions
+        .desktop
+        .creation_root
+        .as_deref()
+        .ok_or(HandoffError::Restarting)?;
+    let pending = root.join("restart_pending");
+    if marker_present(&pending)?
+        && !(std::fs::symlink_metadata(&pending)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 65536)
+            && file_nonce(&pending).is_some_and(|nonce| {
+                terminal_proof(root, &nonce) == RestartTerminalProof::Cancelled
+            }))
+    {
+        return Err(HandoffError::Restarting);
+    }
+    Ok(root)
+}
+
+async fn permit_creation(
+    state: &AppState,
+    sessions: &Sessions,
+) -> Result<Option<std::fs::File>, HandoffError> {
+    let root = permit_open(state, sessions).await?;
+    deploy_lock_open(root, sessions.deploy_lock.as_deref())
 }
 
 const HUMAN_ONLY: [(&str, &str); 4] = [
@@ -742,7 +748,7 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
         if asked.elapsed().as_secs() >= 10 {
             return Err(driver::still_preparing());
         }
-        let _deployment = permit_creation(&state, &sessions)
+        permit_open(&state, &sessions)
             .await
             .map_err(HandoffError::reply)?;
         let pool = state.pg_pool_ref().ok_or(Unavailable.reply())?;
@@ -757,6 +763,9 @@ async fn open_here(state: AppState, sessions: Sessions, hash: String) -> Reply {
         if let Some(at) = connecting.map(|o| o.at) {
             tokio::time::sleep_until(at + std::time::Duration::from_secs(5)).await;
         }
+        permit_open(&state, &sessions)
+            .await
+            .map_err(HandoffError::reply)?;
         let result = sessions.desktop.open(&hash, limit, &mut cards).await;
         cards.last = Some(driver::Opened {
             hash,
