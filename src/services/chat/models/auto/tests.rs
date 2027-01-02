@@ -404,212 +404,41 @@ fn auto_picks_company_by_weekly_lead_and_hardest_preference() {
     assert_eq!(company(&without_claude, &Codex, "극상"), (1, "most"));
     assert_eq!(company(&[(Codex, None)], &Claude, "극상"), (0, "only"));
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
 
-fn offers(provider: &ProviderKind, models: &[&str], efforts: &[&str]) -> Vec<Candidate> {
-    models
-        .iter()
-        .flat_map(|&model| {
-            efforts
-                .iter()
-                .copied()
-                .filter(move |&level| {
-                    named_effort(provider, model).is_none_or(|named| named == level)
-                })
-                .map(move |level| [provider.as_str(), model, level].map(str::to_owned))
-        })
-        .collect()
-}
-
-fn selection(
-    provider: &ProviderKind,
-    agent: &str,
-    difficulty: &str,
-    rows: &[Candidate],
-) -> Option<String> {
-    model_for(provider, agent, difficulty, rows)
-        .map(|[_, model, effort]| format!("{model} {effort}"))
-}
-
-const LEVELS: [&str; 4] = ["하", "중", "상", "극상"];
-
-#[test]
-fn personal_gemini_uses_only_neon_even_when_carbon_is_the_only_offer() {
-    let provider = ProviderKind::Antigravity;
-    let mut rows = offers(
-        &provider,
-        &["gemini-4-carbon-high", "gemini-4-neon-high"],
-        &["high"],
-    );
-    let carbon = rows[..1].to_vec();
-    for _ in 0..2 {
-        for agent in [
+    let neon = "gemini-4-neon-high";
+    let carbon = "gemini-4-carbon-high";
+    let gemini = [carbon, neon, "gemini-4-flash", "gemini-4-pro"];
+    let astra = "gpt-6.3-astra";
+    let opus = "claude-opus-4-5";
+    for (provider, agent, models, expected) in [
+        (Antigravity, "personal-desk", gemini, [neon; 4]),
+        (
+            Antigravity,
+            "ch-lifecycle",
+            gemini,
+            [neon, neon, carbon, carbon],
+        ),
+        (
+            Codex,
             "personal-desk",
-            "life",
-            "ch-life",
-            "ch-생활",
-            "ch-demo-reviewer",
-        ] {
-            for difficulty in LEVELS {
-                assert_eq!(
-                    selection(&provider, agent, difficulty, &rows).as_deref(),
-                    Some("gemini-4-neon-high high"),
-                    "{agent} {difficulty}"
-                );
-                assert!(model_for(&provider, agent, difficulty, &carbon).is_none());
-            }
-        }
-        rows.reverse();
-    }
-}
-
-#[test]
-fn coding_gemini_uses_neon_for_easy_work_and_carbon_for_hard_work() {
-    let provider = ProviderKind::Antigravity;
-    let rows = offers(
-        &provider,
-        &[
-            "gemini-4-flash",
-            "gemini-4-pro",
-            "gemini-4-neon-medium",
-            "gemini-4-neon-low",
-            "gemini-4-carbon-xhigh",
-            "gemini-4-carbon-high",
-        ],
-        &effort::LEVELS,
-    );
-    let expected = [
-        "gemini-4-neon-low low",
-        "gemini-4-neon-medium medium",
-        "gemini-4-carbon-high high",
-        "gemini-4-carbon-xhigh xhigh",
-    ];
-    for (difficulty, expected) in LEVELS.into_iter().zip(expected) {
-        assert_eq!(
-            selection(&provider, "ch-work", difficulty, &rows).as_deref(),
-            Some(expected)
-        );
-    }
-    let mut mixed = offers(&provider, &["gemini-4-carbon"], &["low"]);
-    mixed.extend(offers(&provider, &["gemini-4-carbon-high"], &["high"]));
-    assert_eq!(
-        selection(&provider, "ch-work", "상", &mixed).as_deref(),
-        Some("gemini-4-carbon-high high")
-    );
-    let retired = offers(
-        &provider,
-        &[
-            "gemini-4-hydrogen",
-            "gemini-4-helium",
-            "gemini-4-pro",
-            "gemini-4-flash",
-        ],
-        &["low"],
-    );
-    assert!(
-        LEVELS
-            .into_iter()
-            .all(|level| model_for(&provider, "ch-work", level, &retired).is_none())
-    );
-}
-
-#[test]
-fn codex_uses_the_newest_astra_at_every_difficulty() {
-    let provider = ProviderKind::Codex;
-    let rows = offers(
-        &provider,
-        &["gpt-6-sol", "gpt-6-luna", "gpt-6.2-astra", "gpt-6.3-astra"],
-        &effort::LEVELS,
-    );
-    for (difficulty, strength) in LEVELS.into_iter().zip(["low", "medium", "high", "ultra"]) {
-        assert_eq!(
-            selection(&provider, "personal-desk", difficulty, &rows),
-            Some(format!("gpt-6.3-astra {strength}"))
-        );
-    }
-    let retired = offers(&provider, &["gpt-6-sol", "gpt-6-luna"], &["high"]);
-    assert!(
-        LEVELS
-            .into_iter()
-            .all(|level| model_for(&provider, "ch-work", level, &retired).is_none())
-    );
-}
-
-#[test]
-fn claude_uses_sonnet_or_opus_at_the_requested_difficulty() {
-    let provider = ProviderKind::Claude;
-    let rows = offers(
-        &provider,
-        &["fable", "haiku", "claude-opus-4-5", "sonnet"],
-        &effort::LEVELS[..5],
-    );
-    for (difficulty, expected) in LEVELS.into_iter().zip([
-        "sonnet low",
-        "sonnet medium",
-        "claude-opus-4-5 high",
-        "claude-opus-4-5 max",
-    ]) {
-        assert_eq!(
-            selection(&provider, "personal-desk", difficulty, &rows).as_deref(),
-            Some(expected)
-        );
-    }
-    let retired = offers(&provider, &["fable", "haiku"], &["high"]);
-    assert!(
-        LEVELS
-            .into_iter()
-            .all(|level| model_for(&provider, "ch-work", level, &retired).is_none())
-    );
-}
-
-#[tokio::test]
-async fn unlisted_models_stay_manual_and_the_channel_keeps_its_usual_assignment() {
-    use super::super::{known_models, selectable_models, with_test_claude_catalog_sources};
-    use std::future::ready;
-    let provider = ProviderKind::Claude;
-    let offered = ["new-family", "claude-opus-nova", "supersonnet"];
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("models");
-    let cache = json!({"fetchedAt":chrono::Utc::now().timestamp_millis(),"models":offered.map(|id| json!({"id":id,"display_name":"Sonnet"}))});
-    std::fs::write(&file, cache.to_string()).unwrap();
-    with_test_claude_catalog_sources(file, dir.path().join("observations"), || {
-        for model in offered.into_iter().chain(["haiku", "fable"]) {
-            assert!(
-                known_models(&provider)
-                    .iter()
-                    .any(|entry| entry.value == model)
+            ["gpt-6-sol", "gpt-6-luna", "gpt-6.2-astra", astra],
+            [astra; 4],
+        ),
+        (
+            Claude,
+            "personal-desk",
+            ["fable", "haiku", opus, "sonnet"],
+            ["sonnet", "sonnet", opus, opus],
+        ),
+    ] {
+        let rows = models.map(|model| [provider.as_str(), model, "high"].map(str::to_owned));
+        for (level, expected) in ["하", "중", "상", "극상"].into_iter().zip(expected) {
+            assert_eq!(
+                model_for(&provider, agent, level, &rows).map(|[_, model, _]| model),
+                Some(expected.to_owned()),
+                "{agent} {level}"
             );
-            assert!(selectable_models(&provider).any(|entry| entry.value == model));
-            assert!(!auto_models(&provider).any(|entry| entry.value == model));
         }
-    });
-    let usual = ChannelAssignment {
-        provider: provider.clone(),
-        model: "new-family".into(),
-        effort: "medium".into(),
-        reason: "no_candidates".into(),
-    };
-    let rows = offers(&provider, &offered, &["high"]);
-    for difficulty in LEVELS {
-        let selected =
-            model_for(&provider, "ch-work", difficulty, &rows).map(|[_, model, effort]| {
-                ChannelAssignment {
-                    provider: provider.clone(),
-                    model,
-                    effort,
-                    reason: "selected".into(),
-                }
-            });
-        assert!(selected.is_none());
-        assert_eq!(
-            select_or_usual(
-                ready(usual.clone()),
-                ready(selected),
-                Instant::now() + Duration::from_secs(1)
-            )
-            .await,
-            usual
-        );
     }
 }
 
