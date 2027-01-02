@@ -353,8 +353,8 @@ else:
             run["executor"]["effort"].as_str(),
         )
     }
-    fn fallback(id: &str, got: (Option<&str>, Option<&str>, Option<&str>)) -> &'static str {
-        match got {
+    fn fallback(id: &str, run: &Value) -> &'static str {
+        match exec(run) {
             (Some("claude"), Some(m), None) if m == format!("claude-{id}").as_str() => "Claude",
             (Some("antigravity"), Some(m), Some("high"))
                 if m == format!("gemini-{id}").as_str() =>
@@ -370,51 +370,64 @@ else:
         let runs = world.runs(&item).await;
         assert_eq!(runs.len(), 1, "{id}");
         let run = &runs[0];
-        let got = exec(run);
-        providers.0 += usize::from(got.0 == Some("claude"));
-        providers.1 += usize::from(got.0 == Some("antigravity"));
-        match id {
-            "chosen" | "unfixed" | "bad-token" => {
-                let (model, effort, reason) = match id {
-                    "chosen" => (
-                        "invented-model",
-                        "invented-effort",
-                        Some("ROUTE engine=agy why=codex_off(limit)"),
-                    ),
-                    "unfixed" => (
-                        "gemini-4-carbon",
-                        "xhigh",
-                        Some("ROUTE engine=agy why=unfixed"),
-                    ),
-                    _ => ("gemini-bad-token", "high", None),
-                };
-                assert_eq!(got, (Some("antigravity"), Some(model), Some(effort)));
-                assert_eq!(
-                    run["evidence"]["assignment_reason"],
-                    "배정 규칙이 Antigravity를 골랐어요"
-                );
-                assert_eq!(run["evidence"]["pick_reason"].as_str(), reason);
-            }
-            "missing" => {
-                let actual = fallback(id, got);
-                assert_eq!(
-                    run["evidence"]["assignment_reason"],
-                    format!("배정 규칙의 Codex가 후보에 없어 목록 순서대로 {actual}가 맡았어요")
-                );
-                assert!(run["evidence"]["pick_reason"].is_null());
-            }
-            "single" => {
-                assert_eq!(got.0, Some("claude"));
-                assert!(run["evidence"]["assignment_reason"].is_null());
-            }
-            _ => {
-                let actual = fallback(id, got);
-                assert_eq!(
-                    run["evidence"]["assignment_reason"],
-                    format!("배정 규칙의 답이 없어 담당 목록 순서대로 {actual}가 맡았어요")
-                );
-                assert!(run["evidence"]["pick_reason"].is_null());
-            }
+        providers.0 += usize::from(run["executor"]["provider"] == "claude");
+        providers.1 += usize::from(run["executor"]["provider"] == "antigravity");
+        if id == "chosen" {
+            assert_eq!(
+                exec(run),
+                (
+                    Some("antigravity"),
+                    Some("invented-model"),
+                    Some("invented-effort")
+                )
+            );
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                "배정 규칙이 Antigravity를 골랐어요"
+            );
+            assert_eq!(
+                run["evidence"]["pick_reason"],
+                "ROUTE engine=agy why=codex_off(limit)"
+            );
+        } else if id == "unfixed" {
+            assert_eq!(
+                exec(run),
+                (Some("antigravity"), Some("gemini-4-carbon"), Some("xhigh"))
+            );
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                "배정 규칙이 Antigravity를 골랐어요"
+            );
+            assert_eq!(
+                run["evidence"]["pick_reason"],
+                "ROUTE engine=agy why=unfixed"
+            );
+        } else if id == "bad-token" {
+            assert_eq!(
+                exec(run),
+                (Some("antigravity"), Some("gemini-bad-token"), Some("high"))
+            );
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                "배정 규칙이 Antigravity를 골랐어요"
+            );
+        } else if id == "missing" {
+            let actual = fallback(id, run);
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                format!("배정 규칙의 Codex가 후보에 없어 목록 순서대로 {actual}가 맡았어요")
+            );
+            assert!(run["evidence"]["pick_reason"].is_null());
+        } else if id == "single" {
+            assert_eq!(run["executor"]["provider"], "claude");
+            assert!(run["evidence"]["assignment_reason"].is_null());
+        } else {
+            let actual = fallback(id, run);
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                format!("배정 규칙의 답이 없어 담당 목록 순서대로 {actual}가 맡았어요")
+            );
+            assert!(run["evidence"]["pick_reason"].is_null());
         }
     }
     assert!(
