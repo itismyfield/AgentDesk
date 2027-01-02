@@ -15,10 +15,10 @@ An optional `agents[].memory_group` selects the group's workspace. For example,
 | Read (private + group + global) | `cookingheart` | `ch-td` |
 | Default write (private) | `cookingheart` | `ch-td` |
 | Group shared write | `cookingheart` | `default` |
-| Global write | omit the parameter | `default` |
+| Global write | `""` (empty string; do not omit) | `default` |
 
 The runtime scope hint spells these out as `read`, `default write (private)`,
-`group shared`, and `global` (omit workspace). An agent with a group receives
+`group shared`, and `global` (`workspace=""`, do not omit workspace). An agent with a group receives
 no separate `agentdesk-<cwd>` agent-private workspace instruction.
 
 The server's workspace filter reads the requested workspace plus global
@@ -56,7 +56,7 @@ workspace is AgentDesk, pass `workspace=agentdesk` to calls that accept
 `workspace`. These include `context`, `recall`, `remember`, `batch_remember`,
 `reflect`, and topic-based `forget`. Use the workspace from the scope hint for
 other targets, including legacy private workspaces and other configured groups.
-For global writes, omit `workspace` and use `agentId=default`.
+For global writes, pass `workspace=""` (empty string; do not omit `workspace`) and use `agentId=default`.
 
 Never use `AgentDesk` as `workspace` or `agentId`. Use the role id for private
 writes and `default` for group-shared or global writes.
@@ -76,7 +76,7 @@ writes and `default` for group-shared or global writes.
   group's agents. For example, one CookingHeart agent can share a lesson with
   the other CookingHeart agents using `cookingheart` / `default`.
 - **Global:** confirmed knowledge that every agent should know, such as a
-  user-wide communication preference. Omit workspace and use `default`.
+  user-wide communication preference. Pass `workspace=""` (empty string; do not omit `workspace`) and use `default`.
 
 Audience is independent of durability. The older `permanent` versus
 `workspace` / `session` wording describes lifetime or record classification;

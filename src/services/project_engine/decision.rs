@@ -51,9 +51,50 @@ pub(super) fn review_thread(run: &Run) -> Option<&str> {
         .filter(|_| review["token"].is_string())
 }
 
-fn failure_limit(run: &Run) -> bool {
-    run.kind == Kind::Limit
-        && matches!(&run.input.ask, Some(by) if by.targets.is_none() && by.caps.is_empty())
+#[derive(Clone, Copy, PartialEq)]
+pub enum OwnerOnly {
+    Implementation,
+    ToolFailure,
+}
+
+impl OwnerOnly {
+    pub fn refusal(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Implementation => (
+                "implementation_pending",
+                "구현 커밋이 나오기 전에는 담당 에이전트만 판단합니다.",
+            ),
+            Self::ToolFailure => (
+                "tool_failure_owner_only",
+                "도구가 거듭 실패했어요. 사용자에게 묻지 말고 담당이 원인과 필요한 조치를 정리하세요.",
+            ),
+        }
+    }
+}
+
+fn tool_reason(case: &Case, run: &Run) -> Option<String> {
+    let failed = case.runs.iter().rev().find(|by| match run.target_run_id {
+        Some(target) => by.id == target,
+        None => {
+            by.beside(run)
+                && (by.input_digest.is_empty() || by.input_digest == run.input_digest)
+                && by.worked()
+                && matches!(by.outcome, Some(Outcome::Rejected | Outcome::Failed))
+        }
+    })?;
+    let reasons: Vec<_> = failed
+        .failures
+        .iter()
+        .flatten()
+        .flat_map(|failure| &failure.reasons)
+        .filter(|text| !text.trim().is_empty())
+        .map(String::as_str)
+        .collect();
+    if reasons.is_empty() {
+        work::shown(failed.evidence["error"].as_str()?)
+    } else {
+        work::shown(&reasons.join("; "))
+    }
 }
 
 fn stalled_agent(case: &Case, run: &Run) -> bool {
@@ -66,12 +107,20 @@ fn stalled_agent(case: &Case, run: &Run) -> bool {
         && case.runs.iter().any(target)
 }
 
-pub fn review_options(open: &Open, run: &Run) -> (bool, bool) {
+pub fn review_options(open: &Open, run: &Run) -> (bool, Option<OwnerOnly>) {
     let case = &open.case;
-    let retried = |by: &Run| owner_review(by) && by.ended(Outcome::Granted) && by.chose("retry");
+    let retried = |by: &Run| {
+        owner_review(by)
+            && by.evidence["manual_redo"] != true
+            && by.ended(Outcome::Granted)
+            && by.chose("retry")
+    };
     let retry = !case.runs.iter().any(retried);
-    if !failure_limit(run) {
-        return (retry && stalled_agent(case, run), true);
+    if case.tool_failure_question(run) {
+        return (retry, Some(OwnerOnly::ToolFailure));
+    }
+    if !run.failure_limit() {
+        return (retry && stalled_agent(case, run), None);
     }
     let definition = &case.definition;
     let implementation = definition
@@ -80,7 +129,7 @@ pub fn review_options(open: &Open, run: &Run) -> (bool, bool) {
         .any(|stage| stage.role().is_some() && stage.commits() && !case.skipped(stage));
     let built = |by: &Run| by.builds(definition) && work::commit(by).is_some();
     let escalate = !implementation || case.runs.iter().any(built);
-    (retry, escalate)
+    (retry, (!escalate).then_some(OwnerOnly::Implementation))
 }
 
 pub(super) async fn review_turn(
@@ -136,7 +185,7 @@ impl Engine {
         } else {
             (
                 "재시도가 허용된 경우에만",
-                "아직 구현 커밋이 없습니다. 사용자에게 묻거나 decision을 제출하지 마세요.",
+                "사용자에게 묻거나 decision을 제출하지 마세요.",
             )
         };
         let prompt = format!(
@@ -196,7 +245,9 @@ impl Engine {
             Err(e) => return end(pool, config, run, Outcome::Errored, &e.to_string()).await,
         };
         let recipient = json!([who, route.0, route.1]);
-        let (can_retry, escalate) = review_options(open, run);
+        let (can_retry, owner_only) = review_options(open, run);
+        let escalate = owner_only.is_none();
+        let tool = owner_only == Some(OwnerOnly::ToolFailure);
         let no_choice = !can_retry && !escalate;
         let known = &run.evidence["limit_review"];
         let assigned = known["recipient"] == recipient;
@@ -281,10 +332,21 @@ impl Engine {
         } else {
             "재시도를 이미 썼습니다. 제출 없이 이 스레드에 원인과 필요한 조치만 정리하세요."
         };
-        let task = if failure_limit(run) {
+        let task = if tool {
+            let why = tool_reason(&open.case, run).unwrap_or_else(|| "이유 표시 생략".into());
+            let facts = json!({"question":ask.question,"options":ask.options});
+            format!(
+                "도구가 거듭 실패했습니다. 사용자에게 묻지 말고 원인과 필요한 조치를 정리하세요. 마지막 실패 이유: ‘{why}’.\n{retry}\n{facts}"
+            )
+        } else if run.failure_limit() {
             let failed = open.case.failed_rounds(run);
             let facts = json!({"question":ask.question,"options":ask.options,"failed":failed});
-            format!("{retry} 실제로 떨어진 회차와 이유는 failed에만 있습니다.\n{facts}")
+            let before = if escalate {
+                ""
+            } else {
+                "아직 구현 커밋이 없습니다. "
+            };
+            format!("{before}{retry} 실제로 떨어진 회차와 이유는 failed에만 있습니다.\n{facts}")
         } else {
             let show = format!("agentdesk project run show {id}");
             format!("{retry} `{show}`로 기록을 확인하세요.\n{}", json!(ask))

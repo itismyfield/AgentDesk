@@ -25,7 +25,9 @@ fn memory_group_full_dispatch_prompt_uses_role_scoped_group() {
     assert!(prompt.contains("read=`workspace=cookingheart, agentId=ch-td`"));
     assert!(prompt.contains("default write (private)=`workspace=cookingheart, agentId=ch-td`"));
     assert!(prompt.contains("group shared=`workspace=cookingheart, agentId=default`"));
-    assert!(prompt.contains("global=`agentId=default` (omit workspace)"));
+    assert!(prompt.contains(
+        "global=`workspace=\"\", agentId=default` (pass empty string, do not omit workspace)"
+    ));
     assert!(!prompt.contains("agent-private="));
 }
 

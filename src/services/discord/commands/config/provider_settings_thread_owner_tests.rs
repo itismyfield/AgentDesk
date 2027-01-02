@@ -74,7 +74,9 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
 
     #[cfg(unix)]
     {
-        use crate::services::chat::{Data, actions::tuimode, terminal::relay_e2e::discord_mock};
+        use crate::services::chat::{
+            Data, actions::mode_switch, terminal::relay_e2e::discord_mock,
+        };
         use crate::services::cluster::intake_router_hook::{
             IntakeRouterDecision, IntakeRoutingMode, pg_tests::ctx_for_channel, try_route_intake,
         };
@@ -83,8 +85,6 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
         mock.add_thread(thread, parent);
         let (proxy, gateway, server) = discord_mock::start(mock).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        let user =
-            serde_json::from_value(discord_mock::discord_user_json(101, "person", false)).unwrap();
         let data = Data {
             shared: shared.clone(),
             token: "test-token".into(),
@@ -109,11 +109,16 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
             .bind(&scope).execute(&pool).await.unwrap();
         let before = saved_mode(thread);
         let replies = std::sync::Mutex::new(Vec::new());
-        tuimode::answer(
+        mode_switch::answer(
             &data,
-            (&ctx, ChannelId::new(thread), &user),
+            (
+                turn_io(&ctx.http),
+                ChannelId::new(thread),
+                101.into(),
+                "person",
+            ),
             99,
-            Some(tuimode::TuiMode::Off),
+            Some(mode_switch::TuiMode::Off),
             async { Ok(()) },
             |reply| {
                 replies.lock().unwrap().push(reply);

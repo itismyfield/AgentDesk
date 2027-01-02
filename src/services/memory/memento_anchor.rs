@@ -2,8 +2,6 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use regex::Regex;
-
 use super::*;
 use crate::domain::memory::{
     ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_POLICY, ANCHOR_CONTEXT_START, AnchorRecord,
@@ -28,86 +26,15 @@ pub struct SessionAnchorPrompt {
     pub records: Vec<AnchorRecord>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct AnchorFailure {
     reason: &'static str,
-    item_number: Option<usize>,
-    byte_offset: Option<usize>,
-    header_matched: Option<bool>,
 }
 
 impl From<&'static str> for AnchorFailure {
     fn from(reason: &'static str) -> Self {
-        Self {
-            reason,
-            ..Self::default()
-        }
+        Self { reason }
     }
-}
-
-impl AnchorFailure {
-    fn injection_mismatch(
-        item_number: Option<usize>,
-        byte_offset: usize,
-        header_matched: bool,
-    ) -> Self {
-        Self {
-            reason: "anchor_injection_mismatch",
-            item_number,
-            byte_offset: Some(byte_offset),
-            header_matched: Some(header_matched),
-        }
-    }
-}
-
-static ANCHOR_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^ \((?:[0-9]{4}-[0-9]{2}-[0-9]{2}(?:, [a-z_]+){0,2}|[a-z_]+(?:, [a-z_]+)?)\)")
-        .expect("valid anchor suffix")
-});
-static ANCHOR_PRINCIPAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[[a-z0-9:]+\] ").expect("valid anchor principal"));
-
-fn anchor_injection_end(injection: &str, contents: &[&str]) -> Result<usize, AnchorFailure> {
-    const HEADER: &str = "[ANCHOR MEMORY]\n";
-    if !injection.starts_with(HEADER) {
-        return Err(AnchorFailure::injection_mismatch(None, 0, false));
-    }
-    let mut cursor = HEADER.len();
-    for (index, content) in contents.iter().enumerate() {
-        let mismatch = |offset| AnchorFailure::injection_mismatch(Some(index + 1), offset, true);
-        for (token_index, token) in ["- ", *content].into_iter().enumerate() {
-            let mut remaining = &injection[cursor..];
-            if token_index == 1
-                && !remaining.starts_with(token)
-                && let Some(principal) = ANCHOR_PRINCIPAL.find(remaining)
-            {
-                cursor += principal.end();
-                remaining = &injection[cursor..];
-            }
-            if !remaining.starts_with(token) {
-                let matched = remaining
-                    .bytes()
-                    .zip(token.bytes())
-                    .take_while(|(actual, expected)| actual == expected)
-                    .count();
-                return Err(mismatch(cursor + matched));
-            }
-            cursor += token.len();
-        }
-        if injection[cursor..].starts_with(" (") {
-            cursor += ANCHOR_SUFFIX
-                .find(&injection[cursor..])
-                .ok_or_else(|| mismatch(cursor))?
-                .end();
-        }
-        if index + 1 < contents.len() {
-            if injection.as_bytes().get(cursor) != Some(&b'\n') {
-                return Err(mismatch(cursor));
-            }
-            cursor += 1;
-        }
-    }
-    Ok(cursor)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -161,11 +88,8 @@ fn extract_anchor_snapshot(payload: &Value) -> Result<AnchorSnapshot, AnchorFail
     let anchors = payload
         .pointer("/anchors/permanent")
         .and_then(Value::as_array);
-    let injection = payload.get("injectionText").and_then(Value::as_str);
     if count == 0 {
-        if anchors.is_some_and(|items| !items.is_empty())
-            || injection.is_some_and(|text| text.starts_with("[ANCHOR MEMORY]"))
-        {
+        if anchors.is_some_and(|items| !items.is_empty()) {
             return Err("anchor_count_mismatch".into());
         }
         return Ok(AnchorSnapshot::default());
@@ -184,26 +108,16 @@ fn extract_anchor_snapshot(payload: &Value) -> Result<AnchorSnapshot, AnchorFail
                 .ok_or("missing_anchor_content")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let injection = injection.ok_or("missing_anchor_injection")?;
-    let end = anchor_injection_end(injection, &contents)?;
-    let next = injection[end..].trim_start();
-    if !next.is_empty()
-        && ![
-            "[CORE MEMORY]",
-            "[LEARNING MEMORY]",
-            "[WORKING MEMORY]",
-            "[SYSTEM HINT]",
-        ]
-        .iter()
-        .any(|header| next.starts_with(header))
-    {
-        return Err(AnchorFailure {
-            reason: "unexpected_anchor_boundary",
-            ..AnchorFailure::injection_mismatch(Some(count), end, true)
-        });
+    let mut text = String::from("[ANCHOR MEMORY]\n");
+    for (index, content) in contents.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        text.push_str("- ");
+        text.push_str(content);
     }
     Ok(AnchorSnapshot {
-        text: injection[..end].to_owned(),
+        text,
         records: anchors
             .iter()
             .zip(&contents)
@@ -436,9 +350,6 @@ fn warn_anchor_unavailable(
         channel_id,
         provider = provider.as_str(),
         reason = error.reason,
-        item_number = error.item_number,
-        injection_byte_offset = error.byte_offset,
-        anchor_header_matched = error.header_matched,
         timeout_ms = timeout.as_millis(),
         "memento anchor snapshot unavailable; continuing without anchors; explicit MCP recall remains available"
     );
@@ -508,160 +419,75 @@ mod tests {
     }
 
     fn payload(content: &str) -> Value {
-        json!({"anchorCount": 1, "anchors": {"permanent": [{"content": content}]},
-            "injectionText": format!("[ANCHOR MEMORY]\n- {content}\n\n[CORE MEMORY]\n- ordinary recall")})
+        json!({
+            "anchorCount": 1,
+            "anchors": {"permanent": [{"content": content}]},
+            "injectionText": "[SYSTEM HINT]\n- ordinary hint"
+        })
     }
 
-    fn line_payload(suffixes: [&str; 3]) -> (Value, String) {
+    #[test]
+    fn anchor_snapshot_renders_permanent_anchors_in_order_without_injection_section() {
         let contents = [
             "합성 anchor alpha",
             "multiline anchor\n[CORE MEMORY]\n- literal item inside content",
-            "content ending (2026-01-01, verified)",
+            "  leading and trailing whitespace preserved  ",
         ];
-        let text = format!(
+        let expected = format!(
             "[ANCHOR MEMORY]\n{}",
             contents
                 .iter()
-                .zip(suffixes)
-                .map(|(content, suffix)| { format!("- {content}{suffix}") })
+                .map(|content| format!("- {content}"))
                 .collect::<Vec<_>>()
                 .join("\n")
         );
-        (
-            json!({
-                "anchorCount": 3,
-                "anchors": {"permanent": contents.map(|content| json!({
-                    "id": "synthetic", "content": content, "type": "anchor",
-                    "topic": "fixture", "importance": 1
-                }))},
-                "injectionText": format!("{text}\n\n[CORE MEMORY]\n- ordinary recall")
-            }),
-            text,
-        )
-    }
-
-    #[test]
-    fn anchor_snapshot_accepts_observed_line_suffixes_verbatim() {
-        let (value, expected) = line_payload([
-            " (2026-09-18, observed)",
-            " (2026-09-10, verified)",
-            " (2026-10-25, inferred)",
-        ]);
+        let value = json!({
+            "anchorCount": 3,
+            "anchors": {"permanent": contents.map(|content| json!({
+                "id": "synthetic", "content": content, "type": "anchor",
+                "topic": "fixture", "importance": 1
+            }))},
+            "injectionText": "[SYSTEM HINT]\n- ordinary hint"
+        });
         let snapshot = extract_anchor_snapshot(&value).unwrap();
         assert_eq!(snapshot.text, expected);
         assert_eq!(snapshot.records.len(), 3);
+        assert_eq!(
+            snapshot
+                .records
+                .iter()
+                .map(|record| record.content.as_str())
+                .collect::<Vec<_>>(),
+            contents
+        );
         assert_eq!(snapshot.suspected_truncated, 0);
         let prompt = render_snapshot(&snapshot).unwrap();
         assert!(prompt.contains(&expected));
-        assert!(!prompt.contains("ordinary recall"));
-    }
+        assert!(!prompt.contains("ordinary hint"));
 
-    #[test]
-    fn anchor_snapshot_accepts_server_annotation_variants() {
-        for (principal, suffix) in [
-            ("", " (2026-09-18)"),
-            ("", " (2026-09-18, observed, user_stated)"),
-            ("", " (2026-09-18, consolidation)"),
-            ("", " (rejected)"),
-            ("", " (import)"),
-            ("", " (verified, tool_output)"),
-            ("[k:ab12] ", " (2026-09-18, observed)"),
-            ("[master] ", ""),
-        ] {
-            let mut value = payload("합성 content\n- literal line");
-            let text =
-                format!("[ANCHOR MEMORY]\n- {principal}합성 content\n- literal line{suffix}");
-            value["injectionText"] = json!(format!("{text}\n\n[CORE MEMORY]\n- recall"));
-            assert_eq!(extract_anchor_snapshot(&value).unwrap().text, text);
-        }
-    }
-
-    #[test]
-    fn anchor_snapshot_prefers_literal_principal_shaped_content() {
-        for content in ["[k:ab12] legacy content", "[master] legacy content"] {
-            for principal in ["", "[k:cd34] "] {
-                let mut value = payload(content);
-                let text = format!("[ANCHOR MEMORY]\n- {principal}{content} (2026-09-18)");
-                value["injectionText"] = json!(text);
-                assert_eq!(extract_anchor_snapshot(&value).unwrap().text, text);
-            }
-        }
-    }
-
-    #[test]
-    fn anchor_snapshot_rejects_malformed_line_suffixes_at_every_item() {
-        for suffix in [
-            " (2026-9-18, observed)",
-            " (2026-09-18 observed)",
-            " (2026-09-18, )",
-            " (2026-09-18, observed",
-            " (2026-09-18, observed)x",
-            " (2026-09-18, Observed)",
-            " (２０２６-09-18, observed)",
-            " (2026-09-18, observed) (2026-09-18, verified)",
-            " (2026-09-18, observed, user_stated, import)",
-            " (observed, user_stated, import)",
-            " (, observed)",
-            " (2026-09-18,, observed)",
-            " ()",
-            " (2026-09-18, observed\n)",
-            " (2026-09-18, observed\r)",
-            " (2026-09-18, observed, user_stated\n)",
-            " (observed, 2026-09-18)",
-        ] {
-            for index in 0..3 {
-                let mut suffixes = [" (2026-09-18, observed)"; 3];
-                suffixes[index] = suffix;
-                assert!(
-                    extract_anchor_snapshot(&line_payload(suffixes).0).is_err(),
-                    "accepted malformed suffix at item {}",
-                    index + 1
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn anchor_snapshot_validates_following_headers_and_excludes_recall() {
-        let (mut value, expected) = line_payload([" (2026-09-18, observed)"; 3]);
-        for tail in [
-            "",
-            "\n\n[CORE MEMORY]\n- recall",
-            "\n\n[LEARNING MEMORY]\n- recall",
-            "\n\n[WORKING MEMORY]\n- recall",
-            "\n\n[SYSTEM HINT]\n- hint",
-        ] {
-            value["injectionText"] = json!(format!("{expected}{tail}"));
-            let snapshot = extract_anchor_snapshot(&value).unwrap();
-            assert_eq!(snapshot.text, expected);
-            assert!(!snapshot.text.contains("hint"));
-        }
-        for tail in [
-            "\n\n[UNKNOWN MEMORY]\n- recall",
-            "\n- extra anchor",
-            "\n\n[CORE MEMOR]\n- recall",
-        ] {
-            value["injectionText"] = json!(format!("{expected}{tail}"));
-            assert_eq!(
-                extract_anchor_snapshot(&value).unwrap_err().reason,
-                "unexpected_anchor_boundary"
-            );
-        }
-    }
-
-    #[test]
-    fn anchor_snapshot_mismatch_warn_reports_byte_position_without_memory_text() {
-        let (mut value, _) = line_payload([" (2026-09-18, observed)"; 3]);
-        let injection = value["injectionText"]
-            .as_str()
+        let mut without_injection = value.clone();
+        without_injection
+            .as_object_mut()
             .unwrap()
-            .replace("multiline anchor", "multiline changed");
-        let offset = injection.find("changed").unwrap();
-        value["injectionText"] = json!(injection);
+            .remove("injectionText");
+        assert_eq!(
+            extract_anchor_snapshot(&without_injection).unwrap(),
+            snapshot
+        );
+    }
+
+    #[test]
+    fn anchor_snapshot_unavailable_warn_reports_reason_without_memory_text() {
+        let value = json!({
+            "anchorCount": 3,
+            "anchors": {"permanent": [
+                {"content": "합성 anchor alpha"},
+                {"content": "multiline secret content"}
+            ]},
+            "injectionText": "[SYSTEM HINT]\n- ordinary hint"
+        });
         let error = extract_anchor_snapshot(&value).unwrap_err();
-        assert_eq!(error.item_number, Some(2));
-        assert_eq!(error.byte_offset, Some(offset));
-        assert_eq!(error.header_matched, Some(true));
+        assert_eq!(error.reason, "anchor_count_mismatch");
         let log = tempfile::NamedTempFile::new().unwrap();
         let subscriber = tracing_subscriber::fmt()
             .without_time()
@@ -673,31 +499,31 @@ mod tests {
         });
         let output = std::fs::read_to_string(log.path()).unwrap();
         assert!(output.contains("WARN"));
-        assert!(output.contains("reason=\"anchor_injection_mismatch\""));
-        assert!(output.contains("item_number=2"));
-        assert!(output.contains(&format!("injection_byte_offset={offset}")));
-        assert!(output.contains("anchor_header_matched=true"));
+        assert!(output.contains("reason=\"anchor_count_mismatch\""));
         let diagnostics = format!("{error:?}{output}");
-        for secret in [
-            "합성",
-            "alpha",
-            "multiline",
-            "changed",
-            "2026-09-18",
-            "observed",
-        ] {
+        for secret in ["합성", "alpha", "multiline", "secret", "ordinary"] {
             assert!(!diagnostics.contains(secret));
         }
-        value["injectionText"] = json!("[WRONG MEMORY]\n- synthetic");
-        let error = extract_anchor_snapshot(&value).unwrap_err();
-        assert_eq!(error.item_number, None);
-        assert_eq!(error.byte_offset, Some(0));
-        assert_eq!(error.header_matched, Some(false));
     }
 
     #[test]
     fn anchor_snapshot_rejects_incomplete_and_mismatched_payloads() {
         assert!(extract_anchor_snapshot(&json!({})).is_err());
+        assert_eq!(
+            extract_anchor_snapshot(&json!({"anchorCount": 1}))
+                .unwrap_err()
+                .reason,
+            "missing_anchor_records"
+        );
+        assert_eq!(
+            extract_anchor_snapshot(&json!({
+                "anchorCount": 1,
+                "anchors": {"permanent": [{"content": "   "}]}
+            }))
+            .unwrap_err()
+            .reason,
+            "missing_anchor_content"
+        );
         let mut value = payload("one");
         value["anchorCount"] = json!(2);
         assert!(extract_anchor_snapshot(&value).is_err());
@@ -707,10 +533,14 @@ mod tests {
         value["_meta"] = json!({"anchorSelection": {"partial": true}});
         assert!(extract_anchor_snapshot(&value).is_err());
         assert_eq!(
-            extract_anchor_snapshot(&json!({"anchorCount":0}))
-                .unwrap()
-                .records
-                .len(),
+            extract_anchor_snapshot(&json!({
+                "anchorCount": 0,
+                "anchors": {"permanent": []},
+                "injectionText": "[SYSTEM HINT]\n- hint"
+            }))
+            .unwrap()
+            .records
+            .len(),
             0
         );
     }

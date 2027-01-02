@@ -14,6 +14,7 @@ mod channel_vm;
 mod layer_rendering;
 mod manifest;
 mod memory_guidance;
+pub mod reply_context;
 pub(super) mod runtime_guide;
 mod session_anchors;
 pub mod system_prompt_audit;

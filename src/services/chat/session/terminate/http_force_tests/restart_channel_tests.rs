@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::host_observation::EffortResume;
 use crate::domain::ids::MessageId;
-use crate::services::chat::actions::restart::TERMINAL_SWITCH_REFUSED;
+use crate::services::chat::actions::channel_restart::TERMINAL_SWITCH_REFUSED;
 use crate::services::chat::actions::restart_hosted;
 use crate::services::chat::actions::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::chat::actions::{
@@ -1687,7 +1687,9 @@ fn restart_seed_left_before_the_close_is_refused_at_boot_and_never_reaches_the_l
 }
 
 async fn text_clear(node: &Node) -> Vec<String> {
+    use crate::services::chat::actions::ClearCommand;
     use crate::services::chat::admin_host_guard::tests::Recorder;
+    use crate::services::chat::outbound::channel::turn_io;
     use crate::services::chat::terminal::relay_e2e::discord_mock;
 
     let api = Recorder::start().await;
@@ -1695,30 +1697,17 @@ async fn text_clear(node: &Node) -> Vec<String> {
     let context =
         discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway).await;
     crate::services::chat::ready_gateway_for_test(&node.shared, context.clone());
-    let mut message = serenity::Message::default();
-    message.id = serenity::MessageId::new(CHANNEL + 2);
-    message.channel_id = ids::sdk_channel(channel());
-    message.author.id = serenity::UserId::new(1);
-    message.author.name = "clear-fixture".into();
-    message.content = "!clear".into();
-    let data = data(node);
-    let handled = crate::services::chat::actions::handle_text_command(
-        &context,
-        &message,
-        &data,
-        channel(),
-        "!clear",
-    );
-    assert!(tokio::time::timeout(WAIT, handled).await.unwrap().unwrap());
+    let message = MessageId::new(CHANNEL + 2);
+    let (io, data) = (turn_io(&context.http), data(node));
+    let cleared =
+        ClearCommand::Text(message.get()).clear_all(&io, &data, channel(), 1.into(), false);
+    let report = tokio::time::timeout(WAIT, cleared).await.unwrap().unwrap();
     let posted = format!("POST /api/v10/channels/{CHANNEL}/messages ");
-    let replies = api
-        .take()
-        .into_iter()
-        .filter_map(|call| {
-            let body: Value = serde_json::from_str(call.strip_prefix(&posted)?).ok()?;
-            Some(body["content"].as_str()?.to_owned())
-        })
-        .collect();
+    let posts = api.take().into_iter().filter_map(|call| {
+        let body: Value = serde_json::from_str(call.strip_prefix(&posted)?).ok()?;
+        Some(body["content"].as_str()?.to_owned())
+    });
+    let replies = posts.chain([report.excluding(message).reply()]).collect();
     server.abort();
     replies
 }

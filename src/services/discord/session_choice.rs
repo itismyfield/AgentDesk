@@ -344,7 +344,7 @@ pub(super) async fn click(
     taken(row.take(pool, person, reply, None).await, more)
 }
 
-pub(super) async fn component(
+pub async fn component(
     ctx: &Context,
     i: &ComponentInteraction,
     data: &Data,
@@ -420,11 +420,7 @@ async fn write_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Valu
     }))
 }
 
-pub(super) async fn modal_submit(
-    ctx: &Context,
-    m: &ModalInteraction,
-    data: &Data,
-) -> Result<bool, Error> {
+pub async fn modal_submit(ctx: &Context, m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
     if !m.data.custom_id.starts_with(PREFIX) {
         return Ok(false);
     }
