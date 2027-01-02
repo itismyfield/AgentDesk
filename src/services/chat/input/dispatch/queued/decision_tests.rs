@@ -375,6 +375,52 @@ async fn start_front_once(
     Ok(outcome)
 }
 
+async fn assert_destination_start(
+    shared: &std::sync::Arc<crate::services::chat::SharedData>,
+    http: &std::sync::Arc<serenity::Http>,
+    channel: ChannelId,
+    message: u64,
+    starts: &mut tokio::sync::mpsc::UnboundedReceiver<(u64, u64, bool)>,
+) {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::chat::status::HostedReadyChannel;
+    use crate::services::tui_o::{cutover::test_override, ownership};
+
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    assert!(starts.try_recv().is_err());
+    let outcome = match shared.provider {
+        ProviderKind::Codex => {
+            let _host = HostedReadyChannel::codex_on(channel.get(), &local);
+            start_front_once(shared, http, channel).await
+        }
+        ProviderKind::Antigravity => {
+            let _enabled = crate::services::agy_acp::relay::steering_tests::enable();
+            let _host = crate::config::session_hosts::force_for_test(
+                Some(&local),
+                &[(channel.get(), &local)],
+            );
+            let _boot =
+                test_override::force_channels(&[(channel.get(), RuntimeHandoffKind::ClaudeTui)]);
+            let gate = ownership::gate(shared.provider.as_str());
+            gate.acquired();
+            crate::services::chat::agy_delivery::boot_recovery::scan_journal_custody(
+                &shared.provider,
+            )
+            .unwrap();
+            let result = start_front_once(shared, http, channel).await;
+            gate.lost();
+            result
+        }
+        _ => panic!("unexpected destination AI"),
+    };
+    assert_eq!(
+        outcome,
+        Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
+    );
+    assert_eq!(starts.try_recv().ok(), Some((channel.get(), message, true)));
+    assert!(starts.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn a_row_taken_after_the_switch_starts_once_on_the_new_ai_pg() {
     use crate::db::agents::{channel_ai, finish_switch};
@@ -474,12 +520,7 @@ async fn a_row_taken_after_the_switch_starts_once_on_the_new_ai_pg() {
         assert_eq!(outbox_status(&pool, row_id).await, "done");
         assert!(queued_ids(&shared_a, channel).await.is_empty());
         assert_eq!(queued_ids(&shared_b, channel).await, [msg_id]);
-        assert_eq!(
-            start_front_once(&shared_b, &http, channel).await,
-            Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
-        );
-        assert_eq!(starts.try_recv().ok(), Some((channel_id, msg_id, true)));
-        assert!(starts.try_recv().is_err());
+        assert_destination_start(&shared_b, &http, channel, msg_id, &mut starts).await;
 
         let forbidden_channel = channel_id + 50;
         let forbidden_row = insert_pending(
@@ -757,12 +798,7 @@ async fn a_message_taken_before_the_switch_reaches_the_new_ais_third_computer_pg
         .unwrap(),
         TickOutcome::Processed
     );
-    assert_eq!(
-        start_front_once(&shared_c, &http, channel).await,
-        Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
-    );
-    assert_eq!(starts.try_recv().ok(), Some((CHANNEL_ID, MSG_ID, true)));
-    assert!(starts.try_recv().is_err());
+    assert_destination_start(&shared_c, &http, channel, MSG_ID, &mut starts).await;
 
     shared_a.mailboxes.remove_fixture_for_test(channel);
     shared_b.mailboxes.remove_fixture_for_test(channel);
@@ -803,7 +839,7 @@ async fn a_retry_after_the_switch_starts_once_on_the_new_ai_pg() {
         "ADK_INTAKE_ROUTING_MODE",
         "disabled".as_ref(),
     );
-    let _instance = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+    let node_b_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
         "AGENTDESK_INSTANCE_ID",
         "node-b".as_ref(),
     );
@@ -816,7 +852,7 @@ async fn a_retry_after_the_switch_starts_once_on_the_new_ai_pg() {
         .unwrap();
     sqlx::query(
         "INSERT INTO worker_nodes (instance_id, status, role, effective_role, labels, capabilities, last_heartbeat_at, started_at, updated_at)
-         VALUES ('node-b', 'online', 'worker', 'worker', '[]'::JSONB, $1, NOW(), NOW(), NOW())",
+         VALUES ('node-c', 'online', 'worker', 'worker', '[]'::JSONB, $1, NOW(), NOW(), NOW())",
     )
     .bind(serde_json::json!({
         "intake_worker": {
@@ -896,6 +932,11 @@ async fn a_retry_after_the_switch_starts_once_on_the_new_ai_pg() {
             .unwrap();
     assert_eq!(retry_route, ("claude".into(), row1_id));
 
+    drop(node_b_env);
+    let _node_c_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        "node-c".as_ref(),
+    );
     let shared_a = register_switch_bot(
         pool.clone(),
         &registry,
@@ -918,9 +959,9 @@ async fn a_retry_after_the_switch_starts_once_on_the_new_ai_pg() {
         run_intake_worker_tick(
             &pool,
             &shared_a,
-            "node-b",
+            "node-c",
             "claude",
-            "node-b:claude",
+            "node-c:claude",
             &not_cancelled,
             SWITCH_WORKER_PORT,
         )
@@ -931,12 +972,7 @@ async fn a_retry_after_the_switch_starts_once_on_the_new_ai_pg() {
     assert_eq!(outbox_status(&pool, row2_id).await, "done");
     assert!(queued_ids(&shared_a, channel).await.is_empty());
     assert_eq!(queued_ids(&shared_b, channel).await, [MSG_ID]);
-    assert_eq!(
-        start_front_once(&shared_b, &http, channel).await,
-        Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
-    );
-    assert_eq!(starts.try_recv().ok(), Some((CHANNEL_ID, MSG_ID, true)));
-    assert!(starts.try_recv().is_err());
+    assert_destination_start(&shared_b, &http, channel, MSG_ID, &mut starts).await;
 
     shared_a.mailboxes.remove_fixture_for_test(channel);
     shared_b.mailboxes.remove_fixture_for_test(channel);

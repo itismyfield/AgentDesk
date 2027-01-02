@@ -1020,7 +1020,8 @@ async fn a_handed_over_message_gets_the_next_attempt_on_another_computer_pg()
     .await?;
     sqlx::query(
         "INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
-         VALUES ('node-c-codex', 'codex', $1, 'node-c', 'idle', NOW())",
+         VALUES ('node-c-codex', 'codex', $1, 'node-c', 'idle', NOW()),
+                ('node-c-claude', 'claude', $1, 'node-c', 'idle', NOW())",
     )
     .bind(ch1)
     .execute(&pool)
@@ -1207,6 +1208,15 @@ async fn a_handed_over_message_gets_the_next_attempt_on_another_computer_pg()
         custody::stage_with_plan(&custody_fixture.pool, &b_staged, &observed_b, 1).await,
         Err(sqlx::Error::Protocol(_))
     ));
+    let retained: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM intake_outbox
+          WHERE channel_id = $1 AND user_msg_id = $2 AND NOT replay_only",
+    )
+    .bind(ch2)
+    .bind(msg2)
+    .fetch_all(&custody_fixture.pool)
+    .await?;
+    assert_eq!(retained, [staged_row1]);
 
     let (staged_row2, plan) = custody::stage_with_plan(
         &custody_fixture.pool,
