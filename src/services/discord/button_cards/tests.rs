@@ -3252,6 +3252,34 @@ fn a_tool_permission_notifies_the_owner_once_in_channels_and_threads_pg() {
 
 #[cfg(unix)]
 #[test]
+fn a_tool_permission_mentions_only_the_allowed_turn_requester_pg() {
+    use crate::services::provider::CancelToken;
+    use crate::services::session_host::HostKind;
+    on_desk(HostKind::HerdrCore, (86_032_504, None), async |desk| {
+        let shared = &desk.rig.shared;
+        shared.settings.write().await.allowed_user_ids = vec![78];
+        let started = crate::services::chat::mailbox_try_start_turn(
+            shared,
+            desk.rig.channel.get().into(),
+            Arc::new(CancelToken::new()),
+            78.into(),
+            401.into(),
+        );
+        assert!(started.await);
+        let hook = desk.permission("Bash", json!({"tool_input":{"command":"touch note"}}));
+        let card = desk.shown(1).await;
+        assert!(desk.press(1, &card, 1).await);
+        await_within(hook, WAIT_CAP).await.unwrap();
+        let sent = desk.sent.borrow();
+        let (_, _, body) = sent.iter().find(|(how, ..)| *how == Method::POST).unwrap();
+        assert_eq!(body["allowed_mentions"]["users"], json!(["78"]));
+        assert_eq!(body["components"][0]["components"][0]["content"], "<@78>");
+        assert!(!body.to_string().contains("<@77>"));
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn an_unanswered_permission_is_denied_once_at_its_deadline_across_restarts_pg() {
     use crate::services::claude_tui::hook_server;
     use crate::services::session_host::HostKind;
