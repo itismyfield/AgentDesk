@@ -514,13 +514,15 @@ pub async fn sync_repo(
     if !github::gh_available().await {
         return Err(gh_unavailable());
     }
-    let issues = github::sync::fetch_issues(&repo_id).await.map_err(|e| {
-        AppError::new(
-            StatusCode::BAD_GATEWAY,
-            ErrorCode::Internal,
-            format!("gh fetch failed: {e}"),
-        )
-    })?;
+    let issues = github::sync::fetch_issues(&repo_id, Some(pool))
+        .await
+        .map_err(|e| {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::Internal,
+                format!("gh fetch failed: {e}"),
+            )
+        })?;
     let sync_result = github::sync::sync_github_issues_for_repo_pg(pool, &repo_id, &issues)
         .await
         .map_err(|error| database_error(format!("sync failed: {error}")))?;
@@ -529,7 +531,7 @@ pub async fn sync_repo(
     Ok(respond::ok(json!({
         "synced": true,
         "repo": repo_id,
-        "issues_fetched": issues.len(),
+        "issues_fetched": issues.issues.len(),
         "campaign_nodes": sync_result,
         "campaign_nodes_failed": sync_result.failed(),
     })))

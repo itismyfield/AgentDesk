@@ -65,6 +65,9 @@ async fn remote_channel_settings_route_keeps_thread_and_owner_boundaries() {
     registry.register("claude".into(), shared.clone()).await;
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some("fixture".into());
+    let mut runner = config.clone();
+    runner.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;
+    let runner = cancel_route_test_app(runner, None, Some(registry.clone()), &local);
     let app = cancel_route_test_app(config, None, Some(registry.clone()), &local);
     let headers = [
         ("content-type", "application/json"),
@@ -103,6 +106,16 @@ async fn remote_channel_settings_route_keeps_thread_and_owner_boundaries() {
         );
     };
     view(thread, None, None).await;
+    for (request, expected) in [
+        (Request::get(&uri), StatusCode::OK),
+        (Request::post(&uri), StatusCode::FORBIDDEN),
+    ] {
+        let request = request.header("authorization", "Bearer fixture");
+        let request = request.header("content-type", "application/json");
+        let request = request.body(Body::from(r#"{"effort":"high"}"#)).unwrap();
+        let answered = runner.clone().oneshot(request).await.unwrap();
+        assert_eq!(answered.status(), expected);
+    }
     assert_eq!(get(&uri, false).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(
         get("/channels/bad/settings", true).await.0,

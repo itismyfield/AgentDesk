@@ -50,11 +50,11 @@ function renderStep1(tr = english): HTMLDivElement {
 
 describe("onboarding form semantics", () => {
   it("explains each blank token beside its input and exempts the optional bot", () => {
-    const fields = renderStep1().querySelectorAll('input[type="password"]');
+    const step = renderStep1();
+    const fields = step.querySelectorAll('input[type="password"]');
     for (const input of Array.from(fields).slice(0, 3)) {
       expect(input.getAttribute("aria-invalid")).toBe("true");
-      expect(input.nextElementSibling?.id).toBe(input.getAttribute("aria-describedby"));
-      expect(input.nextElementSibling?.textContent).toContain("token");
+      expect(step.querySelector(`[id="${input.getAttribute("aria-describedby")}"]`)?.textContent).toContain("token");
     }
     expect(fields[3].hasAttribute("aria-invalid")).toBe(false);
   });

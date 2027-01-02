@@ -4,17 +4,12 @@ use uuid::Uuid;
 
 use super::error::Result;
 use super::events::record;
+use super::hold::{Progress, issue_progress, write_hold};
 use super::{
     invalid,
     items::{self, Item},
 };
 use crate::domain::pipeline::{AutomaticWait, Case, Condition, ItemStatus, Outcome, Run};
-
-enum Progress {
-    Pending,
-    Satisfied,
-    Impossible(String),
-}
 
 async fn progress(
     conn: &mut PgConnection,
@@ -23,6 +18,7 @@ async fn progress(
     condition: &Condition,
 ) -> Result<Progress> {
     let result: Option<String> = match condition {
+        Condition::IssueClosed { repo, issue_number } => return issue_progress(conn, repo, *issue_number).await,
         Condition::OwnerDevice {} => {
             let ready = crate::db::user_sessions::owner_device_connected(conn).await?;
             return Ok(if ready { Progress::Satisfied } else { Progress::Pending });
@@ -108,13 +104,7 @@ async fn progress(
             return Ok(Progress::Pending);
         }
     }
-    Ok(match result.as_deref() {
-        Some("ready") => Progress::Satisfied,
-        Some("pending") => Progress::Pending,
-        _ => Progress::Impossible(
-            result.unwrap_or_else(|| "기다리던 조건을 더는 확인할 수 없어요.".to_owned()),
-        ),
-    })
+    Ok(Progress::from_status(result))
 }
 
 pub(super) async fn validate(
@@ -291,7 +281,13 @@ pub(super) async fn release_hold(
             }
         }
     }
-    write_hold(conn, item, json!({"condition":condition,"to":null}), actor).await?;
+    write_hold(
+        conn,
+        item.at(),
+        json!({"condition":condition,"to":null}),
+        actor,
+    )
+    .await?;
     item.hold_condition = None;
     item.revision += 1;
     Ok(false)
@@ -382,12 +378,12 @@ pub(super) async fn apply(
         let mut hold = review["hold"].clone();
         hold["condition"] = json!(item.hold_condition);
         let change = json!({"from":review["hold"],"to":hold,"review":run.id});
-        write_hold(conn, item, change, actor).await?;
+        write_hold(conn, item.at(), change, actor).await?;
         item.revision += 1;
     } else if !keep {
         if let Some(condition) = item.hold_condition.take() {
             let change = json!({"condition":condition,"to":null,"removed":review["needs"],"review":run.id,"blocked":*blocked});
-            write_hold(conn, item, change, actor).await?;
+            write_hold(conn, item.at(), change, actor).await?;
         } else {
             needs.retain(|id| review["needs"].get(id).is_none());
             items::depend(conn, item, true, needs).await?;
@@ -445,23 +441,4 @@ pub(super) async fn person_wait(conn: &mut PgConnection, text: &str) -> Result<b
     .bind(text)
     .fetch_one(conn)
     .await?)
-}
-
-pub(super) async fn write_hold(
-    conn: &mut PgConnection,
-    item: &Item,
-    change: Value,
-    actor: &str,
-) -> Result<()> {
-    sqlx::query(
-        "UPDATE project_items SET hold_reason = $2::jsonb->>'reason', hold_text = $2->>'text', hold_condition=$2->'condition',
-           stage_entered_at = CASE WHEN (hold_reason,hold_condition) IS DISTINCT FROM ($2->>'reason',$2->'condition')
-               THEN NOW() ELSE stage_entered_at END,
-           revision = revision + 1 WHERE uid = $1",
-    )
-    .bind(item.uid)
-    .bind(&change["to"])
-    .execute(&mut *conn)
-    .await?;
-    record(conn, item.at(), "item_waiting", actor, change).await
 }

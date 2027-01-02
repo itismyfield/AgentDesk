@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Phase, Surface};
+use crate::services::chat::discord_a2ui;
 use crate::services::chat::watch::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow,
     QuestionInput::{Direct, Text},
@@ -111,7 +112,7 @@ impl Card {
         let id = |index: &str| format!("{PREFIX}{}:{opened}:{}:{index}", self.nonce, self.revision);
         let closed = self.message == 0 || self.state != State::Open;
         let phase = if closed { Phase::Disabled } else { Phase::Live };
-        let mut body = json!(surface.render_as(id, phase)?.message);
+        let mut body = json!(discord_a2ui::render_as(&surface, id, phase)?.message);
         if self.prompt.file.is_some() {
             let parts = body["components"][0]["components"]
                 .as_array_mut()

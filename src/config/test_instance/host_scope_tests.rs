@@ -183,19 +183,28 @@ fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
         json!({"mode": mode, "account_slot": 2, "login_home": home, "config_dir": dir,
                "cli": home.join(".local/bin/claude")})
     };
-    let loads = |value: serde_json::Value| {
-        let mut manifest = read_json(&root.join("manifest.json")).unwrap();
-        manifest["claude_login"] = value.clone();
+    let load = |value: serde_json::Value| {
+        for name in ["manifest.json", "receipt.json"] {
+            let path = root.join(name);
+            let mut declaration = read_json(&path).unwrap();
+            declaration["claude_login"] = value.clone();
+            std::fs::write(path, declaration.to_string()).unwrap();
+        }
         let path = root.join("config/org.yaml");
         let mut org = read_json(&path).unwrap();
         org["provider_auth_profiles"]["test-claude"]["home"] = value["config_dir"].clone();
         std::fs::write(&path, org.to_string()).unwrap();
-        let config = read_json(&root.join("config/agentdesk.yaml")).unwrap();
-        environment::load_for_test(&root, &manifest, &config).is_ok()
+        load_instance_declaration(
+            &root.join("manifest.json"),
+            &root,
+            &root.join("config/agentdesk.yaml"),
+        )
     };
     let data = login_test_support::claude_profile(&home, 2);
-    assert!(loads(login(slots::MODE, &data)));
-    assert!(loads(login("default_active", &data)));
+    for mode in [slots::MODE, "default_active"] {
+        let instance = load(login(mode, &data)).unwrap();
+        assert_eq!(instance.claude_login_slot(), Some(slot.as_path()), "{mode}");
+    }
     for operating in [
         home.join(".claude"),
         home.join(".claude-swap-backup"),
@@ -203,13 +212,16 @@ fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
         root.join("home/.adk/profiles/claude/test-claude"),
         login_test_support::claude_profile(&home, 3),
     ] {
-        assert!(!loads(login(slots::MODE, &operating)), "{operating:?}");
+        assert!(
+            load(login(slots::MODE, &operating)).is_err(),
+            "{operating:?}"
+        );
     }
-    assert!(!loads(login("default_active", &slot)));
+    assert!(load(login("default_active", &slot)).is_err());
 
     std::fs::create_dir_all(&slot).unwrap();
     std::os::unix::fs::symlink(home.join(".claude"), &data).unwrap();
-    assert!(!loads(login(slots::MODE, &data)));
+    assert!(load(login(slots::MODE, &data)).is_err());
     std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!slots::claude_logged_in(&slot));
     let credentials = slot.join(".credentials.json");

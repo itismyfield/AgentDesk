@@ -48,7 +48,7 @@ export function projectState(project: Project, tr: Tr): StateLabel {
 
 export const progressOf = (project: Project) => (project.counts.total && !unconfirmed(project) ? project.counts.done / project.counts.total : 0);
 
-export function countsLine(project: Project, tr: Tr): string {
+export function countsLine(project: Project, tr: Tr, brief = false): string {
   const { counts } = project;
   return [
     !unconfirmed(project) && tr(`${counts.total}개 중 ${counts.done}개 끝남`, `${counts.done} of ${counts.total} done`),
@@ -56,7 +56,7 @@ export function countsLine(project: Project, tr: Tr): string {
     counts.active > 0 && tr(`진행 중 ${counts.active}`, `${counts.active} running`),
     counts.pending > 0 && tr(`기다림 ${counts.pending}`, `${counts.pending} waiting`),
     counts.todo > 0 && tr(`시작 전 ${counts.todo}`, `${counts.todo} to start`),
-  ].filter(Boolean).join(" · ");
+  ].filter(Boolean).slice(0, brief ? 1 : undefined).join(" · ");
 }
 
 export const itemNumber = (item: Pick<ProjectItem, "issue">) => (item.issue ? `#${item.issue.number}` : null);
@@ -199,7 +199,13 @@ export function nextStep({ project, item, detail, unread, isKo, tr }: {
   if (waiting?.decision_request_id) return tr("답을 고르면 이어서 해요", "Continues once you answer");
   if (pending?.reason === "user_reply") return tr("답변을 받으면 이어서 해요", "Continues when you reply");
   if (waiting) {
-    const { at } = (waiting.condition ?? {}) as { at?: string };
+    const condition = waiting.condition;
+    if (condition && typeof condition === "object" && !Array.isArray(condition)
+      && condition.kind === "issue_closed" && typeof condition.repo === "string" && typeof condition.issue_number === "number") {
+      const issue = `${condition.repo}#${condition.issue_number}`;
+      return tr(`${issue}가 닫히면 이어서 해요`, `Continues once ${issue} closes`);
+    }
+    const { at } = (condition ?? {}) as { at?: string };
     const when = at && [dayLabel(seoulDate(at), isKo), seoulTime(at)].join(" ");
     return when ? tr(`${when}부터 이어서 해요`, `Continues from ${when}`) : tr("조건이 풀리면 이어서 해요", "Continues once its condition is met");
   }

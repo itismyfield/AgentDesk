@@ -6,6 +6,8 @@ import { Select } from "../../kit/free/select-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
 import { TextField } from "../../kit/free/text-field-clean";
 import { seoulDate, seoulInstant, seoulTime } from "../../lib/seoulTime";
+import { useChildDraftGuard, useReportDraft } from "../../lib/useDraftLeaveGuard";
+import { DiscardEditsDialog } from "../common/DiscardEditsDialog";
 import { Drawer } from "../common/overlay/Drawer";
 import { TASKS_KEY, usePersonalWrite, useRequestKey, type Tr } from "../common/personalData";
 import { SyncNote, taskRefusalText } from "./taskModel";
@@ -24,7 +26,7 @@ type Form = ReturnType<typeof initialForm>;
 
 const dueOf = (form: Form) => form.date ? seoulInstant(form.date, form.time || "09:00") : null;
 
-function TaskForm({ ref, task, lists, tr, onDone }: { ref: RefObject<HTMLFormElement | null>; task?: MyTask; lists: readonly MyTaskList[]; tr: Tr; onDone: () => void }) {
+function TaskForm({ ref, task, lists, tr, report, onDone }: { ref: RefObject<HTMLFormElement | null>; task?: MyTask; lists: readonly MyTaskList[]; tr: Tr; report: (dirty: boolean) => void; onDone: () => void }) {
   const [initial] = useState(() => initialForm(task, lists));
   const [form, setForm] = useState(initial);
   const [revision, setRevision] = useState(task?.revision ?? 0);
@@ -32,6 +34,7 @@ function TaskForm({ ref, task, lists, tr, onDone }: { ref: RefObject<HTMLFormEle
   const keyFor = useRequestKey();
   const { send, busy, refused, dialog } = usePersonalWrite({ queryKey: TASKS_KEY, tr, onDone });
   const set = (change: Partial<Form>) => setForm((current) => ({ ...current, ...change }));
+  useReportDraft(JSON.stringify(form) !== JSON.stringify(initial), report);
   const title = form.title.trim();
   const due_at = dueOf(form);
   const waiting = task?.sync_state === "pending";
@@ -97,16 +100,18 @@ function TaskForm({ ref, task, lists, tr, onDone }: { ref: RefObject<HTMLFormEle
 
 export function TaskDrawer({ task, adding, lists, tr, onClose }: { task?: MyTask; adding: boolean; lists: readonly MyTaskList[]; tr: Tr; onClose: () => void }) {
   const form = useRef<HTMLFormElement>(null);
+  const guard = useChildDraftGuard();
   const close = () => {
     const inner = form.current?.querySelector<HTMLElement>('[role="combobox"][aria-expanded="true"], dialog[open]');
-    if (!inner) onClose();
+    if (!inner) guard.confirmLeave(onClose);
     else if (inner.matches("dialog")) inner.dispatchEvent(new Event("cancel", { cancelable: true }));
     else inner.click();
   };
   const title = task ? tr("할 일 수정", "Edit task") : tr("할 일 추가", "Add a task");
   return (
     <Drawer open={Boolean(task) || adding} onClose={close} title={title} ariaLabel={title} width="min(480px, 100vw)">
-      <TaskForm ref={form} key={task?.id ?? "new"} task={task} lists={lists} tr={tr} onDone={onClose} />
+      <TaskForm ref={form} key={task?.id ?? "new"} task={task} lists={lists} tr={tr} report={guard.report} onDone={onClose} />
+      <DiscardEditsDialog guard={guard} tr={tr} />
     </Drawer>
   );
 }

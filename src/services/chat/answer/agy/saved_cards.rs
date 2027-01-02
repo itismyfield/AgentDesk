@@ -1,5 +1,5 @@
 use crate::services::agy_acp::relay::output::{COMPLETION_ORDINAL, TurnOutput};
-use crate::services::tui_o::store::agy_delivery::Card;
+use crate::services::tui_o::store::agy_delivery::{Card, CardImage};
 use crate::services::tui_o::store::tool_card_switch::Level;
 
 #[derive(Clone, Copy, Default)]
@@ -58,11 +58,7 @@ impl Shift {
                 .saturating_add_signed(-shift.by)
                 .clamp(start, end);
             let span = card.activity_end.unwrap_or(card.ordinal) - card.ordinal;
-            let text = card
-                .pending
-                .as_ref()
-                .filter(|_| card.payload.is_empty())
-                .map_or(card.payload.as_str(), |write| &write.payload);
+            let text = saved_text(card);
             let shown = |ordinal| output.activity_text(ordinal, level);
             let held = (expected..=expected + span)
                 .take_while(|at| *at < end)
@@ -74,7 +70,16 @@ impl Shift {
                     .filter(|at| !output.continues_thought(*at))
                     .filter(|at| shown(*at).is_some_and(|new| exact(text, &new)))
                     .min_by_key(|at| at.abs_diff(expected))
-            };
+            }
+            .or_else(|| {
+                let slot = card.ordinal.checked_add_signed(-shift.by)?;
+                let len = output.activity.len();
+                (slot >= shift.from
+                    && (slot..=slot + span)
+                        .take_while(|at| *at < len)
+                        .any(|at| shown(at).is_some_and(|new| same(card, text, &new))))
+                .then_some(slot)
+            });
             let alike = || shown(expected).is_some_and(|new| icon(&new) == icon(text));
             let at = match found {
                 Some(at) => at,
@@ -95,17 +100,46 @@ impl Shift {
                     continue;
                 }
             };
+            let limit = output
+                .activity
+                .partition_point(|(pos, _)| *pos <= output.activity[at].0);
             moved |= shift.slot(at) != card.ordinal;
             shift.by = distance(at, card.ordinal);
-            shift.from = (at + span + 1).min(end);
-            covered = (shift.from..end)
+            shift.from = (at + span + 1).min(limit);
+            covered = (shift.from..limit)
                 .find(|next| !output.continues_thought(*next))
-                .unwrap_or(end);
+                .unwrap_or(limit);
             shift.lines = 0;
         }
         shift.from = covered;
         moved.then_some(shift)
     }
+}
+
+fn saved_text(card: &Card) -> &str {
+    card.pending
+        .as_ref()
+        .filter(|_| card.payload.is_empty())
+        .map_or(card.payload.as_str(), |write| &write.payload)
+}
+
+pub(super) fn same_card(card: &Card, new: &str, image: Option<&CardImage>) -> bool {
+    if card.image.as_ref().map(|item| item.key.as_str()) != image.map(|item| item.key.as_str()) {
+        return false;
+    }
+    let saved = saved_text(card);
+    if saved.is_empty() {
+        return card.image.is_some();
+    }
+    if saved == new
+        || card
+            .pending
+            .as_ref()
+            .is_some_and(|write| write.payload == new)
+    {
+        return true;
+    }
+    !card.speech() && card.image.is_none() && same(card, saved, new)
 }
 
 fn distance(from: usize, to: usize) -> isize {

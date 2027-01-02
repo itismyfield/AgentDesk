@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::domain::provider::{ProviderKind, provider_catalog};
+use crate::domain::provider::{ProviderKind, SettingMethod};
 use crate::services::agy_acp::relay::launch::last_model_options;
 
 pub mod auto;
@@ -238,6 +238,19 @@ pub fn auto_first_companies() -> impl Iterator<Item = (&'static str, Option<&'st
         .map(|(difficulty, .., first)| (*difficulty, *first))
 }
 
+fn named_effort<'a>(provider: &ProviderKind, model: &'a str) -> Option<&'a str> {
+    let named = provider.session_feature(|f| f.effort) == Ok(SettingMethod::AcpOption);
+    named
+        .then(|| crate::services::agy_acp::effort_suffix(model))
+        .flatten()
+}
+
+fn model_without_effort<'a>(provider: &ProviderKind, model: &'a str) -> &'a str {
+    named_effort(provider, model)
+        .and_then(|level| model.strip_suffix(level)?.strip_suffix('-'))
+        .unwrap_or(model)
+}
+
 fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
     let Ok(entry) = provider.descriptor() else {
         return false;
@@ -246,24 +259,29 @@ fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
         AutoTier::Middle => entry.model_tiers.middle,
         AutoTier::Highest => entry.model_tiers.highest,
     };
-    model
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|part| families.iter().any(|name| part.eq_ignore_ascii_case(name)))
+    let listed = |part: &str| families.iter().any(|name| part.eq_ignore_ascii_case(name));
+    let base = model_without_effort(provider, model);
+    let base = base.strip_suffix("[1m]").unwrap_or(base);
+    if listed(base) {
+        return true;
+    }
+    let mut parts = base.split(['-', '.', '_']);
+    if !parts
+        .next()
+        .is_some_and(|part| part.eq_ignore_ascii_case(entry.model_tiers.id_prefix))
+    {
+        return false;
+    }
+    let mut names =
+        parts.filter(|part| part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()));
+    names.next().is_some_and(listed) && names.next().is_none()
 }
 
 fn auto_models(provider: &ProviderKind) -> impl Iterator<Item = ModelCatalogEntry> {
-    known_models(provider).into_iter().filter(|entry| {
-        is_valid_discord_select_option_value(&entry.value)
-            && !is_auto_picker_value(&entry.value)
-            && !entry.value.trim().is_empty()
-            && !entry.value.contains(char::is_control)
-            && ![&entry.value, &entry.label].iter().any(|name| {
-                let name = name.to_ascii_lowercase();
-                provider_catalog()
-                    .iter()
-                    .flat_map(|entry| entry.model_tiers.lowest)
-                    .any(|family| name.contains(family))
-            })
+    selectable_models(provider).filter(|entry| {
+        [AutoTier::Middle, AutoTier::Highest]
+            .into_iter()
+            .any(|tier| in_auto_tier(provider, tier, &entry.value))
     })
 }
 
