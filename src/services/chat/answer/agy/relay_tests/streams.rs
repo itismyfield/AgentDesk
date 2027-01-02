@@ -5080,6 +5080,7 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
     use crate::services::chat::make_shared_data_for_tests;
     use crate::services::chat::{shared_state::RegistryPorts, status::HealthRegistry};
     use crate::test_support::wait::poll_within;
+    use adk_runtime::services::transcript_view::TurnOrigin;
 
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let cases = [
@@ -5125,7 +5126,6 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
             );
             let source = TranscriptSource {
-                person_wrote: false,
                 resumed: Vec::new(),
                 typing_bot: None,
                 session_key: session.clone(),
@@ -5138,7 +5138,15 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 prompt_context: None,
                 default_usage_profile: false,
                 usage_profile_id: None,
+                person_wrote: !thread,
             };
+            let routine = crate::db::turns::routine_input_origin(
+                "8f14e45f-ceea-467f-a8b4-0c2d1f3a5b67",
+                "",
+                true,
+                None,
+            );
+            let inputs = Vec::from_iter(thread.then_some(routine));
             let lease = TurnLease {
                 key: relay.key,
                 revision: NonZeroU64::MIN,
@@ -5148,7 +5156,7 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 &gate,
                 epoch,
                 lease,
-                (relay.launch.header().execution_nonce, &[], Some(&source)),
+                (relay.launch.header().execution_nonce, &inputs, Some(&source)),
                 None,
             )
             .unwrap();
@@ -5196,6 +5204,9 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 };
                 let first = current("Read").await;
                 assert_eq!(first.status, "running");
+                assert_eq!(first.turn.user_message, "original");
+                assert_eq!(first.turn.origin, (!thread).then_some(TurnOrigin::Human));
+                assert_eq!(first.turn.input_origin_ids, inputs);
                 assert_eq!(first.turn.channel_id.as_deref(), Some(channel.to_string().as_str()));
                 assert_eq!(first.turn.session_key.as_deref(), Some(session.as_str()));
                 assert_eq!(first.turn.provider.as_deref(), Some(dialect.id()));

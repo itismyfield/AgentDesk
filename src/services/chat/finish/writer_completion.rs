@@ -73,6 +73,31 @@ pub(in crate::services::chat) async fn live_agent(
         .await
 }
 
+impl SharedData {
+    pub async fn recorded_live(
+        self: &std::sync::Arc<Self>,
+        channel: u64,
+        after: Option<u64>,
+    ) -> Result<Option<adk_runtime::services::transcript_view::LiveTranscriptView>, String> {
+        let runtime = self.clone();
+        let recorded = tokio::task::spawn_blocking(move || {
+            crate::services::chat::agy_delivery::running_transcript(
+                runtime.provider.as_str(),
+                &runtime.token_hash,
+                &runtime.receiver_gate,
+                channel,
+                after,
+            )
+        });
+        let Some((mut live, name)) = recorded.await.map_err(|err| err.to_string())?? else {
+            return Ok(None);
+        };
+        let (pool, key) = (self.pg_pool.as_ref(), live.turn.session_key.as_deref());
+        live.turn.agent_id = live_agent(pool, channel, name.as_deref(), key).await;
+        Ok(Some(live))
+    }
+}
+
 pub async fn post_terminal_idle(
     shared: &SharedData,
     turn: &ExecutionContext,

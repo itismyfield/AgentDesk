@@ -787,10 +787,18 @@ async fn project(
             cards::displayed(pool, token, shown, View::Hidden).await?;
             return Ok(());
         }
+        let mut rows = body["components"][0]["components"].take();
+        for (i, row) in rows.as_array_mut().into_iter().flatten().enumerate() {
+            if row["type"] == 10 {
+                let id = format!("a2c:{token}:{}:line{i}", card.revision);
+                *row = json!({"type":1,"components":[{"type":2,"style":2,"disabled":true,
+                    "custom_id":id,"label":row["content"]}]});
+            }
+        }
         body = if card.closed || card.delivery_state != "idle" {
             json!({"components":[]})
         } else {
-            json!({"components":body["components"][0]["components"]})
+            json!({"components":rows})
         };
     } else if card.automatic && card.closed {
         body = json!({"content":"계정이 바뀌어 자동으로 이어 가요","embeds":[],"components":[]});

@@ -326,6 +326,8 @@ pub trait Projection {
         None
     }
 
+    fn progressed(&self, _: u64) {}
+
     fn wait_for_login(
         &self,
         _: TurnLease,
