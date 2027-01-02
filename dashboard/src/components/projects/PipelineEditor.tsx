@@ -98,7 +98,7 @@ export default function PipelineEditor({ project, locked, isKo, tr, report }: { 
   const [goal, setGoal] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   useReportDraft(draft !== null, report);
-  const [connecting, setConnecting] = useState<Draft | null>(null);
+  const [connecting, setConnecting] = useState<{ retry: () => void; followUp: string } | null>(null);
   const [selected, select] = useState<string>();
   const [choice, setChoice] = useState<{ base: Editable; group?: SharedUse; revision?: number } | null>(null);
   useEffect(() => {
@@ -122,6 +122,13 @@ export default function PipelineEditor({ project, locked, isKo, tr, report }: { 
     refreshProject(client, projectId),
     client.invalidateQueries({ queryKey: boardKey(projectId) }),
   ]);
+
+  const connectFor = (error: unknown, followUp: string, retry: () => void) => {
+    const reason = refusalReason(error);
+    if (!reason || !NEEDS_DEVICE.has(reason)) return false;
+    setConnecting({ followUp, retry });
+    return true;
+  };
 
   const save = useMutation({
     retry: false, networkMode: "always",
@@ -150,11 +157,8 @@ export default function PipelineEditor({ project, locked, isKo, tr, report }: { 
       });
     },
     onError: async (error, tried) => {
+      if (connectFor(error, tr("누르면 바꾼 단계가 이어서 저장돼요.", "Your stage changes are saved right after that."), () => save.mutate(tried))) return;
       const reason = refusalReason(error);
-      if (reason && NEEDS_DEVICE.has(reason)) {
-        setConnecting(tried);
-        return;
-      }
       if (reason === "pipeline_revision_conflict") {
         await showLatest();
         setNotice({ bad: true, text: tr("다른 곳에서 먼저 바꿔 저장하지 않았어요. 초안은 그대로예요.", "Someone saved first. Your draft is still here.") });
@@ -179,7 +183,8 @@ export default function PipelineEditor({ project, locked, isKo, tr, report }: { 
       return { base, definition: result.definition as Definition, shared: { request, uses: result.uses, label } };
     },
     onSuccess: result => { setChoice(null); setNotice(null); setDraft(result); select(undefined); },
-    onError: error => {
+    onError: (error, tried) => {
+      if (connectFor(error, tr("누르면 단계 묶음 미리 보기가 이어서 열려요.", "The shared stage preview opens right after that."), () => preview.mutate(tried))) return;
       const reason = error instanceof ApiRequestError ? error.message : String(error);
       setNotice({ bad: true, text: reason, problems: problemsOf(error, (query.data?.definition ?? { stages: [] }) as Definition) });
       if (refusalReason(error) === "pipeline_revision_conflict") void showLatest();
@@ -291,9 +296,9 @@ export default function PipelineEditor({ project, locked, isKo, tr, report }: { 
       {connecting ? (
         <ConnectDeviceDialog
           tr={tr}
-          followUp={tr("누르면 바꾼 단계가 이어서 저장돼요.", "Your stage changes are saved right after that.")}
+          followUp={connecting.followUp}
           onClose={() => setConnecting(null)}
-          onConnected={() => { setConnecting(null); if (!blocked) save.mutate(connecting); }}
+          onConnected={() => { setConnecting(null); if (!blocked) connecting.retry(); }}
         />
       ) : null}
     </section>
