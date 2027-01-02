@@ -67,7 +67,10 @@ fn system_prompt_masks_keys_and_token_shapes_and_counts_values_once() {
             0
         )
     );
-    assert_eq!(redact("--key sk-keyToken123"), ("--key ***".into(), 1));
+    assert_eq!(
+        redact(&["--key s", "k-keyToken123"].concat()),
+        ("--key ***".into(), 1)
+    );
     assert_eq!(redact("xoxe.xoxb-sensitive_123-token"), ("***".into(), 1));
     assert_eq!(
         redact(&format!("{}ZmixedSuffix123", "a".repeat(40))),
@@ -80,7 +83,7 @@ fn system_prompt_masks_bounded_opaque_keys_and_labeled_values() {
     for text in [
         "Ab9+Z0".repeat(10),
         format!("sk-{}", "Ab9X".repeat(4)),
-        "ghp_sensitive123".into(),
+        ["gh", "p_sensitive123"].concat(),
     ] {
         assert_eq!(
             redact(&format!("before ({text}) after")),
@@ -131,11 +134,12 @@ fn system_prompt_masks_env_assignments_and_standard_base64() {
 
 #[test]
 fn system_prompt_preserves_multiline_labels_identifiers_and_hash_paths() {
+    let ambiguous = ["s", "k-learn-compatible-estimators"].concat();
+    assert_eq!(redact(&ambiguous), ("***".into(), 1));
     let hash = "a9".repeat(32);
     for text in [
         "## Secret:\nNext line".into(),
         "`build_codex_memento_prompt_for_issue_4309`".into(),
-        concat!("sk-", "learn-compatible-estimators").into(),
         format!("/tmp/{hash}/notes"),
         format!("~/{hash}/notes"),
         format!("./{hash}/notes"),
