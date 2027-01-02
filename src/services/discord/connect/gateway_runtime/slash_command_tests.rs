@@ -3403,6 +3403,104 @@ fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
 }
 
 #[test]
+fn model_picker_reports_a_real_ai_change_even_when_both_use_defaults_pg() {
+    isolated(async {
+        use crate::commands::config::remember_model_picker_pending;
+        use crate::db::agents::channel_selection;
+        use crate::domain::ids::{MessageId, UserId};
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::model_picker_interaction::handle_model_picker_interaction;
+        use crate::services::chat::models::DEFAULT_PICKER_VALUE;
+
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let rig = Rig::new().await;
+        let (data, registry) = receiver_with_codex(&pool).await;
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let target = data.shared.channel_runtime(channel, &Codex).await.unwrap();
+        target.shared.settings.write().await.owner_user_id = Some(7);
+        let mut user = serenity::User::default();
+        user.id = serenity::UserId::new(42);
+        let mut payload = rig.payload.clone();
+        payload["id"] = json!(channel.to_string());
+        let panel = MessageId::new(7678003);
+        let click = async |action: Value| {
+            let component = serde_json::from_value(json!({
+                "id":"940487400011419","application_id":discord_mock::BOT_ID.to_string(),
+                "guild_id":COMMAND_GUILD.to_string(),"channel_id":channel.to_string(),
+                "channel":payload,"user":user,"token":"fixture-token","version":1,"locale":"ko",
+                "entitlements":[],"attachment_size_limit":8388608,
+                "message":discord_mock::history_message_json(panel.get(),"",true),"data":action
+            }))
+            .unwrap();
+            rig.messages.lock().unwrap().clear();
+            handle_model_picker_interaction(&rig.ctx, &component, &data)
+                .await
+                .unwrap();
+            rig.messages
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .expect("picker response")
+        };
+        let select = async |provider: &str| {
+            remember_model_picker_pending(&data.shared, panel, UserId::new(42), channel, Claude);
+            click(
+                json!({"custom_id":format!("agentdesk:model-picker:{channel}:{provider}"),
+                         "component_type":3,"values":[DEFAULT_PICKER_VALUE]}),
+            )
+            .await;
+        };
+        let save = || {
+            click(
+                json!({"custom_id":format!("agentdesk:model-submit:{channel}"),"component_type":2}),
+            )
+        };
+        let chosen = async || {
+            channel_selection(&pool, COMMAND_CHANNEL)
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+        };
+
+        select("claude").await;
+        let same = save().await;
+        assert_eq!(chosen().await, Claude);
+        assert!(
+            same["content"]
+                .as_str()
+                .unwrap()
+                .contains("바뀐 설정은 없어요"),
+            "{same}"
+        );
+        select("codex").await;
+        let denied = save().await;
+        assert_eq!(chosen().await, Claude, "{denied}");
+        assert!(
+            !denied["content"].as_str().unwrap().contains("다음 글부터"),
+            "{denied}"
+        );
+        target.shared.settings.write().await.owner_user_id = Some(42);
+        let saved = save().await;
+        assert_eq!(chosen().await, Codex, "{saved}");
+        let notice = saved["content"].as_str().unwrap();
+        assert!(
+            notice.contains("Codex")
+                && notice.contains("다음 글부터")
+                && !notice.contains("바뀐 설정은 없어요")
+                && !notice.contains("진행 중인 답"),
+            "{saved}"
+        );
+        drop(registry);
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
 fn data_choose_before_first_message_inherits_parent_pg() {
     isolated(async {
         use crate::commands::config::{
