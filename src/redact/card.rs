@@ -42,6 +42,15 @@ fn argument(raw: &str, range: Range<usize>) -> Option<Range<usize>> {
     Some(range.start..range.start + word.len())
 }
 
+fn quote_anchor(raw: &str, start: usize) -> usize {
+    let before = &raw[..start];
+    if before.ends_with(['\'', '"']) {
+        start - 1
+    } else {
+        before.rfind(['\r', '\n']).map_or(0, |n| n + 1)
+    }
+}
+
 fn bearer_value(raw: &str, range: Range<usize>, at: &[usize]) -> Option<Range<usize>> {
     let Some(key) = BEARER_PREFIX
         .find(&raw[range.clone()])
@@ -58,14 +67,10 @@ fn bearer_value(raw: &str, range: Range<usize>, at: &[usize]) -> Option<Range<us
         return None;
     }
     let value_start = range.start + key.end();
-    let mut tail = &raw[value_start..];
     if raw[value_start..range.end].contains(char::is_whitespace) {
         return Some(value_start..range.end);
     }
-    while let Some(line) = tail.strip_prefix("\\\n") {
-        tail = line.trim_start_matches([' ', '\t']);
-    }
-    let start = at.partition_point(|&i| i < raw.len() - tail.len());
+    let start = at.partition_point(|&i| i < value_start);
     let mut value_end = None;
     let mut quoted_until = 0;
     for &i in &at[start..] {
@@ -82,13 +87,7 @@ fn bearer_value(raw: &str, range: Range<usize>, at: &[usize]) -> Option<Range<us
             break;
         }
         if (byte == b'|' || after_quote) && !raw[..i].ends_with('\\') {
-            let before = &raw[..range.start];
-            let from = if before.ends_with(['\'', '"']) {
-                range.start - 1
-            } else {
-                before.rfind(['\r', '\n']).map_or(0, |n| n + 1)
-            };
-            if balanced_quotes(&raw[from..i]) {
+            if balanced_quotes(&raw[quote_anchor(raw, range.start)..i]) {
                 break;
             }
             quoted_until = raw[i..].find(['\'', '"']).map_or(raw.len(), |n| i + n);
@@ -102,7 +101,7 @@ fn bearer_value(raw: &str, range: Range<usize>, at: &[usize]) -> Option<Range<us
         }
         return Some(at[start]..end);
     }
-    (!tail.starts_with(['"', '\''])).then_some(value_start..range.end)
+    (!raw[value_start..].starts_with(['"', '\''])).then_some(value_start..range.end)
 }
 
 fn header_value(raw: &str, mut range: Range<usize>) -> Range<usize> {
@@ -168,6 +167,18 @@ pub fn redact_card(raw: &str, invisible: fn(char) -> bool) -> (String, usize, us
                         .split_whitespace()
                         .next_back()
                         .is_some_and(|word| word.contains("--"))
+                {
+                    continue;
+                }
+            }
+            if kind == Mask::Bearer
+                && let Some(prefix) = BEARER_PREFIX
+                    .find(&probe[span.start..span.end])
+                    .filter(|m| m.start() == 0)
+            {
+                let token_start = at[span.start + prefix.end() - 1] + 1;
+                if raw[..token_start].trim_end().ends_with(['"', '\''])
+                    && balanced_quotes(&raw[quote_anchor(raw, range.start)..token_start])
                 {
                     continue;
                 }

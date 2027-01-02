@@ -15,7 +15,7 @@ use std::sync::{LazyLock, RwLock};
 use url::Url;
 
 const ESCAPE_END: &str = r"(?-i:\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;]*m)";
-const BEARER: &str = r"Bearer\s+(?:\x1b\[[0-9;]*m\s*)*";
+const BEARER: &str = r"Bearer(?:\\\r?\n|\s)+(?:\x1b\[[0-9;]*m(?:\\\r?\n|\s)*)*";
 const VALUE_GAP: &str = r"[ \t]*(?:\r?\n[ \t]*)?";
 const SECRET_KEY: &str = r"(?:[A-Z0-9_-]*(?:TOKEN|SECRET|PASSW(?:OR)?D|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*|[A-Z0-9_-]+[_-]KEY|PWD|CREDENTIALS?)";
 const QUOTED: &str = r#""(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"#;
