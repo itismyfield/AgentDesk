@@ -31,7 +31,7 @@ const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(crate) const PROJECT_STOP: &str = "project stopped";
 type ChannelProfiles = Result<Option<Vec<String>>, W>;
 type CloseRefusals = BTreeMap<(String, i64, String), String>;
-pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
+pub(super) const FINISHED: &str = "SELECT e.seq FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
      WHERE e.kind = 'item_status' AND e.payload->>'status' = 'done'
        AND EXISTS (SELECT 1 FROM projects WHERE id = $1 AND status = 'active')
@@ -824,7 +824,7 @@ impl Engine {
                     tracing::warn!(project = %project.id, %error, "project items not told");
                 }
             }
-            if let Err(error) = self.tell_finished(config, &project.id).await {
+            if let Err(error) = self.finish(&project.id).await {
                 tracing::warn!(project = %project.id, %error, "finished project not told");
             }
             let admit = |name: &str| room.admit_review(name, 1);
@@ -839,14 +839,14 @@ impl Engine {
         Ok(next)
     }
 
-    async fn tell_finished(&self, config: &Config, id: &str) -> Result<()> {
-        let finished = || sqlx::query_as::<_, (i64, String)>(FINISHED).bind(id);
+    async fn finish(&self, id: &str) -> Result<()> {
+        let finished = || sqlx::query_scalar::<_, i64>(FINISHED).bind(id);
         if finished().fetch_optional(&self.pool).await?.is_none() {
             return Ok(());
         }
         let mut tx = self.pool.begin().await?;
         let project = crate::db::projects::lock(&mut tx, id).await?;
-        let Some((seq, title)) = finished().fetch_optional(&mut *tx).await? else {
+        let Some(seq) = finished().fetch_optional(&mut *tx).await? else {
             return Ok(());
         };
         if !project.goals.is_empty()
@@ -859,14 +859,7 @@ impl Engine {
         {
             return Ok(());
         }
-        let owner = decision::asker(config, &project);
-        let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
         record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;
-        let session = format!("project:{id}:done:{seq}");
-        let title = super::work::shown_title(&title);
-        let name = Some(&*project.name);
-        let card = CardNotice::new("project_done", title, name, page(config, id, None));
-        send_once(&mut tx, channel, ("project_done", &session), &card).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1085,7 +1078,7 @@ impl Engine {
         key: &str,
     ) -> Result<()> {
         let (agent, provider) = by.subject();
-        let (_, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
+        let (bot, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
         let guide = W::ProviderLogin.label().split_once('\n');
         let (title, page) = (format!("{provider} 계정"), page(config, &project.id, None));
         let card = CardNotice {
@@ -1093,7 +1086,7 @@ impl Engine {
             ..CardNotice::new("project_login", title, Some(&project.name), page)
         };
         let mut conn = self.pool.acquire().await?;
-        send_once(&mut conn, channel, ("project_login", key), &card).await?;
+        send_once(&mut conn, (&*bot, channel), ("project_login", key), &card).await?;
         Ok(())
     }
 

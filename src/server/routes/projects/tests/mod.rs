@@ -819,14 +819,15 @@ async fn item_lines(world: &world::World) -> Vec<String> {
             .unwrap();
     }
     let rows: Vec<(String, String, Option<Value>)> = sqlx::query_as(
-        "SELECT target, content, session_notice FROM message_outbox
-         WHERE reason_code = 'project_item' ORDER BY id",
+        "SELECT target || ' ' || bot, content, session_notice FROM message_outbox
+         WHERE reason_code IN ('project_item', 'project_merges') ORDER BY id",
     )
     .fetch_all(&world.site.pool)
     .await
     .unwrap();
     assert!(
-        rows.iter().all(|(target, ..)| target == "channel:4242"),
+        rows.iter()
+            .all(|(target, ..)| target == "channel:4242 claude"),
         "{rows:?}"
     );
     let line = |(_, content, card): (String, String, Option<Value>)| {
@@ -841,7 +842,10 @@ async fn item_lines(world: &world::World) -> Vec<String> {
         let links = card["links"].as_array().unwrap();
         let linked = |label: &str| links.iter().any(|link| link[0] == label);
         let needed = match card["kind"].as_str().unwrap() {
-            "merged" => "PR 보기",
+            "merges" => {
+                assert!(card["items"][0]["url"].is_string(), "{card}");
+                return content;
+            }
             "stalled" | "returned" => "작업 대화 보기",
             _ => return content,
         };
@@ -1050,7 +1054,7 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
+async fn a_finished_project_is_recorded_once_even_after_a_restart_pg() {
     let world = world::World::open().await;
     world.flag("land-two.hold");
     let server = world.serve(world::SOON);
@@ -1062,48 +1066,21 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.called("land-two", 1).await;
     world.lift("land-two.hold");
     world.steps("code", "two").await;
-    world.told(&[("4242", "code")]).await;
+    world.finished(&["code"]).await;
     drop(server);
     let server = world.serve(world::SOON);
-    let hidden = ["fixture", "value"].join("-");
-    let next = format!("B 완료 일감 <@42> password={hidden} {}", "가".repeat(120));
-    world.add("code", "again", &next).await;
+    world.add("code", "again", "B 완료 일감").await;
     world.steps("code", "again").await;
-    world.told(&[("4242", "code"), ("4242", "code")]).await;
-    let rows = sqlx::query_as::<_, (String, String, Option<Value>)>(
-        "SELECT content, session_key, session_notice FROM message_outbox
-         WHERE reason_code = 'project_done' ORDER BY id",
-    )
-    .fetch_all(&world.site.pool)
-    .await
-    .unwrap();
-    assert_eq!(rows.len(), 2);
-    let titles = rows
-        .iter()
-        .map(|(message, _, card)| {
-            let card = card.as_ref().expect("a finished project is a card");
-            assert_eq!(card["kind"], "project_done");
-            assert!(message.starts_with("마지막 일감까지 마쳤어요 · "));
-            card["title"].as_str().unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(titles[0], "A 완료 일감");
-    let title = titles[1];
-    assert!(title.starts_with("B 완료 일감"));
-    assert_eq!(title.chars().count(), 100);
-    assert!(!title.contains("<@42>"));
-    assert!(!title.contains(hidden.as_str()));
-    assert!(
-        rows.iter()
-            .all(|(_, key, _)| key.starts_with("project:code:done:"))
-    );
-    assert_ne!(rows[0].1, rows[1].1);
+    world.finished(&["code", "code"]).await;
     world.project("followup", world::headless()).await;
     world.add("followup", "three", "초안").await;
     world.steps("followup", "three").await;
-    world
-        .told(&[("4242", "code"), ("4242", "code"), ("4242", "followup")])
-        .await;
+    world.finished(&["code", "code", "followup"]).await;
+    let told: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(told, 0, "a finish leaves the user nothing to do");
     world.close(server).await;
 }
 

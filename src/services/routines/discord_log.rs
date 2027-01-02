@@ -26,7 +26,6 @@ pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
 type LogResult = std::result::Result<bool, String>;
 
 enum LogDedupe {
-    Standard,
     AlertTtl(i64),
     Persistent,
 }
@@ -92,37 +91,6 @@ impl RoutineDiscordLogger {
         self
     }
 
-    pub async fn log_routine_event_by_id(
-        &self,
-        store: &RoutineStore,
-        routine_id: &str,
-        event: RoutineLifecycleEvent,
-    ) -> RoutineDiscordLogStatus {
-        let reason_code = event.reason_code();
-        let routine = match load_logged_routine(store, routine_id, reason_code).await {
-            Ok(routine) => routine,
-            Err(error) => return RoutineDiscordLogStatus::failed(error),
-        };
-        let attention = attention_target(
-            routine.execution_mode.as_deref(),
-            routine.requester_thread_id.is_some(),
-        );
-        if attention == AttentionTarget::None
-            || attention == AttentionTarget::Channel && event != RoutineLifecycleEvent::Paused
-        {
-            return LogResult::Ok(false).into();
-        }
-        self.log_to_routine_target(
-            RoutineLogSubject::new(store, &routine, attention),
-            reason_code,
-            &format!("routine:{routine_id}:{reason_code}"),
-            &routine_lifecycle_message(&routine, event),
-            LogDedupe::Standard,
-        )
-        .await
-        .into()
-    }
-
     pub async fn log_run_outcome(
         &self,
         store: &RoutineStore,
@@ -184,8 +152,8 @@ impl RoutineDiscordLogger {
         dedupe: LogDedupe,
     ) -> LogResult {
         use crate::services::message_outbox::{
-            OutboxMessage, enqueue_outbox_pg,
-            enqueue_outbox_pg_returning_id_with_persistent_dedupe, enqueue_outbox_pg_with_ttl,
+            OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
+            enqueue_outbox_pg_with_ttl,
         };
         let Some(target) = self.resolve_routine_log_target(&subject).await? else {
             return Ok(false);
@@ -195,16 +163,12 @@ impl RoutineDiscordLogger {
         let message = OutboxMessage {
             target: &target.target,
             content: &content,
-            bot: match dedupe {
-                LogDedupe::AlertTtl(_) => crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT,
-                LogDedupe::Standard | LogDedupe::Persistent => &target.bot,
-            },
+            bot: &target.bot,
             source: "routine-runtime",
             reason_code: Some(reason_code),
             session_key: Some(session_key),
         };
         match dedupe {
-            LogDedupe::Standard => enqueue_outbox_pg(&self.pool, message).await.map(|_| ()),
             LogDedupe::AlertTtl(ttl) => enqueue_outbox_pg_with_ttl(&self.pool, message, ttl)
                 .await
                 .map(|_| ()),
@@ -474,25 +438,6 @@ fn classify_warning(warning: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoutineLifecycleEvent {
-    Attached,
-    Paused,
-    Resumed,
-    Detached,
-}
-
-impl RoutineLifecycleEvent {
-    fn reason_code(self) -> &'static str {
-        match self {
-            Self::Attached => "routine_attached",
-            Self::Paused => "routine_paused",
-            Self::Resumed => "routine_resumed",
-            Self::Detached => "routine_detached",
-        }
-    }
-}
-
 pub(crate) const STALE_PAUSED_REASON_CODE: &str = "routine_paused_stale";
 
 pub(crate) fn stale_paused_session_key(routine_id: &str) -> String {
@@ -538,29 +483,6 @@ fn routine_log_bot_candidates(provider_bot: Option<&str>, agent_id: Option<&str>
         candidates.push(bot.to_string());
     }
     candidates
-}
-
-fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEvent) -> String {
-    let name = compact(presentation::public_name(routine), 80);
-    let summary = match event {
-        RoutineLifecycleEvent::Attached
-            if routine.last_result.as_deref() == Some(super::builtin_check::WEB_UNREACHABLE) =>
-        {
-            "만들었어요. 지금은 접속되지 않아요."
-        }
-        RoutineLifecycleEvent::Attached => "만들었어요.",
-        RoutineLifecycleEvent::Resumed => "다시 시작했어요.",
-        RoutineLifecycleEvent::Detached => "지웠어요.",
-        RoutineLifecycleEvent::Paused
-            if routine.pause_reason.as_deref() == Some(super::store::PAUSE_REASON_MANUAL) =>
-        {
-            "직접 멈췄어요. 따로 하실 일은 없어요."
-        }
-        RoutineLifecycleEvent::Paused => {
-            return presentation::attention_message(routine, "예약 작업이 멈췄어요.");
-        }
-    };
-    format!("‘{name}’ 예약 작업을 {summary}")
 }
 
 fn stale_paused_message(routine: &RoutineRecord, paused_for_secs: i64) -> String {

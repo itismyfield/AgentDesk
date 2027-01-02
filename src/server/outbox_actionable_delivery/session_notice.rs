@@ -1,8 +1,12 @@
+use crate::db::message_outbox::patch_card;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::ids::ChannelId;
 use crate::domain::outbound::{alert_origin, outbox::CARD_NOTICE_VERSION};
 use crate::server::outbox_worker::settle::last_try;
 use crate::services::chat::delegation_card::deliver_notice;
-use crate::services::message_outbox::is_non_turn_operational_alert;
+use crate::services::message_outbox::{
+    delivery_bot_for_target_session, is_non_turn_operational_alert,
+};
 use sqlx::PgPool;
 
 use super::super::PendingMessageOutboxRow;
@@ -38,7 +42,26 @@ pub(super) async fn deliver(
     .fetch_optional(pg_pool)
     .await
     {
-        Ok(Some(None)) => return None,
+        Ok(Some(None)) => {
+            let (card, owned) = super::routing_notice::card(row)?;
+            let by = match super::routine_thread_owner(registry, pg_pool, row).await {
+                Ok(owner) if owned => owner.unwrap_or_else(|| row.bot.clone()),
+                Ok(_) => delivery_bot_for_target_session(
+                    &row.target,
+                    UtilityBotRole::Notify.alias(),
+                    row.session_key.as_deref(),
+                )
+                .into_owned(),
+                Err((_, error)) => return Some(unavailable(error)),
+            };
+            let mut card = serde_json::json!(card);
+            card["by"] = by.into();
+            match patch_card(pg_pool, row.lease(), card).await {
+                Ok(Some(raw)) => raw,
+                Ok(None) => return Some(unavailable("notice card lease changed")),
+                Err(error) => return Some(unavailable(format!("keep notice card: {error}"))),
+            }
+        }
         Ok(Some(Some(raw))) => raw,
         Ok(None) => return Some(unavailable("claimed session notice row disappeared")),
         Err(error) => return Some(unavailable(format!("load session notice: {error}"))),
@@ -47,7 +70,8 @@ pub(super) async fn deliver(
         let Some(channel) = channel(row) else {
             return Some(unavailable("notice card requires a channel"));
         };
-        let to = (channel, &*row.bot, last_try(row.retry_count));
+        let tries = (row.retry_count == 0, last_try(row.retry_count));
+        let to = (channel, &*row.bot, tries);
         let sent = deliver_notice(registry, pg_pool, row.lease(), to, raw);
         let sent = adk_runtime::services::observability::ops_alerts::untracked(sent).await;
         return Some(sent.map(|id| {

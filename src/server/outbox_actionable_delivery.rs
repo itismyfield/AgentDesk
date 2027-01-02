@@ -64,6 +64,7 @@ fn should_fallback_to_notify(
 fn retired(row: &PendingMessageOutboxRow) -> bool {
     RETIRED_SEND_SOURCES.contains(&row.source.as_str())
         || (row.source == "system" && row.reason_code.as_deref() == Some("workspace_ops_alert"))
+        || row.reason_code.as_deref() == Some("effort.restart_interrupted")
 }
 
 pub(super) async fn deliver(
@@ -90,20 +91,16 @@ pub(super) async fn deliver(
             .await
             .into();
     }
-    if let Some(result) = crate::services::chat::outbound::recovery_notice::deliver(
+    let recovery = crate::services::chat::outbound::recovery_notice::deliver(
         registry,
         (&row.source, row.reason_code.as_deref()),
         (&row.target, &row.bot),
         (&row.content, row.session_key.as_deref()),
-    )
-    .await
+    );
+    if let Some((status, body)) = recovery.await
+        && (status != crate::services::chat::delegation_card::AWAY || row.retry_count == 0)
     {
-        return result.into();
-    }
-    let routing =
-        row.source == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE;
-    if routing {
-        return routing_notice::deliver(registry, pg_pool, row).await.into();
+        return (status, body).into();
     }
     if let Some(result) = session_notice::deliver(registry, pg_pool, row).await {
         return result.into();
@@ -200,19 +197,7 @@ pub(super) fn failure_action(
             retry_count: row.retry_count,
         }
     } else {
-        let action = super::message_outbox_failure_action(row.retry_count);
-        match action {
-            super::MessageOutboxFailureAction::Retry { retry_count, .. }
-                if row.source
-                        == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE =>
-            {
-                super::MessageOutboxFailureAction::Retry {
-                    retry_count,
-                    backoff_secs: crate::services::cluster::intake_router_hook::owner_record::event::RETRY_SECONDS,
-                }
-            }
-            action => action,
-        }
+        super::message_outbox_failure_action(row.retry_count)
     }
 }
 

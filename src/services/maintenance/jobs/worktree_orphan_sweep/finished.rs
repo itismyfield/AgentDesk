@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -10,18 +10,10 @@ use super::trees::{
     SweepReport, child_directories, has_live_host_owner, infer_repo_root_from_worktree,
     run_blocking_filesystem,
 };
-use crate::db::message_outbox::send_once;
 use crate::db::projects::events::{Place, record};
-use crate::domain::outbound::outbox::CardNotice;
 use crate::services::git::worktree_cleanup::record_preserved;
 use crate::services::git::{KeptUntil, ManagedWorktreeCleanup, cleanup_managed_worktree};
-use crate::services::project_engine::{
-    ACTOR,
-    agent::parent_of,
-    decision::asker,
-    tell::{page, place},
-    work::shown_title,
-};
+use crate::services::project_engine::ACTOR;
 
 fn item_of(tree: &Path) -> Option<Uuid> {
     let name = tree.file_name()?.to_str()?.strip_prefix("project-")?;
@@ -106,7 +98,7 @@ async fn clear(
     let Some(project) = project else {
         return Ok(());
     };
-    let mut left = (false, false);
+    let mut dirty = false;
     for tree in trees {
         report.managed_scanned += 1;
         if has_live_host_owner(tree, live) {
@@ -115,21 +107,32 @@ async fn clear(
         }
         let path = tree.clone();
         let cleaned = run_blocking_filesystem(move || cleaned(&path)).await?;
-        left.0 |= cleaned.skipped_dirty > 0;
-        left.1 |= cleaned.skipped_unmerged > 0;
+        dirty |= cleaned.skipped_dirty > 0;
         report.managed_removed += cleaned.removed as u64;
         report.errors += cleaned.failed as u64;
         if let Some(reason) = cleaned.preserved {
             *report.preserved.entry(reason).or_default() += 1;
         }
     }
+    let untold: bool = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(seq) FILTER (WHERE kind = 'worktree_kept'), -1)
+              < COALESCE(MAX(seq) FILTER (WHERE kind = 'item_status'), 0)
+         FROM project_events WHERE item_uid = $1",
+    )
+    .bind(uid)
+    .fetch_one(&mut *tx)
+    .await?;
+    if dirty && untold {
+        let at = Place {
+            project: &project,
+            item: Some(uid),
+            run: None,
+        };
+        let why = json!({"why": "커밋하지 않은 변경"});
+        record(&mut tx, at, "worktree_kept", ACTOR, why).await?;
+    }
     tx.commit().await?;
-    let why = match left {
-        (true, _) => "커밋하지 않은 변경",
-        (_, true) => "원격에 올리지 않은 커밋",
-        _ => return Ok(()),
-    };
-    tell(pool, &project, uid, why).await
+    Ok(())
 }
 
 fn cleaned(tree: &Path) -> ManagedWorktreeCleanup {
@@ -137,49 +140,11 @@ fn cleaned(tree: &Path) -> ManagedWorktreeCleanup {
         Some(repo) => cleanup_managed_worktree(
             &repo.to_string_lossy(),
             &tree.to_string_lossy(),
-            KeptUntil::AnyRemote,
+            KeptUntil::AnyBranch,
         ),
         None => ManagedWorktreeCleanup {
             preserved: Some("git_pointer_unreadable"),
             ..Default::default()
         },
     }
-}
-
-async fn tell(pool: &PgPool, project: &str, uid: Uuid, why: &str) -> Result<()> {
-    let config = crate::config::snapshot().context("live config")?;
-    let mut tx = pool.begin().await?;
-    let project = crate::db::projects::lock(&mut tx, project).await?;
-    let untold: Option<(String, i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT i.title, e.seq, i.id,
-                (SELECT '<#' || (n.evidence->>'thread_id') || '>' FROM stage_runs n WHERE n.item_uid = i.uid
-                    AND n.evidence->>'thread_id' IS NOT NULL ORDER BY n.reserved_at DESC, n.id LIMIT 1)
-         FROM project_items i
-         CROSS JOIN LATERAL (SELECT COALESCE(MAX(seq) FILTER (WHERE kind = 'item_status'), 0) AS seq,
-                                    COALESCE(MAX(seq) FILTER (WHERE kind = 'worktree_kept'), -1) AS told
-                             FROM project_events WHERE item_uid = i.uid) e
-         WHERE i.uid = $1 AND i.status IN ('done', 'cancelled') AND e.told < e.seq",
-    )
-    .bind(uid)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((title, seq, item, thread)) = untold else {
-        return Ok(());
-    };
-    let (_, channel) = parent_of(pool, asker(&config, &project), None).await?;
-    let at = Place {
-        item: Some(uid),
-        ..project.at()
-    };
-    record(&mut tx, at, "worktree_kept", ACTOR, json!({"why": why})).await?;
-    let place = place(thread.as_deref(), page(&config, &project.id, Some(&item)));
-    let (title, name) = (shown_title(&title), Some(&*project.name));
-    let card = CardNotice {
-        reason: Some(format!("{why}이 있어요")),
-        ..CardNotice::new("worktree_kept", title, name, place)
-    };
-    let key = format!("project-item:{uid}:worktree-kept:{seq}");
-    send_once(&mut tx, channel, ("worktree_kept", &key), &card).await?;
-    tx.commit().await?;
-    Ok(())
 }

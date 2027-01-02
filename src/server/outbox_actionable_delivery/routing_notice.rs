@@ -1,9 +1,14 @@
 use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
+use crate::domain::outbound::alert_origin::strip_operational_alert_origin;
+use crate::domain::outbound::outbox::CardNotice;
+use crate::services::chat::queue::retained_notice;
 use crate::services::chat::status::HealthRegistry;
-use crate::services::cluster::intake_router_hook::owner_record::event::{self, Step};
+use crate::services::message_outbox::{forward_exhausted, recovery_refusal};
 use crate::services::turn_summary_line::{INTERRUPTED_TITLE, NEW_CHAT_TITLE, UNCONFIRMED_TITLE};
+
+const CARD_BODY_UNITS: usize = 1_700;
 
 pub(super) const UNRESOLVED: &str = "409 Conflict";
 
@@ -23,7 +28,6 @@ pub(super) fn notice(row: &PendingMessageOutboxRow) -> Option<(String, &str)> {
         ("retained_input_notice", "provider.exit") => INTERRUPTED_TITLE,
         ("lifecycle_notifier", "external.unavailable" | "external.waiting") => "연결 대기",
         ("lifecycle_notifier", "external.unbound") => "연결 해제",
-        ("routing_transition", "routing.to_peer" | "routing.to_home") => "처리 컴퓨터 변경",
         ("system", "remote_agent.registration_failed") => "접수 실패",
         ("system", "remote_agent.timeout") => "답변 기한 만료",
         ("system", "remote_agent.delivery_unknown") => UNCONFIRMED_TITLE,
@@ -46,64 +50,49 @@ pub(super) fn notice(row: &PendingMessageOutboxRow) -> Option<(String, &str)> {
             let body = header.map_or(body, |(_, text)| text);
             return Some((routine(name.unwrap_or("예약 작업 확인")), body));
         }
-        ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용 중",
         _ => return None,
     };
     Some((title.to_owned(), body))
 }
 
-pub(super) async fn deliver(
-    registry: &HealthRegistry,
-    pg_pool: &PgPool,
-    row: &PendingMessageOutboxRow,
-) -> (String, String) {
-    let event = match event::begin_post(pg_pool, row.id).await {
-        Ok(Step::Post(event)) => event,
-        Ok(Step::Sent(message_id)) => return sent(&message_id),
-        Ok(Step::Uncertain) => {
-            return (
-                UNRESOLVED.into(),
-                "routing notice may already be visible; not reposting".into(),
-            );
+pub(super) fn card(row: &PendingMessageOutboxRow) -> Option<(CardNotice, bool)> {
+    let reason = row.reason_code.as_deref()?;
+    let content = strip_operational_alert_origin(&row.content).0;
+    let body: &str = &content;
+    let (kind, stage, name, body) = match (row.source.as_str(), reason) {
+        ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
+            let header = body.strip_prefix("### ").and_then(|s| s.split_once('\n'));
+            match header {
+                Some((name, text)) => ("alarm", "예약 작업 실패".into(), name.trim(), text),
+                None => ("paused", "예약 작업 멈춤".into(), "", body),
+            }
         }
-        Ok(Step::Unowned) => {
-            return (
-                UNRESOLVED.into(),
-                "routing notice has no owner pointer".into(),
-            );
+        ("routine-runtime", "routine_paused" | "routine_paused_stale") => {
+            ("paused", "예약 작업 멈춤".into(), "", body)
         }
-        Err(error) => return ("503 Service Unavailable".into(), error.to_string()),
+        ("queue_overflow_notice" | "tui_o_alarm", _)
+        | ("lifecycle_notifier", "intake.forward_exhausted")
+        | (
+            "retained_input_notice",
+            "refused.readiness_unproven" | "retained.unconfirmed" | "pending.unproven",
+        ) => ("alarm", notice(row)?.0, "", body),
+        (
+            forward_exhausted::SOURCE,
+            forward_exhausted::OWNER_LOSS | forward_exhausted::OWNER_LOSS_RESEND,
+        )
+        | (retained_notice::SOURCE, retained_notice::RESEND)
+        | (recovery_refusal::SOURCE, recovery_refusal::REASON) => {
+            ("alarm", "전달 실패".into(), "", body)
+        }
+        _ => return None,
     };
-    let Some(channel) = event
-        .target
-        .strip_prefix("channel:")
-        .and_then(|id| id.parse::<u64>().ok())
-        .filter(|id| *id != 0)
-    else {
-        return (
-            UNRESOLVED.into(),
-            "routing notice target is not a channel".into(),
-        );
+    let fits = crate::domain::message_split::discord_message_units(body) <= CARD_BODY_UNITS;
+    let card = CardNotice {
+        stage: Some(stage),
+        body: Some(body.to_owned()),
+        ..CardNotice::new(kind, name.to_owned(), None, [])
     };
-    let nonce = event.nonce.clone();
-    let content =
-        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&event.content);
-    use crate::services::chat::outbound::send_gate::post_routing_notice;
-    let (title, _) = notice(row).unzip();
-    let title = title.as_deref();
-    let message_id =
-        match post_routing_notice(registry, channel, &content, &event.bot, &nonce, title).await {
-            Ok(message_id) => message_id,
-            Err((status, error)) => return (status.into(), error),
-        };
-    match event::record_sent(pg_pool, row.id, &event.nonce, &message_id).await {
-        Ok(true) => sent(&message_id),
-        Ok(false) => (
-            "503 Service Unavailable".into(),
-            "routing notice cursor was not posting".into(),
-        ),
-        Err(error) => ("503 Service Unavailable".into(), error.to_string()),
-    }
+    fits.then_some((card, row.source == "routine-runtime"))
 }
 
 fn retryable(error: impl ToString) -> (&'static str, String) {

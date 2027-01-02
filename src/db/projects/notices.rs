@@ -1,5 +1,7 @@
+use chrono::{DateTime, Utc};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
 
 use super::error::Result;
 use super::phases::{listed, moved_at, open_choice, person_wait_pattern};
@@ -11,6 +13,8 @@ pub const PRESTART_MINUTES: i32 = 15;
 pub struct Notice {
     pub what: String,
     pub key: String,
+    pub uid: Uuid,
+    pub since: Option<DateTime<Utc>>,
     pub title: String,
     pub stage: Option<String>,
     pub item: String,
@@ -46,10 +50,11 @@ pub async fn pending(
                     OR uid IN (SELECT item_uid FROM fresh))),
          run_facts AS (
              SELECT 'merged' AS what, 'merged:' || (e.payload->>'url') AS key, i.title, i.uid,
-                 NULL::uuid AS run, NULL AS stage_id, e.payload->>'url' AS place, NULL::timestamptz AS since
+                 NULL::uuid AS run, NULL AS stage_id, e.payload->>'url' AS place, e.created_at AS since
              FROM fresh e JOIN mine i ON i.uid = e.item_uid WHERE e.kind = 'item_merged'
              UNION ALL
-             SELECT next.what, 'failed:' || r.id, i.title, i.uid, r.id, r.stage_id, NULL, NULL
+             SELECT next.what, 'failed:' || r.id, i.title, i.uid, r.id, r.stage_id, NULL,
+                 COALESCE(r.started_at, r.reserved_at)
              FROM fresh e JOIN stage_runs r ON r.id = e.run_id JOIN mine i ON i.uid = e.item_uid
              CROSS JOIN LATERAL (SELECT
                  i.status = 'failed' OR EXISTS (SELECT FROM stage_runs n WHERE n.item_uid = i.uid
@@ -111,7 +116,8 @@ pub async fn pending(
                AND r.evidence->'paused' IS DISTINCT FROM 'true'
                AND quiet.since < NOW() - make_interval(mins => $2::bigint::int)
              UNION ALL
-             SELECT 'stuck', 'stuck:' || r.id, i.title, i.uid, r.id, r.stage_id, NULL, NULL
+             SELECT 'stuck', 'stuck:' || r.id, i.title, i.uid, r.id, r.stage_id, NULL,
+                 (SELECT max(COALESCE(n.started_at, n.reserved_at)) FROM stage_runs n WHERE n.item_uid = i.uid AND n.kind = 'work')
              FROM mine i JOIN stage_runs r ON r.item_uid = i.uid CROSS JOIN since
              WHERE r.revoked_at IS NULL AND r.stage_id <> '$budget'
                AND COALESCE(r.settled_at, r.reserved_at) > since.at
@@ -149,7 +155,7 @@ pub async fn pending(
              WHERE i.hold_condition IS NULL AND i.hold_reason IS NULL
                AND i.status IN ('ready', 'running', 'needs_decision'))
          SELECT * FROM (
-             SELECT f.what, k.key, f.title, COALESCE((
+             SELECT f.what, k.key, f.uid, f.since, f.title, COALESCE((
                      SELECT s->>'name' FROM project_pipeline_revisions v,
                          jsonb_array_elements(v.definition->'stages') s
                      WHERE v.id = COALESCE(r.pipeline_revision_id, f.item_revision, (
@@ -167,18 +173,41 @@ pub async fn pending(
                       THEN r.evidence->'hold_review'->'needs' END) n
                   LEFT JOIN project_items d ON d.project_id = p.id AND d.id = n.key) AS removed,
                  CASE WHEN f.what = 'returned' THEN r.evidence->'returned' END AS returned,
-                 f.what <> 'stuck' AND NOT EXISTS (SELECT FROM message_outbox o
-                     WHERE o.status NOT IN ('failed', 'cancelled')
-                       AND (o.dedupe_key = k.key OR o.reason_code = 'project_item'
-                            AND starts_with(o.dedupe_key, k.stall) AND o.created_at > f.since)) AS post,
-                 p.wake_owner AND f.what IN ('stalled', 'stuck', 'prestart', 'returned') AND NOT EXISTS (
-                     SELECT FROM project_events w WHERE w.project_id = $1 AND w.kind = 'owner_woken'
-                       AND (w.payload->>'key' = k.key
-                            OR starts_with(w.payload->>'key', k.stall) AND w.created_at > f.since)) AS wake
-             FROM facts f JOIN projects p ON p.id = $1 JOIN project_items item ON item.uid = f.uid LEFT JOIN stage_runs r ON r.id = f.run
+                 NOT told.already AND CASE
+                     WHEN f.what IN ('person', 'merged') THEN true WHEN f.what IN ('retrying', 'stuck') THEN false
+                     WHEN NOT p.wake_owner THEN true WHEN f.what = 'gave_up' AND item.pause IS DISTINCT FROM 'failed' THEN false
+                     ELSE f.what IN ('gave_up', 'stalled', 'prestart') AND EXISTS (
+                         SELECT FROM (SELECT terminal_confirmed_at AS at FROM turns
+                                 WHERE consumed_origin_ids @> ARRAY['project-wake:' || woken.key]
+                             UNION ALL SELECT terminal_confirmed_at FROM turns_archive
+                                 WHERE consumed_origin_ids @> ARRAY['project-wake:' || woken.key]) turn
+                         WHERE turn.at < NOW() - make_interval(mins => $2::bigint::int)) END AS post,
+                 p.wake_owner AND woken.key IS NULL AND CASE
+                     WHEN f.what IN ('stalled', 'stuck', 'prestart', 'returned') THEN true
+                     WHEN f.what = 'gave_up' THEN item.pause IS NOT DISTINCT FROM 'failed' AND NOT told.already
+                     ELSE f.what IN ('failed', 'released', 'unordered') AND NOT told.already END AS wake
+             FROM facts f JOIN projects p ON p.id = $1 JOIN mine item ON item.uid = f.uid LEFT JOIN stage_runs r ON r.id = f.run
              CROSS JOIN LATERAL (SELECT 'project:' || $1 || ':' || f.key AS key,
-                 'project:' || $1 || ':stalled:' || f.run || ':' AS stall) k) told
-         WHERE post OR wake ORDER BY key")
+                 'project:' || $1 || ':stalled:' || f.run || ':' AS stall) k
+             LEFT JOIN LATERAL (
+                 SELECT w.payload->>'key' AS key FROM project_events w
+                 WHERE w.project_id = $1 AND w.kind = 'owner_woken'
+                   AND (w.payload->>'key' = k.key OR w.payload->'with' ? k.key
+                        OR w.created_at > f.since AND CASE
+                            WHEN f.what = 'stalled' THEN strpos(w.payload::text, k.stall) > 0
+                            WHEN f.what IN ('failed', 'gave_up', 'stuck') THEN w.item_uid = f.uid
+                                AND w.payload::text ~ ':(failed|stuck|stalled):' END)
+                 ORDER BY w.seq DESC LIMIT 1) woken ON true
+             CROSS JOIN LATERAL (SELECT EXISTS (
+                 SELECT FROM message_outbox o WHERE o.status NOT IN ('failed', 'cancelled')
+                   AND (o.dedupe_key = k.key OR f.what = 'stalled' AND o.reason_code = 'project_item'
+                        AND starts_with(o.dedupe_key, k.stall) AND o.created_at > f.since)
+                 UNION ALL
+                 SELECT FROM message_outbox o, jsonb_array_elements(o.session_notice->'items') WITH ORDINALITY t(item, n)
+                 WHERE f.what = 'merged' AND o.reason_code = 'project_merges' AND t.item->>'key' = k.key
+                   AND (o.status IN ('pending', 'processing', 'sent') OR t.n <= GREATEST(
+                       (o.session_notice->>'posting')::int, (o.session_notice->>'shown')::int))) AS already) told) ready
+         WHERE post OR wake ORDER BY CASE WHEN what = 'merged' THEN since END, key")
     ))
     .bind(project)
     .bind(quiet_minutes)

@@ -62,13 +62,8 @@ pub async fn create_issue_announcement_pg(
     pool: &PgPool,
     input: IssueAnnouncementCreate,
 ) -> Result<Option<IssueAnnouncementCreated>, String> {
-    let Some(channel_id) = resolve_announcement_channel_pg(
-        pool,
-        input.announcement_channel_id.as_deref(),
-        input.agent_id.as_deref(),
-    )
-    .await?
-    else {
+    let asked = input.announcement_channel_id.as_deref();
+    let Some(channel_id) = asked.and_then(trim_non_empty).map(normalize_channel_id) else {
         return Ok(None);
     };
 
@@ -322,28 +317,6 @@ async fn load_open_announcements_for_repo_pg(
         .into_iter()
         .map(|open| (open.issue_number, open.row))
         .collect())
-}
-
-async fn resolve_announcement_channel_pg(
-    pool: &PgPool,
-    requested_channel_id: Option<&str>,
-    agent_id: Option<&str>,
-) -> Result<Option<String>, String> {
-    if let Some(channel_id) = requested_channel_id.and_then(trim_non_empty) {
-        return Ok(Some(normalize_channel_id(channel_id)));
-    }
-
-    let Some(agent_id) = agent_id.and_then(trim_non_empty) else {
-        return Ok(None);
-    };
-    let Some(channel_id) =
-        crate::services::agent_channels::resolve_agent_primary_channel_pg(pool, agent_id)
-            .await
-            .map_err(|error| format!("resolve announcement channel for {agent_id}: {error}"))?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(normalize_channel_id(&channel_id)))
 }
 
 async fn load_open_announcement_pg(

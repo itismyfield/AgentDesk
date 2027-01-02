@@ -53,6 +53,7 @@ pub(crate) struct Discord {
     provider: Arc<Http>,
     seen: Seen,
     blocked: Arc<std::sync::atomic::AtomicBool>,
+    barred: Arc<std::sync::atomic::AtomicBool>,
     fates: Arc<Mutex<std::collections::VecDeque<&'static str>>>,
     task: tokio::task::AbortHandle,
 }
@@ -71,11 +72,14 @@ impl Discord {
         let recorded = seen.clone();
         let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let refusing = blocked.clone();
+        let barred = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let barring = barred.clone();
         let fates: Arc<Mutex<std::collections::VecDeque<&'static str>>> = Arc::default();
         let (next, stored) = (fates.clone(), Arc::new(Mutex::new(Vec::new())));
         let app = axum::Router::new().fallback(move |request: Request<Body>| {
             let (recorded, next, stored) = (recorded.clone(), next.clone(), stored.clone());
             let refused = refusing.load(std::sync::atomic::Ordering::SeqCst);
+            let barred = barring.load(std::sync::atomic::Ordering::SeqCst);
             let channel = request
                 .uri()
                 .path()
@@ -93,7 +97,7 @@ impl Discord {
                     .and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
                 let body = axum::body::to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
                 let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                recorded.lock().unwrap().push((method.to_string(), authorization, body.clone()));
+                recorded.lock().unwrap().push((method.to_string(), authorization.clone(), body.clone()));
                 let me = serde_json::json!({
                     "id":"72280798", "username":"fixture", "discriminator":"0001", "avatar":null, "bot":true
                 });
@@ -104,6 +108,9 @@ impl Discord {
                     return StatusCode::NOT_FOUND.into_response();
                 };
                 let channel_path = format!("/api/v10/channels/{channel}");
+                if barred && authorization.ends_with(PROVIDER) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
                 if method == Method::GET && path == channel_path {
                     axum::Json(serde_json::json!({
                         "id": channel.to_string(), "type": 0, "name": "notify-inline-fixture",
@@ -141,6 +148,23 @@ impl Discord {
                         "edited_timestamp":null, "tts":false, "mention_everyone":false,
                         "mentions":[], "mention_roles":[], "attachments":[], "embeds":[], "pinned":false, "type":0
                     })).into_response()
+                } else if method == Method::PATCH {
+                    let mut kept = stored.lock().unwrap();
+                    let at = kept.iter().position(|by: &serde_json::Value| {
+                        path.ends_with(by["id"].as_str().unwrap())
+                    });
+                    let Some(at) = at else {
+                        return StatusCode::NOT_FOUND.into_response();
+                    };
+                    if next.lock().unwrap().front() == Some(&"deleted") {
+                        next.lock().unwrap().pop_front();
+                        kept.remove(at);
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    kept[at]["components"] = body["components"].clone();
+                    let mut edited = kept[at].clone();
+                    edited["components"] = serde_json::json!([]);
+                    axum::Json(edited).into_response()
                 } else if method == Method::GET && path == format!("{channel_path}/messages") {
                     if next.lock().unwrap().front() == Some(&"unreadable") {
                         return StatusCode::FORBIDDEN.into_response();
@@ -167,6 +191,7 @@ impl Discord {
             provider,
             seen,
             blocked,
+            barred,
             fates,
             task,
         }
@@ -404,21 +429,13 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     );
     let posts = discord.posts();
     assert_eq!(posts.len(), 2);
-    assert_eq!(posts[1].0, format!("Bot {PROVIDER}"));
-    let content = posts[1].1["embeds"][0]["description"].as_str().unwrap();
-    assert_eq!(posts[1].1["embeds"][0]["title"], "대기열 가득 참");
+    assert_eq!(posts[1].0, format!("Bot {NOTIFY}"));
+    let content = posts[1].1["components"][0]["components"][0]["content"].as_str();
     let (visible, marked) =
-        crate::domain::outbound::alert_origin::strip_operational_alert_origin(content);
-    assert!(
-        marked,
-        "overflow provider POST must retain its non-turn origin"
-    );
-    assert_eq!(visible, "⚠️ queue overflow");
-    assert_inline(
-        designation(&pool, overflow).await.unwrap()["content"]
-            .as_str()
-            .unwrap(),
-    );
+        crate::domain::outbound::alert_origin::strip_operational_alert_origin(content.unwrap());
+    assert!(marked, "overflow POST must retain its non-turn origin");
+    assert_eq!(visible, "`대기열 가득 참`\n⚠️ queue overflow");
+    assert_eq!(designation(&pool, overflow).await.unwrap()["by"], "notify");
     #[cfg(unix)]
     {
         crate::services::chat::outbound::bot_http::clients(&registry)
@@ -755,8 +772,8 @@ async fn i10742_a_stall_notice_made_while_discord_blocks_arrives_with_the_time_i
     drain_message_outbox_once(&pool, &registry, "recovered-consumer").await;
     let posts = discord.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
-    assert_eq!(posts[0].1["content"], "");
-    let arrived = posts[0].1["embeds"][0]["description"].as_str().unwrap();
+    let arrived = posts[0].1["components"][0]["components"][0]["content"].as_str();
+    let arrived = arrived.unwrap();
     assert!(arrived.contains(&made), "{arrived}");
     assert!(
         made.starts_with(&before) || made.starts_with(&after),
@@ -927,114 +944,14 @@ fn shown(text: &str) -> String {
 }
 
 #[tokio::test]
-async fn notice_cards_show_status_title_project_and_button_for_every_kind_pg() {
-    let _isolation = Isolation::new();
-    let (db, pool) = database("notice card shape per kind").await;
-    let discord = Discord::new().await;
-    let registry = discord.registry().await;
-    let (merged, waits, fails) = (5_763_719, 16_705_372, 0xE74C3C);
-    let (runs, done) = (0x3498DB, 0x2ECC71);
-    let hidden = ["fixture", "value"].join("-");
-    for (kind, status, color) in [
-        ("merged", "머지됐어요", merged),
-        ("failed", "코드 리뷰에서 실패했어요", fails),
-        ("retrying", "코드 리뷰에서 실패해 다시 하고 있어요", runs),
-        ("gave_up", "코드 리뷰에서 실패해 멈췄어요", fails),
-        ("person", "코드 리뷰에서 사람의 답을 기다려요", waits),
-        ("released", "시작해요", runs),
-        ("unordered", "남은 앞 일감을 기다려요", waits),
-        ("stalled", "코드 리뷰에서 10분 넘게 멈춰 있어요", waits),
-        (
-            "prestart",
-            "코드 리뷰 시작을 10분 넘게 기다리고 있어요",
-            waits,
-        ),
-        (
-            "returned",
-            "되돌아와 코드 리뷰 단계를 10번째로 시작했어요",
-            runs,
-        ),
-        ("project_done", "마지막 일감까지 마쳤어요", done),
-        ("project_login", "다시 로그인해야 해요", waits),
-        (
-            "worktree_kept",
-            "끝난 일감의 작업 폴더를 남겨 뒀어요",
-            waits,
-        ),
-        ("decision_result", "결론 대기", waits),
-    ] {
-        let links = match kind {
-            "merged" => serde_json::json!([
-                ["PR 보기", "https://github.com/lab/repo/pull/7"],
-                ["작업 대화 보기", "<#72280755>"]
-            ]),
-            "person" => serde_json::json!([["결정 보기", "https://discord.com/channels/1/2"]]),
-            "project_done" => serde_json::json!([]),
-            _ => serde_json::json!([["작업 대화 보기", "<#72280755>"]]),
-        };
-        let card = serde_json::json!({
-            "version": 2, "kind": kind, "stage": "코드 리뷰", "count": 10,
-            "title": format!("`제목` **굵게**\n password={hidden}"),
-            "reason": "첫 줄\n둘째 줄", "project": "문서 _프로젝트_", "links": links
-        });
-        let id = notice_row(&pool, kind, card).await;
-        assert_eq!(status_after(&pool, &registry, id).await, "sent", "{kind}");
-        let (auth, body) = discord.posts().pop().unwrap();
-        assert_eq!(auth, format!("Bot {NOTIFY}"));
-        assert!(body["content"].as_str().unwrap_or_default().is_empty());
-        let container = &body["components"][0];
-        assert_eq!(container["accent_color"], color, "{kind}");
-        let text = shown(container["components"][0]["content"].as_str().unwrap());
-        let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines.len(), 4, "{text}");
-        assert_eq!(lines[0], format!("`{status}`"));
-        assert!(
-            lines[1].starts_with(r"**\`제목\` \*\*굵게\*\* password="),
-            "{text}"
-        );
-        assert!(
-            lines[1].ends_with("**") && !text.contains(&hidden),
-            "{text}"
-        );
-        assert_eq!(lines[2..], ["첫 줄 둘째 줄", r"-# 문서 \_프로젝트\_"]);
-        assert!(!text.contains("http") && !text.contains("<#"), "{text}");
-        let buttons = container["components"][1]["components"].as_array();
-        let buttons: Vec<_> = (buttons.into_iter().flatten())
-            .map(|by| (by["label"].as_str().unwrap(), by["url"].as_str().unwrap()))
-            .collect();
-        let thread = (
-            "작업 대화 보기",
-            "https://discord.com/channels/72280701/72280755",
-        );
-        let expected = match kind {
-            "merged" => vec![("PR 보기", "https://github.com/lab/repo/pull/7"), thread],
-            "person" => vec![("결정 보기", "https://discord.com/channels/1/2")],
-            "project_done" => vec![],
-            _ => vec![thread],
-        };
-        assert_eq!(buttons, expected, "{kind}");
-    }
-    let long = serde_json::json!({"version":2,"kind":"merged","title":"가".repeat(900),"links":[]});
-    let id = notice_row(&pool, "long", long).await;
-    assert_eq!(status_after(&pool, &registry, id).await, "sent");
-    let (_, body) = discord.posts().pop().unwrap();
-    let text = body["components"][0]["components"][0]["content"].as_str();
-    let text = shown(text.unwrap());
-    assert!(
-        text.ends_with("…**") && text.chars().count() < 260,
-        "{text}"
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
 async fn notice_cards_post_once_through_restart_refusal_and_lost_receipt_pg() {
     let _isolation = Isolation::new();
     let (db, pool) = database("notice card once").await;
     let discord = Discord::new().await;
     let registry = discord.registry().await;
-    let card = serde_json::json!({"version":2,"kind":"merged","title":"제목","project":"문서",
+    let hidden = ["fixture", "value"].join("-");
+    let title = format!("제목 password={hidden}");
+    let card = serde_json::json!({"version":2,"kind":"person","stage":"리뷰","title":title,"project":"문서",
         "links":[["PR 보기","https://github.com/lab/repo/pull/7"]]});
     let died = async |id: i64, started: bool| {
         sqlx::query(
@@ -1102,10 +1019,10 @@ async fn notice_cards_post_once_through_restart_refusal_and_lost_receipt_pg() {
         assert!(sent[1].1["components"].is_null());
         let text = shown(sent[1].1["content"].as_str().unwrap());
         assert!(
-            text.starts_with("`머지됐어요`\n**제목**\n-# 문서"),
+            text.starts_with("`리뷰에 답해 주세요`\n**제목 password="),
             "{text}"
         );
-        assert!(text.contains("https://github.com/lab/repo/pull/7"));
+        assert!(text.contains("https://github.com/lab/repo/pull/7") && !text.contains(&hidden));
         died(id, true).await;
         assert_eq!(status_after(&pool, &registry, id).await, "sent");
         assert_eq!(posts(), before + 2, "the text is not sent again");
@@ -1121,6 +1038,143 @@ async fn notice_cards_post_once_through_restart_refusal_and_lost_receipt_pg() {
         0
     );
     assert_eq!(posts(), before, "an unknown receipt sends neither");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_merge_card_keeps_every_item_through_edits_deletion_and_restart_pg() {
+    use crate::domain::outbound::outbox::{CardItem, CardNotice};
+    let _isolation = Isolation::new();
+    let (db, pool) = database("merge card").await;
+    let discord = Discord::new().await;
+    let registry = discord.registry().await;
+    let append = async |number: u64| {
+        let item = CardItem {
+            key: format!("project:doc:merged:{number}"),
+            title: format!("일감 {number}"),
+            url: format!("https://github.com/lab/repo/pull/{number}"),
+        };
+        let card = CardNotice {
+            stage: Some("1월 2일".into()),
+            items: vec![item],
+            ..CardNotice::new("merges", String::new(), Some("문서"), [])
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let to = ("notify", CHANNEL);
+        let key = ("project_merges", "project:doc:merges:2027-01-02:");
+        crate::db::message_outbox::append_item(&mut conn, to, key, &card)
+            .await
+            .unwrap();
+    };
+    let sent = |method: &str| -> Vec<serde_json::Value> {
+        let seen = discord.seen.lock().unwrap();
+        let bodies = seen.iter().filter(|(by, ..)| by == method);
+        bodies.map(|(.., body)| body.clone()).collect()
+    };
+    let links = |body: &serde_json::Value| -> Vec<u64> {
+        let parts = body["components"][0]["components"].as_array().unwrap();
+        let urls = parts
+            .iter()
+            .filter_map(|by| by["accessory"]["url"].as_str());
+        urls.map(|url| url.rsplit('/').next().unwrap().parse().unwrap())
+            .collect()
+    };
+    append(1).await;
+    let id: i64 = sqlx::query_scalar("SELECT id FROM message_outbox")
+        .fetch_one(pool.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(status_after(&pool, &registry, id).await, "sent");
+    append(2).await;
+    assert_eq!(status_after(&pool, &registry, id).await, "sent");
+    let edits = sent("PATCH");
+    assert_eq!((sent("POST").len(), edits.len()), (1, 1));
+    assert_eq!(links(&edits[0]), [1, 2]);
+
+    append(3).await;
+    let batch = super::claim::claim_pending_message_outbox_batch_pg(&pool, "busy").await;
+    let shown = serde_json::json!({"shown":3});
+    crate::db::message_outbox::patch_card(&pool, batch[0].lease(), shown)
+        .await
+        .unwrap()
+        .expect("the lease holds");
+    append(4).await;
+    assert!(super::settle::settle_outbox_lease_pg(&pool, &batch[0], None).await);
+    assert_eq!(status_after(&pool, &registry, id).await, "sent");
+    assert_eq!(links(sent("PATCH").last().unwrap()), [1, 2, 3, 4]);
+
+    append(5).await;
+    discord.fates.lock().unwrap().push_back("deleted");
+    assert_eq!(status_after(&pool, &registry, id).await, "sent");
+    let posts = sent("POST");
+    assert_eq!(posts.len(), 2, "a deleted card comes back once");
+    assert_eq!(links(&posts[1]), [1, 2, 3, 4, 5]);
+
+    append(6).await;
+    sqlx::query(
+        "UPDATE message_outbox SET status='processing', claim_owner='dead', claimed_at=NOW()-INTERVAL '1 day',
+             session_notice = session_notice || jsonb_build_object(
+                 'started', NOW(), 'posting', 5, 'message_id', NULL, 'shown', 0) WHERE id=$1",
+    )
+    .bind(id)
+    .execute(pool.as_ref())
+    .await
+    .unwrap();
+    assert_eq!(status_after(&pool, &registry, id).await, "sent");
+    assert_eq!(sent("POST").len(), 2, "a restart after the post edits it");
+    assert_eq!(links(sent("PATCH").last().unwrap()), [1, 2, 3, 4, 5, 6]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_owner_bot_that_cannot_post_leaves_one_card_to_the_notify_bot_pg() {
+    let _isolation = Isolation::new();
+    let (db, pool) = database("owner bot away").await;
+    let discord = Discord::new().await;
+    let registry = discord.registry().await;
+    let card =
+        serde_json::json!({"version":2,"kind":"person","stage":"리뷰","title":"제목","links":[]});
+    let owned = async |key: &str| {
+        let id = notice_row(&pool, key, card.clone()).await;
+        sqlx::query("UPDATE message_outbox SET bot = 'claude' WHERE id = $1")
+            .bind(id)
+            .execute(pool.as_ref())
+            .await
+            .unwrap();
+        id
+    };
+    let senders = || -> Vec<String> { discord.posts().into_iter().map(|(by, _)| by).collect() };
+    let (notify, owner) = (format!("Bot {NOTIFY}"), format!("Bot {PROVIDER}"));
+
+    let id = owned("away").await;
+    assert_eq!(status_after(&pool, &registry, id).await, "pending");
+    assert!(
+        senders().is_empty(),
+        "a bot still starting gets one more try"
+    );
+    assert_eq!(status_after(&pool, &registry, id).await, "sent");
+    assert_eq!(senders(), [notify.clone()]);
+
+    let _provider = crate::services::chat::session_notice_delivery::register_test_provider(
+        &registry,
+        "claude",
+        CHANNEL,
+        discord.provider.clone(),
+        pool.as_ref().clone(),
+    )
+    .await;
+    let id = owned("ready").await;
+    assert_eq!(status_after(&pool, &registry, id).await, "sent");
+    assert_eq!(senders(), [notify.clone(), owner.clone()]);
+
+    discord
+        .barred
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let id = owned("barred").await;
+    assert_eq!(status_after(&pool, &registry, id).await, "sent");
+    assert_eq!(senders(), [notify.clone(), owner, notify]);
     pool.close().await;
     db.drop().await;
 }

@@ -57,19 +57,6 @@ pub async fn resolve_manual_bot_http(
     bot_http::clients(registry).resolve_bot_http(bot).await
 }
 
-pub async fn post_routing_notice(
-    registry: &HealthRegistry,
-    channel_id: u64,
-    content: &str,
-    bot: &str,
-    nonce: &str,
-    title: Option<&str>,
-) -> Result<String, (&'static str, String)> {
-    let channel = ChannelId::new(channel_id);
-    let http = resolve_manual_bot_http(registry, bot, channel, &Default::default()).await?;
-    post_stored_notice(http, channel_id, content, nonce, false, title).await
-}
-
 pub async fn post_stored_notice(
     http: std::sync::Arc<serenity::Http>,
     channel_id: u64,

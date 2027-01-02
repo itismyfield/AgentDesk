@@ -766,19 +766,15 @@ impl World {
         self.trace(project, id, "done").await
     }
 
-    pub async fn told(&self, notices: &[(&str, &str)]) {
+    pub async fn finished(&self, projects: &[&str]) {
         let read = async || {
-            let rows = "SELECT target, content FROM message_outbox
-                        WHERE reason_code = 'project_done' ORDER BY id";
-            let rows = sqlx::query_as::<_, (String, String)>(rows).fetch_all(&self.site.pool);
+            let rows =
+                "SELECT project_id FROM project_events WHERE kind = 'project_done' ORDER BY seq";
+            let rows = sqlx::query_scalar::<_, String>(rows).fetch_all(&self.site.pool);
             let rows = rows.await.unwrap();
-            let ours = |((target, content), (channel, id)): (&(String, String), &(&str, &str))| {
-                *target == format!("channel:{channel}") && content.contains(id)
-            };
-            let all = rows.len() == notices.len() && rows.iter().zip(notices).all(ours);
-            all.then_some(()).ok_or_else(|| format!("{rows:?}"))
+            (rows == projects).then_some(()).ok_or(format!("{rows:?}"))
         };
-        poll_within(read, WAIT_CAP, "one notice for each project")
+        poll_within(read, WAIT_CAP, "one record for each finish")
             .await
             .unwrap();
     }
