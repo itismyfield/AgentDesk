@@ -4737,6 +4737,87 @@ async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_p
     }
 }
 
+#[tokio::test]
+async fn a_tool_stop_told_before_an_update_is_not_told_again_pg() {
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    world
+        .shaped("code", headless(), |body| {
+            body["pipeline"]["stages"][2]["limit"] = json!(2);
+        })
+        .await;
+    world.answers(
+        "land-stuck",
+        &json!({"status":"failed","reason":"disk is full"}),
+    );
+    world.add("code", "stuck", "초안").await;
+    world.turn().await;
+    drop(server);
+    sqlx::query("DELETE FROM message_outbox")
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO message_outbox (target, content, bot, source, reason_code, dedupe_key, status)
+         SELECT 'channel:4242', 'told', 'notify', 'system', 'project_item',
+             'project:code:failed:' || id, 'sent'
+         FROM stage_runs WHERE stage_id = 'land' AND kind = 'work' AND outcome = 'failed'",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    assert_eq!(item_lines(&world).await, ["told", "told"]);
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn a_tool_stage_sent_back_by_an_agent_is_told_stopped_once_pg() {
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    world
+        .shaped("code", headless(), |body| {
+            let stages = &mut body["pipeline"]["stages"];
+            stages[2]["limit"] = json!(2);
+            stages[2]["outputs"]["main_commit"] = json!("commit");
+            stages[3] = json!({"id":"verify","name":"검증","judges":"land","needs":["make"],
+                "criteria":"acceptance","on_fail":"land",
+                "run":{"agent":"writer","brief":"확인한다"}});
+        })
+        .await;
+    let repo = world.repository();
+    let lands = |world: &World, digit: &str| {
+        let landed = json!({"status":"ok","outputs":{
+            "main":{"text":"초안"},"main_commit":digit.repeat(40)}});
+        world.answers("land-stuck", &landed);
+    };
+    lands(&world, "a");
+    world.add("code", "stuck", "초안").await;
+    for _ in 0..2 {
+        let turn = world.turn().await;
+        lands(&world, "b");
+        world.report(&turn, marks(false)).await;
+    }
+    world.turn().await;
+    drop(server);
+    sqlx::query(
+        "UPDATE stage_runs SET reserved_at = reserved_at - INTERVAL '2 minutes',
+             started_at = started_at - INTERVAL '2 minutes',
+             settled_at = settled_at - INTERVAL '2 minutes' WHERE kind = 'work'",
+    )
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    let mut lines = item_lines(&world).await;
+    lines.retain(|line| !line.contains("다시 하고 있어요"));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("멈췄어요") && lines[0].contains("마지막 실패 이유"),
+        "{lines:?}"
+    );
+    drop(repo);
+    world.site.close().await;
+}
+
 async fn failed_tool_is_told_once_and_redo_runs_only_that_stage(errored: bool) {
     let mut world = manual_limits().await;
     let mut server = world.serve(SOON);
