@@ -1349,6 +1349,12 @@ mod lettered {
 
     pub(super) fn messenger(_: ChannelId) -> Messenger {
         Messenger {
+            post_url: |_, channel, message| {
+                format!(
+                    "https://letters.invalid/{channel}/{}",
+                    message.map_or_else(String::new, |id| id.to_string())
+                )
+            },
             outbound: |shared, _| Some(Arc::new(Letters(letters(&shared.http).0.clone()))),
             deliver_card: |shared, provider, _, event| {
                 Box::pin(async move {

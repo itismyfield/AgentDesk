@@ -147,7 +147,7 @@ async fn handoff(
         ChannelId::new(ch),
         (None, root.to_str().unwrap()),
         (n + 2, &[]),
-        |_| false,
+        (|_| false, crate::services::chat::messenger::post_url),
     )
     .await?;
     server.abort();

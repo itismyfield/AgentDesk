@@ -1,4 +1,4 @@
-use super::policy::DiscordOutboundPolicy;
+use super::policy::OutboundPolicy;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 pub(crate) use crate::domain::outbound::key::{OutboundDedupKey, OutboundDeliveryId};
@@ -47,7 +47,7 @@ pub struct DiscordOutboundMessage {
     pub(crate) create_nonce: Option<String>,
     pub(crate) reference: Option<OutboundReferenceContext>,
     pub(crate) summary: Option<String>,
-    pub(crate) policy: DiscordOutboundPolicy,
+    pub(crate) policy: OutboundPolicy,
 }
 
 impl DiscordOutboundMessage {
@@ -56,7 +56,7 @@ impl DiscordOutboundMessage {
         semantic_event_id: impl Into<String>,
         content: impl Into<String>,
         target: ChannelId,
-        policy: DiscordOutboundPolicy,
+        policy: OutboundPolicy,
     ) -> Self {
         Self {
             idempotency: OutboundDeliveryId::new(correlation_id, semantic_event_id),
@@ -106,7 +106,7 @@ mod tests {
                 "event",
                 "body",
                 target,
-                DiscordOutboundPolicy::review_notification(),
+                OutboundPolicy::review_notification(),
             );
             intent.reference = Some((ChannelId::new(raw), MessageId::new(raw)));
             let message = DiscordOutboundMessage::from(intent);
