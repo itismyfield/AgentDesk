@@ -2983,3 +2983,242 @@ async fn remote_clear_owner_reads_local_and_foreign_in_one_query_pg() {
         assert_eq!(reads, 1, "owner lookup for {executor}");
     }
 }
+
+#[tokio::test]
+async fn http_clear_clears_all_three_providers_and_cached_sessions_on_parent_and_thread_pg() {
+    use crate::db::agents::{channel_ai, finish_switch, has_open_session};
+    use crate::db::session_transcripts::{at_clear_request, clear_request_floor};
+    use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
+    use crate::services::chat::actions::channel_control::{
+        ChannelClearBody, Reply, receiver::receive,
+    };
+    use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
+    use crate::services::chat::outbound::{bot_http, registry::new_registry};
+    use crate::services::chat::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::chat::test_fixtures::serenity_context;
+
+    const PARENT: u64 = 900_000_000_125_519_100;
+    const THREAD: u64 = PARENT + 1;
+    const SINGLE_PARENT: u64 = 900_000_000_125_519_200;
+    const MEM_ONLY_PARENT: u64 = 900_000_000_125_519_300;
+
+    let mut config = crate::config::Config::default();
+    for parent in [PARENT, SINGLE_PARENT, MEM_ONLY_PARENT] {
+        let agent = format!(
+            "{{id: a{parent}, name: SwitchClear, provider: claude, channels: {{claude: {{id: '{parent}'}}}}}}"
+        );
+        config.agents.push(serde_yaml::from_str(&agent).unwrap());
+        config.discord.channel_ai_switch.push(format!("a{parent}"));
+    }
+    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _live = crate::config_live_reload::test_live_guard(lock);
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
+    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CONFIG",
+        &root.path().join("config/agentdesk.yaml"),
+    );
+    crate::config_live_reload::install(config.clone());
+    let (db, pool) = postgres().await;
+    crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
+        .await
+        .unwrap();
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some(&local),
+        &[
+            (PARENT, &local),
+            (THREAD, &local),
+            (SINGLE_PARENT, &local),
+            (MEM_ONLY_PARENT, &local),
+        ],
+    );
+    let mock = discord_mock::DiscordMockState::new();
+    for parent in [PARENT, SINGLE_PARENT, MEM_ONLY_PARENT] {
+        mock.allow_guild_channel(parent, "switch-clear");
+    }
+    mock.add_thread(THREAD, PARENT);
+    let (proxy, gateway, server) = discord_mock::start(mock).await;
+    remember_thread_parent_for_tests(ChannelId::new(THREAD), ChannelId::new(PARENT));
+
+    let registry = Arc::new(new_registry());
+    let mut workers = std::collections::HashMap::new();
+    for provider in [Claude, Codex, Antigravity] {
+        let mut worker = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let data = Arc::get_mut(&mut worker).unwrap();
+        data.provider = provider.clone();
+        data.settings.get_mut().provider = provider.clone();
+        data.settings.get_mut().allowed_channel_ids = vec![PARENT, SINGLE_PARENT, MEM_ONLY_PARENT];
+        data.health_registry = Arc::downgrade(&registry);
+        data.set_token_hash_for_test(&format!("http-clear-{}", provider.as_str()));
+        data.http
+            .cached_bot_token
+            .set(format!("token-{}", provider.as_str()))
+            .unwrap();
+        let ctx = serenity_context(proxy.clone(), gateway.clone()).await;
+        assert!(worker.http.gateway.set(bot_http::connection(ctx)).is_ok());
+        registry
+            .register(provider.as_str().into(), worker.clone())
+            .await;
+        workers.insert(provider, worker);
+    }
+
+    channel_ai(&pool, PARENT, PARENT, &Claude, None)
+        .await
+        .unwrap();
+    channel_ai(&pool, PARENT, PARENT, &Claude, Some(&Codex))
+        .await
+        .unwrap();
+    finish_switch(&pool, PARENT, &Claude, &Codex).await.unwrap();
+    channel_ai(&pool, THREAD, PARENT, &Codex, None)
+        .await
+        .unwrap();
+    channel_ai(&pool, SINGLE_PARENT, SINGLE_PARENT, &Claude, None)
+        .await
+        .unwrap();
+    channel_ai(&pool, MEM_ONLY_PARENT, MEM_ONLY_PARENT, &Claude, None)
+        .await
+        .unwrap();
+
+    for (ch, parent, with_db) in [
+        (PARENT, PARENT, true),
+        (THREAD, PARENT, true),
+        (SINGLE_PARENT, SINGLE_PARENT, true),
+        (MEM_ONLY_PARENT, MEM_ONLY_PARENT, false),
+    ] {
+        let channel = ChannelId::new(ch);
+        for provider in [Claude, Codex, Antigravity] {
+            let worker = &workers[&provider];
+            map_channel(worker, channel, &format!("ch-{ch}")).await;
+            let sid = format!("{}-cached-{ch}", provider.as_str());
+            {
+                let mut core = worker.core.lock().await;
+                let entry = core.sessions.get_mut(&channel).unwrap();
+                entry.session_id = Some(sid.clone());
+                entry.cleared = false;
+            }
+            if with_db {
+                let key = crate::services::chat::adk_session::build_adk_session_key(
+                    worker, channel, &provider, None,
+                )
+                .await
+                .unwrap();
+                let thread_col = (ch != parent).then(|| ch.to_string());
+                sqlx::query(
+                    "INSERT INTO sessions (session_key, provider, discord_token_hash, channel_id, thread_channel_id, identity_kind, status, claude_session_id, raw_provider_session_id)
+                     VALUES ($1, $2, $3, $4, $5, 'discord_channel', 'idle', $6, $6)",
+                )
+                .bind(key)
+                .bind(provider.as_str())
+                .bind(&worker.token_hash)
+                .bind(ch.to_string())
+                .bind(thread_col)
+                .bind(&sid)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+    }
+
+    let single_body = ChannelClearBody {
+        reason: "single provider clear".into(),
+        cancel: None,
+        provider: Some("codex".into()),
+        idle_family: None,
+        discord_actor: None,
+    };
+    let Reply(status, payload, _) = at_clear_request(
+        clear_request_floor(),
+        receive(
+            &registry,
+            ChannelId::new(SINGLE_PARENT),
+            &single_body,
+            "api:test",
+            None,
+            Some(&local),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{payload}");
+    assert_eq!(payload["cleared"], true, "{payload}");
+    assert!(
+        workers[&Codex]
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&ChannelId::new(SINGLE_PARENT))
+            .and_then(|s| s.session_id.as_ref())
+            .is_none()
+    );
+    assert!(
+        workers[&Claude]
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&ChannelId::new(SINGLE_PARENT))
+            .and_then(|s| s.session_id.as_ref())
+            .is_some(),
+        "explicit single-provider HTTP clear must not clear other providers"
+    );
+
+    let all_body = ChannelClearBody {
+        reason: "http clear all".into(),
+        cancel: None,
+        provider: None,
+        idle_family: None,
+        discord_actor: None,
+    };
+    for (ch, check_db) in [(PARENT, true), (THREAD, true), (MEM_ONLY_PARENT, false)] {
+        let channel = ChannelId::new(ch);
+        let Reply(status, payload, _) = at_clear_request(
+            clear_request_floor(),
+            receive(
+                &registry,
+                channel,
+                &all_body,
+                "api:test",
+                None,
+                Some(&local),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "ch={ch} payload={payload}");
+        assert_eq!(payload["cleared"], true, "ch={ch} payload={payload}");
+        for provider in [Claude, Codex, Antigravity] {
+            let cached = workers[&provider]
+                .core
+                .lock()
+                .await
+                .sessions
+                .get(&channel)
+                .and_then(|s| s.session_id.clone());
+            assert!(
+                cached.is_none(),
+                "ch={ch} provider={} still has cached session {:?}",
+                provider.as_str(),
+                cached
+            );
+            if check_db {
+                assert!(
+                    !has_open_session(&pool, ch, provider.as_str())
+                        .await
+                        .unwrap(),
+                    "ch={ch} provider={} still has open DB session",
+                    provider.as_str()
+                );
+            }
+        }
+    }
+
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+}

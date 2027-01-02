@@ -237,42 +237,108 @@ mod command {
             author: UserId,
             author_is_bot: bool,
         ) -> anyhow::Result<ClearReport> {
-            let (shared, provider) = (&data.shared, &data.provider);
-            let actor = author.get();
-            let report = Box::pin(self.clone().run(io, shared, provider, channel, actor)).await?;
-            let Some(pool) = &shared.pg_pool else {
-                return Ok(report);
-            };
+            self.clear_all_providers(
+                (io, &data.shared, &data.provider),
+                channel,
+                author.get(),
+                Some((author, author_is_bot)),
+                None,
+            )
+            .await
+        }
+
+        pub(in crate::services::chat) async fn clear_all_http(
+            self,
+            io: &TurnIo,
+            shared: &Arc<SharedData>,
+            channel: ChannelId,
+            actor: &str,
+            registry: &crate::services::chat::status::HealthRegistry,
+        ) -> anyhow::Result<ClearReport> {
+            self.clear_all_providers(
+                (io, shared, &shared.provider),
+                channel,
+                actor,
+                None,
+                Some(registry),
+            )
+            .await
+        }
+
+        async fn clear_all_providers(
+            self,
+            (io, shared, provider): (&TurnIo, &Arc<SharedData>, &ProviderKind),
+            channel: ChannelId,
+            actor: impl std::fmt::Display,
+            discord_author: Option<(UserId, bool)>,
+            registry: Option<&crate::services::chat::status::HealthRegistry>,
+        ) -> anyhow::Result<ClearReport> {
+            let mut report =
+                Box::pin(self.clone().run(io, shared, provider, channel, &actor)).await?;
             if !report.confirmed() {
+                return Ok(report);
+            }
+            let pool = shared.pg_pool.as_ref();
+            if pool.is_none() && registry.is_none() {
                 return Ok(report);
             }
             for p in super::super::super::session_choices::PROVIDERS {
                 if p == *provider {
                     continue;
                 }
-                let Ok(target) = shared.channel_runtime(channel, &p).await else {
-                    continue;
+                let (port, target) = if let Some(registry) = registry {
+                    match registry.channel_runtime(channel, Some(p.as_str())).await {
+                        Ok(runtime) => runtime,
+                        Err(_) => continue,
+                    }
+                } else {
+                    let Ok(target) = shared.channel_runtime(channel, &p).await else {
+                        continue;
+                    };
+                    let Some(port) = target.shared.turn_io(channel) else {
+                        continue;
+                    };
+                    (port, target.shared)
                 };
-                let Some(port) = target.shared.turn_io(channel) else {
-                    continue;
-                };
-                if !target.shared.accepts_command(author, author_is_bot).await
-                    || !crate::db::agents::has_open_session(pool, channel.get(), p.as_str()).await?
+                if let Some((author, author_is_bot)) = discord_author
+                    && !target.accepts_command(author, author_is_bot).await
                 {
                     continue;
                 }
-                let clear = self.clone().run(&port, &target.shared, &p, channel, actor);
+                let cached = target
+                    .core
+                    .lock()
+                    .await
+                    .sessions
+                    .get(&channel)
+                    .is_some_and(|session| session.session_id.is_some());
+                let open = match pool {
+                    Some(pool) => {
+                        crate::db::agents::has_open_session(pool, channel.get(), p.as_str()).await?
+                    }
+                    None => false,
+                };
+                if !cached && !open {
+                    continue;
+                }
+                let clear = self.clone().run(&port, &target, &p, channel, &actor);
                 let result = Box::pin(clear).await?;
                 if !result.confirmed() {
                     return Ok(result);
                 }
+                report.turn_removed |= result.turn_removed;
+                if let (Some(total), Some(extra)) = (&mut report.discarded, result.discarded) {
+                    total.extend(extra);
+                }
             }
-            let state = crate::db::agents::channel_snapshot(pool, channel.get()).await?;
-            if !state["previous"].is_null() {
-                shared
-                    .transfer_waiting(channel)
-                    .await
-                    .map_err(anyhow::Error::from_boxed)?;
+            if let Some(pool) = pool {
+                let state = crate::db::agents::channel_snapshot(pool, channel.get()).await?;
+                if !state["previous"].is_null() {
+                    shared
+                        .transfer_waiting(channel)
+                        .await
+                        .map_err(anyhow::Error::from_boxed)?;
+                }
             }
             Ok(report)
         }

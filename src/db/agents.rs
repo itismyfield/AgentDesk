@@ -994,9 +994,17 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
                         r["from"] = r["pending"]["from"].take();
                     }
                     r["pending"] = Value::Null;
+                } else if r["pending"].is_null()
+                    && r["from"].is_null()
+                    && r["seen"].as_u64().is_some_and(|seen| m > seen)
+                {
+                    r["seen"] = m.into();
                 }
             }
-            s["last"] = m.max(s["last"].as_u64().unwrap_or_default()).into();
+            if m >= s["last"].as_u64().unwrap_or_default() {
+                s["last"] = m.into();
+                s["last_provider"] = p.into();
+            }
             if let Some(readers) = s["read"].as_object_mut() {
                 for (name, r) in readers {
                     if name != p {

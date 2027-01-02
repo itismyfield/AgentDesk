@@ -138,9 +138,34 @@ impl HealthRegistry {
             Self::discover_thread(channel_id, workers.filter_map(|w| w.turn_io(channel_id)))
                 .await?;
         }
-        let (io, shared) = self.channel_runtime(channel_id, provider).await?;
+        let (mut io, mut shared) = self.channel_runtime(channel_id, provider).await?;
         if bot.is_some_and(|token| token != shared.token_hash) {
             return Err(ChannelClearError::Runtime("owner".into()));
+        }
+        if forwarded.is_none() && provider.is_none() && bot.is_none() {
+            let active = match &shared.pg_pool {
+                Some(pool) => crate::db::agents::channel_selection(pool, channel_id.get())
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(active, _)| active),
+                None => None,
+            };
+            if let Some(active) = active
+                && active != shared.provider
+                && let Ok(selected) = self
+                    .channel_runtime(channel_id, Some(active.as_str()))
+                    .await
+            {
+                (io, shared) = selected;
+            }
+            let clear = async {
+                let result = ClearCommand::Http { reason }
+                    .clear_all_http(&io, &shared, channel_id, actor, self)
+                    .await;
+                Self::finish_clear_outcome(&shared, channel_id, None, result).await
+            };
+            return Ok(at_clear_request(floor, clear).await);
         }
         let clear = Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded);
         Ok(at_clear_request(floor, clear).await)
@@ -287,6 +312,16 @@ impl HealthRegistry {
         let provider = &shared.provider;
         let command = forwarded.map_or(ClearCommand::Http { reason }, ClearCommand::Forwarded);
         let result = command.run(io, shared, provider, channel_id, actor).await;
+        Self::finish_clear_outcome(shared, channel_id, forwarded, result).await
+    }
+
+    async fn finish_clear_outcome(
+        shared: &std::sync::Arc<SharedData>,
+        channel_id: ChannelId,
+        forwarded: Option<&'static str>,
+        result: anyhow::Result<crate::services::chat::actions::control::ClearReport>,
+    ) -> ChannelClearOutcome {
+        let provider = &shared.provider;
         let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
         {
             Ok(report) => {

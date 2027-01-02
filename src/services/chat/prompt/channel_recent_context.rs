@@ -704,20 +704,26 @@ impl ChannelRecentContextManifestInput {
             return Ok((true, None));
         }
         let restoring = state["floor_from_input"] == false;
-        if !discord && !restoring {
+        let resumed_non_discord =
+            !discord && !restoring && !state["provider"].is_null() && session.is_some();
+        if !discord && !restoring && !resumed_non_discord {
             return Ok((false, None));
         }
         let previous = r["session"].as_str();
         let reset = session.is_none() || previous.is_some_and(|old| Some(old) != session);
-        let floor = channel_history_floor(&state).unwrap_or_else(|| id.saturating_sub(1));
+        let floor = channel_history_floor(&state)
+            .unwrap_or_else(|| if discord { id.saturating_sub(1) } else { 0 });
         let seen = r["seen"].as_u64().filter(|_| !reset).unwrap_or(floor);
         let high = state["last"].as_u64().unwrap_or_default();
         let mut after = r["from"].as_u64().unwrap_or(seen).min(seen).max(floor);
         let mut rows = History::new();
         let mut turns = Vec::new();
         let mut guild = "@me".to_string();
-        let wanted = reset || r["seen"].is_null() || !r["from"].is_null();
-        if !restoring && wanted && after < high {
+        let other_activity = state["last_provider"].as_str() != Some(p)
+            || state["consumed"].as_u64().unwrap_or_default() > seen;
+        let wanted =
+            reset || r["seen"].is_null() || !r["from"].is_null() || (seen < high && other_activity);
+        if !restoring && wanted && after < high && (!resumed_non_discord || http.is_some()) {
             let boundary = HistoryFloor::from_state(pool, ch, &state).await?;
             after = after.max(boundary.human);
             while after < high {
@@ -745,8 +751,12 @@ impl ChannelRecentContextManifestInput {
                             (m.author.bot && id == m.author.id.get()).then_some(provider.as_str())
                         })
                     });
-                    if responder.is_some() {
-                        if !boundary.allows(&m) {
+                    if let Some(bot_provider) = responder {
+                        if !boundary.allows(&m)
+                            || (!reset
+                                && bot_provider == p
+                                && reply_target(&m).is_some_and(|target| target.get() <= seen))
+                        {
                             continue;
                         }
                     } else if !boundary.allows_input(&m)
@@ -766,6 +776,9 @@ impl ChannelRecentContextManifestInput {
                 }
                 after = next;
             }
+        }
+        if resumed_non_discord && rows.is_empty() {
+            return Ok((false, None));
         }
         let files = if workspace.is_empty() || turns.is_empty() {
             Some(Vec::new())
@@ -790,12 +803,26 @@ impl ChannelRecentContextManifestInput {
         let first = update_channel(pool, ch, |s| {
             if s["floor"] != state["floor"]
                 || s["floor_from_input"] != state["floor_from_input"]
-                || discord && (s["provider"] != p || !s["previous"].is_null())
+                || (discord || resumed_non_discord)
+                    && (s["provider"] != p || !s["previous"].is_null())
             {
                 return None;
             }
             if discord && channel_history_floor(s).is_none() {
                 crate::db::agents::record_initial_message(s, id);
+            }
+            if resumed_non_discord {
+                let prev = s["read"][p]["seen"].as_u64().unwrap_or_default();
+                s["read"][p]["seen"] = through.max(prev).into();
+                s["read"][p]["session"] = session.into();
+                if s["last"] == state["last"] {
+                    s["read"][p]["from"] = Value::Null;
+                } else if s["read"][p]["from"].is_null() {
+                    s["read"][p]["from"] = high.into();
+                    s["read"][p]["revision"] =
+                        (s["read"][p]["revision"].as_u64().unwrap_or_default() + 1).into();
+                }
+                return Some(false);
             }
             if s["last"] != state["last"] && s["read"][p]["from"].is_null() {
                 s["read"][p]["from"] = high.into();
@@ -813,6 +840,7 @@ impl ChannelRecentContextManifestInput {
         let mut result = Self::disabled("channel_history");
         result.rendered_context = quoted(&rows, ch, &guild, reset, files.as_deref());
         result.pair_count = rows.len();
+        result.audit_reason = format!("channel_history;pairs={}", rows.len());
         Ok((false, Some(result)))
     }
 }
@@ -1452,6 +1480,331 @@ mod tests {
         let committed = load(&pool).await;
         assert_eq!(committed.pair_count, 2);
         assert!(!committed.rendered_context.contains("failed-native"));
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn returning_session_delivers_only_unread_delta_once_even_when_from_is_null_pg()
+    -> anyhow::Result<()> {
+        use crate::db::agents::{channel_ai, finish_switch, resolve_channel_ai, visible};
+        use crate::db::turns::{
+            TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt,
+        };
+        use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
+        use crate::services::chat::actions::text_command_match::is_text_command;
+        use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
+
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+
+        let claude_bot = mock::BOT_ID;
+        let codex_bot = mock::BOT_ID + 1;
+        let agy_bot = mock::BOT_ID + 2;
+        let parent_ch = mock::CHANNEL_ID;
+        let thread_ch = mock::CHANNEL_ID + 100;
+        let mock_state = mock::DiscordMockState::new();
+        mock_state.allow_channel(parent_ch);
+        mock_state.allow_channel(thread_ch);
+        let (proxy, gateway, server) = mock::start(mock_state.clone()).await;
+        let ctx = mock::serenity_context(proxy, gateway).await;
+
+        let post =
+            |ch: u64, n: u64, author: u64, is_bot: bool, text: &str, reply_to: Option<u64>| {
+                let mut msg = mock::history_message_json(n, text, is_bot);
+                msg["channel_id"] = ch.to_string().into();
+                msg["author"]["id"] = author.to_string().into();
+                if let Some(target) = reply_to {
+                    msg["message_reference"] = serde_json::json!({
+                        "type": 0,
+                        "channel_id": ch.to_string(),
+                        "message_id": target.to_string(),
+                    });
+                }
+                mock_state.seed_history_message(msg);
+            };
+
+        for (ch, parent) in [(parent_ch, parent_ch), (thread_ch, parent_ch)] {
+            let base = ch + 10;
+            let record_user = |n: u64, p: &'static str, text: &'static str| {
+                post(ch, n, mock::USER_ID, false, text, None);
+                let pool = pool.clone();
+                async move {
+                    let receipt = TurnReceipt {
+                        turn_id: &discord_turn_id(ch, n),
+                        channel_id: &ch.to_string(),
+                        provider: p,
+                        agent_id: None,
+                        session_key: None,
+                        started_at: None,
+                        consumed_origin_ids: &[],
+                        outcome: TerminalOutcome::Completed,
+                        confirmed_at: chrono::Utc::now(),
+                    };
+                    record_turn_receipt(&pool, &receipt).await
+                }
+            };
+
+            resolve_channel_ai(&pool, ch, parent, &Claude, None, Some(base)).await?;
+            let (_, h1) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "claude",
+                Some(ctx.http.as_ref()),
+                ChannelId::new(ch),
+                (None, ""),
+                (base, &[]),
+                is_text_command,
+            )
+            .await?;
+            assert!(h1.is_none());
+            record_user(base, "claude", "turn1-claude-user-amber").await?;
+            post(
+                ch,
+                base + 1,
+                claude_bot,
+                true,
+                "turn1-claude-reply-amber",
+                Some(base),
+            );
+            visible(&pool, ch, "claude", &[base + 1], Some(claude_bot)).await?;
+            visible(&pool, ch, "claude", &[base], None).await?;
+
+            channel_ai(&pool, ch, parent, &Claude, Some(&Codex)).await?;
+            finish_switch(&pool, ch, &Claude, &Codex).await?;
+            let m2 = base + 2;
+            let (_, h2) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "codex",
+                Some(ctx.http.as_ref()),
+                ChannelId::new(ch),
+                (None, ""),
+                (m2, &[]),
+                is_text_command,
+            )
+            .await?;
+            assert!(
+                h2.unwrap()
+                    .rendered_context
+                    .contains("turn1-claude-reply-amber")
+            );
+            record_user(m2, "codex", "turn2-codex-user-jade").await?;
+            post(
+                ch,
+                m2 + 1,
+                codex_bot,
+                true,
+                "turn2-codex-reply-jade",
+                Some(m2),
+            );
+            visible(&pool, ch, "codex", &[m2 + 1], Some(codex_bot)).await?;
+            visible(&pool, ch, "codex", &[m2], None).await?;
+
+            channel_ai(&pool, ch, parent, &Codex, Some(&Antigravity)).await?;
+            finish_switch(&pool, ch, &Codex, &Antigravity).await?;
+            let m3 = base + 4;
+            let (_, h3) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "antigravity",
+                Some(ctx.http.as_ref()),
+                ChannelId::new(ch),
+                (None, ""),
+                (m3, &[]),
+                is_text_command,
+            )
+            .await?;
+            assert!(
+                h3.unwrap()
+                    .rendered_context
+                    .contains("turn2-codex-reply-jade")
+            );
+            record_user(m3, "antigravity", "turn3-agy-user-quartz").await?;
+            post(
+                ch,
+                m3 + 1,
+                agy_bot,
+                true,
+                "turn3-agy-reply-quartz",
+                Some(m3),
+            );
+            visible(&pool, ch, "antigravity", &[m3 + 1], Some(agy_bot)).await?;
+            visible(&pool, ch, "antigravity", &[m3], None).await?;
+
+            channel_ai(&pool, ch, parent, &Antigravity, Some(&Claude)).await?;
+            finish_switch(&pool, ch, &Antigravity, &Claude).await?;
+            update_channel(&pool, ch, |s| {
+                s["read"]["claude"]["from"] = Value::Null;
+            })
+            .await?;
+            let m4 = base + 6;
+            let (_, h4) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "claude",
+                Some(ctx.http.as_ref()),
+                ChannelId::new(ch),
+                (Some("claude-live"), ""),
+                (m4, &[]),
+                is_text_command,
+            )
+            .await?;
+            let h4 = h4.expect("returning claude receives unread delta");
+            assert!(
+                h4.rendered_context.contains("turn2-codex-user-jade")
+                    && h4.rendered_context.contains("turn2-codex-reply-jade")
+                    && h4.rendered_context.contains("turn3-agy-user-quartz")
+                    && h4.rendered_context.contains("turn3-agy-reply-quartz"),
+                "channel {ch}: {}",
+                h4.rendered_context
+            );
+            assert!(
+                !h4.rendered_context.contains("turn1-claude-user-amber")
+                    && !h4.rendered_context.contains("turn1-claude-reply-amber"),
+                "channel {ch} must not re-inject prior claude turn: {}",
+                h4.rendered_context
+            );
+            record_user(m4, "claude", "turn4-claude-return-onyx").await?;
+            post(
+                ch,
+                m4 + 1,
+                claude_bot,
+                true,
+                "turn4-claude-reply-onyx",
+                Some(m4),
+            );
+            visible(&pool, ch, "claude", &[m4 + 1], Some(claude_bot)).await?;
+            visible(&pool, ch, "claude", &[m4], None).await?;
+
+            let m4b = base + 8;
+            let (_, h4b) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "claude",
+                None,
+                ChannelId::new(ch),
+                (Some("claude-live"), ""),
+                (m4b, &[]),
+                is_text_command,
+            )
+            .await?;
+            assert!(
+                h4b.unwrap().rendered_context.is_empty(),
+                "channel {ch} must not re-inject delivered delta"
+            );
+            record_user(m4b, "claude", "turn4b-claude-followup").await?;
+            post(
+                ch,
+                m4b + 1,
+                claude_bot,
+                true,
+                "turn4b-claude-reply",
+                Some(m4b),
+            );
+            visible(&pool, ch, "claude", &[m4b + 1], Some(claude_bot)).await?;
+            visible(&pool, ch, "claude", &[m4b], None).await?;
+
+            channel_ai(&pool, ch, parent, &Claude, Some(&Antigravity)).await?;
+            finish_switch(&pool, ch, &Claude, &Antigravity).await?;
+            update_channel(&pool, ch, |s| {
+                s["read"]["antigravity"]["from"] = Value::Null;
+            })
+            .await?;
+            let m5 = base + 10;
+            let (_, h5) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "antigravity",
+                Some(ctx.http.as_ref()),
+                ChannelId::new(ch),
+                (Some("agy-live"), ""),
+                (m5, &[]),
+                is_text_command,
+            )
+            .await?;
+            let h5 = h5.expect("returning agy receives unread delta");
+            assert!(
+                h5.rendered_context.contains("turn4-claude-return-onyx")
+                    && h5.rendered_context.contains("turn4-claude-reply-onyx"),
+                "channel {ch}: {}",
+                h5.rendered_context
+            );
+            assert!(
+                !h5.rendered_context.contains("turn3-agy-reply-quartz")
+                    && !h5.rendered_context.contains("turn2-codex-reply-jade"),
+                "channel {ch} agy must not re-inject earlier turns: {}",
+                h5.rendered_context
+            );
+            record_user(m5, "antigravity", "turn5-agy-return-topaz").await?;
+            post(ch, m5 + 1, agy_bot, true, "turn5-agy-reply-topaz", Some(m5));
+            visible(&pool, ch, "antigravity", &[m5 + 1], Some(agy_bot)).await?;
+            visible(&pool, ch, "antigravity", &[m5], None).await?;
+
+            channel_ai(&pool, ch, parent, &Antigravity, Some(&Codex)).await?;
+            finish_switch(&pool, ch, &Antigravity, &Codex).await?;
+            update_channel(&pool, ch, |s| {
+                s["read"]["codex"]["from"] = Value::Null;
+            })
+            .await?;
+            let m6 = base + 12;
+            let (_, h6) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "codex",
+                Some(ctx.http.as_ref()),
+                ChannelId::new(ch),
+                (Some("codex-live"), ""),
+                (m6, &[]),
+                is_text_command,
+            )
+            .await?;
+            let h6 = h6.expect("returning codex receives unread delta");
+            assert!(
+                h6.rendered_context.contains("turn3-agy-reply-quartz")
+                    && h6.rendered_context.contains("turn4-claude-reply-onyx")
+                    && h6.rendered_context.contains("turn5-agy-reply-topaz"),
+                "channel {ch}: {}",
+                h6.rendered_context
+            );
+            assert!(
+                !h6.rendered_context.contains("turn2-codex-reply-jade")
+                    && !h6.rendered_context.contains("turn1-claude-reply-amber"),
+                "channel {ch} codex must not re-inject earlier turns: {}",
+                h6.rendered_context
+            );
+
+            let synthetic = crate::domain::human_input::SYNTHETIC_KEY_BASE + (ch - parent_ch) + 1;
+            let (_, hs) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "codex",
+                Some(ctx.http.as_ref()),
+                ChannelId::new(ch),
+                (Some("codex-live"), ""),
+                (synthetic, &[]),
+                is_text_command,
+            )
+            .await?;
+            let hs = hs.expect("resumed non-discord turn receives unread delta");
+            assert!(
+                hs.rendered_context.contains("turn5-agy-reply-topaz"),
+                "channel {ch}: {}",
+                hs.rendered_context
+            );
+            let (_, hs_again) = ChannelRecentContextManifestInput::unread_in(
+                Some(&pool),
+                "codex",
+                Some(ctx.http.as_ref()),
+                ChannelId::new(ch),
+                (Some("codex-live"), ""),
+                (synthetic + 1, &[]),
+                is_text_command,
+            )
+            .await?;
+            assert!(
+                hs_again.is_none(),
+                "channel {ch} resumed non-discord turn must not repeat delta"
+            );
+        }
+
+        server.abort();
         pool.close().await;
         db.drop().await;
         Ok(())

@@ -9,7 +9,8 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::chat::models::is_default_picker_value;
 
-use super::actions::channel_settings::save_failed;
+use super::actions::channel_settings::{SettingOutcome, save_failed};
+#[cfg(test)]
 use super::actions::model_options::persist_model_picker_notice;
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
@@ -32,7 +33,42 @@ fn model_picker_save_result_response(
     }
 }
 
-use super::models::settings::{save_auto_model_mode, validated_model};
+async fn submit_model_picker_choice(
+    current: &Data,
+    other: Option<&Data>,
+    channel: ChannelId,
+    provider: &ProviderKind,
+    next: Option<Option<String>>,
+) -> std::io::Result<String> {
+    let target = other.unwrap_or(current);
+    let save = async {
+        match save_model(&target.shared, &target.token, channel, provider, next).await {
+            Ok((SettingOutcome::Failed | SettingOutcome::Refused, notice)) => {
+                Err(std::io::Error::other(notice))
+            }
+            Ok(result) => Ok(result),
+            Err((_, error)) => Err(error),
+        }
+    };
+    if other.is_none() {
+        return save.await.map(|(_, notice)| notice);
+    }
+    let (outcome, saved) = current
+        .choose(channel, provider, async { Ok(save.await?) })
+        .await
+        .map_err(std::io::Error::other)?;
+    let switched = format!(
+        "진행 중인 답이 끝나면 {}가 다음 글부터 답합니다.",
+        provider.display_name()
+    );
+    Ok(if matches!(outcome, SettingOutcome::Unchanged) {
+        switched
+    } else {
+        format!("{switched} {saved}")
+    })
+}
+
+use super::models::settings::{save_auto_model_mode, save_model, validated_model};
 pub async fn handle_model_picker_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
@@ -187,25 +223,8 @@ pub async fn handle_model_picker_interaction(
                             .map_err(std::io::Error::other)?,
                     )
                 };
-                let target = other.as_ref().unwrap_or(current);
-                let prepare = persist_model_picker_notice(
-                    &target.shared,
-                    &target.token,
-                    target_channel_id,
-                    &p,
-                    next,
-                );
-                if other.is_none() {
-                    return prepare.await;
-                }
-                let saved = current
-                    .choose(target_channel_id, &p, async { Ok(prepare.await?) })
+                submit_model_picker_choice(current, other.as_ref(), target_channel_id, &p, next)
                     .await
-                    .map_err(std::io::Error::other)?;
-                Ok(format!(
-                    "진행 중인 답이 끝나면 {}가 다음 글부터 답합니다. {saved}",
-                    p.display_name()
-                ))
             }
             .await;
             if result.is_ok() {
@@ -423,5 +442,132 @@ mod truthful_tests {
                 .channel_model_overrides
                 .contains_key(&channel.to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn ai_switch_with_unchanged_default_model_omits_no_change_notice_pg() {
+        use crate::db::agents::{channel_selection, finish_switch};
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+
+        const CHANNEL: u64 = 900_000_000_125_519_401;
+        let mut config = crate::config::Config::default();
+        let agent = format!(
+            "{{id: picker_switch, name: PickerSwitch, provider: claude, channels: {{claude: {{id: '{CHANNEL}'}}}}}}"
+        );
+        config.agents.push(serde_yaml::from_str(&agent).unwrap());
+        config
+            .discord
+            .channel_ai_switch
+            .push("picker_switch".into());
+
+        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _live = crate::config_live_reload::test_live_guard(lock);
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
+        );
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &root.path().join("config/agentdesk.yaml"),
+        );
+        crate::config_live_reload::install(config.clone());
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
+
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
+            .await
+            .unwrap();
+
+        let registry = std::sync::Arc::new(crate::new_registry());
+        let make_data = |provider: ProviderKind, token: &str| {
+            let mut shared =
+                crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+                    Some(pool.clone()),
+                );
+            let inner = std::sync::Arc::get_mut(&mut shared).unwrap();
+            inner.provider = provider.clone();
+            inner.settings.get_mut().provider = provider.clone();
+            inner.health_registry = std::sync::Arc::downgrade(&registry);
+            inner.http.cached_bot_token.set(token.into()).unwrap();
+            Data {
+                shared,
+                token: token.into(),
+                provider,
+            }
+        };
+        let claude = make_data(Claude, "picker-claude-token");
+        let codex = make_data(Codex, "picker-codex-token");
+        registry
+            .register("claude".into(), claude.shared.clone())
+            .await;
+        registry
+            .register("codex".into(), codex.shared.clone())
+            .await;
+
+        let channel = ChannelId::new(CHANNEL);
+        let switched =
+            submit_model_picker_choice(&claude, Some(&codex), channel, &Codex, Some(None))
+                .await
+                .unwrap();
+        assert!(
+            switched.contains("진행 중인 답이 끝나면 Codex가 다음 글부터 답합니다."),
+            "{switched}"
+        );
+        assert!(!switched.contains("바뀐 설정은 없어요."), "{switched}");
+        assert!(!switched.contains("이미 기본값이에요."), "{switched}");
+        assert_eq!(
+            channel_selection(&pool, CHANNEL).await.unwrap(),
+            Some((Codex, Some(Claude)))
+        );
+
+        finish_switch(&pool, CHANNEL, &Claude, &Codex)
+            .await
+            .unwrap();
+        let switched_with_model = submit_model_picker_choice(
+            &codex,
+            Some(&claude),
+            channel,
+            &Claude,
+            Some(Some("sonnet".into())),
+        )
+        .await
+        .unwrap();
+        assert!(
+            switched_with_model.contains("진행 중인 답이 끝나면 Claude가 다음 글부터 답합니다."),
+            "{switched_with_model}"
+        );
+        assert!(
+            switched_with_model.contains("모델을 `sonnet`로 저장했어요."),
+            "{switched_with_model}"
+        );
+        assert!(
+            !switched_with_model.contains("바뀐 설정은 없어요."),
+            "{switched_with_model}"
+        );
+
+        finish_switch(&pool, CHANNEL, &Codex, &Claude)
+            .await
+            .unwrap();
+        let same_ai_unchanged = submit_model_picker_choice(
+            &claude,
+            None,
+            channel,
+            &Claude,
+            Some(Some("sonnet".into())),
+        )
+        .await
+        .unwrap();
+        assert!(
+            same_ai_unchanged.contains("바뀐 설정은 없어요."),
+            "{same_ai_unchanged}"
+        );
+
+        pool.close().await;
+        db.drop().await;
     }
 }
