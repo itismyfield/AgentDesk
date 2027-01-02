@@ -835,12 +835,14 @@ pub async fn prepare_recorded(
                 .map_err(problem)?;
         let lane_changed = dialect.streams() && launch.header().lane_review != lane;
         #[cfg(unix)]
-        if (changed || lane_changed)
+        let replacement_core = if (changed || lane_changed)
             && resident.is_some()
             && let RecordedSeat::Core(target) = &seat
         {
-            place.core = Some(relay_core(target.clone()).await.map_err(|_| reconnect())?);
-        }
+            Some(relay_core(target.clone()).await.map_err(|_| reconnect())?)
+        } else {
+            None
+        };
         let ended = if resident.is_some() {
             launch
                 .inspect_resident_setup(selector.as_deref())
@@ -873,6 +875,10 @@ pub async fn prepare_recorded(
         if let Some(retired) = retired {
             current = retired;
             place.execution_nonce = Uuid::new_v4();
+            #[cfg(unix)]
+            if let Some(core) = replacement_core {
+                place.core = Some(core);
+            }
         } else {
             resident_launch = Some(launch);
         }
