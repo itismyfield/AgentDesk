@@ -24,24 +24,24 @@
 
 기준 커밋 `origin/main` `a551d6c049`, 기간 `2026-12-26 16:15 KST ~ 2027-01-02 16:15 KST`의 first-parent 커밋 1,256건(`git log HEAD --since=2026-12-26T16:15:00+09:00 --first-parent --diff-merges=first-parent`)에서 사용자 체감 기능별 변경 횟수를 세어 상위 10개를 골랐다.
 
-| 순위 | 항목 ID | 기능 | 7일 커밋 수 | 주요 코드 경로 |
+| 순위 | 항목 ID | 기능 | 7일 커밋 수 | 집계 코드 경로 |
 | --- | --- | --- | --- | --- |
 | 1 | `turn-relay` | Discord 대화 턴 왕복·답변 전달 | 334 | `src/services/tui_o/`, `src/services/chat/answer/`, `src/services/chat/input/`, `src/services/agy_acp/` |
 | 2 | `session-switch` | Discord AI 전환·세션 제어 | 219 | `src/services/discord/commands/`, `src/services/chat/actions/`, `src/services/chat/session/` |
-| 3 | `projects-board` | 프로젝트 보드·일감·단계 | 176 | `dashboard/src/components/projects/`, `src/server/routes/projects/`, `src/services/project_engine/` |
-| 4 | `agents-console` | 에이전트 목록·대화·스킬 | 131 | `dashboard/src/components/agent-manager/`, `src/server/routes/agents*` |
-| 5 | `discord-cards` | Discord 답 아래 버튼·카드·세션 선택 | 110 | `src/services/discord/button_cards*`, `session_choice.rs`, `subagent_card.rs` |
-| 6 | `routines-schedule` | 루틴·예약 카드 | 87 | `dashboard/src/components/RoutinesPageView.tsx`, `src/server/routes/routines*`, `src/services/routines/` |
-| 7 | `decisions-forum` | 결정 포럼·결정 카드 | 71 | `dashboard/src/components/decisions/`, `src/services/chat/decisions*`, `src/services/discord/decisions*` |
-| 8 | `home-mobile-shell` | 홈·내 작업·모바일 셸 | 54 | `dashboard/src/components/home/`, `dashboard/src/components/tasks/`, `dashboard/src/app/` |
-| 9 | `settings-connections` | 설정·기기 연결·온보딩 | 37 | `dashboard/src/components/settings/`, `dashboard/src/components/onboarding/`, `src/server/routes/settings*` |
-| 10 | `desktop-handoff` | 화면 넘겨받기·원격 조작 | 31 | `src/server/routes/desktop_handoff/`, `dashboard/src/handoff/` |
+| 3 | `projects-board` | 프로젝트 보드·일감·단계 | 176 | `dashboard/src/components/projects/`, `dashboard/src/api/projects*`, `src/server/routes/projects*`, `src/services/project_engine/` |
+| 4 | `agents-console` | 에이전트 목록·대화·스킬 | 131 | `dashboard/src/components/agent-manager/`, `dashboard/src/components/AgentManagerView*`, `dashboard/src/components/SkillCatalog*`, `src/server/routes/agents*` |
+| 5 | `discord-cards` | Discord 답 아래 버튼·카드·세션 선택 | 110 | `src/services/discord/button_cards*`, `src/services/discord/session_choice*`, `src/services/discord/subagent_card*` |
+| 6 | `routines-schedule` | 루틴·예약 카드 | 87 | `dashboard/src/components/RoutinesPageView*`, `dashboard/src/api/routines*`, `src/server/routes/routines*`, `src/services/routines/` |
+| 7 | `decisions-forum` | 결정 포럼·결정 카드 | 71 | `dashboard/src/components/decisions/`, `dashboard/src/api/decisions*`, `src/services/chat/decisions*`, `src/services/discord/decisions*`, `src/server/routes/decisions*` |
+| 8 | `home-mobile-shell` | 홈·내 작업·모바일 셸 | 54 | `dashboard/src/components/home/`, `dashboard/src/components/tasks/`, `dashboard/src/components/dashboard/`, `dashboard/src/app/` |
+| 9 | `settings-connections` | 설정·기기 연결·온보딩 | 37 | `dashboard/src/components/settings/`, `dashboard/src/components/SettingsView*`, `dashboard/src/components/onboarding/`, `dashboard/src/components/OnboardingWizard*`, `src/server/routes/settings*`, `src/server/routes/phones*` |
+| 10 | `desktop-handoff` | 화면 넘겨받기·원격 조작 | 31 | `src/server/routes/desktop_handoff*`, `dashboard/src/handoff/` |
 
 - 제외 참고: `sidecars/voice/`(67건)는 `scripts/dev-instance.sh`에 음성 sidecar와 음성 봇이 포함되지 않아 시험 서버 실행 검증 목록에서 뺐다.
 
 ### 공통 준비
 
-1. `docs/dev-instance.md` 절차로 격리 시험 인스턴스를 띄운다(`prepare` → `credential` → `validate` → `up`). 공식 통신 방식(기본값)으로 턴을 돌리려면 `prepare`에 `--acp-agents`를 붙이고, 화면 방식만 볼 때는 채널에 `!tuimode on`을 보낸다.
+1. `docs/dev-instance.md` 절차로 격리 시험 인스턴스를 띄운다(`prepare` → `credential` → `validate` → `up`). Codex 턴을 돌리려면 `prepare`에 `--codex-login --codex-slot 1`을 붙이고, 공식 통신 방식(기본값)으로 턴을 돌리려면 `--acp-agents`를 붙인다(화면 방식만 볼 때는 채널에 `!tuimode on`을 보낸다).
 2. CI 빌드 바이너리는 `CARGO_MANIFEST_DIR`이 로컬과 달라 `<instance_root>/dashboard/dist`가 비어 있다. 대시보드 화면을 보려면 `up` 뒤 빌드된 `dashboard/dist`를 `<instance_root>/dashboard/dist`로 복사하고, `down` 전에 지운다.
 3. 원격 Linux/WSL 시험 서버의 대시보드(포트 `<port>`, 기본 `18791`~`18806`)를 맥의 `ego-browser`로 열 때는 `ssh -L <port>:127.0.0.1:<port> <시험-호스트>`로 로컬 포트를 연결한다.
 4. 아래 명령의 `<uuid>`, `<port>`, `<ch>`는 `prepare` 출력 JSON의 `instance_id`, `api.port`, `profile.channels[0]`(Claude 시험 채널)으로 바꾼다.
@@ -56,7 +56,7 @@ python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex 
 ```
 
 - **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
-- **자주 틀리는 점**: 기본값이 공식 통신 방식(ACP)이라 `prepare`에 `--acp-agents`를 빼고 실행하면 `BeforeKey(AcpSetup)`에서 입력이 멈춘다. 화면 방식을 시험할 때는 먼저 해당 채널에 `!tuimode on`을 보내 전환해야 한다. Claude 경로까지 같이 돌릴 때는 `prepare`에 `--acp-agents`와 유효한 `--claude-login` 슬롯을 함께 넘긴다. macOS에서 `~/.adk/release/` 하위 작업 나무나 `/tmp` 심볼릭 링크 경로를 넘기면 `prepare`가 거절한다.
+- **자주 틀리는 점**: `prepare`에 `--codex-login --codex-slot 1`을 빠뜨리면 Codex 드라이버가 전송 전에 `UNEVALUABLE(codex_login)`으로 거절한다. 기본값이 공식 통신 방식(ACP)이라 `prepare`에 `--acp-agents`를 빼고 실행하면 `BeforeKey(AcpSetup)`에서 입력이 멈춘다. 화면 방식을 시험할 때는 먼저 해당 채널에 `!tuimode on`을 보내 전환해야 한다. Claude 경로까지 같이 돌릴 때는 `prepare`에 `--acp-agents`와 유효한 `--claude-login` 슬롯을 함께 넘긴다. macOS에서 `~/.adk/release/` 하위 작업 나무나 `/tmp` 심볼릭 링크 경로를 넘기면 `prepare`가 거절한다.
 
 ### 2. `session-switch` — Discord AI 전환·세션 제어 (`/switch`·`/clear`·`!tuimode`·`!terminal`)
 
@@ -162,7 +162,14 @@ adm = driver_admission.admit(Path.home() / ".adk/dev/instances", sys.argv[1], de
 client = discord_rest.Client(adm, deadline)
 ch = adm.manifest["profile"]["channels"][0]
 m = client._request("notify", "GET", f"/channels/{ch}/messages/{sys.argv[2]}")
-print("flags=", m.get("flags"), "components=", json.dumps(m.get("components", []), ensure_ascii=False)[:240])
+def walk(nodes):
+    for n in nodes:
+        yield n
+        yield from walk(n.get("components", []))
+flat = list(walk(m.get("components", [])))
+types = [n.get("type") for n in flat]
+buttons = [n.get("custom_id") for n in flat if n.get("type") == 2]
+print("flags=", m.get("flags"), "types=", types, "buttons=", buttons)
 PY
 ```
 
@@ -175,9 +182,10 @@ PY
 - **시험 서버 명령**:
 
 ```sh
+DUE_AT=$(python3 -c 'from datetime import datetime, timedelta, timezone; kst=timezone(timedelta(hours=9)); print((datetime.now(kst)+timedelta(days=1)).replace(microsecond=0).isoformat())')
 curl -sf -X POST http://127.0.0.1:<port>/api/routines \
   -H 'Content-Type: application/json' \
-  -d '{"agent_id":"claude","requester_channel_id":"<ch>","name":"시험 화면 확인 예약","prompt":"시험 서버 예약 카드 표시 확인","next_due_at":"2027-01-03T09:00:00+09:00","one_shot":true}'
+  -d "{\"agent_id\":\"claude\",\"requester_channel_id\":\"<ch>\",\"name\":\"시험 화면 확인 예약\",\"prompt\":\"시험 서버 예약 카드 표시 확인\",\"next_due_at\":\"$DUE_AT\",\"one_shot\":true}"
 curl -sf http://127.0.0.1:<port>/api/routines | head -c 400
 ego-browser nodejs <<'EOF'
 const task = await createTaskSpace("adk-check-routines");
