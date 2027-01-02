@@ -18,35 +18,15 @@ async fn read_live(
     channel: u64,
     after: Option<u64>,
 ) -> Result<Vec<adk_runtime::services::transcript_view::LiveTranscriptView>, String> {
-    use super::finish::terminal_handler::writer_completion::live_agent;
     use adk_runtime::services::transcript_view::LiveTranscriptView;
 
-    let runtime = Arc::clone(shared);
-    let recorded = tokio::task::spawn_blocking(move || {
-        super::agy_delivery::running_transcript(
-            runtime.provider.as_str(),
-            &runtime.token_hash,
-            &runtime.receiver_gate,
-            channel,
-            after,
-        )
-    })
-    .await
-    .map_err(|err| err.to_string())
-    .and_then(|result| result);
+    let recorded = shared.recorded_live(channel, after).await;
     #[cfg(unix)]
     let native = super::finish::live_turn::read(shared, channel, after).await;
     #[cfg(not(unix))]
     let native: Result<Vec<LiveTranscriptView>, String> = Ok(Vec::new());
     match (recorded, native) {
-        (Ok(Some((mut live, channel_name))), others) => {
-            live.turn.agent_id = live_agent(
-                shared.pg_pool.as_ref(),
-                channel,
-                channel_name.as_deref(),
-                live.turn.session_key.as_deref(),
-            )
-            .await;
+        (Ok(Some(live)), others) => {
             let mut turns: Vec<LiveTranscriptView> = others.unwrap_or_default();
             turns.retain(|v| v.turn.turn_id != live.turn.turn_id);
             turns.push(live);
