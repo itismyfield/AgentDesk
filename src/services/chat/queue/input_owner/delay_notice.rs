@@ -50,6 +50,17 @@ pub enum DelayNotice {
     Recorded(Sender, Option<(sqlx::PgPool, ProviderKind)>),
 }
 
+pub(super) fn waiting_message(
+    title: &str,
+    body: String,
+    recipient: Option<u64>,
+) -> (String, Option<&str>) {
+    match recipient {
+        Some(id) => (format!("<@{id}> {body}"), None),
+        None => (body, Some(title)),
+    }
+}
+
 async fn discord(
     shared: &SharedData,
     request: Request,
@@ -66,7 +77,7 @@ async fn discord(
         } => {
             let reply_to = reply_to.filter(|id| *id != 0).map(MessageId::new);
             let channel = ChannelId::new(channel);
-            let (content, title) = super::ingress::waiting_message(title, content, recipient);
+            let (content, title) = waiting_message(title, content, recipient);
             let sent = shared.lifecycle_notice(
                 channel,
                 reply_to,

@@ -142,7 +142,7 @@ async fn process_locked(
     if !shared.delivery_ready(request.target_channel_id.parse()?) {
         return Ok(());
     }
-    let Some(audience) = Audience::for_notifications(shared, &request).await else {
+    let Some(audience) = Audience::of(shared, &request).await else {
         return Ok(());
     };
     if request.closed_at.is_none()

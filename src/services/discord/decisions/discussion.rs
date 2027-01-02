@@ -82,7 +82,7 @@ pub enum Selection {
 
 pub async fn select(
     click: &discord::ComponentInteraction,
-    shared: &SharedData,
+    shared: &std::sync::Arc<SharedData>,
 ) -> Result<Selection, Error> {
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(Selection::Refused);

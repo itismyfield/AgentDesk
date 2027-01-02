@@ -179,41 +179,6 @@ impl SharedData {
         self.mailboxes.peek(channel_id)
     }
 
-    pub async fn turn_notification_recipient(
-        self: &Arc<Self>,
-        channel: ChannelId,
-        requested_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Option<u64> {
-        let turn = super::mailbox_snapshot(self, channel).await;
-        let requester = if turn.active_turn_kind.is_background()
-            || turn
-                .turn_started_at
-                .zip(requested_at)
-                .is_some_and(|(start, at)| start > at)
-        {
-            None
-        } else if let Some(owner) = turn.active_request_owner {
-            Some(owner)
-        } else {
-            #[cfg(unix)]
-            {
-                self.restarted_turn(channel.get(), &turn)
-                    .await
-                    .and_then(|turn| turn.requester())
-            }
-            #[cfg(not(unix))]
-            {
-                None
-            }
-        };
-        let settings = self.settings.read().await;
-        requester
-            .map(|id| id.get())
-            .filter(|id| settings.allows_human_input(*id) && !settings.allowed_bot_ids.contains(id))
-            .or(settings.owner_user_id)
-            .filter(|id| *id != 0)
-    }
-
     pub async fn observed_mailbox(
         &self,
         channel: ChannelId,

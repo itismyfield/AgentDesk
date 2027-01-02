@@ -50,22 +50,17 @@ impl Audience {
         })
     }
 
-    pub async fn of(shared: &SharedData, request: &RequestRow) -> Option<Self> {
+    pub async fn of(shared: &std::sync::Arc<SharedData>, request: &RequestRow) -> Option<Self> {
         let ctx = crate::services::chat::outbound::bot_http::context(&shared.http);
         let bot = ctx.map(|ctx| ctx.cache.current_user().id.to_string());
         let posts = request.provider_bot_id.is_none() || request.provider_bot_id == bot;
-        let settings = shared.settings.read().await;
         if !posts {
             return None;
         }
-        Self::named(&settings, request.recipient.as_deref())
-    }
-
-    pub async fn for_notifications(
-        shared: &std::sync::Arc<SharedData>,
-        request: &RequestRow,
-    ) -> Option<Self> {
-        let mut audience = Self::of(shared, request).await?;
+        let mut audience = {
+            let settings = shared.settings.read().await;
+            Self::named(&settings, request.recipient.as_deref())?
+        };
         if request.recipient.is_none()
             && request.work_digest.is_none()
             && request.place != "dm"
