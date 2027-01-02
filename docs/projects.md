@@ -64,6 +64,24 @@ active. Check it before retrying paid work.
    done. Without both, it stays a draft and does not run.
 4. Choose **Start project**.
 
+## Share stages between projects
+
+Open the **Pipeline** tab and choose **Import stage bundle**. Pick a visible
+source project, one of its saved revisions, and the stages to use. Name the
+bundle, choose the local stages for its external references, and rename any
+clashing stage IDs. Preview the server-expanded definition before saving.
+The source project and existing task revisions do not change.
+
+Bundles display together only when the steps can be folded without hiding an
+intervening step or creating a circular graph. Open a bundle to read its stages;
+to change incoming links, use **Change bound stages**. An expanded stage can
+link out to an ordinary stage. When a selected source stage changes, choose
+**Upgrade to revision** and review the full differences before saving.
+An unavailable private source can only be detached. **Detach** keeps the steps
+but frees them for independent editing. If a save is refused, the draft stays
+open. The board can fold adjacent bundle columns, adds their counts, and labels
+cards by their original stage. Revision history shows bundle upgrades.
+
 ## Turn approval on or off
 
 An approval is a stage that asks a question. Add one to be asked, or leave it out
