@@ -218,8 +218,11 @@ network access, and other tools. A batch or subagent can make its own request.
 | `openai/form` request in official mode | Not observed | Not delivered, because the adapter does not support it | Not observed | No card. | No. Codex |
 | Usage limit or safeguard stop in official mode | No waiting prompt. The turn ends with a notice | No waiting prompt. The turn ends with a notice | No waiting prompt after a safeguard stop. Limit menus have not been observed | Read the notice and send a new message. | Nothing waits |
 
-The last column checks each row against the goal that only sign-in, passwords and payment lack
-buttons. The rows marked No do not meet it yet.
+The last column records button coverage across official and screen modes. By user decision
+(`ask-buttons-scope-0102`, 2027-01-02), the goal that only sign-in, passwords and payment lack
+buttons applies to the default structured (official) connection: supported waiting prompts there
+use buttons, while unsupported form types are cancelled with a notice rather than left waiting
+without buttons. In screen (terminal UI) mode, prompts marked No are answered in the terminal.
 
 Permission cards can offer refusal alone if AgentDesk cannot identify a unique one-time
 approval or show the full command. Some plan exits proceed automatically, as described

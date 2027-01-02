@@ -26,7 +26,7 @@ use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::PieceOutcome;
+use crate::services::tui_o::store::ledger::{PieceOutcome, SettledCoord};
 use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 
@@ -481,9 +481,60 @@ impl Harness {
         self.channel().recovery_costs().spool_records
     }
 
+    pub fn recover_boot_segments(&self, provider: ShadowProvider) -> RecoverySegmentCounts {
+        boot::capture();
+        let recovery = self.channel().recovery_costs();
+        boot::Trace::new(self.channel_id, Some(provider), 0, 0)
+            .phase("recover")
+            .finish_recover("ok", Some(recovery));
+        let recovery = boot::events()
+            .into_iter()
+            .find(|event| event.stage == "recover" && event.status == "ok")
+            .unwrap()
+            .details
+            .recovery
+            .unwrap();
+        RecoverySegmentCounts {
+            verified: recovery.segments.verified,
+            scanned: recovery.segments.scanned,
+            no_proof_sources: recovery.segments.no_proof_sources,
+            ineligible_proof_sources: recovery.segments.ineligible_proof_sources,
+            manifest_mismatch_sources: recovery.segments.manifest_mismatch_sources,
+            uncovered_sources: recovery.segments.uncovered_sources,
+            ledger_blocked_sources: recovery.segments.ledger_blocked_sources,
+            spool_records: recovery.spool_records,
+        }
+    }
+
     pub fn writer(&self) -> Writer {
         writer_over(self, self.channel())
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoverySegmentCounts {
+    pub verified: u64,
+    pub scanned: u64,
+    pub no_proof_sources: u64,
+    pub ineligible_proof_sources: u64,
+    pub manifest_mismatch_sources: u64,
+    pub uncovered_sources: u64,
+    pub ledger_blocked_sources: u64,
+    pub spool_records: u64,
+}
+
+pub fn settled_coord_for_test(source: SourceId, range: std::ops::Range<u64>) -> SettledCoord {
+    SettledCoord::new(source, range)
+}
+
+pub fn certify_settled_coord_for_test(
+    store: &mut ChannelStore,
+    coord: &mut SettledCoord,
+    scope: (u64, u64, u8),
+    holes: &[std::ops::Range<u64>],
+) -> usize {
+    store.certify_settlement(coord, scope, holes).unwrap();
+    coord.replay.as_ref().unwrap().open_holes.len()
 }
 
 pub fn derive_scoped_output(
