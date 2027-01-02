@@ -6,9 +6,12 @@ pub use crate::db::agents::ConversationRoute;
 use crate::db::agents::{self, AutoPlan, ChannelAssignment};
 use crate::domain::{
     ids::{ChannelId, UserId},
-    provider::{ProviderKind, SettingMethod},
+    provider::ProviderKind,
 };
-use crate::services::chat::{models::launch::channel_launch_settings, status::HealthRegistry};
+use crate::services::chat::{
+    models::launch::{channel_launch_settings, named_effort},
+    status::HealthRegistry,
+};
 use crate::services::decision_gate::{
     DecisionGate, DecisionRequest, DecisionResult, DecisionValue, Feature, Question, Scope,
     installed,
@@ -132,13 +135,6 @@ fn first_message(readable: bool, text: &str) -> Option<String> {
 }
 
 type Candidate = [String; 3];
-
-fn named_effort<'a>(provider: &ProviderKind, model: &'a str) -> Option<&'a str> {
-    let named = provider.session_feature(|f| f.effort) == Ok(SettingMethod::AcpOption);
-    named
-        .then(|| crate::services::agy_acp::effort_suffix(model))
-        .flatten()
-}
 
 fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> {
     let mut choices = Vec::new();

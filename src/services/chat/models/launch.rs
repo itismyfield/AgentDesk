@@ -3,7 +3,7 @@ use super::{
     effort_capability::for_model, is_default_picker_value,
 };
 use crate::domain::ids::ChannelId;
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, SettingMethod};
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::chat::{
     SharedData,
@@ -20,10 +20,11 @@ pub fn same_model_override(current: Option<&str>, next: Option<&str>) -> bool {
     }
 }
 
-fn model_grade<'a>(provider: &ProviderKind, model: Option<&'a str>) -> Option<&'a str> {
-    model
-        .filter(|_| *provider == ProviderKind::Antigravity)
-        .and_then(crate::services::agy_acp::effort_suffix)
+pub(super) fn named_effort<'a>(provider: &ProviderKind, model: &'a str) -> Option<&'a str> {
+    let named = provider.session_feature(|f| f.effort) == Ok(SettingMethod::AcpOption);
+    named
+        .then(|| crate::services::agy_acp::effort_suffix(model))
+        .flatten()
 }
 
 pub fn replaces_own_effort(
@@ -31,7 +32,7 @@ pub fn replaces_own_effort(
     next_override: Option<&str>,
     has_own_effort: bool,
 ) -> bool {
-    has_own_effort && model_grade(provider, next_override).is_some()
+    has_own_effort && next_override.is_some_and(|model| named_effort(provider, model).is_some())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -114,7 +115,8 @@ impl ChannelLaunchSettings {
     }
 
     fn model_grade_wins(&self, provider: &ProviderKind, model: Option<&str>) -> bool {
-        self.model_outranks_effort && model_grade(provider, model).is_some()
+        self.model_outranks_effort
+            && model.is_some_and(|model| named_effort(provider, model).is_some())
     }
 
     pub async fn model_and_effort(

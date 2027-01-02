@@ -1,6 +1,6 @@
 use super::prompt::text_trim::{BUILTIN_SKILLS, extract_skill_description};
 use super::status::state::{EngineRuntime, session::CoreState};
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, SkillLayout};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,26 +12,33 @@ pub fn scan_project_skills<'a>(
         let _ = crate::runtime_layout::sync_managed_skills(&root);
     }
 
+    let Some(layout) = provider
+        .descriptor()
+        .ok()
+        .and_then(|entry| entry.skill_layout)
+    else {
+        return Vec::new();
+    };
     let mut skills = std::collections::BTreeMap::new();
-    if matches!(provider, ProviderKind::Claude) {
+    if layout == SkillLayout::CommandFiles {
         for &(name, desc) in BUILTIN_SKILLS {
             skills.insert(name.to_owned(), desc.to_owned());
         }
     }
 
     let mut collect = |path: &Path| {
-        let (name, file) = match provider {
-            ProviderKind::Claude if path.extension().is_some_and(|ext| ext == "md") => {
+        let (name, file) = match layout {
+            SkillLayout::CommandFiles if path.extension().is_some_and(|ext| ext == "md") => {
                 (path.file_stem(), path.to_owned())
             }
-            ProviderKind::Codex | ProviderKind::Antigravity => {
+            SkillLayout::SkillDirs => {
                 let file = path.join("SKILL.md");
                 if !file.is_file() {
                     return;
                 }
                 (path.file_name(), file)
             }
-            _ => return,
+            SkillLayout::CommandFiles => return,
         };
         if let Some(name) = name.and_then(|s| s.to_str()) {
             skills.entry(name.to_owned()).or_insert_with(|| {
@@ -49,7 +56,7 @@ pub fn scan_project_skills<'a>(
         for entry in entries.flatten() {
             let path = entry.path();
             collect(&path);
-            if matches!(provider, ProviderKind::Codex | ProviderKind::Antigravity)
+            if layout == SkillLayout::SkillDirs
                 && path.is_dir()
                 && let Ok(nested) = fs::read_dir(&path)
             {
@@ -353,5 +360,56 @@ mod active_skill_cache_tests {
                 .is_none()
         );
         assert_eq!(names(&shared).await, ["b-only", "project-shared", "shared"]);
+    }
+
+    #[test]
+    fn skill_scan_follows_provider_layout_across_providers() {
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let runtime = temp.path().join("runtime");
+        let project = temp.path().join("project");
+        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let _home = set("HOME", &home);
+        let _runtime = set("AGENTDESK_ROOT_DIR", &runtime);
+        let _config = set("AGENTDESK_CONFIG", &temp.path().join("config.yaml"));
+
+        for rel in [".claude/commands", ".codex/skills", ".agents/skills"] {
+            let root = project.join(rel);
+            fs::create_dir_all(root.join("dir-skill")).unwrap();
+            fs::create_dir_all(root.join("group/nested-skill")).unwrap();
+            fs::write(root.join("cmd-file.md"), "---\ndescription: cmd\n---").unwrap();
+            fs::write(
+                root.join("dir-skill/SKILL.md"),
+                "---\ndescription: dir\n---",
+            )
+            .unwrap();
+            fs::write(
+                root.join("group/nested-skill/SKILL.md"),
+                "---\ndescription: nested\n---",
+            )
+            .unwrap();
+        }
+
+        let mut claude_expected: Vec<String> = BUILTIN_SKILLS
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .chain(std::iter::once("cmd-file".to_owned()))
+            .collect();
+        claude_expected.sort();
+        let dir_expected = vec!["dir-skill".to_owned(), "nested-skill".to_owned()];
+
+        for (provider, expected) in [
+            (ProviderKind::Claude, claude_expected),
+            (ProviderKind::Codex, dir_expected.clone()),
+            (ProviderKind::Antigravity, dir_expected),
+            (ProviderKind::Unsupported("other".into()), Vec::new()),
+        ] {
+            let found: Vec<String> = scan_project_skills(&provider, project.to_str())
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            assert_eq!(found, expected, "provider={provider:?}");
+        }
     }
 }
