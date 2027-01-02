@@ -539,13 +539,6 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
     logger
         .log_stale_paused(&store, &stored, 86_400, 3_600)
         .await;
-    logger
-        .log_routine_event_by_id(
-            &store,
-            &stale,
-            crate::services::routines::RoutineLifecycleEvent::Paused,
-        )
-        .await;
     let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
         .fetch_one(&pool)
         .await

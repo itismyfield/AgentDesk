@@ -384,6 +384,8 @@ impl Site {
         if let Some(port) = source["server"]["port"].as_u64() {
             config.server.port = port as u16;
         }
+        let base = source["cluster"]["api_base_url"].as_str();
+        config.cluster.api_base_url = base.map(str::to_owned);
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
         config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
         if let Some(agents) = source.get("agents") {
@@ -810,23 +812,62 @@ fn tick_engine(
 
 #[cfg(unix)]
 async fn item_lines(world: &world::World) -> Vec<String> {
+    let mut config = (*world.site.config).clone();
+    config.cluster.api_base_url = Some("https://desk.example.com".into());
     for _ in 0..3 {
         tick_engine(world, Some(world.bots()))
-            .tick(&world.site.config)
+            .tick(&config)
             .await
             .unwrap();
     }
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target, content FROM message_outbox WHERE reason_code = 'project_item' ORDER BY id",
+    let rows: Vec<(String, String, Option<Value>)> = sqlx::query_as(
+        "SELECT target || ' ' || bot, content, session_notice FROM message_outbox
+         WHERE reason_code IN ('project_item', 'project_merges') ORDER BY id",
     )
     .fetch_all(&world.site.pool)
     .await
     .unwrap();
     assert!(
-        rows.iter().all(|(target, _)| target == "channel:4242"),
+        rows.iter()
+            .all(|(target, ..)| target == "channel:4242 claude"),
         "{rows:?}"
     );
-    rows.into_iter().map(|(_, content)| content).collect()
+    let line = |(_, content, card): (String, String, Option<Value>)| {
+        let card = card.expect("every project notice is a card");
+        for part in ["title", "project", "reason"] {
+            assert!(content.contains(card[part].as_str().unwrap_or_default()));
+        }
+        assert!(
+            !content.contains("http") && !content.contains("<#"),
+            "{content}"
+        );
+        let links = card["links"].as_array().unwrap();
+        assert!(links.len() <= 1, "{card}");
+        let button = links.first().map(|link| link[0].as_str().unwrap());
+        let body = card["body"].as_str().unwrap_or_default();
+        let order = ["결정 보기", "PR 보기", "작업 대화 보기", "일감 보기"];
+        let first = order
+            .into_iter()
+            .find(|label| button == Some(*label) || body.contains(*label));
+        assert_eq!(button, first, "{card}");
+        if let Some(label) = button {
+            assert!(!body.contains(label), "{card}");
+        }
+        match card["kind"].as_str().unwrap() {
+            "merges" => assert!(card["items"][0]["url"].is_string(), "{card}"),
+            "stalled" => {
+                assert_eq!(button, Some("작업 대화 보기"), "{card}");
+                assert_eq!(
+                    body,
+                    "[일감 보기](<https://desk.example.com/projects?id=code&item=old>)"
+                );
+            }
+            "returned" => assert_eq!(button, Some("작업 대화 보기"), "{card}"),
+            _ => {}
+        }
+        content
+    };
+    rows.into_iter().map(line).collect()
 }
 
 #[cfg(unix)]
@@ -1028,7 +1069,7 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
+async fn a_finished_project_is_recorded_once_even_after_a_restart_pg() {
     let world = world::World::open().await;
     world.flag("land-two.hold");
     let server = world.serve(world::SOON);
@@ -1040,46 +1081,21 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.called("land-two", 1).await;
     world.lift("land-two.hold");
     world.steps("code", "two").await;
-    world.told(&[("4242", "code")]).await;
+    world.finished(&["code"]).await;
     drop(server);
     let server = world.serve(world::SOON);
-    let hidden = ["fixture", "value"].join("-");
-    let next = format!("B 완료 일감 <@42> password={hidden} {}", "가".repeat(120));
-    world.add("code", "again", &next).await;
+    world.add("code", "again", "B 완료 일감").await;
     world.steps("code", "again").await;
-    world.told(&[("4242", "code"), ("4242", "code")]).await;
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT content, session_key FROM message_outbox WHERE reason_code = 'project_done' ORDER BY id",
-    )
-    .fetch_all(&world.site.pool)
-    .await
-    .unwrap();
-    assert_eq!(rows.len(), 2);
-    let titles = rows
-        .iter()
-        .map(|(message, _)| {
-            let (_, end) = message.split_once("마지막 일감 ‘").unwrap();
-            end.strip_suffix("’까지 마쳤어요. 따로 하실 일은 없어요.")
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(titles[0], "A 완료 일감");
-    let title = titles[1];
-    assert!(title.starts_with("B 완료 일감"));
-    assert_eq!(title.chars().count(), 100);
-    assert!(!title.contains("<@42>"));
-    assert!(!title.contains(hidden.as_str()));
-    assert!(
-        rows.iter()
-            .all(|(_, key)| key.starts_with("project:code:done:"))
-    );
-    assert_ne!(rows[0].1, rows[1].1);
+    world.finished(&["code", "code"]).await;
     world.project("followup", world::headless()).await;
     world.add("followup", "three", "초안").await;
     world.steps("followup", "three").await;
-    world
-        .told(&[("4242", "code"), ("4242", "code"), ("4242", "followup")])
-        .await;
+    world.finished(&["code", "code", "followup"]).await;
+    let told: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(told, 0, "a finish leaves the user nothing to do");
     world.close(server).await;
 }
 

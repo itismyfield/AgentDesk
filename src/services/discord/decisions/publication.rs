@@ -362,10 +362,15 @@ async fn post_images<T: serde::de::DeserializeOwned>(
     sent.json().await.map_err(refused)
 }
 
+pub fn post_url(post: &requests::Publication) -> Option<String> {
+    let (guild, thread) = (post.guild_id.as_ref()?, post.forum_thread_id.as_ref()?);
+    Some(format!("https://discord.com/channels/{guild}/{thread}"))
+}
+
 pub fn chat_reply(post: &requests::Publication) -> Option<Value> {
     let thread = post.forum_thread_id.as_deref()?;
-    let forum = match &post.guild_id {
-        Some(guild) => format!("[결정 포럼](<https://discord.com/channels/{guild}/{thread}>)"),
+    let forum = match post_url(post) {
+        Some(url) => format!("[결정 포럼](<{url}>)"),
         None => format!("결정 포럼 <#{thread}>"),
     };
     Some(json!({

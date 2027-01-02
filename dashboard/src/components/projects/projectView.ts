@@ -124,7 +124,7 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   designing: ["info", "설계 중", "Designing"],
   reviewing: ["info", "리뷰 중", "In review"],
   checking: ["info", "자동 검사 중", "Checking"],
-  merging: ["info", "합치는 중", "Merging"],
+  merging: ["info", "머지하는 중", "Merging"],
   landing: ["info", "PR 여는 중", "Opening PR"],
   deploy: ["neutral", "배포 기다림", "Awaiting deployment"],
   verifying: ["info", "배포 뒤 확인 중", "Verifying deployment"],

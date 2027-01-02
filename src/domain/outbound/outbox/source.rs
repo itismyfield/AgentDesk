@@ -11,7 +11,6 @@ const POLICIES: &[(&str, u8)] = &[
     ("system", LOOPBACK),
     ("timeouts", LOOPBACK),
     ("lifecycle_notifier", LOOPBACK),
-    ("routing_transition", LOOPBACK),
     ("routine-runtime", LOOPBACK),
     ("slo_alerter", LOOPBACK),
     ("auto-queue-monitor", LOOPBACK),
@@ -38,6 +37,7 @@ pub const RETIRED_SEND_SOURCES: &[&str] = &[
     "scheduled_message",
     "headless_turn",
     "turn_bridge_tmux_handoff",
+    "routing_transition",
 ];
 
 pub(crate) fn is_allowed_static_source(source: &str, caller_mask: u8) -> bool {

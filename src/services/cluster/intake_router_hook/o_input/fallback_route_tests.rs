@@ -56,13 +56,6 @@ async fn forwarded(f: &Fixture, ctx: &IntakeRouterContext<'_>) -> i64 {
         other => panic!("{other:?}"),
     }
 }
-async fn notices(f: &Fixture) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox WHERE source='routing_transition'")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap()
-}
-
 async fn row(f: &Fixture, id: i64) -> (String, String, Option<i64>) {
     sqlx::query_as(
         "SELECT routing_state,target_instance_id,owner_generation FROM intake_outbox WHERE id=$1",
@@ -139,7 +132,6 @@ async fn input_fallback_queued_followers_resume_in_order_without_new_input_pg() 
     assert_eq!(follower.2.as_deref(), Some("follower reply"));
     assert_eq!(follower.3, Some(sources.clone()));
     assert_eq!(follower.4, serde_json::json!([bundle]));
-    assert_eq!(notices(&f).await, 1);
     f.finish().await;
 }
 
@@ -235,7 +227,7 @@ async fn acquire(f: &Fixture, id: &OwnerIdentity, instance: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn input_fallback_switch_resumes_retired_pending_and_announces_once_pg() {
+async fn input_fallback_switch_resumes_retired_pending_once_pg() {
     for (channel, placed) in [("73369412", true), ("73369413", false)] {
         let _config = install(active(channel));
         let f = Fixture::new(channel).await;
@@ -262,7 +254,6 @@ async fn input_fallback_switch_resumes_retired_pending_and_announces_once_pg() {
         .fetch_one(&f.pool)
         .await
         .unwrap();
-        let base = notices(&f).await;
         offline(&f, "mac-a").await;
         ctx.leader_instance_id = "mac-b";
         ctx.user_msg_id = "10001";
@@ -292,11 +283,6 @@ async fn input_fallback_switch_resumes_retired_pending_and_announces_once_pg() {
         assert_eq!(
             row(&f, r1).await,
             ("admitted".into(), "mac-b".into(), Some(1))
-        );
-        assert_eq!(
-            notices(&f).await - base,
-            1,
-            "{channel}: the move to mac-b is announced exactly once"
         );
         f.finish().await;
     }
