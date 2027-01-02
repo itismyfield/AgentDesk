@@ -1,5 +1,5 @@
 import { ExternalLink } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { createCalendarEntry, deleteCalendarEntry, updateCalendarEntry, type CalendarEntry, type CalendarEntryChange } from "../../api/personal";
 import { Button } from "../../kit/free/button-clean";
 import { AlertDialog } from "../../kit/free/dialog-clean";
@@ -122,9 +122,33 @@ function whenLabel(entry: CalendarEntry, isKo: boolean): string {
 
 function EntryDetail({ entry, isKo, tr, guard, onDone }: { entry: CalendarEntry; isKo: boolean; tr: Tr; guard: Guard; onDone: () => void }) {
   const [editing, setEditing] = useState(false);
+  const edit = useRef<HTMLButtonElement>(null);
+  const restore = useRef(false);
+  useLayoutEffect(() => {
+    if (editing || !restore.current) return;
+    const button = edit.current;
+    if (!button) {
+      restore.current = false;
+      return;
+    }
+    const focus = () => {
+      if (!restore.current || !button.isConnected) return true;
+      if (document.querySelector("dialog[open]")) return false;
+      restore.current = false;
+      button.focus({ preventScroll: true });
+      return true;
+    };
+    if (focus()) return;
+    const observer = new MutationObserver(() => {
+      if (focus()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+    return () => observer.disconnect();
+  }, [editing]);
+  const finishEditing = () => { restore.current = true; setEditing(false); };
   const [asking, setAsking] = useState(false);
   const { send, busy, refused, dialog } = usePersonalWrite({ queryKey: CALENDAR_KEY, tr, onDone });
-  if (editing) return <EntryForm entry={entry} day="" tr={tr} guard={guard} onDone={() => setEditing(false)} onCancel={() => setEditing(false)} />;
+  if (editing) return <EntryForm entry={entry} day="" tr={tr} guard={guard} onDone={finishEditing} onCancel={finishEditing} />;
   const text = readableText(entry);
   const { revision } = entry;
   return (
@@ -143,7 +167,7 @@ function EntryDetail({ entry, isKo, tr, guard, onDone }: { entry: CalendarEntry;
       {refused ? <p role="alert" className={ERROR}>{refusalText(refused.reason, tr)}</p> : null}
       {entry.editable && revision !== null ? (
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="lg" disabled={busy} onClick={() => setEditing(true)}>{tr("수정", "Edit")}</Button>
+          <Button ref={edit} variant="secondary" size="lg" disabled={busy} onClick={() => setEditing(true)}>{tr("수정", "Edit")}</Button>
           <Button variant="destructive" size="lg" loading={busy} onClick={() => setAsking(true)}>{tr("삭제", "Delete")}</Button>
         </div>
       ) : null}

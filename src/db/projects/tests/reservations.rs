@@ -1602,3 +1602,200 @@ async fn external_issue_wait_releases_only_on_completion_and_survives_restart_pg
     }
     lab.close().await;
 }
+
+async fn add_priority_item(pool: &PgPool, project: &str, id: &str, priority: &str) -> Uuid {
+    let input: ItemInput = serde_json::from_value(json!({
+        "id": id,
+        "title": id,
+        "body": "본문",
+        "priority": priority,
+        "acceptance": [{"id": "done", "text": "된다"}],
+    }))
+    .unwrap();
+    items::create(pool, project, input, ME).await.unwrap().uid
+}
+
+#[tokio::test]
+async fn overdue_tool_rechecks_take_turns_without_starvation_pg() {
+    let mut lab = Lab::new().await;
+    lab.pipelines["single"] = json!({
+        "pipeline": "single",
+        "stages": [{"id": "check", "name": "확인", "run": {"tool": "join"}, "outputs": {"done": "data"}}]
+    });
+    lab.project("code", "single").await;
+    sqlx::query("UPDATE projects SET max_active_items = 9 WHERE id = 'code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+
+    let p1_a = add_priority_item(&lab.pool, "code", "p1-a", "1").await;
+    let p1_b = add_priority_item(&lab.pool, "code", "p1-b", "1").await;
+    let p0 = add_priority_item(&lab.pool, "code", "p0", "0").await;
+
+    let r_p1_a = lab.plan(p1_a).await.1.remove(0);
+    let r_p1_b = lab.plan(p1_b).await.1.remove(0);
+    let r_p0 = lab.plan(p0).await.1.remove(0);
+
+    let first_order: Vec<Uuid> = runs::callable(&lab.pool, "node")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(run, _)| run.id)
+        .collect();
+    assert_eq!(first_order, [r_p0.id, r_p1_a.id, r_p1_b.id]);
+
+    let pending = json!({"status": "pending", "started": false, "check_after_s": 0});
+    for id in [r_p0.id, r_p1_a.id, r_p1_b.id] {
+        let taken = lab.take(id).await.unwrap().remove(0);
+        lab.report(&taken, pending.clone()).await;
+    }
+
+    for (id, mins) in [(r_p1_a.id, 3_i32), (r_p1_b.id, 2_i32), (r_p0.id, 1_i32)] {
+        sqlx::query(
+            "UPDATE stage_runs
+             SET check_after = clock_timestamp() - make_interval(mins => $2)
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(mins)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let ready = runs::callable(&lab.pool, "node").await.unwrap();
+        let mut chosen = None;
+        for (run, _) in &ready {
+            if let Some(taken) = lab.take(run.id).await.unwrap().into_iter().next() {
+                chosen = Some(taken);
+                break;
+            }
+        }
+        let held = chosen.expect("one run takes the single seat");
+        for (other, _) in &ready {
+            if other.id != held.id {
+                assert!(lab.take(other.id).await.unwrap().is_empty());
+            }
+        }
+        seen.push(held.id);
+        lab.report(&held, pending.clone()).await;
+    }
+    assert_eq!(seen, [r_p1_a.id, r_p1_b.id, r_p0.id]);
+
+    let new_p1 = add_priority_item(&lab.pool, "code", "new-p1", "1").await;
+    let new_p0 = add_priority_item(&lab.pool, "code", "new-p0", "0").await;
+    let r_new_p1 = lab.plan(new_p1).await.1.remove(0);
+    let r_new_p0 = lab.plan(new_p0).await.1.remove(0);
+
+    let mut mixed = Vec::new();
+    for _ in 0..5 {
+        let (run, _) = runs::callable(&lab.pool, "node").await.unwrap().remove(0);
+        let held = lab.take(run.id).await.unwrap().remove(0);
+        mixed.push(held.id);
+        let report = if held.id == r_new_p0.id || held.id == r_new_p1.id {
+            made(json!({"done": 1}))
+        } else {
+            pending.clone()
+        };
+        lab.report(&held, report).await;
+    }
+    assert_eq!(
+        mixed,
+        [r_p1_a.id, r_p1_b.id, r_p0.id, r_new_p0.id, r_new_p1.id]
+    );
+
+    sqlx::query(
+        "UPDATE stage_runs
+         SET reserved_at = clock_timestamp() - interval '10 minutes',
+             check_after = clock_timestamp() - interval '10 seconds'
+         WHERE id = $1",
+    )
+    .bind(r_p0.id)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let waiter = add_priority_item(&lab.pool, "code", "waiter", "1").await;
+    let r_waiter = lab.plan(waiter).await.1.remove(0);
+    sqlx::query(
+        "UPDATE stage_runs
+         SET reserved_at = clock_timestamp() - interval '30 seconds'
+         WHERE id = $1",
+    )
+    .bind(r_waiter.id)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    session_seat::keep_stage_place(&lab.pool, r_waiter.id)
+        .await
+        .unwrap();
+    assert!(lab.take(r_p0.id).await.unwrap().is_empty());
+    let held_waiter = lab.take(r_waiter.id).await.unwrap().remove(0);
+    lab.report(&held_waiter, made(json!({"done": 1}))).await;
+
+    sqlx::query(
+        "UPDATE stage_runs
+         SET check_after = clock_timestamp() - interval '20 seconds'
+         WHERE id = $1",
+    )
+    .bind(r_p1_a.id)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    session_seat::keep_stage_place(&lab.pool, r_p1_a.id)
+        .await
+        .unwrap();
+    let late = add_priority_item(&lab.pool, "code", "late", "0").await;
+    let r_late = lab.plan(late).await.1.remove(0);
+    assert!(lab.take(r_late.id).await.unwrap().is_empty());
+    let held_p1_a = lab.take(r_p1_a.id).await.unwrap().remove(0);
+    assert!(held_p1_a.evidence["waiting_until"].is_null());
+    lab.report(&held_p1_a, made(json!({"done": 1}))).await;
+    let held_late = lab.take(r_late.id).await.unwrap().remove(0);
+    lab.report(&held_late, made(json!({"done": 1}))).await;
+
+    for id in [r_p0.id, r_p1_b.id] {
+        let held = lab.take(id).await.unwrap().remove(0);
+        lab.report(&held, made(json!({"done": 1}))).await;
+    }
+
+    lab.workspaces
+        .get_mut("lab")
+        .unwrap()
+        .tools
+        .get_mut("batch")
+        .unwrap()
+        .batch_max = Some(2);
+    lab.project("batched", "batched").await;
+    sqlx::query("UPDATE projects SET max_active_items = 9 WHERE id = 'batched'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let later = json!({"status": "pending", "started": false, "check_after_s": 600});
+    let mut b_ids = Vec::new();
+    for (id, priority) in [("bp0", "0"), ("bp1-a", "1"), ("bp1-b", "1")] {
+        let uid = add_priority_item(&lab.pool, "batched", id, priority).await;
+        let run = lab.plan(uid).await.1.remove(0);
+        let taken = lab.take(run.id).await.unwrap().remove(0);
+        lab.report(&taken, later.clone()).await;
+        b_ids.push(run.id);
+    }
+    let [b_p0, b_p1_a, b_p1_b] = [b_ids[0], b_ids[1], b_ids[2]];
+    for (id, mins) in [(b_p1_a, 3_i32), (b_p1_b, 2_i32), (b_p0, 1_i32)] {
+        sqlx::query(
+            "UPDATE stage_runs
+             SET check_after = clock_timestamp() - make_interval(mins => $2)
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(mins)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+    let batch = lab.take(b_p1_a).await.unwrap();
+    let picked: std::collections::BTreeSet<Uuid> = batch.iter().map(|run| run.id).collect();
+    assert_eq!(picked, std::collections::BTreeSet::from([b_p1_a, b_p1_b]));
+    lab.close().await;
+}

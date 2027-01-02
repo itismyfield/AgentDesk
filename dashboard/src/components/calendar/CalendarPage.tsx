@@ -49,8 +49,9 @@ export default function CalendarPage({ isKo, isMobileViewport, wsConnected }: { 
       ...liveQuery(wsConnected),
     })),
   });
-  const entries = lists.flatMap((list) => list.data?.entries ?? []);
-  const days = entriesByDay(entries, from, to);
+  const [manual, googleEntries, releases] = lists.map((list) => list.data?.entries);
+  const entries = useMemo(() => [manual, googleEntries, releases].flatMap((entries) => entries ?? []), [manual, googleEntries, releases]);
+  const days = useMemo(() => entriesByDay(entries, from, to), [entries, from, to]);
   const complete = lists.every((list) => list.data);
   const loading = lists.some((list) => list.isPending);
   const google = lists[SOURCES.indexOf("google")].data?.state;

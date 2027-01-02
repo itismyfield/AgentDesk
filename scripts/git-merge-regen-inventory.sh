@@ -54,11 +54,14 @@ if [ -z "$ANCESTOR" ] || [ -z "$CURRENT" ] || [ -z "$OTHER" ] || [ -z "$PATHNAME
 fi
 
 PYTHON="${PYTHON:-python3}"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/regen-inventory.XXXXXXXX")" || exit 1
+trap 'rm -rf -- "$scratch"' EXIT
+merged="$scratch/merged"
 
 # Step 1: try git's standard line-level 3-way merge into %A (ours). rc 0 means a
 # clean merge — keep it verbatim (matches default git behaviour, no regression).
-if git merge-file -q -p "$CURRENT" "$ANCESTOR" "$OTHER" >"$CURRENT.regen-merged" 2>/dev/null; then
-  mv "$CURRENT.regen-merged" "$CURRENT"
+if git merge-file -q -p "$CURRENT" "$ANCESTOR" "$OTHER" >"$merged" 2>/dev/null; then
+  cp "$merged" "$CURRENT" || exit 1
   echo "git-merge-regen-inventory: clean 3-way merge for $PATHNAME (no regeneration needed)"
   exit 0
 fi
@@ -95,21 +98,16 @@ for key in ours | theirs:
 Path(sys.argv[2]).write_bytes((json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode())
 PY
   then
-    rm -f "$CURRENT.regen-merged"
     echo "git-merge-regen-inventory: conflict in $PATHNAME auto-resolved by endpoint key"
     exit 0
   fi
-  if [ -s "$CURRENT.regen-merged" ]; then
-    mv "$CURRENT.regen-merged" "$CURRENT"
+  if [ -s "$merged" ]; then
+    cp "$merged" "$CURRENT" || exit 1
   fi
-  rm -f "$CURRENT.regen-merged"
   echo "git-merge-regen-inventory: endpoint merge failed; leaving conflict in $PATHNAME" >&2
   exit 1
 fi
-rm -f "$CURRENT.regen-merged"
 
-# Step 2: real conflict → regenerate from the working tree (the colliding
-# module's source has already been content-merged into the tree at this point).
 if ! REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
   echo "git-merge-regen-inventory: not inside a git working tree" >&2
   exit 1
@@ -121,13 +119,13 @@ if [ ! -f "$GENERATOR" ]; then
   exit 1
 fi
 
-if ! regen_output="$(cd "$REPO_ROOT" && "$PYTHON" "$GENERATOR" 2>&1)"; then
+if ! regen_output="$("$PYTHON" -B "$GENERATOR" --output-dir "$scratch" 2>&1)"; then
   echo "git-merge-regen-inventory: regeneration failed; leaving conflict for a human" >&2
   printf '%s\n' "$regen_output" >&2
   exit 1
 fi
 
-REGENERATED="$REPO_ROOT/$PATHNAME"
+REGENERATED="$scratch/$PATHNAME"
 if [ ! -f "$REGENERATED" ]; then
   echo "git-merge-regen-inventory: regenerated file missing at $REGENERATED" >&2
   echo "(is $PATHNAME actually emitted by generate_inventory_docs.py?)" >&2

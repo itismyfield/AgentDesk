@@ -207,6 +207,7 @@ pub struct RecordedPrompt {
     pub output: TurnOutput,
     pub text: String,
     pub steered: BTreeSet<u64>,
+    pub steered_texts: BTreeMap<u64, String>,
     pub stopped_inputs: BTreeSet<u64>,
     last_generation: u64,
     pub screen_pending: Option<Vec<u64>>,
@@ -318,6 +319,7 @@ impl RecordedPrompt {
             output: TurnOutput::default(),
             text: String::new(),
             steered: BTreeSet::new(),
+            steered_texts: BTreeMap::new(),
             stopped_inputs: BTreeSet::new(),
             last_generation: 0,
             screen_pending: None,
@@ -648,13 +650,17 @@ impl PromptReader {
                     {
                         if parent == key {
                             use Steered::{Declined, Refused};
-                            prompt.steered.extend(
-                                fold.members
-                                    .values()
-                                    .filter(|s| s.written == Some(true))
-                                    .filter(|s| !matches!(s.result, Some(Declined | Refused)))
-                                    .map(|s| s.message),
-                            );
+                            for s in fold
+                                .members
+                                .values()
+                                .filter(|s| s.written == Some(true))
+                                .filter(|s| !matches!(s.result, Some(Declined | Refused)))
+                            {
+                                prompt.steered.insert(s.message);
+                                if !prompt.unproven.contains_key(&s.message) {
+                                    prompt.steered_texts.insert(s.message, s.text.clone());
+                                }
+                            }
                             fold.finish(entry.span.end);
                         } else {
                             prompt.key = next;
@@ -662,6 +668,7 @@ impl PromptReader {
                             prompt.followup = true;
                             prompt.instruction = None;
                             prompt.steered.clear();
+                            prompt.steered_texts.clear();
                             prompt.stopped_inputs.clear();
                             prompt.context_lost = false;
                             prompt.recovery_pairs = 0;
@@ -1163,7 +1170,7 @@ impl Steering {
             Some(Steered::Joined | Steered::Started) => {
                 prompt.steered.insert(self.message);
                 prompt.instruction = prompt.instruction.max(Some(self.start));
-                return;
+                &mut prompt.steered_texts
             }
             _ => return,
         };

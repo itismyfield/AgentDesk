@@ -26,12 +26,11 @@ pub async fn load_forums(
     config: &DecisionsConfig,
 ) -> Result<HashSet<u64>, sqlx::Error> {
     let parse = |id: &String| id.parse::<u64>().ok();
-    let mut forums: HashSet<u64> = (config.forums_by_category.values())
-        .filter_map(parse)
-        .collect();
+    let mut forums: HashSet<u64> = config.forum_ids().filter_map(parse).collect();
     if let Some(pool) = pool {
         let ready: Vec<String> = sqlx::query_scalar(
-            "SELECT forum_id FROM decision_forums WHERE state = 'ready' AND forum_id IS NOT NULL",
+            "SELECT forum_id FROM decision_forums WHERE state = 'ready' AND forum_id IS NOT NULL
+             UNION SELECT forum_id FROM decision_publications WHERE place = 'forum' AND forum_id IS NOT NULL",
         )
         .fetch_all(pool)
         .await?;
@@ -48,7 +47,7 @@ impl Forums {
         parent: u64,
     ) -> bool {
         let configured = |id: &String| id.parse::<u64>().ok() == Some(parent);
-        if config.forums_by_category.values().any(configured) {
+        if config.forum_ids().any(configured) {
             return true;
         }
         let known = |fresh_only: bool| {

@@ -65,6 +65,8 @@ pub struct SnapshotV2 {
     pub retained_inputs: Vec<RetainedInput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hold_notices: Vec<HoldNotice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) setup_notices: Vec<retry_wait::SetupNotice>,
     #[serde(flatten)]
     pub(crate) closed: Closed,
     #[serde(default, skip_serializing_if = "Option::is_none")]

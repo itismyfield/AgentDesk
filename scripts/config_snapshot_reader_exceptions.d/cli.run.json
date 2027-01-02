@@ -1,0 +1,3 @@
+[
+  {"file": "src/cli/run.rs","function": "validate_config_file","signature": "fnvalidate_config_file(path:&std::path::Path)->Result<(),String>","kind": "standalone","reason": "Deploy-time check of a candidate file named on the command line; the parsed value is dropped and no daemon snapshot exists.","tests": ["src/config/runtime_validation.rs::strict_load_preserves_supported_unknown_and_legacy_selection"],"apis": {"crate::config::load_from_path": 1},"sha256": "4469f77ec260f4d6a4b01d368e7a4932295853fa582a677c59b18b41102b6541","callers": {"src/cli/run.rs::execute": 1}}
+]

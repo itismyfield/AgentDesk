@@ -44,6 +44,26 @@ pub fn hash_echo(content: &str) -> Hash {
     hash(echo_text(content))
 }
 
+pub(super) fn transcript_user_message<'a>(
+    base: &str,
+    steered: impl IntoIterator<Item = &'a str>,
+) -> String {
+    use crate::services::tui_input::human_frame::author_and_body;
+
+    let mut combined = String::from(base);
+    for raw in steered {
+        let body = author_and_body(raw).map_or(raw, |(_, body)| body);
+        if body.trim().is_empty() {
+            continue;
+        }
+        if !combined.is_empty() {
+            combined.push_str("\n\n");
+        }
+        combined.push_str(body);
+    }
+    combined
+}
+
 pub(in crate::services::chat) fn running_transcript(
     provider: &str,
     token_hash: &str,
@@ -91,7 +111,10 @@ pub(in crate::services::chat) fn running_transcript(
             session_key: Some(source.session_key),
             channel_id: Some(channel.to_string()),
             provider: Some(provider.into()),
-            user_message: source.user_text,
+            user_message: transcript_user_message(
+                &source.user_text,
+                prompt.steered_texts.values().map(String::as_str),
+            ),
             input_origin_ids: inputs,
             origin: source.person_wrote.then_some(TurnOrigin::Human),
             assistant_message: render_body(&prompt.output, Default::default()).body,

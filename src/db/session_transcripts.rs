@@ -202,8 +202,8 @@ pub enum NativeTranscriptWrite {
     Changed,
 }
 
-pub async fn capture_native_transcript_revision(
-    pool: &PgPool,
+pub async fn capture_native_transcript_revision<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     turn_id: &str,
     channel_id: &str,
 ) -> Result<NativeTranscriptRevision> {
@@ -217,7 +217,7 @@ pub async fn capture_native_transcript_revision(
         "SELECT channel_id, id, xmin::text FROM transcript_records WHERE turn_id = $1",
     )
     .bind(turn_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     let row = match observed {
         Some((channel, id, version)) if channel.as_deref() == Some(channel_id) => {
@@ -251,6 +251,34 @@ pub async fn persist_native_completion_cas_db(
 ) -> Result<NativeTranscriptWrite> {
     let writer = TranscriptWriter::NativeCompletion(expected, record_ids);
     let committed = persist_transcript(pg_pool, entry, channel_context, writer).await?;
+    Ok(if committed {
+        NativeTranscriptWrite::Committed
+    } else {
+        NativeTranscriptWrite::Changed
+    })
+}
+
+pub async fn persist_native_completion_cas_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: PersistSessionTranscript<'_>,
+    record_ids: &[String],
+    channel_context: bool,
+    expected: &NativeTranscriptRevision,
+) -> Result<NativeTranscriptWrite> {
+    let mut prepared = prepare_persist_entry(&entry, normalized_opt(entry.agent_id))?
+        .ok_or_else(|| anyhow!("native transcript has no durable contents"))?;
+    prepared.channel_context = channel_context;
+    prepared.record_ids = record_ids.to_vec();
+    if expected.turn_id != prepared.turn_id
+        || Some(expected.channel_id.as_str()) != prepared.channel_id.as_deref()
+    {
+        return Err(anyhow!("native transcript revision scope mismatch"));
+    }
+    let turn_started_at = entry
+        .turn_started_at_millis
+        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+        .ok_or_else(|| anyhow!("native completion requires a channel and turn start"))?;
+    let committed = write_native_completion_tx(tx, prepared, turn_started_at, expected).await?;
     Ok(if committed {
         NativeTranscriptWrite::Committed
     } else {
@@ -365,24 +393,31 @@ async fn persist_transcript(
         return Ok(true);
     }
 
-    let native = matches!(writer, TranscriptWriter::NativeCompletion(..));
     let started = entry
         .turn_started_at_millis
         .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis);
-    let (Some(channel_id), Some(turn_started_at)) = (prepared.channel_id.as_deref(), started)
-    else {
-        if native {
+    if let Some(expected) = expected {
+        let Some(turn_started_at) = started else {
             return Err(anyhow!(
                 "native completion requires a channel and turn start"
             ));
-        }
+        };
+        let mut tx = pool.begin().await?;
+        let committed =
+            write_native_completion_tx(&mut tx, prepared, turn_started_at, expected).await?;
+        tx.commit()
+            .await
+            .map_err(|error| anyhow!("commit postgres transcript failed: {error}"))?;
+        return Ok(committed);
+    }
+    let (Some(channel_id), Some(turn_started_at)) = (prepared.channel_id.as_deref(), started)
+    else {
         persist_turn_pg_on(pool, &prepared).await?;
         return Ok(true);
     };
 
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
-        Err(error) if native => return Err(error.into()),
         Err(error) => {
             tracing::warn!(
                 channel_id,
@@ -394,9 +429,6 @@ async fn persist_transcript(
         }
     };
     if let Err(error) = lock_channel_transcript_clear_fence(&mut tx, channel_id).await {
-        if native {
-            return Err(error);
-        }
         tracing::warn!(
             channel_id,
             error = %error,
@@ -407,39 +439,20 @@ async fn persist_transcript(
         return Ok(true);
     }
 
-    let boundary = if native {
-        sqlx::query_as::<_, (Option<chrono::DateTime<chrono::Utc>>, bool)>(
-            "SELECT boundary.cleared_at, EXISTS (
-                 SELECT 1 FROM transcript_records AS transcript
-                 WHERE transcript.channel_id = boundary.channel_id AND transcript.turn_id = $2
-                   AND transcript.id <= boundary.cleared_through_id
-             ) FROM channel_session_clear_boundaries AS boundary WHERE boundary.channel_id = $1",
-        )
-        .bind(channel_id)
-        .bind(&prepared.turn_id)
-        .fetch_optional(&mut *tx)
-        .await
-    } else {
-        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
-            "SELECT cleared_at FROM channel_session_clear_boundaries WHERE channel_id = $1",
-        )
-        .bind(channel_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map(|row| row.map(|time| (time, false)))
-    };
+    let boundary = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+        "SELECT cleared_at FROM channel_session_clear_boundaries WHERE channel_id = $1",
+    )
+    .bind(channel_id)
+    .fetch_optional(&mut *tx)
+    .await;
     match boundary {
-        Ok(Some((Some(cleared_at), covered))) if turn_started_at <= cleared_at => {
-            if !native {
-                tx.rollback().await.map_err(|error| {
-                    anyhow!("rollback pre-clear transcript transaction failed: {error}")
-                })?;
-                return Ok(false);
-            }
-            prepared.channel_context &= covered;
+        Ok(Some(Some(cleared_at))) if turn_started_at <= cleared_at => {
+            tx.rollback().await.map_err(|error| {
+                anyhow!("rollback pre-clear transcript transaction failed: {error}")
+            })?;
+            return Ok(false);
         }
         Ok(_) => {}
-        Err(error) if native => return Err(error.into()),
         Err(error) => {
             tracing::warn!(
                 channel_id,
@@ -456,17 +469,45 @@ async fn persist_transcript(
         }
     }
 
-    if !record_ids.is_empty() {
-        lock_transcript_records(&mut tx, record_ids).await?;
+    persist_turn_pg_on(&mut *tx, &prepared).await?;
+    tx.commit()
+        .await
+        .map_err(|error| anyhow!("commit postgres transcript failed: {error}"))?;
+    Ok(true)
+}
+
+async fn write_native_completion_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    mut prepared: PreparedSessionTranscript,
+    turn_started_at: chrono::DateTime<chrono::Utc>,
+    expected: &NativeTranscriptRevision,
+) -> Result<bool> {
+    let channel_id = prepared
+        .channel_id
+        .clone()
+        .ok_or_else(|| anyhow!("native completion requires a channel and turn start"))?;
+    lock_channel_transcript_clear_fence(tx, &channel_id).await?;
+    let boundary = sqlx::query_as::<_, (Option<chrono::DateTime<chrono::Utc>>, bool)>(
+        "SELECT boundary.cleared_at, EXISTS (
+             SELECT 1 FROM transcript_records AS transcript
+             WHERE transcript.channel_id = boundary.channel_id AND transcript.turn_id = $2
+               AND transcript.id <= boundary.cleared_through_id
+         ) FROM channel_session_clear_boundaries AS boundary WHERE boundary.channel_id = $1",
+    )
+    .bind(&channel_id)
+    .bind(&prepared.turn_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((Some(cleared_at), covered)) = boundary
+        && turn_started_at <= cleared_at
+    {
+        prepared.channel_context &= covered;
     }
-    let committed = match expected {
-        Some(expected) => persist_native_turn_pg_on(&mut tx, &prepared, expected).await?,
-        None => {
-            persist_turn_pg_on(&mut *tx, &prepared).await?;
-            true
-        }
-    };
-    if committed && !record_ids.is_empty() {
+    if !prepared.record_ids.is_empty() {
+        lock_transcript_records(tx, &prepared.record_ids).await?;
+    }
+    let committed = persist_native_turn_pg_on(tx, &prepared, expected).await?;
+    if committed && !prepared.record_ids.is_empty() {
         sqlx::query(
             "WITH replaced AS (
                  DELETE FROM session_transcripts
@@ -474,13 +515,10 @@ async fn persist_transcript(
                  RETURNING turn_id
              ) DELETE FROM turns USING replaced WHERE turns.turn_id = replaced.turn_id",
         )
-        .bind(record_ids)
-        .execute(&mut *tx)
+        .bind(&prepared.record_ids)
+        .execute(&mut **tx)
         .await?;
     }
-    tx.commit()
-        .await
-        .map_err(|error| anyhow!("commit postgres transcript failed: {error}"))?;
     Ok(committed)
 }
 
@@ -733,9 +771,9 @@ fn validate_memento_feedback_turn_stat(stat: &MementoFeedbackTurnStat) -> Result
     Ok(())
 }
 
-async fn prepare_persist_entry_pg(
-    pool: &PgPool,
+fn prepare_persist_entry(
     entry: &PersistSessionTranscript<'_>,
+    agent_id: Option<String>,
 ) -> Result<Option<PreparedSessionTranscript>> {
     let turn_id = entry.turn_id.trim();
     if turn_id.is_empty() {
@@ -750,17 +788,9 @@ async fn prepare_persist_entry_pg(
     }
 
     let events_json = serde_json::to_string(&events)?;
-
-    let session_key = normalized_opt(entry.session_key);
-    let evidence = SessionAgentEvidence {
-        explicit_agent_id: entry.agent_id,
-        session_key: session_key.as_deref(),
-        ..Default::default()
-    };
-    let agent_id = resolve_session_agent_pg(pool, evidence).await;
     Ok(Some(PreparedSessionTranscript {
         turn_id: turn_id.to_string(),
-        session_key,
+        session_key: normalized_opt(entry.session_key),
         channel_id: normalized_opt(entry.channel_id),
         agent_id,
         provider: normalized_opt(entry.provider),
@@ -771,6 +801,22 @@ async fn prepare_persist_entry_pg(
         channel_context: true,
         record_ids: Vec::new(),
     }))
+}
+
+async fn prepare_persist_entry_pg(
+    pool: &PgPool,
+    entry: &PersistSessionTranscript<'_>,
+) -> Result<Option<PreparedSessionTranscript>> {
+    let Some(mut prepared) = prepare_persist_entry(entry, None)? else {
+        return Ok(None);
+    };
+    let evidence = SessionAgentEvidence {
+        explicit_agent_id: entry.agent_id,
+        session_key: prepared.session_key.as_deref(),
+        ..Default::default()
+    };
+    prepared.agent_id = resolve_session_agent_pg(pool, evidence).await;
+    Ok(Some(prepared))
 }
 
 fn storable(text: &str) -> String {

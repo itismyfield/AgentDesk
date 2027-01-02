@@ -184,7 +184,12 @@ impl Slots {
 
     fn roomiest<'a>(&self, nodes: &'a [String]) -> Option<&'a String> {
         let free = nodes.iter().filter(|node| self.startable(node) > 0);
-        free.min_by_key(|node| std::cmp::Reverse(self.startable(node)))
+        free.min_by_key(|node| {
+            (
+                !node.starts_with("cloud:"),
+                std::cmp::Reverse(self.startable(node)),
+            )
+        })
     }
 }
 

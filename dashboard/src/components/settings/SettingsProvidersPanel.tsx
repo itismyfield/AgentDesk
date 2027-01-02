@@ -28,6 +28,7 @@ interface SettingsProvidersPanelProps {
 }
 
 const HEALTH_TONE: Record<ProviderHealth, DotTone> = { operational: "ok", degraded: "warn", outage: "err", unknown: "neutral" };
+const HEALTH_LABEL: Record<ProviderHealth, [string, string]> = { operational: ["정상", "Healthy"], degraded: ["주의", "Warning"], outage: ["쓸 수 없음", "Unavailable"], unknown: ["확인 안 됨", "Unknown"] };
 
 export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: SettingsProvidersPanelProps) {
   const { providers, loading, error, pendingLogin } = accounts;
@@ -79,7 +80,7 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
             testId={`settings-provider-${provider.id}`}
             tone={HEALTH_TONE[summary.status]}
             name={summary.name}
-            meta={count ? tr(`cswap 계정 ${count}개`, `${count} cswap ${count === 1 ? "account" : "accounts"}`) : summary.meta}
+            meta={`${tr(...HEALTH_LABEL[summary.status])} · ${count ? tr(`cswap 계정 ${count}개`, `${count} cswap ${count === 1 ? "account" : "accounts"}`) : summary.meta}`}
             value={active ? tr(`${active.name} 사용 중`, `${active.name} in use`) : summary.value}
             open={open === provider.id}
             onToggle={() => setOpen((current) => (current === provider.id ? null : provider.id))}
@@ -261,16 +262,21 @@ function UsageBar({ bucket, warningPct, dangerPct, tr }: { bucket: ProviderAuthU
   const level = percent !== null && percent >= dangerPct ? "danger" : percent !== null && percent >= warningPct ? "warning" : "normal";
   const tone = level === "danger" ? "err" : level === "warning" ? "warn" : "muted";
   const reset = formatReset(bucket.reset, tr);
+  const status = level === "danger" ? tr("한도 임박", "Near limit") : level === "warning" ? tr("주의", "Warning") : tr("정상", "Normal");
   return (
     <div className="min-w-0" data-testid="settings-provider-usage-bar" data-level={level}>
       <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 text-xs leading-4 tabular-nums">
         <span className="break-keep text-[var(--fg-dim)]">{label}</span>
         <span className="text-[var(--fg)]">
           {reset ? <span className="mr-2 text-[var(--fg-muted)]">{reset}</span> : null}
-          {percent === null ? tr("확인 안 됨", "Unknown") : `${percent}%`}
+          {percent === null ? tr("확인 안 됨", "Unknown") : `${percent}% · ${status}`}
         </span>
       </div>
-      <MeterBar ratio={(percent ?? 0) / 100} tone={tone} />
+      {percent === null ? <MeterBar ratio={0} tone={tone} /> : (
+        <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`${percent}% · ${status}`}>
+          <MeterBar ratio={percent / 100} tone={tone} />
+        </div>
+      )}
     </div>
   );
 }

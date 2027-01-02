@@ -58,7 +58,9 @@ export function entriesByDay(entries: readonly CalendarEntry[], from: string, to
     const span = entryDays(entry);
     if (!span) continue;
     for (let day = span.first < from ? from : span.first; day <= span.last && day < to; day = addDays(day, 1)) {
-      days.set(day, [...(days.get(day) ?? []), entry]);
+      const bucket = days.get(day);
+      if (bucket) bucket.push(entry);
+      else days.set(day, [entry]);
     }
   }
   return days;

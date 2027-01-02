@@ -358,7 +358,7 @@ fn in_auto_tier(
     };
     let base = model_without_effort(provider, model);
     let base = base.strip_suffix("[1m]").unwrap_or(base);
-    if listed(base) {
+    if listed(model) || listed(base) {
         return true;
     }
     let mut parts = base.split(['-', '.', '_']);

@@ -2269,7 +2269,6 @@ esac
                     is_test: false,
                     agent_id: Some("handoff-agent".into()),
                     fallback_agent_id: None,
-                    max_retries: None,
                     script_ref: Some(script_ref),
                     name: "Screen gate".into(),
                     status: None,

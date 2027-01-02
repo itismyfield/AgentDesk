@@ -29,7 +29,6 @@ impl RoutinePatch {
             && self.discord_thread_id.is_none()
             && self.timeout_secs.is_none()
             && self.fallback_agent_id.is_none()
-            && self.max_retries.is_none()
             && self.execution_definition.is_none()
             && self.headless_failure_notice_limit.is_none()
             && self.agent_id.is_none()
@@ -113,10 +112,8 @@ impl RoutineStore {
         let status = normalize_new_routine_status(new_routine.status.as_deref())?;
         let schedule = normalize_schedule(new_routine.schedule)?;
         validate_timeout_secs(new_routine.timeout_secs)?;
-        validate_max_retries(new_routine.max_retries)?;
         let discord_thread_id = normalize_optional_text(new_routine.discord_thread_id);
         let fallback_agent_id = normalize_optional_text(new_routine.fallback_agent_id);
-        let max_retries = new_routine.max_retries.unwrap_or(0);
         let next_due_at = match (new_routine.next_due_at, schedule.as_deref()) {
             (None, Some(schedule)) => Some(self.next_due_from_now(schedule).await?),
             (next_due_at, _) => next_due_at,
@@ -157,11 +154,11 @@ impl RoutineStore {
             INSERT INTO routines (
                 id, agent_id, script_ref, name, status, execution_strategy,
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
-                fallback_agent_id, max_retries, execution_mode, runner,
+                fallback_agent_id, execution_mode, runner,
                 headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt,
                 requester_user_id, requester_agent_id, requester_channel_id, source_message_url, last_result
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
             ON CONFLICT (id) DO NOTHING
             "#,
         )
@@ -177,7 +174,6 @@ impl RoutineStore {
         .bind(discord_thread_id)
         .bind(new_routine.timeout_secs)
         .bind(fallback_agent_id)
-        .bind(max_retries)
         .bind(execution.map(|definition| definition.mode.as_str()))
         .bind(&runner)
         .bind(headless_failure_notice_limit)
@@ -257,7 +253,6 @@ impl RoutineStore {
             validate_execution_strategy(strategy)?;
         }
         validate_timeout_secs(patch.timeout_secs.flatten())?;
-        validate_max_retries(patch.max_retries)?;
         let schedule = patch.schedule.map(normalize_schedule).transpose()?;
         let discord_thread_id = patch.discord_thread_id.map(normalize_optional_text);
         let fallback_agent_id = patch.fallback_agent_id.map(normalize_optional_text);
@@ -272,7 +267,7 @@ impl RoutineStore {
         let updated = sqlx::query(concat!(
             r#"
             UPDATE routines
-            SET execution_strategy = CASE WHEN $18::text IS NOT NULL THEN 'fresh'
+            SET execution_strategy = CASE WHEN $16::text IS NOT NULL THEN 'fresh'
                                       ELSE COALESCE($3, execution_strategy) END,
                 schedule = CASE WHEN $4 THEN $5 ELSE schedule END,
                 one_shot = one_shot OR ($4 AND $5::text IS NULL AND script_ref IS NOT DISTINCT FROM $2),
@@ -288,22 +283,21 @@ impl RoutineStore {
                         'checkpoint', CASE WHEN $9 IS NULL THEN '[]'::jsonb ELSE jsonb_build_array($9) END))
                 END,
                 discord_thread_id = CASE WHEN $10 THEN $11
-                                         WHEN $21::text IS DISTINCT FROM agent_id AND $21 IS NOT NULL
-                                           OR ($22 AND $23::text IS DISTINCT FROM provider) THEN NULL
+                                         WHEN $19::text IS DISTINCT FROM agent_id AND $19 IS NOT NULL
+                                           OR ($20 AND $21::text IS DISTINCT FROM provider) THEN NULL
                                          ELSE discord_thread_id END,
-                agent_id = COALESCE($21, agent_id),
-                provider = CASE WHEN $22 THEN $23 ELSE provider END,
-                model = CASE WHEN $22 THEN $24 ELSE model END,
+                agent_id = COALESCE($19, agent_id),
+                provider = CASE WHEN $20 THEN $21 ELSE provider END,
+                model = CASE WHEN $20 THEN $22 ELSE model END,
                 timeout_secs = CASE WHEN $12 THEN $13 ELSE timeout_secs END,
                 fallback_agent_id = CASE WHEN $14 THEN $15 ELSE fallback_agent_id END,
-                max_retries = CASE WHEN $16 THEN $17 ELSE max_retries END,
-                execution_mode = COALESCE($18, execution_mode),
-                runner = CASE WHEN $19::jsonb IS NOT NULL AND runner ? '$adk'
-                              THEN $19 || jsonb_build_object('$adk', runner->'$adk')
-                              ELSE COALESCE($19, runner) END,
-                headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
-                post_prompt = COALESCE($25, post_prompt),
-                source_message_url = CASE WHEN $26 THEN $27 ELSE source_message_url END,
+                execution_mode = COALESCE($16, execution_mode),
+                runner = CASE WHEN $17::jsonb IS NOT NULL AND runner ? '$adk'
+                              THEN $17 || jsonb_build_object('$adk', runner->'$adk')
+                              ELSE COALESCE($17, runner) END,
+                headless_failure_notice_limit = COALESCE($18, headless_failure_notice_limit),
+                post_prompt = COALESCE($23, post_prompt),
+                source_message_url = CASE WHEN $24 THEN $25 ELSE source_message_url END,
                 updated_at = NOW()
             "#,
             editable_routine!()
@@ -323,8 +317,6 @@ impl RoutineStore {
         .bind(patch.timeout_secs.flatten())
         .bind(fallback_agent_id.is_some())
         .bind(fallback_agent_id.flatten())
-        .bind(patch.max_retries.is_some())
-        .bind(patch.max_retries.unwrap_or(0))
         .bind(
             execution
                 .as_ref()
@@ -390,15 +382,6 @@ fn normalize_new_routine_status(status: Option<&str>) -> Result<&'static str> {
 fn validate_timeout_secs(timeout_secs: Option<i32>) -> Result<()> {
     if timeout_secs.is_some_and(|value| value <= 0) {
         return Err(anyhow!("routine timeout_secs must be greater than zero"));
-    }
-    Ok(())
-}
-
-fn validate_max_retries(max_retries: Option<i32>) -> Result<()> {
-    if max_retries.is_some_and(|value| value < 0) {
-        return Err(anyhow!(
-            "routine max_retries must be greater than or equal to zero"
-        ));
     }
     Ok(())
 }

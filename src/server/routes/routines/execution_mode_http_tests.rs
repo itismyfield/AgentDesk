@@ -2441,7 +2441,6 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
         is_test: false,
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
-        max_retries: Some(0),
         script_ref: Some("notify.js".into()),
         name: "notify".into(),
         status: None,

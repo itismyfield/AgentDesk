@@ -91,17 +91,15 @@ stateDiagram-v2
 - 의견만 전달되면 Open을 유지하고 그 source reply에 "의견 전달됨"을 표시한다. 다른 message ID면 같은 문장도 별도 입력이다. 같은 ID의 재수신·수정·재스캔은 새 입력이 아니다. 실패 의견의 runnable payload는 지우고 ID/hash/분류/결과 사실만 남긴다. Discord 원문은 지우지 않는다.
 - 고정하는 것은 요청 agent와 논리 channel/thread다. 요청 시점 session은 감사용이다. 주입·drain 때 현재 세션을 쓰고 없으면 정상화한다.
 
-### 2. 설정·category→forum·멱등 생성 (조각 1)
+### 2. 결정 포럼 준비와 전환
 
-- 설정 타입은 `src/config/decisions.rs`의 `discord.decisions`다. 조각 1은 `forums_by_category`(category ID→forum ID 덮어쓰기)만 뒀다. `quiet_categories`는 결정 포럼에서 수신자 멘션을 생략할 요청 채널의 분류 ID 문자열 목록이며 기본값은 빈 목록이다. ask가 쓰는 `forum_name`(기본 `decision`), tag 필수 포럼용 `required_tag_ids_by_category`, 스캔 주기 `reply_scan_interval_secs`(기본 15초)는 그 값을 읽는 조각에서 더한다. CLI는 `--name`으로 이름을 받는다. 운영자와 멘션 원천은 기존 `discord.owner_id` 하나다. 실제 운영 ID는 설계·코드·시험에 넣지 않는다.
-- 요청 target의 실제 channel에서 category를 구한다. thread는 thread→parent→category다. category가 없거나 부모 조회가 실패하면 `target_category_unavailable`로 돌려주며 임의 공용 forum으로 보내지 않는다. 세션 부재는 요청 거부 사유가 아니다. 세션 교체만으로 다른 category에 다시 게시하지 않는다.
-- 해석 순서: 설정 덮어쓰기를 먼저 검증한다(guild·category·Forum 종류). 그다음 PG `decision_forums` cache, 그다음 REST 목록이다. cache는 PK(guild_id, category_id), UNIQUE(forum_id)이고 행에 포럼 이름을 기록한다. 같은 category의 다른 이름 요청은 `forum_name_mismatch`다.
-- cache 적중은 그 forum을 다시 조회해 같은 guild·category·Forum 종류일 때만 쓴다. 지워졌거나(404) 다른 category로 옮겨졌으면 cache를 버리고 다시 해석한다. 조회 권한 오류는 cache로 가리지 않고 오류로 돌려준다.
-- 같은 category·같은 이름·Forum 종류의 기존 채널을 재사용한다(사용자가 미리 만든 포럼 편입). 후보가 여럿이면 `forum_ambiguous`이며 삭제·합치기는 하지 않는다. 같은 이름의 Text 채널은 Forum으로 치지 않는다.
-- Discord 채널 목록은 VIEW_CHANNEL이 없는 채널을 빼고 돌려준다. 그래서 announce 봇의 관리자 권한 증거 없이 빈 목록을 "없음"으로 해석하지 않는다(`forum_inventory_unavailable`).
-- API·CLI는 같은 PG advisory lock(namespace + guild/category, `PooledAdvisoryLock`)과 같은 PG 행을 쓴다. lock 안에서 cache·REST를 다시 읽는다. 네트워크 왕복 동안 SQL transaction을 열지 않는다.
-- 생성은 `create_may_have_sent`를 먼저 commit하고 CreateChannel(kind=Forum)을 한 번 호출한다. 성공하면 ready/forum_id를 저장한다. 확정 400/401/403은 사유를 저장·반환한다. 응답 유실·5xx·재시작은 다음 호출에서 같은 category를 다시 조회해 편입할 뿐 새 POST를 하지 않는다. 한 번의 빈 조회만으로 다시 만들지 않는다(`forum_create_unknown`).
-- CLI: `agentdesk discord channel-create --kind text|forum --name <name> --category-id <id> [--guild-id ...] [--topic ...]`. 기본은 text이고 forum에는 category가 필수다. 응답은 id/name/kind/category_id/created이며 반복 호출은 같은 ID·`created=false`다. Text 경로의 list-then-create 동시성은 이 범위에서 고치지 않는다. thread-create의 파일 잠금은 한 호스트 범위라 category 생성 잠금으로 쓰지 않는다.
+- 일반 결정은 서버의 최상위 포럼 하나로 간다. 최상위 텍스트 채널도 허용하며 스레드는 실제 부모 채널에서 분류한다. 출발지를 알 수 없으면 보내지 않는다. DM은 이 경로를 타지 않고, 시험 카테고리는 해당 카테고리 아래 시험 포럼에서 처음부터 후속 알림까지 무음이다. 새 에이전트 채널을 만든다고 포럼을 만들지는 않는다.
+- `agentdesk discord channel-create --kind forum --name decision`은 부모 없는 0번 위치의 결정 포럼을 준비할 뿐 발행을 켜지 않는다. 새 최상위 포럼은 처음부터 일반 역할의 열람을 금지한다. 명령은 API 권한을 바꾸지 않으며 운영자가 필요한 담당자와 발행 봇의 권한을 따로 설정한다. 일반 카테고리의 ID를 주지 않는다. 시험 포럼 준비에만 `--category-id`를 쓰며 해당 ID를 `discord.decisions.quiet_categories`에 등록한다. 시험 포럼 선택은 `quiet_forums_by_category`에서 지정할 수도 있다.
+- 서버·대상별로 PostgreSQL 잠금을 건 뒤 종류·부모·길드를 확인한다. 위치가 바뀌었거나, 등록된 포럼을 읽을 수 없거나, 이름이 겹치면 게시하지 않는다. 생성 전에 원장에 전송 가능성을 기록한다. 응답이 유실돼도 다시 생성하지 않고 완전한 목록으로 재확인한다.
+- 전환 전에는 `agentdesk discord forum-audience --forum-id <포럼> --guild-id <서버>`로 기존 포럼·출발 채널별 열람 확대와 읽기·답글 권한 손실을 대조한다. 출력의 채널별 수와 범위를 운영자만 확인한다. 확대되면 먼저 권한을 좁혀 재검사하거나 사용자에게 구체적인 범위를 알리고 승인을 받는다. 특정 최상위 포럼을 고정할 때는 `discord.decisions.root_forums_by_guild.<서버>`에 포럼 ID를 적고, 비우면 서버의 최상위 `decision` 포럼을 찾아 쓰거나 0번 위치에 한 번 만든다. 태그가 필수인 포럼은 대상이 될 수 없다.
+- 옛 등록 행과 발행 영수증은 삭제하지 않는다. 대상 교체로 남은 행은 같은 서버에서 되돌릴 때 다시 회수하며, 옛 포럼의 버튼·답글·마감은 원래 주소에서 계속 처리한다. 되돌리기 때에도 옛 글을 이동하거나 다시 올리지 않는다.
+- 분야 태그는 프로젝트의 등록 작업 공간, 명시한 `workspace_by_channel`(스레드는 부모도 확인), 같은 노드의 경로가 유일하게 일치하는 등록 작업 공간 순으로 정한다. 태그는 접근 권한을 바꾸지 않는다. 포럼당 20개를 넘거나 등록할 수 없으면 같은 포럼에 태그 없이 보낸다. 기존 태그를 밀어내지 않는다. 태그 수정은 명령 봇 하나가 맡으며 외부 관리자의 동시 편집은 피한다.
+- 새 결정은 요청 에이전트와 공개 가능한 관련 일을 첫 줄에, 질문을 다음 줄에 표시한다. 편집·검증에는 발행 당시의 표시값을 쓰고 옛 카드는 옛 표시 형식으로만 검증한다. 앱 목록과 상세의 읽기 순서도 같다.
 
 ### 3. 봇 선택·권한
 
@@ -303,7 +301,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E35 | 기존 src/services/chat/actions/control.rs:510, src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | 명시 clear로 제거된 원본은 종결. 단순 세션 교체는 현재 세션 해석, request pin 거부 아님 |
 | E36 | 기존 src/services/chat/actions/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
 | E37 | 기존 API src/server/routes/queue_api.rs:209, src/server/routes/agents_stop.rs:4 | HTTP Cancel/stop 인접 경로. 기존 결과·receipt를 읽어 결정 상태 갱신 |
-| E38 | 기존 src/services/tui_input/target_epoch.rs, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
+| E38 | 기존 src/services/tui_input/target_epoch.rs (삭제됨, #9307; 현 src/domain/session_identity.rs), src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
 | E39 | 기존 src/services/chat/input/start/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
 | E40 | 기존 src/config.rs:195, src/db/postgres.rs:25 | 새 설정 타입 연결·migration 부팅. 운영 설정 파일을 읽거나 바꾸지 않음 |
 | E41 | 기존 src/services/chat/queue/dispatch/kickoff.rs:116 (삭제됨, #9307; 당시 116·272·280행) | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |

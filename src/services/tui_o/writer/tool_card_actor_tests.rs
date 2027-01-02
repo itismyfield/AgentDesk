@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_o::shadow::tap::TuiOConfig;
+use crate::config::TuiOConfig;
 #[path = "turn_summary_actor_tests.rs"]
 mod summaries;
 

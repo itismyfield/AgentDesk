@@ -4,6 +4,22 @@ use uuid::Uuid;
 
 use super::requests::RequestRow;
 
+macro_rules! related_joins {
+    () => {
+        " LEFT JOIN stage_runs display_run ON display_run.id=r.stage_run_id
+          LEFT JOIN project_items display_item ON display_item.uid=display_run.item_uid
+          LEFT JOIN LATERAL (
+              SELECT e.project_id FROM project_events e
+              WHERE r.record_only AND r.stage_run_id IS NULL AND e.kind IN ('rule_answer','goal_asked')
+                AND e.actor=r.requester_agent_id AND e.payload->>'request'=r.request_id::text
+              ORDER BY e.seq DESC LIMIT 1
+          ) display_review ON true
+          LEFT JOIN projects display_project ON NOT display_project.private
+            AND display_project.id=COALESCE(display_item.project_id,display_review.project_id) "
+    };
+}
+pub(super) use related_joins;
+
 pub const RESULT_ORIGIN: &str = "decision-result:";
 
 pub fn request_of_result(origin: &str) -> Option<Uuid> {

@@ -1,7 +1,7 @@
+use crate::config::TuiOConfig;
 use crate::domain::provider::ProviderKind;
 use crate::services::session_host::surface_policy;
 use crate::services::tui_o::channel_policy::{Adoption::Committed, Candidate};
-use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::turn_mode::TurnConfig;
 
 pub fn confirm_turn_channels(
