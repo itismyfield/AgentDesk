@@ -296,3 +296,206 @@ fn fixture_declaration_accepts_family_allowlist_and_rejects_unlisted_fields() {
         );
     }
 }
+
+#[test]
+fn fixture_declaration_allows_hot_reload_auto_models_and_claude_and_rejects_invalid() {
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let yaml_path = root.join("agentdesk.yaml");
+    let write_yaml = |value: &Value| {
+        std::fs::write(&yaml_path, serde_yaml::to_string(value).unwrap()).unwrap();
+    };
+    let channel = |id: &str, name: &str, model: Option<&str>, effort: Option<&str>| {
+        let mut map = serde_json::Map::from_iter([
+            ("id".into(), json!(id)),
+            ("name".into(), json!(name)),
+            ("workspace".into(), json!(root.join("work"))),
+            ("prompt_file".into(), json!(root.join("prompt.md"))),
+            ("runtime".into(), json!("tui")),
+        ]);
+        if let Some(model) = model {
+            map.insert("model".into(), json!(model));
+        }
+        if let Some(effort) = effort {
+            map.insert("reasoning_effort".into(), json!(effort));
+        }
+        Value::Object(map)
+    };
+    let agent = |id: &str,
+                 name: &str,
+                 provider: &str,
+                 channel_id: &str,
+                 model: Option<&str>,
+                 effort: Option<&str>| {
+        json!({
+            "id": id,
+            "name": name,
+            "provider": provider,
+            "channels": {
+                (provider): channel(channel_id, id, model, effort)
+            }
+        })
+    };
+    let base_config = |providers: Value, agents: Value| {
+        json!({
+            "server": {"port": 18791, "host": "127.0.0.1"},
+            "cluster": {"instance_id": "single-node"},
+            "discord": {
+                "guild_id": "940487400000009",
+                "owner_id": 940_487_400_000_002u64,
+                "bots": {
+                    "provider": {"provider": "claude", "token": "fake-claude"},
+                    "provider_2": {"provider": "codex", "token": "fake-codex"},
+                    "command": {"token": "fake-announce"},
+                    "notify": {"token": "fake-notify"}
+                }
+            },
+            "providers": providers,
+            "agents": agents,
+            "session_hosts": {"herdr_core": {"default_endpoint": "local", "endpoints": {"local": {
+                "execution_node": "single-node",
+                "socket_path": root.join("run/hc.sock")
+            }}}},
+            "github": {"repos": [], "sync_interval_minutes": 0},
+            "data": {"dir": root.join("data")},
+            "database": {"enabled": true},
+            "config_hot_reload": true
+        })
+    };
+
+    let mut codex_hot = base_config(
+        json!({"codex": {"runtime": "tui"}}),
+        json!([agent(
+            "scenario",
+            "Scenario",
+            "codex",
+            "940487400000001",
+            Some("gpt-5-codex"),
+            Some("medium")
+        )]),
+    );
+    codex_hot["discord"]["auto_models"] = json!({
+        "providers": {
+            "codex": {"middle": ["astra"], "highest": ["astra"]}
+        },
+        "difficulties": {
+            "중": {"tier": "middle", "effort": "low"}
+        },
+        "work_agents": ["scenario"],
+        "similar_lead": 10.0
+    });
+    write_yaml(&codex_hot);
+    assert_eq!(fixture_declaration::validate(root, &yaml_path), Ok(()));
+
+    let mut claude_hot = base_config(
+        json!({"claude": {"runtime": "tui"}}),
+        json!([
+            agent(
+                "claude-default",
+                "Claude Default",
+                "claude",
+                "940487400000001",
+                None,
+                None
+            ),
+            agent(
+                "claude-pinned",
+                "Claude Pinned",
+                "claude",
+                "940487400000011",
+                Some("haiku"),
+                Some("low")
+            )
+        ]),
+    );
+    claude_hot["discord"]["bots"]["provider"]["auth"] = json!({
+        "allowed_user_ids": [940_487_400_000_010u64]
+    });
+    claude_hot["discord"]["auto_models"] = json!({
+        "providers": {
+            "claude": {"middle": ["sonnet"], "highest": ["opus"]}
+        }
+    });
+    write_yaml(&claude_hot);
+    assert_eq!(fixture_declaration::validate(root, &yaml_path), Ok(()));
+
+    let mixed = base_config(
+        json!({"codex": {"runtime": "tui"}, "claude": {"runtime": "tui"}}),
+        json!([
+            agent(
+                "codex-one",
+                "Codex One",
+                "codex",
+                "940487400000001",
+                Some("gpt-5-codex"),
+                Some("medium")
+            ),
+            agent(
+                "claude-one",
+                "Claude One",
+                "claude",
+                "940487400000011",
+                Some("sonnet[1m]"),
+                Some("high")
+            )
+        ]),
+    );
+    write_yaml(&mixed);
+    assert_eq!(fixture_declaration::validate(root, &yaml_path), Ok(()));
+
+    for mutate in [
+        (|v: &mut Value| {
+            v["config_hot_reload"] = json!("true");
+        }) as fn(&mut Value),
+        |v| {
+            v["discord"]["auto_models"]["difficulties"]["중"]["effort"] = json!("turbo");
+        },
+        |v| {
+            v["discord"]["auto_models"]["unlisted"] = json!(true);
+        },
+        |v| {
+            v["discord"]["auto_models"]["providers"]["unknown"] = json!({"middle": ["x"]});
+        },
+        |v| {
+            v["discord"]["auto_models"] = Value::Null;
+        },
+        |v| {
+            v["discord"]["bots"]["provider"]["auth"]["allow_all_users"] = json!(true);
+        },
+        |v| {
+            v["discord"]["bots"]["provider"]["auth"]["allowed_user_ids"] = json!([]);
+        },
+        |v| {
+            v["agents"][0]["provider"] = json!("antigravity");
+        },
+        |v| {
+            v["agents"][1]["channels"]["claude"]["model"] = json!("claude/unsafe");
+        },
+        |v| {
+            v["agents"][1]["channels"]["claude"]["reasoning_effort"] = json!("turbo");
+        },
+        |v| {
+            v["providers"] = json!({"codex": {"runtime": "tui"}});
+        },
+        |v| {
+            v["providers"]["claude"]["runtime"] = json!("acp");
+        },
+        |v| {
+            v["discord"]["extra_field"] = json!(1);
+        },
+        |v| {
+            v["agents"][0]["channels"]["claude"]["workspace"] = json!("/tmp/outside");
+        },
+    ] {
+        let mut tampered = claude_hot.clone();
+        mutate(&mut tampered);
+        write_yaml(&tampered);
+        assert_eq!(
+            fixture_declaration::validate(root, &yaml_path),
+            Err(fixture_declaration::REJECTED),
+            "{tampered}"
+        );
+    }
+}

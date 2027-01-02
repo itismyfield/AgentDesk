@@ -68,55 +68,44 @@ mod fixture_declaration {
         Some(label)
     }
 
-    pub(super) fn validate(root: &Path, path: &Path) -> Result<(), &'static str> {
-        let raw = fs::read(path).map_err(|_| REJECTED)?;
-        let actual: Value = serde_yaml::from_slice(&raw).map_err(|_| REJECTED)?;
-        let port = actual["server"]["port"]
-            .as_u64()
-            .filter(|port| *port > 0 && *port <= u64::from(u16::MAX))
-            .ok_or(REJECTED)?;
-        let guild = non_zero_id_str(&actual["discord"]["guild_id"]).ok_or(REJECTED)?;
-        let owner_raw = &actual["discord"]["owner_id"];
-        non_zero_id_value(owner_raw).ok_or(REJECTED)?;
+    fn valid_tui_provider(value: &Value) -> Option<&'static str> {
+        let raw = value.as_str()?;
+        crate::domain::provider::provider_catalog()
+            .iter()
+            .find(|entry| entry.supports_tui_hosting && entry.id == raw)
+            .map(|entry| entry.id)
+    }
 
-        let actual_agents = actual["agents"].as_array().ok_or(REJECTED)?;
-        if actual_agents.is_empty() || actual_agents.len() > MAX_AGENTS {
-            return Err(REJECTED);
+    fn valid_model(value: &Value) -> Option<&str> {
+        let model = value.as_str()?;
+        if model.is_empty()
+            || model.len() > 64
+            || !model.chars().all(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ':' | '[' | ']')
+            })
+        {
+            return None;
         }
-        let mut agent_ids = HashSet::new();
-        let mut channel_ids = HashSet::new();
-        let mut expected_agents = Vec::with_capacity(actual_agents.len());
-        for agent in actual_agents {
-            let agent_id = valid_agent_id(&agent["id"]).ok_or(REJECTED)?;
-            let agent_name = valid_label(&agent["name"]).ok_or(REJECTED)?;
-            let channel = non_zero_id_str(&agent["channels"]["codex"]["id"]).ok_or(REJECTED)?;
-            let channel_name = valid_label(&agent["channels"]["codex"]["name"]).ok_or(REJECTED)?;
-            if !agent_ids.insert(agent_id) || !channel_ids.insert(channel) {
-                return Err(REJECTED);
-            }
-            expected_agents.push(json!({
-                "id": agent_id,
-                "name": agent_name,
-                "provider": "codex",
-                "channels": {
-                    "codex": {
-                        "id": channel,
-                        "name": channel_name,
-                        "workspace": root.join("work"),
-                        "prompt_file": root.join("prompt.md"),
-                        "runtime": "tui",
-                        "model": "gpt-5-codex",
-                        "reasoning_effort": "medium"
-                    }
-                }
-            }));
-        }
+        Some(model)
+    }
 
-        let mut provider_2 = Map::from_iter([
-            ("provider".into(), json!("codex")),
-            ("token".into(), json!("fake-codex")),
+    fn valid_effort(value: &Value) -> Option<&str> {
+        let effort = value.as_str()?;
+        crate::config::AUTO_EFFORT_LEVELS
+            .contains(&effort)
+            .then_some(effort)
+    }
+
+    fn bot_with_optional_auth(
+        actual_bot: &Value,
+        provider: &str,
+        token: &str,
+    ) -> Result<Value, &'static str> {
+        let mut bot = Map::from_iter([
+            ("provider".into(), json!(provider)),
+            ("token".into(), json!(token)),
         ]);
-        if let Some(auth) = actual["discord"]["bots"]["provider_2"].get("auth") {
+        if let Some(auth) = actual_bot.get("auth") {
             let allowed = auth["allowed_user_ids"].as_array().ok_or(REJECTED)?;
             if allowed.is_empty() || allowed.len() > MAX_ALLOWED_USERS {
                 return Err(REJECTED);
@@ -128,8 +117,77 @@ mod fixture_declaration {
                     return Err(REJECTED);
                 }
             }
-            provider_2.insert("auth".into(), json!({"allowed_user_ids": allowed}));
+            bot.insert("auth".into(), json!({"allowed_user_ids": allowed}));
         }
+        Ok(Value::Object(bot))
+    }
+
+    pub(super) fn validate(root: &Path, path: &Path) -> Result<(), &'static str> {
+        let raw = fs::read(path).map_err(|_| REJECTED)?;
+        let actual: Value = serde_yaml::from_slice(&raw).map_err(|_| REJECTED)?;
+        let port = actual["server"]["port"]
+            .as_u64()
+            .filter(|port| *port > 0 && *port <= u64::from(u16::MAX))
+            .ok_or(REJECTED)?;
+        let config_hot_reload = actual["config_hot_reload"].as_bool().ok_or(REJECTED)?;
+        let guild = non_zero_id_str(&actual["discord"]["guild_id"]).ok_or(REJECTED)?;
+        let owner_raw = &actual["discord"]["owner_id"];
+        non_zero_id_value(owner_raw).ok_or(REJECTED)?;
+
+        let actual_agents = actual["agents"].as_array().ok_or(REJECTED)?;
+        if actual_agents.is_empty() || actual_agents.len() > MAX_AGENTS {
+            return Err(REJECTED);
+        }
+        let mut agent_ids = HashSet::new();
+        let mut channel_ids = HashSet::new();
+        let mut used_providers = HashSet::new();
+        let mut expected_agents = Vec::with_capacity(actual_agents.len());
+        for agent in actual_agents {
+            let agent_id = valid_agent_id(&agent["id"]).ok_or(REJECTED)?;
+            let agent_name = valid_label(&agent["name"]).ok_or(REJECTED)?;
+            let provider = valid_tui_provider(&agent["provider"]).ok_or(REJECTED)?;
+            let actual_channel = &agent["channels"][provider];
+            let channel = non_zero_id_str(&actual_channel["id"]).ok_or(REJECTED)?;
+            let channel_name = valid_label(&actual_channel["name"]).ok_or(REJECTED)?;
+            if !agent_ids.insert(agent_id) || !channel_ids.insert(channel) {
+                return Err(REJECTED);
+            }
+            used_providers.insert(provider);
+            let mut channel_map = Map::from_iter([
+                ("id".into(), json!(channel)),
+                ("name".into(), json!(channel_name)),
+                ("workspace".into(), json!(root.join("work"))),
+                ("prompt_file".into(), json!(root.join("prompt.md"))),
+                ("runtime".into(), json!("tui")),
+            ]);
+            if let Some(raw_model) = actual_channel.get("model") {
+                let model = valid_model(raw_model).ok_or(REJECTED)?;
+                channel_map.insert("model".into(), json!(model));
+            }
+            if let Some(raw_effort) = actual_channel.get("reasoning_effort") {
+                let effort = valid_effort(raw_effort).ok_or(REJECTED)?;
+                channel_map.insert("reasoning_effort".into(), json!(effort));
+            }
+            expected_agents.push(json!({
+                "id": agent_id,
+                "name": agent_name,
+                "provider": provider,
+                "channels": {
+                    (provider): Value::Object(channel_map)
+                }
+            }));
+        }
+
+        let provider_bot = bot_with_optional_auth(
+            &actual["discord"]["bots"]["provider"],
+            "claude",
+            "fake-claude",
+        )?;
+        let provider_2 = bot_with_optional_auth(
+            &actual["discord"]["bots"]["provider_2"],
+            "codex",
+            "fake-codex",
+        )?;
 
         let mut discord = Map::from_iter([
             ("guild_id".into(), json!(guild)),
@@ -137,8 +195,8 @@ mod fixture_declaration {
             (
                 "bots".into(),
                 json!({
-                    "provider": {"provider": "claude", "token": "fake-claude"},
-                    "provider_2": Value::Object(provider_2),
+                    "provider": provider_bot,
+                    "provider_2": provider_2,
                     "command": {"token": "fake-announce"},
                     "notify": {"token": "fake-notify"}
                 }),
@@ -158,12 +216,23 @@ mod fixture_declaration {
             }
             discord.insert("auto_reads_owner_text".into(), json!(entries));
         }
+        if let Some(raw_auto_models) = actual["discord"].get("auto_models") {
+            let parsed: crate::config::AutoModelsConfig =
+                serde_json::from_value(raw_auto_models.clone()).map_err(|_| REJECTED)?;
+            parsed.validate().map_err(|_| REJECTED)?;
+            discord.insert("auto_models".into(), raw_auto_models.clone());
+        }
+
+        let expected_providers: Map<String, Value> = used_providers
+            .into_iter()
+            .map(|provider| (provider.to_owned(), json!({"runtime": "tui"})))
+            .collect();
 
         let expected = json!({
             "server": {"port": port, "host": "127.0.0.1"},
             "cluster": {"instance_id": "single-node"},
             "discord": Value::Object(discord),
-            "providers": {"codex": {"runtime": "tui"}},
+            "providers": Value::Object(expected_providers),
             "agents": expected_agents,
             "session_hosts": {"herdr_core": {"default_endpoint": "local", "endpoints": {"local": {
                 "execution_node": "single-node",
@@ -172,7 +241,7 @@ mod fixture_declaration {
             "github": {"repos": [], "sync_interval_minutes": 0},
             "data": {"dir": root.join("data")},
             "database": {"enabled": true},
-            "config_hot_reload": false,
+            "config_hot_reload": config_hot_reload,
         });
         if actual != expected {
             return Err(REJECTED);

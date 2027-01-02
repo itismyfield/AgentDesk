@@ -3010,6 +3010,909 @@ mod fake_discord {
         .await;
     }
 
+    async fn slash_for(
+        test: &Scenario,
+        bot_id: u64,
+        channel_id: u64,
+        channel_name: &str,
+        command: &str,
+        token: &'static str,
+    ) -> String {
+        use crate::discord_mock::{
+            GUILD_ID, SlashExchange, USER_ID, discord_user_json, guild_channel_json,
+        };
+
+        let interaction = test.mock.message_id();
+        assert!(
+            test.mock
+                .slash
+                .lock()
+                .unwrap()
+                .insert(
+                    token,
+                    SlashExchange {
+                        bot: bot_id,
+                        interaction,
+                        channel: channel_id,
+                        deferred: false,
+                        reply: None,
+                        original: None,
+                    },
+                )
+                .is_none()
+        );
+        let command_id = match command {
+            "stop" => 98021,
+            "clear" => 98022,
+            "model" => 8688,
+            _ => panic!("unexpected slash command: {command}"),
+        };
+        test.mock
+            .dispatch
+            .send(json!({
+                "op": 0,
+                "t": "INTERACTION_CREATE",
+                "d": {
+                    "id": interaction.to_string(),
+                    "application_id": bot_id.to_string(),
+                    "guild_id": GUILD_ID.to_string(),
+                    "type": 2,
+                    "channel_id": channel_id.to_string(),
+                    "channel": guild_channel_json(channel_id, channel_name),
+                    "data": {"id": command_id.to_string(), "name": command, "type": 1, "options": []},
+                    "member": {
+                        "user": discord_user_json(USER_ID, "queue-user", false),
+                        "roles": [],
+                        "deaf": false,
+                        "mute": false,
+                        "flags": 0
+                    },
+                    "token": token,
+                    "version": 1,
+                    "locale": "ko",
+                    "guild_locale": "ko",
+                    "entitlements": [],
+                    "attachment_size_limit": 10485760
+                }
+            }))
+            .unwrap();
+        let reply = || test.mock.slash.lock().unwrap()[token].reply.clone();
+        test.until("slash reply", || reply().is_some()).await;
+        reply().unwrap()
+    }
+
+    async fn component_for(
+        test: &Scenario,
+        bot_id: u64,
+        channel_id: u64,
+        token: &'static str,
+        card: &Value,
+        data: Value,
+    ) -> Value {
+        use crate::discord_mock::{GUILD_ID, SlashExchange, USER_ID, discord_user_json};
+
+        let interaction = test.mock.message_id();
+        assert!(
+            test.mock
+                .slash
+                .lock()
+                .unwrap()
+                .insert(
+                    token,
+                    SlashExchange {
+                        bot: bot_id,
+                        interaction,
+                        channel: channel_id,
+                        deferred: false,
+                        reply: None,
+                        original: Some(card.clone()),
+                    },
+                )
+                .is_none()
+        );
+        test.mock
+            .dispatch
+            .send(json!({
+                "op": 0,
+                "t": "INTERACTION_CREATE",
+                "d": {
+                    "id": interaction.to_string(),
+                    "application_id": bot_id.to_string(),
+                    "guild_id": GUILD_ID.to_string(),
+                    "type": 3,
+                    "channel_id": channel_id.to_string(),
+                    "data": data,
+                    "user": discord_user_json(USER_ID, "queue-user", false),
+                    "token": token,
+                    "version": 1,
+                    "locale": "ko",
+                    "entitlements": [],
+                    "attachment_size_limit": 10485760,
+                    "message": card
+                }
+            }))
+            .unwrap();
+        test.until("component reply", || {
+            test.mock.slash.lock().unwrap()[token].reply.is_some()
+        })
+        .await;
+        test.mock.slash.lock().unwrap()[token]
+            .original
+            .clone()
+            .unwrap()
+    }
+
+    fn model_picker_menu(card: &Value) -> (String, Vec<String>) {
+        let menu = card["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| row["components"].as_array().unwrap())
+            .find(|part| {
+                part["type"] == 3
+                    && part["custom_id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("agentdesk:model-picker:"))
+            })
+            .unwrap();
+        let custom_id = menu["custom_id"].as_str().unwrap().to_owned();
+        let options = menu["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|opt| opt["value"].as_str().map(str::to_owned))
+            .collect();
+        (custom_id, options)
+    }
+
+    fn read_dcserver_logs(test: &Scenario) -> String {
+        let mut combined = String::new();
+        for path in [
+            test.root.path().join("logs/dcserver.stdout.log"),
+            test.evidence.join("dcserver.stdout.log"),
+            test.evidence.join("dcserver.stderr.log"),
+        ] {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                combined.push_str(&content);
+                combined.push('\n');
+            }
+        }
+        combined
+    }
+
+    fn starts_for(test: &Scenario, provider: &str) -> Vec<Value> {
+        let suffix = format!("/bin/{provider}");
+        test.receipts("starts")
+            .into_iter()
+            .filter(|row| {
+                row["script"]
+                    .as_str()
+                    .is_some_and(|script| script.ends_with(&suffix))
+            })
+            .collect()
+    }
+
+    fn write_codex_models_cache(root: &std::path::Path, catalog: &Value) {
+        let serialized = catalog.to_string();
+        for home in [root.join("home/.codex"), root.join("codex-home")] {
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("models_cache.json"), &serialized).unwrap();
+        }
+    }
+
+    async fn wait_provider_channel_ready(
+        test: &Scenario,
+        origin: &str,
+        provider: &str,
+        channel: u64,
+    ) {
+        use adk_test_support::test_support::wait::poll_within;
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let channel = channel.to_string();
+        poll_within(
+            async || {
+                test.assert_handled();
+                let health = client
+                    .get(format!("{origin}/api/health/detail"))
+                    .header(reqwest::header::ORIGIN, origin)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .json::<Value>()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let connected = health["providers"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["name"] == provider && row["connected"] == true)
+                });
+                let ready = health["tui_o_writer_readiness"]
+                    .as_array()
+                    .is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["channel_id"] == channel
+                                && row["provider"] == provider
+                                && row["accepts"] == true
+                        })
+                    });
+                if connected && ready {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "waiting for {provider} channel {channel}: {health}"
+                    ))
+                }
+            },
+            crate::scenario::FAKE_E2E_WAIT_CAP,
+            "provider channel readiness",
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn ingest_provider_capacity(origin: &str, provider: &str) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let reply = Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{origin}/api/rate-limits/ingest"))
+            .json(&json!({
+                "provider": provider,
+                "profile_id": "default",
+                "available": true,
+                "observed_at_millis": now,
+                "captured_at_millis": now,
+                "windows": [
+                    {"key": "session", "remaining_pct": 90.0, "resets_at_millis": now + 3_600_000},
+                    {"key": "weekly", "remaining_pct": 90.0, "resets_at_millis": now + 3_600_000}
+                ]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::NO_CONTENT);
+    }
+
+    async fn pick_manual_model(
+        test: &Scenario,
+        bot_id: u64,
+        channel_id: u64,
+        channel_name: &str,
+        tokens: [&'static str; 3],
+        target_model: &str,
+    ) -> Value {
+        let card_id = slash_for(test, bot_id, channel_id, channel_name, "model", tokens[0]).await;
+        let card = test
+            .mock
+            .history
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == card_id)
+            .unwrap()
+            .clone();
+        let (custom_id, options) = model_picker_menu(&card);
+        assert!(
+            options.iter().any(|opt| opt == target_model),
+            "expected {target_model} in {options:?}"
+        );
+        let selected = component_for(
+            test,
+            bot_id,
+            channel_id,
+            tokens[1],
+            &card,
+            json!({"component_type": 3, "custom_id": custom_id, "values": [target_model]}),
+        )
+        .await;
+        let save = selected["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| row["components"].as_array().unwrap())
+            .find(|button| button["label"] == "저장")
+            .unwrap();
+        assert_eq!(save["disabled"], false);
+        component_for(
+            test,
+            bot_id,
+            channel_id,
+            tokens[2],
+            &selected,
+            json!({"component_type": 2, "custom_id": save["custom_id"]}),
+        )
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_auto_policy_hot_reload_and_manual_override_pg() {
+        use crate::discord_mock::{BOT_ID, CHANNEL_ID, DecisionFixture};
+        use adk_runtime::db::agents::auto_channel_status;
+        use std::os::unix::fs::PermissionsExt;
+
+        await_within(
+            async {
+                const CODEX_CH: u64 = CHANNEL_ID;
+                const CLAUDE_CH: u64 = CHANNEL_ID + 10;
+                const THREAD_ID: u64 = CHANNEL_ID + 20;
+                const CLAUDE_BOT: u64 = BOT_ID;
+                const CODEX_BOT: u64 = BOT_ID + 1;
+
+                let steps = json!({
+                    "codex-low-prompt": {"answer": "codex-low-reply"},
+                    "codex-mid-prompt": {"answer": "codex-mid-reply"},
+                    "codex-high-prompt": {"answer": "codex-high-reply"},
+                    "codex-max-prompt": {"answer": "codex-max-reply"},
+                    "claude-low-prompt": {"answer": "claude-low-reply"},
+                    "claude-mid-prompt": {"answer": "claude-mid-reply"},
+                    "claude-high-prompt": {"answer": "claude-high-reply"},
+                    "claude-max-prompt": {"answer": "claude-max-reply"},
+                    "claude-manual-prompt": {"answer": "claude-manual-reply"},
+                    "codex-open-followup": {"answer": "codex-open-followup-reply"},
+                    "codex-thread-hot": {"answer": "codex-thread-hot-reply"},
+                    "codex-clear-hot": {"answer": "codex-clear-hot-reply"},
+                    "codex-after-invalid": {"answer": "codex-after-invalid-reply"},
+                    "codex-no-candidates": {"answer": "codex-no-candidates-reply"},
+                    "codex-manual-sol": {"answer": "codex-manual-sol-reply"},
+                });
+                let mut test = Scenario::auto_gate_fixture_with(
+                    "auto-policy-e2e",
+                    true,
+                    steps,
+                    |config| {
+                        let work = config["agents"][0]["channels"]["codex"]["workspace"].clone();
+                        let prompt =
+                            config["agents"][0]["channels"]["codex"]["prompt_file"].clone();
+                        config["config_hot_reload"] = json!(true);
+                        config["providers"] = json!({
+                            "codex": {"runtime": "tui"},
+                            "claude": {"runtime": "tui"}
+                        });
+                        config["agents"].as_array_mut().unwrap().push(json!({
+                            "id": "claude-scenario",
+                            "name": "Claude Scenario",
+                            "provider": "claude",
+                            "channels": {
+                                "claude": {
+                                    "id": CLAUDE_CH.to_string(),
+                                    "name": "claude-scenario",
+                                    "workspace": work,
+                                    "prompt_file": prompt,
+                                    "runtime": "tui",
+                                    "model": "haiku",
+                                    "reasoning_effort": "low"
+                                }
+                            }
+                        }));
+                    },
+                    |mock| {
+                        mock.allow_guild_channel(CLAUDE_CH, "claude-scenario");
+                    },
+                )
+                .await;
+
+                let root = test.root.path().to_path_buf();
+                let claude_script = include_str!("../fixtures/hc_t14_fake_provider.py")
+                    .replace("__ROOT__", &json!(&root).to_string())
+                    .replace("__CASE__", &json!(&test.evidence).to_string())
+                    .replace("__PROVIDER__", &json!("claude").to_string());
+                let start_needle = "    append(CASE / \"provider-starts.jsonl\", launch)";
+                assert!(claude_script.contains(start_needle));
+                let claude_script = claude_script.replacen(
+                    start_needle,
+                    "    if PROVIDER == \"claude\":\n        launch[\"model\"] = args[args.index(\"--model\") + 1] if \"--model\" in args else None\n        launch[\"effort\"] = args[args.index(\"--effort\") + 1] if \"--effort\" in args else None\n    append(CASE / \"provider-starts.jsonl\", launch)",
+                    1,
+                );
+                let claude_bin = root.join("bin/claude");
+                std::fs::write(&claude_bin, claude_script).unwrap();
+                std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+
+                let full_codex_catalog = json!({
+                    "models": [
+                        {"slug": "gpt-5-codex", "display_name": "Usual Codex", "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "medium"}]},
+                        {"slug": "gpt-6-sol", "display_name": "Codex Sol", "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+                        {"slug": "gpt-6-luna", "display_name": "Codex Luna", "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+                        {"slug": "gpt-6.3-astra", "display_name": "Codex Astra", "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]},
+                        {"slug": "gpt-7-newmodel", "display_name": "Codex Unlisted", "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]}
+                    ]
+                });
+                write_codex_models_cache(&root, &full_codex_catalog);
+
+                for cred_dir in [root.join("home/.claude"), root.join("claude-config")] {
+                    std::fs::create_dir_all(&cred_dir).unwrap();
+                    let cred_file = cred_dir.join(".credentials.json");
+                    std::fs::write(
+                        &cred_file,
+                        json!({"claudeAiOauth": {"accessToken": "fake-claude-login"}}).to_string(),
+                    )
+                    .unwrap();
+                    std::fs::set_permissions(&cred_file, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }
+                let claude_cache_dir = root.join("home/.claude/cache");
+                std::fs::create_dir_all(&claude_cache_dir).unwrap();
+                std::fs::write(
+                    claude_cache_dir.join("gateway-models.json"),
+                    json!({
+                        "fetchedAt": chrono::Utc::now().timestamp_millis(),
+                        "models": [{"id": "claude-new-9", "displayName": "Claude New 9"}]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+
+                let yaml_path = root.join("agentdesk.yaml");
+                let initial_config: Value =
+                    serde_yaml::from_slice(&std::fs::read(&yaml_path).unwrap()).unwrap();
+                assert!(initial_config["discord"].get("auto_models").is_none());
+                let port = initial_config["server"]["port"].as_u64().unwrap();
+                let origin = format!("http://127.0.0.1:{port}");
+
+                test.restart().await;
+                wait_provider_channel_ready(&test, &origin, "claude", CLAUDE_CH).await;
+                test.until("hot-reload watcher enabled", || {
+                    read_dcserver_logs(&test).contains("config file hot-reload watching enabled")
+                })
+                .await;
+                test.auto_gate_capacity().await;
+                ingest_provider_capacity(&origin, "claude").await;
+
+                let pool = sqlx::PgPool::connect(&test.database.url).await.unwrap();
+
+                let codex_picker_id = slash_for(
+                    &test,
+                    CODEX_BOT,
+                    CODEX_CH,
+                    "scenario",
+                    "model",
+                    "codex-picker-init",
+                )
+                .await;
+                let codex_card = test
+                    .mock
+                    .history
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|m| m["id"] == codex_picker_id)
+                    .unwrap()
+                    .clone();
+                let (_, codex_options) = model_picker_menu(&codex_card);
+                for slug in ["gpt-6-sol", "gpt-6-luna", "gpt-6.3-astra", "gpt-7-newmodel"] {
+                    assert!(
+                        codex_options.iter().any(|v| v == slug),
+                        "missing {slug} in {codex_options:?}"
+                    );
+                }
+
+                let claude_picker_id = slash_for(
+                    &test,
+                    CLAUDE_BOT,
+                    CLAUDE_CH,
+                    "claude-scenario",
+                    "model",
+                    "claude-picker-init",
+                )
+                .await;
+                let claude_card = test
+                    .mock
+                    .history
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|m| m["id"] == claude_picker_id)
+                    .unwrap()
+                    .clone();
+                let (_, claude_options) = model_picker_menu(&claude_card);
+                for slug in ["sonnet", "opus", "fable", "claude-new-9"] {
+                    assert!(
+                        claude_options.iter().any(|v| v == slug),
+                        "missing {slug} in {claude_options:?}"
+                    );
+                }
+
+                test.send_to(CODEX_CH, "/model auto");
+                test.visible_in(CODEX_CH, "오토를 저장했어요").await;
+                test.send_to(CLAUDE_CH, "/model auto");
+                test.visible_in(CLAUDE_CH, "오토를 저장했어요").await;
+
+                for (idx, (difficulty, prompt, reply, expected_effort, clear_token)) in [
+                    (
+                        "하",
+                        "codex-low-prompt",
+                        "codex-low-reply",
+                        "low",
+                        Some("codex-clear-low"),
+                    ),
+                    (
+                        "중",
+                        "codex-mid-prompt",
+                        "codex-mid-reply",
+                        "medium",
+                        Some("codex-clear-mid"),
+                    ),
+                    (
+                        "상",
+                        "codex-high-prompt",
+                        "codex-high-reply",
+                        "high",
+                        Some("codex-clear-high"),
+                    ),
+                    ("극상", "codex-max-prompt", "codex-max-reply", "xhigh", None),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    *test.mock.decision_fixture.lock().unwrap() =
+                        Some(DecisionFixture::Choice(difficulty));
+                    let event = test.send_to(CODEX_CH, prompt);
+                    test.visible_in(CODEX_CH, reply).await;
+                    test.upgrade_completed(&event).await;
+                    let starts = starts_for(&test, "codex");
+                    assert_eq!(starts.len(), idx + 1, "codex {difficulty}");
+                    assert_eq!(starts[idx]["model"], "gpt-6.3-astra", "codex {difficulty}");
+                    assert_eq!(starts[idx]["effort"], expected_effort, "codex {difficulty}");
+                    let (mode, assigned) = auto_channel_status(&pool, CODEX_CH, CODEX_CH)
+                        .await
+                        .unwrap();
+                    assert!(mode);
+                    let assigned = assigned.unwrap();
+                    assert_eq!(assigned.provider.as_str(), "codex");
+                    assert_eq!(assigned.model, "gpt-6.3-astra");
+                    assert_eq!(assigned.effort, expected_effort);
+                    assert_eq!(assigned.reason, format!("selected:{difficulty}:only"));
+                    if let Some(token) = clear_token {
+                        let cleared =
+                            slash_for(&test, CODEX_BOT, CODEX_CH, "scenario", "clear", token).await;
+                        assert!(cleared.starts_with("대화 세션을 초기화했어요."), "{cleared}");
+                    }
+                }
+                let codex_default_starts = starts_for(&test, "codex");
+                assert!(codex_default_starts.iter().all(|row| {
+                    row["model"] != "gpt-6-sol"
+                        && row["model"] != "gpt-6-luna"
+                        && row["model"] != "gpt-7-newmodel"
+                }));
+
+                for (
+                    idx,
+                    (difficulty, prompt, reply, expected_model, expected_effort, clear_token),
+                ) in [
+                    (
+                        "하",
+                        "claude-low-prompt",
+                        "claude-low-reply",
+                        "sonnet",
+                        "low",
+                        "claude-clear-low",
+                    ),
+                    (
+                        "중",
+                        "claude-mid-prompt",
+                        "claude-mid-reply",
+                        "sonnet",
+                        "medium",
+                        "claude-clear-mid",
+                    ),
+                    (
+                        "상",
+                        "claude-high-prompt",
+                        "claude-high-reply",
+                        "opus",
+                        "high",
+                        "claude-clear-high",
+                    ),
+                    (
+                        "극상",
+                        "claude-max-prompt",
+                        "claude-max-reply",
+                        "opus",
+                        "max",
+                        "claude-clear-max",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    *test.mock.decision_fixture.lock().unwrap() =
+                        Some(DecisionFixture::Choice(difficulty));
+                    let event = test.send_to(CLAUDE_CH, prompt);
+                    test.visible_in(CLAUDE_CH, reply).await;
+                    test.upgrade_completed(&event).await;
+                    let starts = starts_for(&test, "claude");
+                    assert_eq!(starts.len(), idx + 1, "claude {difficulty}");
+                    assert_eq!(starts[idx]["model"], expected_model, "claude {difficulty}");
+                    assert_eq!(starts[idx]["effort"], expected_effort, "claude {difficulty}");
+                    let (mode, assigned) = auto_channel_status(&pool, CLAUDE_CH, CLAUDE_CH)
+                        .await
+                        .unwrap();
+                    assert!(mode);
+                    let assigned = assigned.unwrap();
+                    assert_eq!(assigned.provider.as_str(), "claude");
+                    assert_eq!(assigned.model, expected_model);
+                    assert_eq!(assigned.effort, expected_effort);
+                    assert_eq!(assigned.reason, format!("selected:{difficulty}:only"));
+                    let cleared = slash_for(
+                        &test,
+                        CLAUDE_BOT,
+                        CLAUDE_CH,
+                        "claude-scenario",
+                        "clear",
+                        clear_token,
+                    )
+                    .await;
+                    assert!(cleared.starts_with("대화 세션을 초기화했어요."), "{cleared}");
+                }
+                let claude_auto_starts = starts_for(&test, "claude");
+                assert!(
+                    claude_auto_starts
+                        .iter()
+                        .all(|row| row["model"] != "fable" && row["model"] != "claude-new-9")
+                );
+
+                let saved_claude = pick_manual_model(
+                    &test,
+                    CLAUDE_BOT,
+                    CLAUDE_CH,
+                    "claude-scenario",
+                    [
+                        "claude-picker-manual",
+                        "claude-select-fable",
+                        "claude-save-fable",
+                    ],
+                    "fable",
+                )
+                .await;
+                let claude_notice = saved_claude["content"].as_str().unwrap();
+                assert!(
+                    claude_notice.contains("오토를 껐어요.") && claude_notice.contains("fable"),
+                    "{claude_notice}"
+                );
+                assert_eq!(
+                    auto_channel_status(&pool, CLAUDE_CH, CLAUDE_CH)
+                        .await
+                        .unwrap(),
+                    (false, None)
+                );
+                let calls_before_claude_manual = test.mock.decision_calls.load(Ordering::SeqCst);
+                let manual_claude = test.send_to(CLAUDE_CH, "claude-manual-prompt");
+                test.visible_in(CLAUDE_CH, "claude-manual-reply").await;
+                test.upgrade_completed(&manual_claude).await;
+                let claude_starts = starts_for(&test, "claude");
+                assert_eq!(claude_starts.len(), 5);
+                assert_eq!(claude_starts[4]["model"], "fable");
+                assert_eq!(
+                    test.mock.decision_calls.load(Ordering::SeqCst),
+                    calls_before_claude_manual
+                );
+
+                let mut hot_config = initial_config.clone();
+                hot_config["discord"]["auto_models"] = json!({
+                    "providers": {
+                        "codex": {
+                            "middle": ["luna"],
+                            "highest": ["luna"]
+                        }
+                    },
+                    "difficulties": {
+                        "중": {
+                            "tier": "middle",
+                            "effort": "low"
+                        }
+                    }
+                });
+                let applied_before = read_dcserver_logs(&test)
+                    .matches("config hot-reload applied")
+                    .count();
+                std::fs::write(&yaml_path, serde_yaml::to_string(&hot_config).unwrap()).unwrap();
+                test.until("config hot-reload applied", || {
+                    read_dcserver_logs(&test)
+                        .matches("config hot-reload applied")
+                        .count()
+                        > applied_before
+                })
+                .await;
+
+                let open_starts_before = starts_for(&test, "codex").len();
+                let open_followup = test.send_to(CODEX_CH, "codex-open-followup");
+                test.visible_in(CODEX_CH, "codex-open-followup-reply").await;
+                test.upgrade_completed(&open_followup).await;
+                assert_eq!(starts_for(&test, "codex").len(), open_starts_before);
+                let (_, open_assigned) = auto_channel_status(&pool, CODEX_CH, CODEX_CH)
+                    .await
+                    .unwrap();
+                assert_eq!(open_assigned.unwrap().model, "gpt-6.3-astra");
+
+                *test.mock.decision_fixture.lock().unwrap() = Some(DecisionFixture::Choice("중"));
+                let thread_event = test.send_to(THREAD_ID, "codex-thread-hot");
+                test.visible_in(THREAD_ID, "codex-thread-hot-reply").await;
+                test.upgrade_completed(&thread_event).await;
+                let codex_starts = starts_for(&test, "codex");
+                assert_eq!(codex_starts.len(), open_starts_before + 1);
+                assert_eq!(codex_starts.last().unwrap()["model"], "gpt-6-luna");
+                assert_eq!(codex_starts.last().unwrap()["effort"], "low");
+                let (thread_mode, thread_assigned) =
+                    auto_channel_status(&pool, THREAD_ID, CODEX_CH)
+                        .await
+                        .unwrap();
+                assert!(thread_mode);
+                let thread_assigned = thread_assigned.unwrap();
+                assert_eq!(thread_assigned.model, "gpt-6-luna");
+                assert_eq!(thread_assigned.effort, "low");
+                assert_eq!(thread_assigned.reason, "selected:중:only");
+
+                let cleared = slash_for(
+                    &test,
+                    CODEX_BOT,
+                    CODEX_CH,
+                    "scenario",
+                    "clear",
+                    "codex-clear-hot",
+                )
+                .await;
+                assert!(cleared.starts_with("대화 세션을 초기화했어요."), "{cleared}");
+                let hot_event = test.send_to(CODEX_CH, "codex-clear-hot");
+                test.visible_in(CODEX_CH, "codex-clear-hot-reply").await;
+                test.upgrade_completed(&hot_event).await;
+                let codex_starts = starts_for(&test, "codex");
+                assert_eq!(codex_starts.len(), open_starts_before + 2);
+                assert_eq!(codex_starts.last().unwrap()["model"], "gpt-6-luna");
+                assert_eq!(codex_starts.last().unwrap()["effort"], "low");
+
+                let mut invalid_config = hot_config.clone();
+                invalid_config["discord"]["auto_models"]["difficulties"]["중"]["effort"] =
+                    json!("turbo");
+                let invalid_yaml = serde_yaml::to_string(&invalid_config).unwrap();
+                let rejected_before = read_dcserver_logs(&test)
+                    .matches("config hot-reload rejected invalid config; keeping running config")
+                    .count();
+                let write_invalid = |attempt: usize| {
+                    let body = if attempt == 0 {
+                        invalid_yaml.clone()
+                    } else {
+                        format!("# reload-retry-{attempt}\n{invalid_yaml}")
+                    };
+                    let tmp_path = yaml_path.with_extension("yaml.tmp");
+                    std::fs::write(&tmp_path, body).unwrap();
+                    std::fs::rename(&tmp_path, &yaml_path).unwrap();
+                };
+                let mut attempt = 0usize;
+                write_invalid(attempt);
+                let mut last_write = Instant::now();
+                test.until("invalid hot-reload rejected", || {
+                    let logs = read_dcserver_logs(&test);
+                    if logs
+                        .matches(
+                            "config hot-reload rejected invalid config; keeping running config",
+                        )
+                        .count()
+                        > rejected_before
+                        && logs.contains("invalid effort 'turbo'")
+                    {
+                        return true;
+                    }
+                    if last_write.elapsed() >= Duration::from_secs(3) {
+                        attempt += 1;
+                        write_invalid(attempt);
+                        last_write = Instant::now();
+                    }
+                    false
+                })
+                .await;
+
+                let cleared = slash_for(
+                    &test,
+                    CODEX_BOT,
+                    CODEX_CH,
+                    "scenario",
+                    "clear",
+                    "codex-clear-invalid",
+                )
+                .await;
+                assert!(cleared.starts_with("대화 세션을 초기화했어요."), "{cleared}");
+                let after_invalid = test.send_to(CODEX_CH, "codex-after-invalid");
+                test.visible_in(CODEX_CH, "codex-after-invalid-reply").await;
+                test.upgrade_completed(&after_invalid).await;
+                let codex_starts = starts_for(&test, "codex");
+                assert_eq!(codex_starts.len(), open_starts_before + 3);
+                assert_eq!(codex_starts.last().unwrap()["model"], "gpt-6-luna");
+                assert_eq!(codex_starts.last().unwrap()["effort"], "low");
+
+                let no_candidate_catalog = json!({
+                    "models": [
+                        {"slug": "gpt-5-codex", "display_name": "Usual Codex", "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "medium"}]},
+                        {"slug": "gpt-7-newmodel", "display_name": "Codex Unlisted", "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "high"}]}
+                    ]
+                });
+                write_codex_models_cache(&root, &no_candidate_catalog);
+                let cleared = slash_for(
+                    &test,
+                    CODEX_BOT,
+                    CODEX_CH,
+                    "scenario",
+                    "clear",
+                    "codex-clear-nocand",
+                )
+                .await;
+                assert!(cleared.starts_with("대화 세션을 초기화했어요."), "{cleared}");
+                let nocand_event = test.send_to(CODEX_CH, "codex-no-candidates");
+                test.visible_in(CODEX_CH, "codex-no-candidates-reply").await;
+                test.upgrade_completed(&nocand_event).await;
+                let codex_starts = starts_for(&test, "codex");
+                assert_eq!(codex_starts.len(), open_starts_before + 4);
+                assert_eq!(codex_starts.last().unwrap()["model"], "gpt-5-codex");
+                assert_eq!(codex_starts.last().unwrap()["effort"], "medium");
+                let (nocand_mode, nocand_assigned) =
+                    auto_channel_status(&pool, CODEX_CH, CODEX_CH)
+                        .await
+                        .unwrap();
+                assert!(nocand_mode);
+                let nocand_assigned = nocand_assigned.unwrap();
+                assert_eq!(nocand_assigned.model, "gpt-5-codex");
+                assert_eq!(nocand_assigned.effort, "medium");
+                assert_eq!(nocand_assigned.reason, "no_candidates");
+
+                write_codex_models_cache(&root, &full_codex_catalog);
+                let cleared = slash_for(
+                    &test,
+                    CODEX_BOT,
+                    CODEX_CH,
+                    "scenario",
+                    "clear",
+                    "codex-clear-manual",
+                )
+                .await;
+                assert!(cleared.starts_with("대화 세션을 초기화했어요."), "{cleared}");
+                let saved_codex = pick_manual_model(
+                    &test,
+                    CODEX_BOT,
+                    CODEX_CH,
+                    "scenario",
+                    ["codex-picker-manual", "codex-select-sol", "codex-save-sol"],
+                    "gpt-6-sol",
+                )
+                .await;
+                let codex_notice = saved_codex["content"].as_str().unwrap();
+                assert!(
+                    codex_notice.contains("오토를 껐어요.")
+                        && codex_notice.contains("gpt-6-sol"),
+                    "{codex_notice}"
+                );
+                assert_eq!(
+                    auto_channel_status(&pool, CODEX_CH, CODEX_CH)
+                        .await
+                        .unwrap(),
+                    (false, None)
+                );
+                let calls_before_codex_manual = test.mock.decision_calls.load(Ordering::SeqCst);
+                let manual_codex = test.send_to(CODEX_CH, "codex-manual-sol");
+                test.visible_in(CODEX_CH, "codex-manual-sol-reply").await;
+                test.upgrade_completed(&manual_codex).await;
+                let codex_starts = starts_for(&test, "codex");
+                assert_eq!(codex_starts.len(), open_starts_before + 5);
+                assert_eq!(codex_starts.last().unwrap()["model"], "gpt-6-sol");
+                assert_eq!(
+                    test.mock.decision_calls.load(Ordering::SeqCst),
+                    calls_before_codex_manual
+                );
+
+                pool.close().await;
+                test.assert_handled();
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_hc_model_save_does_not_refuse_three_followups_pg() {
         await_within(
