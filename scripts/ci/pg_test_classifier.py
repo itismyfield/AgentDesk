@@ -170,8 +170,8 @@ _CALL = re.compile(
 
 
 _UFCS_CALL = re.compile(
-    r"<\s*(?P<type>[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)"
-    r"\s+as\s+[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*\s*>"
+    r"<\s*(?P<type>[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)"
+    r"\s+as\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*\s*>"
     r"\s*::\s*(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\("
 )
 
@@ -526,7 +526,7 @@ def discover_pg_inventory(
     rootless: dict[tuple[tuple[str, ...], tuple[str, ...]], str] = {}
 
     def absolute_path(module: tuple[str, ...], raw: str, aliases=None, wildcards=()) -> tuple[str, ...]:
-        parts = tuple(part for part in raw.strip().split("::") if part)
+        parts = tuple(part.strip() for part in raw.split("::") if part.strip())
         if not parts:
             return ()
         if parts[0] == "crate":
@@ -557,8 +557,8 @@ def discover_pg_inventory(
             target_text = target_text.strip()
             target = absolute_path(module, target_text, aliases, wildcards)
             if target:
-                inherited = target_text.partition("::")[0] in (aliases or {})
-                yield alias.strip() if separator else target_text.rpartition("::")[2], target, inherited
+                inherited = target_text.partition("::")[0].strip() in (aliases or {})
+                yield alias.strip() if separator else target_text.rpartition("::")[2].strip(), target, inherited
 
     def nested(offset: int, ranges: Iterable[tuple[int, int]]) -> bool:
         return any(start < offset < end for start, end in ranges)
