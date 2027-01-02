@@ -247,7 +247,7 @@ impl Request<'_> {
             .shared
             .pg_pool
             .as_ref()
-            .filter(|_| *self.provider == ProviderKind::Antigravity)
+            .filter(|_| self.provider.stream_only())
         else {
             return Ok(());
         };

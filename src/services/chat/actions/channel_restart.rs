@@ -125,7 +125,7 @@ where
     let conversation = known_conversation(data, channel_id).await;
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
     use crate::services::session_host::{surface_policy::current_mode, terminal_choice::Mode};
-    let agy_screen = data.provider == ProviderKind::Antigravity
+    let agy_screen = data.provider.stream_only()
         && (crate::services::chat::status::e2e_cells::E2eCells::is_configured_cell(
             channel_id.get(),
         ) || {
