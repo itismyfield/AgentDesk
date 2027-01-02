@@ -21,6 +21,7 @@ import { PipelineHistory } from "./PipelineHistory";
 import ProjectBoard from "./ProjectBoard";
 import ProjectControls from "./ProjectControls";
 import { ProjectItemPanel } from "./ProjectItemPanel";
+import ProjectOrder from "./ProjectOrder";
 import ProjectList from "./ProjectList";
 import { ProjectTimeline, TimelinePath } from "./ProjectTimeline";
 import ProjectTaskList from "./ProjectTaskList";
@@ -31,7 +32,7 @@ import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useProjectScope } from "./workspaces";
 
 const subscribe = (listener: () => void) => onlineManager.subscribe(listener);
-const isView = (value: string | null): value is ProjectView => value === "timeline" || value === "list" || value === "pipeline" || value === "board";
+const isView = (value: string | null): value is ProjectView => value === "timeline" || value === "list" || value === "order" || value === "pipeline" || value === "board";
 
 function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
   const phone = useIsMobile();
@@ -100,7 +101,7 @@ function subscribeToSeoulDate(notify: () => void) {
 }
 
 function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, language, tr, connected, online, locked }: {
-  query: UseQueryResult<Board, unknown>; projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr; connected: boolean; online: boolean; locked: boolean;
+  query: UseQueryResult<Board, unknown>; projectId: string; view: "board" | "list" | "order"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr; connected: boolean; online: boolean; locked: boolean;
 }) {
   const client = useQueryClient();
   const project = useProject(projectId).data;
@@ -114,7 +115,7 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
     opener?.focus({ preventScroll: true });
   };
   const moreFinished = () => void readMoreFinished(client, projectId).catch(() => client.invalidateQueries({ queryKey: boardOptions(client, projectId).queryKey }));
-  const View = view === "list" ? ProjectTaskList : ProjectBoard;
+  const View = view === "list" ? ProjectTaskList : view === "order" ? ProjectOrder : ProjectBoard;
   const label = tr("선택한 일감", "Selected item");
   const board = query.data;
   return (
@@ -152,7 +153,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
   const query = useProject(id);
   const project = query.data;
   const client = useQueryClient();
-  const board = useQuery({ ...boardOptions(client, id), enabled: !!project && (view === "board" || view === "list") });
+  const board = useQuery({ ...boardOptions(client, id), enabled: !!project && (view === "board" || view === "list" || view === "order") });
   const online = useSyncExternalStore(subscribe, () => onlineManager.isOnline());
   const stale = query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching;
   const locked = !wsConnected || !online || stale;
@@ -205,7 +206,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
                 <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] leading-5 text-[var(--fg-dim)]">
                   <span className="flex items-center gap-1.5 text-[var(--fg)]"><StatusDot tone={state.tone} />{state.text}</span>
                   <MeterBar ratio={progressOf(project)} tone="ok" className="w-32 max-[899px]:w-20" />
-                  <span className="tabular-nums">{countsLine(project, tr, phone && (view === "board" || view === "list"))}</span>
+                  <span className="tabular-nums">{countsLine(project, tr, phone && (view === "board" || view === "list" || view === "order"))}</span>
                   {project.umbrella_issue ? (
                     <a href={project.umbrella_issue.url} target="_blank" rel="noopener noreferrer" className="relative inline-flex items-center gap-1 text-[var(--accent-fg)] hover:underline after:absolute after:-inset-3">
                       #{project.umbrella_issue.number}<ExternalLink size={12} aria-hidden />
@@ -232,18 +233,20 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
               ) : null}
             </header>
             <div hidden={focused} className="w-full border-b border-[var(--line-soft)]">
-              <div className="w-full sm:w-[360px]">
+              <div className="w-full sm:w-[440px]">
                 <SegmentedControl<ProjectView>
                   kind="tabs"
                   variant="underline"
                   fullWidth
                   size="sm"
+                  className="max-[899px]:[--aui-segmented-control-clean-px:4px]!"
                   aria-label={tr("프로젝트 보기", "Project view")}
                   value={view}
                   onChange={(next) => guard.confirmLeave(() => update("view", next === "board" ? null : next, true))}
                   options={[
                     { value: "board", label: tr("보드", "Board") },
                     { value: "list", label: tr("목록", "List") },
+                    { value: "order", label: tr("순서", "Order") },
                     { value: "timeline", label: tr("타임라인", "Timeline") },
                     { value: "pipeline", label: tr("파이프라인", "Pipeline") },
                   ]}

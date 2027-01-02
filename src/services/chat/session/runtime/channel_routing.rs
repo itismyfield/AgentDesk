@@ -364,7 +364,7 @@ async fn resolve_channel_binding_status(
     }
 
     let read = (io.read)(channel_id, ReadMode::Timed("policy_http_binding_fallback")).await;
-    if provider == &ProviderKind::Antigravity
+    if provider.stream_only()
         && let Ok(channel @ ChannelRead::Guild(guild, _)) = &read
         && guild.kind == ChannelKind::Thread
     {

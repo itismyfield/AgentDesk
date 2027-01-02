@@ -8,7 +8,7 @@
 | 층 | 책임 | 대표 근거 |
 |---|---|---|
 | vocabulary (0) | 순수 값·정적 계약 | `domain::lifecycle`, `domain::outbound`, `domain::provider`, Discord `bot_role`, `domain::session_identity` |
-| foundation (1) | 순수 계산·경로·문자열 구현 | `runtime_layout::paths`, `cli::restart_terminal_proof`, 검토된 `utils` leaf |
+| foundation (1) | 순수 계산·경로·문자열 구현 | `runtime_layout::paths`, 검토된 `utils` leaf |
 | adapter (2) | 저장·provider·process/platform 실행 | `db`, `services::provider`, `services::platform` |
 | application (3) | 업무 정책·상태 전이 orchestration | `services::cluster`, `services::routines` |
 | discord (4) | Discord 입력·출력·세션 제어면 | `services::chat`, TUI O writer/repost |
@@ -26,10 +26,12 @@ rank로 가는 정본 edge는 역방향 의존으로 기록한다. 미분류 end
 책임이 다른 하위 모듈은 긴 prefix로 구분한다. 아직 검토하지 않았거나
 책임을 정하지 못한 모듈은 사유와 함께 미분류로 남긴다.
 `domain::lifecycle`은 stale turn 유예 시간 상수만 소유하며 vocabulary다.
-`domain::memory`(vocabulary)가 memory backend 값·기본값을, `utils::discord`(foundation)가 token hash 계산을 소유하고 `services::chat::settings`는 둘을 재노출한다.
-`services::chat::session_identity`는 domain의 같은 타입을 재노출하는 vocabulary 호환 경계이고,
-`cli::restart_terminal_proof`의 nonce·경로·파일 증거 판정은 foundation이다.
-두 leaf는 부모의 Discord/최종 조립 책임보다 긴 prefix 규칙으로 분류한다.
+`domain::memory`가 memory backend 값·기본값을, `utils::discord`가 token hash 계산을 소유한다.
+`services::chat::settings`는 둘을 직접 사용한다.
+`services::chat::session_identity`는 `src/services/chat/session/identity.rs`에서 domain의 타입과 parser를 재노출한다.
+재시작 증거 판정은 옛 `cli::restart_terminal_proof`가 아니라 현재
+`services::chat::restart_terminal_proof`(`src/services/chat/recovery/restart_proof.rs`)에 있다.
+실제 층 판정은 해당 모듈의 크레이트 root와 TOML의 가장 긴 일치 prefix를 따른다.
 모든 규칙의 이유와 `file:line` 근거는 TOML에 있으며, 미분류 모듈의 전체 목록은
 감사 JSON의 `layer_analysis`에서 확인한다.
 

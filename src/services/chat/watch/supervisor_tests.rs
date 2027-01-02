@@ -731,6 +731,7 @@ for line in sys.stdin:
             resume: None,
             cancel: Some(token),
             budget: WAIT_CAP,
+            project: false,
         };
         prompt_recorded(launch, input, authority, seen)
             .await

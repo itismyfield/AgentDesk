@@ -226,7 +226,7 @@ impl Candidate {
             (self.destination.get(), session_key),
         );
         let moved = switch_resume(self.destination.get()).is_some();
-        if !known && !moved && shared.provider != ProviderKind::Antigravity {
+        if !known && !moved && !shared.provider.stream_only() {
             return None;
         }
         let id = selector.await;
@@ -454,8 +454,8 @@ impl Candidate {
             return Err("agy recorded resume state changed during prompt preparation".into());
         }
         let default_usage_profile = request.auth_overlay.is_default();
-        let usage_profile_id = (request.provider != ProviderKind::Antigravity)
-            .then(|| request.auth_overlay.profile_id.clone());
+        let usage_profile_id =
+            (!request.provider.stream_only()).then(|| request.auth_overlay.profile_id.clone());
         Ok((
             Handoff {
                 candidate: self.clone(),
