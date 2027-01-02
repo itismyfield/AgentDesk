@@ -8,7 +8,7 @@ use super::super::{Error, formatting::Context};
 
 /// /sidecar — iPad Sidecar 연결/해제 (호스트 Mac·기기를 드롭다운으로 선택)
 #[poise::command(slash_command, rename = "sidecar")]
-pub(in crate::services::chat) async fn cmd_sidecar(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_sidecar(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/sidecar");
 
     let local_mac = sidecar_local_mac();

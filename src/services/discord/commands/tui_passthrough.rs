@@ -26,7 +26,7 @@ fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
 
 #[doc = "지금까지의 대화를 요약합니다"]
 #[poise::command(slash_command, rename = "compact")]
-pub(in crate::services::chat) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, COMPACT);
 
     let (effective_provider, channel_name) = feature_target(ctx).await;
@@ -110,7 +110,7 @@ async fn autocomplete_effort(
 
 #[doc = "이 채널의 추론 강도를 저장하거나 기본값으로 되돌려요"]
 #[poise::command(slash_command, rename = "effort")]
-pub(in crate::services::chat) async fn cmd_effort(
+pub(crate) async fn cmd_effort(
     ctx: Context<'_>,
     #[description = "채널의 추론 강도 또는 기본값(채널 설정 해제)"]
     #[autocomplete = "autocomplete_effort"]
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn local_only_whitelist_matches_passthrough_command_set() {
-        use crate::services::tui_prompt_control::{
+        use adk_runtime::services::tui_prompt_control::{
             LOCAL_ONLY_SLASH_COMMANDS, OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS,
             is_local_only_slash_command_kind,
         };

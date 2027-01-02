@@ -96,6 +96,11 @@ pub fn prompt_origin(message: &Message) -> IntakePromptOrigin {
     }
 }
 
+pub fn content_has_explicit_user_mention(content: &str, user_id: serenity::UserId) -> bool {
+    let raw_id = user_id.get();
+    content.contains(&format!("<@{raw_id}>")) || content.contains(&format!("<@!{raw_id}>"))
+}
+
 pub fn candidate_message_id(message: &Message) -> Option<u64> {
     (message.webhook_id.is_none() && message.message_reference.is_none())
         .then_some(message.id.get())

@@ -17,7 +17,7 @@ enum ModelMode {
 
 #[doc = "이 채널에서 쓸 모델을 골라요"]
 #[poise::command(slash_command, rename = "model")]
-pub(in crate::services::chat) async fn cmd_model(
+pub(crate) async fn cmd_model(
     ctx: Context<'_>,
     #[description = "auto면 바로 오토로 바꿔요 (비우면 고르는 카드)"] mode: Option<ModelMode>,
 ) -> Result<(), Error> {

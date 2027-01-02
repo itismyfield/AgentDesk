@@ -396,7 +396,7 @@ pub async fn build_queue_report(
     queue_report(&queues, visible.is_some(), guild, incomplete)
 }
 
-pub(super) fn queue_report(
+pub fn queue_report(
     queues: &std::collections::HashMap<ChannelId, Vec<Intervention>>,
     show_all: bool,
     guild: &str,

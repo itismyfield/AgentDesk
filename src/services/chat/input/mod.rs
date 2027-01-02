@@ -7,8 +7,7 @@ pub mod delivery_sweep;
 pub mod dispatch;
 pub mod lost_notice;
 pub mod queue_commit;
-#[path = "../../discord/receive.rs"]
-pub mod receive;
+pub mod queue_effects;
 pub mod start;
 #[cfg(unix)]
 pub use crate::services::chat::input::busy_send::acp_steer::offer_seat;
@@ -35,8 +34,6 @@ pub use dispatch::{
     IntakeOrigin, IntakeSubmission, SourceDisposition, dispatch_live_text_intake,
     finish_nonlocal_attachment_admission,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use receive::{handle_command_panel, handle_event};
 pub use start::IntakeRequest;
 #[cfg(any(test, feature = "test-support"))]
 pub use start::set_hosted_tui_promote_busy_for_tests;

@@ -1231,7 +1231,13 @@ async fn release_during_answer(case: Release) {
             "message":{"role":"user","content":text}})]);
         let received = async || owned_receipts(&owner, &id).await == ["ask"];
         wait_for("Discord input received", received).await;
-        api.delete_thread(&shared, child, parent).await;
+        api.delete_thread(
+            &shared,
+            child,
+            parent,
+            crate::services::chat::terminal::relay_e2e::gateway_receive,
+        )
+        .await;
         append(&[
             json!({"type":"assistant","uuid":"mid","sessionId":session,"apiBlockIndex":0,
             "message":{"id":"mid","role":"assistant","stop_reason":null,
@@ -1262,7 +1268,13 @@ async fn release_during_answer(case: Release) {
     native_boot(&shared);
     start_child_writer(&shared, child).await;
     if delete_in_window {
-        api.delete_thread(&shared, child, parent).await;
+        api.delete_thread(
+            &shared,
+            child,
+            parent,
+            crate::services::chat::terminal::relay_e2e::gateway_receive,
+        )
+        .await;
     }
     assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
 
