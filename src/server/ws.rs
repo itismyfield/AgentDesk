@@ -418,4 +418,49 @@ mod dashboard_relay_tests {
         writer.close().await;
         db.drop().await;
     }
+
+    #[tokio::test]
+    async fn failed_and_recovered_routine_runs_reach_the_socket_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let bus = new_broadcast();
+        let mut socket = connect(&bus, "").await;
+        crate::server::dashboard_events::spawn(&pool, bus);
+        assert_resync(&mut socket, "listener_reconnected").await;
+        sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('routine', 's', 'n')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        for (run, outcome, announced) in [
+            ("first", "failed", true),
+            ("second", "succeeded", true),
+            ("third", "succeeded", false),
+        ] {
+            sqlx::query("INSERT INTO routine_runs (id, routine_id) VALUES ($1, 'routine')")
+                .bind(run)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE routine_runs SET status = $2 WHERE id = $1")
+                .bind(run)
+                .bind(outcome)
+                .execute(&pool)
+                .await
+                .unwrap();
+            if announced {
+                assert_eq!(
+                    next(&mut socket).await["data"],
+                    json!({"topic": "routine", "id": "routine", "project_id": null,
+                           "op": "updated", "revision": null, "hint": null}),
+                    "{run}"
+                );
+            }
+        }
+        let request = ask(&mut pool.acquire().await.unwrap()).await;
+        assert_eq!(next(&mut socket).await["data"]["id"], json!(request));
+
+        pool.close().await;
+        db.drop().await;
+    }
 }

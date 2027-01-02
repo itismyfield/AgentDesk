@@ -30,9 +30,10 @@ pub(in crate::server) enum Topic {
     MyTask,
     User,
     Turn,
+    Routine,
 }
 
-const TOPICS: usize = Topic::Turn as usize + 1;
+const TOPICS: usize = Topic::Routine as usize + 1;
 
 pub(in crate::server) type Topics = &'static [Topic];
 
@@ -48,6 +49,7 @@ impl Topic {
             "my_task" => Self::MyTask,
             "user" => Self::User,
             "turn" => Self::Turn,
+            "routine" => Self::Routine,
             _ => return None,
         })
     }
