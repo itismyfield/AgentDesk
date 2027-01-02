@@ -1203,7 +1203,7 @@ esac
         )
         .await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-        let _runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
+        let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
         let bot = card_bot(&registry).await;
         let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
         remote_tool(dir);
@@ -1236,11 +1236,35 @@ esac
             .as_str()
             .unwrap()
             .to_owned();
+        let lock = std::fs::File::create(dir.join("runtime/deploy-release.lock")).unwrap();
+        lock.try_lock().unwrap();
         assert_eq!(active(&app).await, 1);
-
+        let blocked = post_card(&app, card_request(false)).await;
+        assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(json_body(blocked).await["error"], "handoff_restart_pending");
         let (status, opened) = open_card(&app, &id).await;
+        drop(lock);
         assert_eq!(status, StatusCode::OK, "{opened}");
         assert_eq!(std::fs::read_to_string(dir.join("space")).unwrap(), "open");
+
+        let pending = dir.join("restart_pending");
+        std::fs::write(&pending, b"nonce=fixture\n").unwrap();
+        let (status, refused) = open_card(&app, &id).await;
+        std::fs::remove_file(&pending).unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+        assert_eq!(refused["error"], "handoff_restart_pending");
+
+        runtime
+            .restart
+            .restart_pending
+            .store(true, std::sync::atomic::Ordering::Release);
+        let (status, refused) = open_card(&app, &id).await;
+        runtime
+            .restart
+            .restart_pending
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+        assert_eq!(refused["error"], "handoff_restart_pending");
 
         drop(app);
         let app = serve();
