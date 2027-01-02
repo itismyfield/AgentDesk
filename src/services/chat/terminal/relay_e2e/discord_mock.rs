@@ -19,6 +19,7 @@ type AdmissionProbe =
 pub const CHANNEL_ID: u64 = 940_487_400_000_001;
 pub const USER_ID: u64 = 940_487_400_000_002;
 pub const GUILD_ID: u64 = 940_487_400_000_009;
+pub const NON_OWNER_USER_ID: u64 = 940_487_400_000_010;
 const FIRST_RESPONSE_MESSAGE_ID: u64 = 940_487_400_000_021;
 
 #[derive(Clone, Debug)]
@@ -67,6 +68,8 @@ pub enum NoteAnswer {
 pub struct DiscordMockState {
     pub decision_fixture: Arc<Mutex<Option<DecisionFixture>>>,
     pub decision_calls: Arc<AtomicUsize>,
+    pub decision_first_text_calls: Arc<AtomicUsize>,
+    pub decision_inputs: Arc<Mutex<Vec<String>>>,
     nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub local_note_posts: Arc<AtomicUsize>,
@@ -105,6 +108,7 @@ pub struct DiscordMockState {
     pub(super) delete_error: Arc<Mutex<Option<(StatusCode, u32)>>>,
     pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     pub(super) extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
+    pub(super) extra_users: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(super) threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
     pub accept_started: Arc<Notify>,
     pub release_accept: Arc<Notify>,
@@ -130,6 +134,8 @@ impl DiscordMockState {
         Self {
             decision_fixture: Arc::default(),
             decision_calls: Arc::default(),
+            decision_first_text_calls: Arc::default(),
+            decision_inputs: Arc::default(),
             nonces: Arc::default(),
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
             local_note_posts: Arc::new(AtomicUsize::new(0)),
@@ -168,6 +174,7 @@ impl DiscordMockState {
             delete_error: Arc::default(),
             seeded: Arc::new(Mutex::new(std::collections::HashMap::new())),
             extra_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            extra_users: Arc::new(Mutex::new(std::collections::HashSet::new())),
             threads: Arc::new(Mutex::new(std::collections::HashMap::new())),
             accept_started: Arc::default(),
             release_accept: Arc::default(),
@@ -352,6 +359,13 @@ impl DiscordMockState {
             .lock()
             .expect("allowed channels")
             .insert(channel_id);
+    }
+
+    pub fn allow_user(&self, user_id: u64) {
+        self.extra_users
+            .lock()
+            .expect("allowed users")
+            .insert(user_id);
     }
 
     pub fn allow_guild_channel(&self, channel: u64, name: &str) {
@@ -619,6 +633,14 @@ impl DiscordMockState {
     }
 }
 
+pub fn decision_request_has_first_text(body: &Value) -> bool {
+    body.pointer("/input/0/text")
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|context| context.get("첫 글").cloned())
+        .is_some_and(|first| !first.is_null() && first.as_str() != Some(""))
+}
+
 async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
     let path = request.uri().path();
@@ -652,7 +674,26 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 state.reject("unexpected decision fixture question".into());
                 return StatusCode::BAD_REQUEST.into_response();
             }
-            state.decision_calls.fetch_add(1, Ordering::SeqCst);
+            let has_first_text = decision_request_has_first_text(&body);
+            let total = state.decision_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let with_first_text = if has_first_text {
+                state
+                    .decision_first_text_calls
+                    .fetch_add(1, Ordering::SeqCst)
+                    + 1
+            } else {
+                state.decision_first_text_calls.load(Ordering::SeqCst)
+            };
+            if let Some(input) = body.pointer("/input/0/text").and_then(Value::as_str) {
+                state.decision_inputs.lock().unwrap().push(input.to_owned());
+            }
+            state.record(json!({
+                "decision_fixture": {
+                    "calls": total,
+                    "with_first_text": with_first_text,
+                    "has_first_text": has_first_text,
+                }
+            }));
             return match fixture {
                 DecisionFixture::Answer => Json(json!({"answers":{"q":{
                     "type":"choice","choice":"중","confidence":1.0,
@@ -1084,6 +1125,9 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         }
         if user == USER_ID || state.events.lock().unwrap().is_none() {
             return Json(discord_user_json(USER_ID, "queue-user", false)).into_response();
+        }
+        if state.extra_users.lock().unwrap().contains(&user) {
+            return Json(discord_user_json(user, "other-user", false)).into_response();
         }
     }
 
