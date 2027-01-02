@@ -689,7 +689,8 @@ async fn resume_thread(fault: Option<StartFault>) {
     );
     let ((), writer) = tokio::join!(worker, writer);
     let runs = world.runs(&item).await;
-    assert_eq!(runs.len(), 2);
+    let adapter_missing = matches!(fault, Some(StartFault::Adapter));
+    assert_eq!(runs.len(), if adapter_missing { 3 } else { 2 });
     assert_eq!(runs[1]["evidence"]["thread_id"], thread);
     let writer = writer.unwrap();
     if matches!(fault, Some(StartFault::LocalParentEngine)) {
@@ -697,7 +698,7 @@ async fn resume_thread(fault: Option<StartFault>) {
         world.site.close().await;
         return;
     }
-    if matches!(fault, Some(StartFault::Adapter)) {
+    if adapter_missing {
         let why = crate::services::agy_acp::MISSING_ADAPTER;
         assert_eq!(runs[1]["outcome"], "errored");
         assert_eq!(runs[1]["evidence"]["error"], why);

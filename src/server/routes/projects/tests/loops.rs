@@ -207,6 +207,13 @@ async fn check_lane(provider: &str, output: &str) {
         assert_eq!(done["outcome"], "errored");
         let review = world.turn().await;
         assert!(review.origin.starts_with("project-limit:"));
+        let handed = world
+            .until(&review.run(), "run", |run| {
+                run["evidence"]["limit_review"]["sent"] == true
+            })
+            .await;
+        assert_eq!(handed["target_run_id"], done["id"]);
+        assert_eq!(handed["evidence"]["limit_review"]["origin"], review.origin);
         assert!(
             review
                 .prompt
@@ -2329,13 +2336,23 @@ async fn a_finished_tree_goes_once_a_branch_keeps_its_work_and_comes_back_pg() {
         sweep(world.site.pool.clone()).await.unwrap();
         assert!(path.join("draft").is_file());
     }
-    let kept = "SELECT (SELECT count(*) FROM project_events WHERE kind = 'worktree_kept'),
-                       (SELECT count(*) FROM message_outbox)";
-    let kept: (i64, i64) = sqlx::query_as(kept)
+    let kept = async || {
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM project_events WHERE kind = 'worktree_kept'),
+                    count(*), count(*) FILTER (WHERE reason_code = 'project_item'
+                        AND session_notice->>'kind' = 'paused' AND session_notice->>'reason' = '취소')
+             FROM message_outbox",
+        )
         .fetch_one(&world.site.pool)
         .await
         .unwrap();
-    assert_eq!(kept, (1, 0));
+        (counts == (1, 1, 1))
+            .then_some(())
+            .ok_or_else(|| format!("{counts:?}"))
+    };
+    poll_within(kept, WAIT_CAP, "only the cancellation is announced")
+        .await
+        .unwrap();
 
     git(&tree, "add draft");
     git(&tree, "commit -m draft");
