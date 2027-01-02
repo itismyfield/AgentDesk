@@ -7488,7 +7488,8 @@ async fn answer_card_fixture(content: &str, question: &str, choices: &[&str]) ->
     let token = answer_token(8);
     let mut original = message();
     original["content"] = json!(content);
-    original["flags"] = json!(super::super::http::NO_LINK_PREVIEWS.bits());
+    original["flags"] =
+        json!(super::super::http::link_preview_flags(Some(ChannelId::new(42))).bits());
     mock.lock().unwrap().originals.push(original);
     let start = chrono::Utc::now() - chrono::Duration::minutes(1);
     let pending = auto::snapshot(&[], None, start);
@@ -7530,6 +7531,8 @@ async fn answer_card_fixture(content: &str, question: &str, choices: &[&str]) ->
 #[cfg(unix)]
 #[test]
 fn answer_button_click_keeps_body_and_shows_choice_in_place_pg() {
+    use adk_runtime::services::session_host::surface_policy::{Relation, force_relation_for_test};
+
     crate::config::snapshot_reader_support::isolated(|| {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -7540,14 +7543,20 @@ fn answer_button_click_keeps_body_and_shows_choice_in_place_pg() {
                 use crate::services::chat::terminal::relay_e2e::discord_mock;
                 let mut config = crate::config::Config::default();
                 config.agents = serde_yaml::from_str(
-                    "[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41'}}}]",
+                    "[{id: relay, name: Relay, provider: claude, link_previews: true, channels: {claude: {id: '41'}}}]",
                 )
                 .unwrap();
                 crate::config_live_reload::install(config);
+                let _relation = force_relation_for_test(42, Relation::Child { parent: 41 });
                 let question = "지금 바로 진행할까요?";
-                let body = format!("작업 계획을 정리했어요.\n{question}\n-# ⏱️ 2초");
+                let body = format!("작업 계획 https://example.test/article\n{question}\n-# ⏱️ 2초");
                 let f =
                     answer_card_fixture(&body, question, &["지금 할게요", "나중에 할게요"]).await;
+                let assert_previews = || {
+                    let flags = f.mock.lock().unwrap().originals[0]["flags"].as_u64().unwrap();
+                    assert_eq!(flags & super::super::http::NO_LINK_PREVIEWS.bits(), 0);
+                };
+                assert_previews();
                 let shared =
                     crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
                         Some(f.pool.clone()),
@@ -7594,10 +7603,12 @@ fn answer_button_click_keeps_body_and_shows_choice_in_place_pg() {
                                 f.mock.lock().unwrap().originals[0]["content"],
                                 format!("{body}\n-# 보내는 중: 지금 할게요")
                             );
+                            assert_previews();
                             release.notify_one();
                         };
                         let (handled, ()) = tokio::join!(component(&ctx, &click, &data), watch);
                         assert!(handled.unwrap());
+                        assert_previews();
                         {
                             let mut m = f.mock.lock().unwrap();
                             assert!(m.sent.is_empty());
