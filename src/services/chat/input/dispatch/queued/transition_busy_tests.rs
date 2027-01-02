@@ -1046,7 +1046,7 @@ async fn remote_login_wait_survives_catch_up_without_local_retry_or_delay_card_p
     let row = promote_and_receive(&f, id).await;
     let peer = f.shared.mailbox(f.channel);
     assert_eq!(
-        peer.v2_request(move |slot| slot.as_mut().unwrap().wait_for_login(message.get()))
+        peer.v2_request(move |slot| slot.as_mut().unwrap().wait_for_login(message.get(), 0))
             .await
             .unwrap(),
         Some(false)
