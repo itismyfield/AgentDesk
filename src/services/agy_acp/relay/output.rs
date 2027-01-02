@@ -421,6 +421,19 @@ impl TurnOutput {
         self.spans(Some(started_ms), true)
     }
 
+    pub fn running_tool(&self) -> Option<(String, Option<i64>)> {
+        self.activity.iter().rev().find_map(|(_, activity)| {
+            let Activity::Tool(id) = activity else {
+                return None;
+            };
+            let tool = self.tools.get(id)?;
+            (tool.visible() && !tool_ended(tool.recorded_status)).then(|| {
+                let name = class(tool.card_name().unwrap_or("Tool").trim());
+                (name, tool.observed_ms)
+            })
+        })
+    }
+
     fn spans(&self, started_ms: Option<i64>, visible_only: bool) -> Vec<RecordedToolSpan> {
         self.activity
             .iter()

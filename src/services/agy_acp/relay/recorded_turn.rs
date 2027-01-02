@@ -487,7 +487,7 @@ impl TurnDisplay {
         token_hash: &str,
         gate: &OwnershipGate,
         view: impl FnOnce(
-            crate::services::tui_o::store::agy_delivery::TranscriptSource,
+            crate::services::tui_o::store::agy_delivery::OpenTranscript,
             &output::RecordedPrompt,
             u64,
         ) -> Result<Option<T>, String>,
@@ -514,7 +514,7 @@ impl TurnDisplay {
         else {
             return Ok(None);
         };
-        let identity = SessionIdentity::parse(&source.session_key);
+        let identity = SessionIdentity::parse(&source.0.session_key);
         if !identity.is_some_and(|identity| {
             if !identity.namespaced {
                 return self.owner.is_some();
@@ -4185,7 +4185,11 @@ for line in sys.stdin:
         println!("forced={forced} seconds={seconds:.2} shown={}", shown.len());
         assert!(seconds > 9.0);
         assert_eq!(shown[shown.len() - 1].1, pieces(200));
-        assert!(shown.len() > 150, "only {} updates shown", shown.len());
+        assert!(
+            forced * 2 < shown.len(),
+            "{forced} saves for {} updates",
+            shown.len()
+        );
         assert!((forced as f64) < 10.0 * seconds, "{forced} in {seconds}s");
     }
 

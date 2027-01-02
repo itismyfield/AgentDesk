@@ -58,7 +58,7 @@ pub(in crate::services::chat) fn running_transcript(
     String,
 > {
     use crate::services::agy_acp::relay::launch::recorded_state_for;
-    use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView};
+    use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView, TurnOrigin};
 
     let Some(display) = recorded_state_for(channel, provider) else {
         return Ok(None);
@@ -77,6 +77,7 @@ pub(in crate::services::chat) fn running_transcript(
         None => gate,
     };
     display.read_transcript(&root, token_hash, gate, |source, prompt, revision| {
+        let (source, inputs) = source;
         let Some(started) = replay::transcript_start(&source)
             .or_else(|| prompt.accepted_ms.and_then(DateTime::from_timestamp_millis))
         else {
@@ -91,6 +92,8 @@ pub(in crate::services::chat) fn running_transcript(
             channel_id: Some(channel.to_string()),
             provider: Some(provider.into()),
             user_message: source.user_text,
+            input_origin_ids: inputs,
+            origin: source.person_wrote.then_some(TurnOrigin::Human),
             assistant_message: render_body(&prompt.output, Default::default()).body,
             created_at: started.to_rfc3339(),
             events: serde_json::to_value(&events).map_err(|err| err.to_string())?,
@@ -102,6 +105,40 @@ pub(in crate::services::chat) fn running_transcript(
             source.channel_name,
         )))
     })
+}
+
+#[derive(Default)]
+pub(super) struct ToolNotice(Option<(String, Option<i64>)>);
+
+impl ToolNotice {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+    pub(super) async fn announce(&mut self, pool: &sqlx::PgPool, prompt: &RecordedPrompt) {
+        let running = prompt.output.running_tool();
+        if prompt.terminal.is_some() || self.0 == running {
+            return;
+        }
+        let key = prompt.ownership().0;
+        let (channel, nonce) = (key.destination.get(), key.nonce.to_string());
+        let turn_id = crate::db::turns::discord_turn_id(channel, key.id.get());
+        let started_at = (running.as_ref())
+            .and_then(|(_, at)| DateTime::from_timestamp_millis((*at)?))
+            .map(|at| at.to_rfc3339());
+        let channel_id = channel.to_string();
+        let sent = crate::db::dispatched_sessions::recorded_turn::announce_tool_pg(
+            pool,
+            (&channel_id, &nonce),
+            &turn_id,
+            (running.as_ref().map(|(name, _)| name.as_str()), started_at),
+        );
+        match tokio::time::timeout(Self::LIMIT, sent).await {
+            Ok(Ok(())) => self.0 = running,
+            Ok(Err(error)) => {
+                tracing::warn!(channel_id = channel, %error, "running tool not announced");
+            }
+            Err(_) => tracing::warn!(channel_id = channel, "running tool notice timed out"),
+        }
+    }
 }
 
 pub(super) async fn delegation_progress(

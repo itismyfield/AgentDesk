@@ -1,10 +1,10 @@
 # Test Authoring Policy
 
-꼭 필요한 시험만 쓴다 — 6범주(① 실제 사고·이슈 RED→GREEN 회귀 ② 전달 보장 불변식(유실·중복·custody·outbox), 불변식마다 대표 1~2 ③ DB migration·스키마·데이터 삭제 경로 ④ 보안·인증 경계 ⑤ 외부 계약(HTTP API·CLI 출력·설정 파싱) ⑥ E2E·smoke). 그 밖(내부 helper 단위·문자열·포맷·값만 바꾼 반복·legacy)은 쓰지 않는다.
-리뷰는 6범주 밖 새 시험을 P2로 센다.
+검증은 기존 시험과 실제 실행으로 한다. 새 시험은 ① 실제로 난 고장의 재발 방지(RED→GREEN)와 ② 깨지면 데이터·메시지·권한을 잃는 약속에만 하나씩 쓴다. 문구·내부 구조·값만 바꾼 반복에는 쓰지 않는다.
+PR 본문에 새 시험마다 `<시험 이름>: <이게 없으면 놓치는 실제 고장>`을 한 줄로 적는다. 못 적는 시험은 지워야 머지한다. 리뷰는 그 줄이 없거나 기준 밖인 새 시험을 P1로 세고, 고치는 방법은 삭제다.
 시험이 깨지면 기대값만 바꿔 통과시키지 말고, 그 시험이 평가하려던 불변식·결함을 evidence에 TEST_INTENT 한 줄로 쓴 뒤 코드를 고치거나 단언을 결과 수준으로 고치거나 지운다.
 
-A test inside the six categories must survive a rewrite with the same behavior;
+A test that meets this bar must survive a rewrite with the same behavior;
 one that would break (change detector, tautology) is not written.
 
 ## Rules
@@ -21,13 +21,14 @@ one that would break (change detector, tautology) is not written.
 4. Name tests and files after behavior (`queued_followup_survives_restart`).
    Issue and stage numbers (`_7441`, `s2a_`, `f4r2_`) belong in PRs and commits.
    Rename an existing test only while changing it for another reason.
-5. Category ② covers restart, loss, duplication, exactly-once, ordering, crash
-   replay and server↔lane receipts; ⑤ includes API DTOs and the Discord output
-   boundary. Internal module state and format helpers are outside. When
-   cleaning up kept tests, only merge them into tables.
+5. Kind ② covers restart, loss, duplication, exactly-once, ordering, crash
+   replay, server↔lane receipts, DB migration and deletion, and auth. API DTOs
+   and the Discord output boundary count only when breaking them loses data,
+   messages or permissions. Internal module state and format helpers are
+   outside. When cleaning up kept tests, only merge them into tables.
 6. Variants that differ only by channel, provider, flag or value are one
    table-driven test.
-7. Category ① needs a defect that actually reproduced (RED before the fix,
+7. Kind ① needs a defect that actually reproduced (RED before the fix,
    GREEN after), once, at the owning boundary. No defensive tests for states no
    caller can produce.
    Count a RED only when the test fails on its own assertion, not on a panic in
@@ -50,9 +51,9 @@ one that would break (change detector, tautology) is not written.
     environment value, configuration or global test state must acquire the
     existing lock before setting the root (use
     `TestRuntimeRootGuard::with_env_lock` or `with_isolated_config`).
-12. Added test lines do not exceed changed production lines unless the PR
-    states why (a category ① defect, a replaced guard). A rule 8 exception
-    needs coordinator approval.
+12. Added test lines may exceed changed production lines only when every new
+    test has its line in the PR body; a general reason is not enough. A rule 8
+    exception needs coordinator approval.
 13. Every wait in a test goes through the capped helpers in `test_support::wait`
     (`join_within`, `recv_within`, `await_within`, default cap `WAIT_CAP`; a
     longer cap is an explicit argument). The cap bounds a cooperative wait; a

@@ -43,7 +43,7 @@ const options = () => ({
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
-const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, tasks: [] as TaskState[], items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
+const server = { stop: null as Project["control"] | null, stopReason: undefined as string | undefined, folders: {} as Record<string, string>, folderDenied: null as string | null, graphDenied: null as string | null, editDenied: null as string | null, timeline: null as object[] | null, tasks: [] as TaskState[], items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, previous: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null, aiHold: null as Promise<void> | null, aiReply: null as Reply | null };
 let calls: Call[] = [];
 let root: Root;
 let container: HTMLDivElement;
@@ -72,6 +72,16 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
       { ...item, id: "asked", title: "물어본 일감", first_at: at(170), last_at: at(50), runs: [{ ...run(1, 170, 50), decision: true }] },
       { ...item, id: "quiet", title: "시작 전 일감", first_at: null, last_at: null, runs: [] }] }];
   }
+  if (url === "/api/workspaces") return [200, { workspaces: [{ id: "agentdesk", name: "AgentDesk", order: 0, project_count: 1, decision_agent: "build", nodes: ["studio", "laptop"], worktree_dirs: server.folders, tools: [] }] }];
+  if (url === "/api/workspaces/agentdesk") {
+    if (server.folderDenied) return [422, { error: server.folderDenied, context: { reason: "worktree_dir_unusable" } }];
+    for (const [node, dir] of Object.entries<string | null>(body.worktree_dirs)) {
+      const { [node]: _, ...rest } = server.folders;
+      server.folders = dir === null ? rest : { ...rest, [node]: dir };
+    }
+    return [200, { id: "agentdesk", worktree_dirs: server.folders }];
+  }
+  if (url === "/api/cluster/nodes") return [200, { cluster: { enabled: true, local_instance_id: "studio" }, nodes: [{ instance_id: "studio", hostname: "Studio Mac", capabilities: {} }], session_owner_error: null }];
   if (url === "/api/projects") return [200, { projects: [project()], next_cursor: null }];
   if (url === "/api/projects/p1") return [200, { project: project() }];
   if (url === "/api/projects/p1/items") {
@@ -81,7 +91,7 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
   if (url.startsWith("/api/projects/p1/items/")) {
     await server.hold;
     const item = server.items.find((known) => url.endsWith(`/${known.id}`));
-    return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], ...server.detail } }] : [404, { error: "none" }];
+    return item ? [200, { item: { ...item, body: "", acceptance: [], stages: [], depends_on: [], children: [], ...server.detail } }] : [404, { error: "none" }];
   }
   if (url === "/api/projects/pipeline/draft") {
     await server.aiHold;
@@ -131,7 +141,7 @@ const show = (connected = true, entry = "/projects?id=p1", language: "ko" | "en"
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
   calls = [];
-  Object.assign(server, { stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, tasks: [], items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
+  Object.assign(server, { folders: { studio: "/Volumes/Work/trees" }, folderDenied: null, stop: null, stopReason: undefined, graphDenied: null, editDenied: null, timeline: null, tasks: [], items: [projectItemFixture({ id: "a" }), projectItemFixture({ id: "b" })], stages: stages(), previous: stages(), revision: 3, detail: {}, fails: "", put: null, hold: null, aiHold: null, aiReply: null });
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
@@ -949,4 +959,75 @@ it("ignores an earlier response after explicit discard and a new request", async
   expect(card("new").textContent).toContain("새 단계");
   expect(container.textContent).not.toContain("늦은 응답");
   expect(calls.filter(c => c.method === "PUT")).toHaveLength(0);
+});
+
+const folder = (node: string) => container.querySelector<HTMLElement>(`[data-folder-node="${node}"]`)!;
+const write = (node: string, text: string) => act(async () => {
+  const input = folder(node).querySelector("input")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const press = async (node: string, name: string) => {
+  await act(async () => [...folder(node).querySelectorAll("button")].find((item) => item.textContent === name)!.click());
+  await settle();
+};
+const openFolders = async (language: "ko" | "en" = "ko") => {
+  await show(true, "/projects?view=folders", language);
+  await settle();
+};
+
+it("shows each computer's work folder and when a new one applies", async () => {
+  await show(true, "/projects");
+  await settle();
+  await tab("작업 폴더");
+  await settle();
+  expect(folder("studio").textContent).toContain("Studio Mac지금 위치 · /Volumes/Work/trees");
+  expect(folder("laptop").textContent).toContain("laptop지금 위치 · 기본 위치");
+  expect(folder("laptop").textContent).not.toContain("기본값으로 되돌리기");
+  expect(container.textContent).toContain("바꾼 위치는 새 일감부터 써요.");
+});
+
+it("changes one computer's work folder and returns it to the default", async () => {
+  await openFolders();
+  const sent = () => calls.filter(({ method }) => method === "PATCH").map(({ path, body }) => [path, body]);
+  await write("laptop", "/mnt/trees");
+  await press("laptop", "저장");
+  expect(sent()).toEqual([["/api/workspaces/agentdesk", { worktree_dirs: { laptop: "/mnt/trees" } }]]);
+  expect(folder("laptop").textContent).toContain("지금 위치 · /mnt/trees");
+  expect(folder("studio").textContent).toContain("/Volumes/Work/trees");
+  await press("laptop", "기본값으로 되돌리기");
+  expect(sent()[1]).toEqual(["/api/workspaces/agentdesk", { worktree_dirs: { laptop: null } }]);
+  expect(folder("laptop").textContent).toContain("지금 위치 · 기본 위치");
+  expect(folder("laptop").querySelector("input")!.value).toBe("");
+});
+
+it("keeps what was typed next to the server's reason when a work folder is refused", async () => {
+  await openFolders();
+  server.folderDenied = "studio: 폴더를 찾지 못했어요. 디스크 연결과 경로를 확인해 주세요";
+  await write("studio", "/Volumes/Gone/trees");
+  await press("studio", "저장");
+  const input = folder("studio").querySelector("input")!;
+  expect(input.value).toBe("/Volumes/Gone/trees");
+  expect(document.getElementById(input.getAttribute("aria-describedby")!)!.textContent).toBe(server.folderDenied);
+  expect(folder("studio").textContent).toContain("지금 위치 · /Volumes/Work/trees");
+  expect(folder("laptop").textContent).not.toContain("찾지 못했어요");
+});
+
+it("shows work folders in English", async () => {
+  await openFolders("en");
+  expect(folder("studio").textContent).toContain("Current location · /Volumes/Work/trees");
+  expect(folder("studio").textContent).toContain("SaveReset to default");
+  expect(folder("laptop").textContent).toContain("Current location · Default");
+  expect(container.textContent).toContain("A new location applies to new items.");
+  expect(container.querySelector(".grid")!.textContent).not.toMatch(/[가-힣]/);
+});
+
+it("shows the server's reason on an item that waits for its work folder", async () => {
+  const text = "외장 디스크를 기다려요";
+  server.items = [projectItemFixture({ id: "a", status: "ready", pending: { reason: "work_disk", stage: "implement", text } })];
+  client.clear();
+  await show(true, "/projects?id=p1&item=a");
+  await settle();
+  expect(container.querySelector('[data-board-card="a"]')!.textContent).toContain(text);
+  expect(document.querySelector('[data-testid="item-why"]')!.textContent).toContain(text);
 });
