@@ -127,6 +127,130 @@ pub async fn result_due<'e>(db: impl sqlx::PgExecutor<'e>, id: Uuid) -> Result<b
     .await
 }
 
+macro_rules! blocking_wait {
+    () => {
+        "r.blocking AND r.closed_at IS NULL AND r.forum_deleted_at IS NULL
+         AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+         AND r.scope = p.place AND p.state = 'disabled' AND p.deleted_at IS NULL
+         AND p.started_at BETWEEN clock_timestamp() - INTERVAL '24 hours'
+                              AND clock_timestamp() - INTERVAL '10 minutes'
+         AND NOT EXISTS (SELECT 1 FROM decision_input_events e WHERE e.request_id = r.request_id)
+         AND ((r.stage_run_id IS NULL AND NOT r.record_only) OR EXISTS (
+             SELECT 1 FROM stage_runs s JOIN project_items i ON i.uid=s.item_uid
+             JOIN projects j ON j.id=i.project_id
+             WHERE s.id=r.stage_run_id AND s.state <> 'settled' AND s.revoked_at IS NULL
+               AND s.executor->>'type'='decision' AND jsonb_typeof(s.input->'ask')='object'
+               AND i.status='needs_decision' AND i.released_at IS NULL
+               AND j.status='active' AND j.control='running' AND j.control_epoch=s.control_epoch))"
+    };
+}
+
+pub async fn blocking_due(pool: &PgPool, id: Uuid, place: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM decision_requests r JOIN decision_publications p USING (request_id)
+         WHERE r.request_id=$1 AND p.place=$2 AND ", blocking_wait!(),
+        " AND NOT EXISTS (SELECT 1 FROM decision_followups f
+                           WHERE f.request_id=r.request_id AND f.kind='imessage'))"
+    ))
+    .bind(id)
+    .bind(place)
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn claim_blocking(
+    pool: &PgPool,
+    id: Uuid,
+    place: &str,
+    body_sha256: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    lock_request(&mut tx, id).await?;
+    let claimed = sqlx::query_scalar(concat!(
+        "INSERT INTO decision_followups (followup_id, request_id, place, kind, idempotency_key,
+             body_sha256, send_status, send_reason)
+         SELECT $3, r.request_id, p.place, 'imessage', 'blocking-unanswered-1',
+                $4, 'uncertain', 'delivery_unconfirmed'
+         FROM decision_requests r JOIN decision_publications p USING (request_id)
+         WHERE r.request_id=$1 AND p.place=$2 AND ", blocking_wait!(),
+        " ON CONFLICT DO NOTHING RETURNING followup_id"
+    ))
+    .bind(id)
+    .bind(place)
+    .bind(Uuid::new_v4())
+    .bind(body_sha256)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(claimed)
+}
+
+pub async fn lock_blocking(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    place: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "SELECT 1 FROM projects j JOIN project_items i ON i.project_id=j.id
+         JOIN stage_runs s ON s.item_uid=i.uid JOIN decision_requests r ON r.stage_run_id=s.id
+         WHERE r.request_id=$1 FOR SHARE OF j,i,s",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    lock_request(tx, id).await?;
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM decision_requests r JOIN decision_publications p USING (request_id)
+         WHERE r.request_id=$1 AND p.place=$2 AND ", blocking_wait!(), ")"
+    ))
+    .bind(id)
+    .bind(place)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub async fn store_followup(
+    tx: &mut Transaction<'_, Postgres>,
+    (id, request): (Uuid, Uuid),
+    (kind, key): (&str, &str),
+    (body_sha256, reference): (&str, Option<&str>),
+    (outbox_id, place): (i64, &str),
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO decision_followups (followup_id, request_id, kind, idempotency_key,
+             body_sha256, reference_message_id, outbox_id, place)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id)
+    .bind(request)
+    .bind(kind)
+    .bind(key)
+    .bind(body_sha256)
+    .bind(reference)
+    .bind(outbox_id)
+    .bind(place)
+    .execute(&mut **tx)
+    .await
+    .map(drop)
+}
+
+pub async fn finish_blocking(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: Uuid,
+    (status, reason): (&str, &str),
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE decision_followups SET send_status=$2,send_reason=$3
+         WHERE followup_id=$1 AND kind='imessage'",
+    )
+    .bind(claim)
+    .bind(status)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await
+    .map(drop)
+}
+
 pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid>, sqlx::Error> {
     crate::db::postgres::shared_config::seed_decision_notices(pool).await?;
     sqlx::query_scalar(concat!(

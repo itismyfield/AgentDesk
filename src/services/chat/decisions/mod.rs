@@ -40,6 +40,8 @@ pub struct Ask {
     #[serde(default)]
     pub record_only: bool,
     #[serde(default)]
+    pub blocking: bool,
+    #[serde(default)]
     pub multiple: bool,
     pub provider_hint: Option<String>,
     pub recipient: Option<Recipient>,
@@ -187,6 +189,7 @@ async fn store_on(
     let direct = matches!(ask.recipient, Some(Recipient::Direct { .. }));
     items.extend(direct.then(|| json!({"dm_only": true})));
     items.extend(ask.multiple.then(|| json!({ "multiple": true })));
+    items.extend(ask.blocking.then(|| json!({"blocking": true})));
     let payload_sha256 = hex::encode(Sha256::digest(Value::Array(items).to_string()));
     let expires_at = match &campaign_wait {
         Some(wait) => blocked_until(tx, &json!(wait))
@@ -213,6 +216,7 @@ async fn store_on(
         options: &options,
         multiple: ask.multiple,
         record_only: ask.record_only,
+        blocking: ask.blocking,
         expires_at,
         campaign_wait: campaign_wait.as_ref(),
         recipient: ask.recipient(),

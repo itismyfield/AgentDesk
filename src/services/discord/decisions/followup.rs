@@ -233,6 +233,113 @@ pub async fn remind_unanswered(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     Ok(created)
 }
 
+pub(crate) fn blocking_payload(request: &requests::RequestRow) -> Option<String> {
+    let id = |id: &Option<String>| id.as_ref()?.parse::<u64>().ok().filter(|n| *n != 0);
+    let (guild, channel, message) = if request.place == "dm" {
+        (
+            "@me".to_owned(),
+            id(&request.dm_channel_id)?,
+            id(&request.dm_message_id)?,
+        )
+    } else {
+        (
+            id(&request.publication.guild_id)?.to_string(),
+            id(&request.publication.forum_thread_id)?,
+            id(&request.publication.forum_message_id)?,
+        )
+    };
+    let title = crate::domain::tool_summary::mask_prose(&request.title)
+        .replace(char::is_control, " ")
+        .replace(['\u{2028}', '\u{2029}'], " ");
+    (!title.trim().is_empty()).then(|| {
+        format!("{}\nhttps://discord.com/channels/{guild}/{channel}/{message}", title.trim())
+    })
+}
+
+type SendResult = (&'static str, &'static str);
+
+pub(crate) async fn dispatch_blocking<F>(
+    pool: &PgPool,
+    (request, claim): (Uuid, Uuid),
+    place: &str,
+    send: impl FnOnce() -> F,
+) -> Result<(), Error>
+where
+    F: std::future::Future<Output = SendResult>,
+{
+    let mut tx = pool.begin().await?;
+    let (status, reason) = if discussion::lock_blocking(&mut tx, request, place).await? {
+        tx.commit().await?;
+        let result = send().await;
+        tx = pool.begin().await?;
+        result
+    } else {
+        ("skipped", "decision_no_longer_waiting")
+    };
+    discussion::finish_blocking(&mut tx, claim, (status, reason)).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn send_blocking_imessage(
+    config: Option<&crate::config::decisions::BlockingImessage>,
+    recipient: Option<discord::UserId>,
+    body: Option<&str>,
+) -> SendResult {
+    let Some(recipient) = recipient else {
+        return ("failed", "recipient_not_allowed");
+    };
+    let Some(config) = config else {
+        return ("failed", "imessage_not_configured");
+    };
+    let Some(person) = config
+        .people_by_user_id
+        .get(&recipient.to_string())
+        .filter(|person| {
+            !person.trim().is_empty()
+                && !person.starts_with('-')
+                && !person.chars().any(char::is_control)
+        })
+    else {
+        return ("failed", "recipient_not_mapped");
+    };
+    let Some(body) = body else {
+        return ("failed", "decision_address_unavailable");
+    };
+    if !config.script.is_absolute() {
+        return ("failed", "imessage_script_not_configured");
+    }
+    use crate::services::process;
+    let mut command = tokio::process::Command::new("python3");
+    command
+        .arg(&config.script)
+        .args(["send", "--person", person.as_str(), "--text", body])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    process::configure_child_process_group(command.as_std_mut());
+    let Ok(mut child) = command.spawn() else {
+        return ("failed", "sender_unavailable");
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(75), child.wait()).await {
+        Ok(Ok(status)) => match status.code() {
+            Some(0) => ("sent", "delivered"),
+            Some(1) => ("failed", "sender_failed"),
+            Some(2) => ("failed", "sender_invalid_input"),
+            Some(4) => ("failed", "sender_not_configured"),
+            _ => ("uncertain", "delivery_unconfirmed"),
+        },
+        Ok(Err(_)) => ("failed", "sender_unavailable"),
+        Err(_) => {
+            if let Some(pid) = child.id() {
+                let _ = tokio::task::spawn_blocking(move || process::kill_pid_tree(pid)).await;
+            }
+            ("uncertain", "sender_timeout")
+        }
+    }
+}
+
 pub async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     if !discussion::lock_result_due(&mut tx, id).await? {
@@ -452,7 +559,8 @@ async fn post(
         .map_err(replied);
     }
     let pinged = ((pings || reminds) && publication::can_ping(&ctx.http, &request).await)
-        .then_some(audience.forum_recipient());
+        .then(|| audience.notification_recipient(request.blocking))
+        .flatten();
     let mut reservation;
     if reminds {
         reservation = pool.begin().await?;

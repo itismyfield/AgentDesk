@@ -32,7 +32,7 @@ def prepare(spec: dict) -> dict:
             internal.append(prefix + key)
         return value.strip()
 
-    request = {key: spec[key] for key in ("provider_hint", "idempotency_key", "record_only", "images", "recipient", "multiple") if key in spec}
+    request = {key: spec[key] for key in ("provider_hint", "idempotency_key", "record_only", "blocking", "images", "recipient", "multiple") if key in spec}
     multiple = spec.get("multiple") is True
     request.update(agent_id=field(spec, "agent_id", visible=False), ref=field(spec, "ref", visible=False))
     if spec.get("record_only") is not True or spec.get("target") is not None:

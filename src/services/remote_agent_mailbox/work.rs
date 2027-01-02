@@ -167,6 +167,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         options: &options,
         multiple: false,
         record_only: false,
+        blocking: false,
         expires_at: Some(due),
         campaign_wait: None,
         recipient: None,

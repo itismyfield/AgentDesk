@@ -187,17 +187,52 @@ async fn process_locked(
         if card.publication.publication != Disabled || card.post_deleted {
             return Ok(());
         }
-        let projected =
-            publication::project(pool, bots, &ctx.http, &card, audience.forum_recipient()).await;
+        let projected = publication::project(
+            pool,
+            bots,
+            &ctx.http,
+            &card,
+            audience.notification_recipient(card.blocking),
+        )
+        .await;
         if refresh {
             return projected;
         }
         if card.work_digest.is_some() {
             adk_runtime::services::remote_agent_mailbox::work::announce(pool, &card).await?;
-        } else if card.scan_due {
-            replies::catch_up(pool, &ctx.http, &card, audience).await?;
-            if place == "forum" {
-                followup::remind_unanswered(pool, id).await?;
+        } else {
+            let blocking_due = card.blocking && discussion::blocking_due(pool, id, place).await?;
+            if card.scan_due || blocking_due {
+                replies::catch_up(pool, &ctx.http, &card, audience).await?;
+                if place == "forum" && card.scan_due {
+                    followup::remind_unanswered(pool, id).await?;
+                }
+            }
+            if blocking_due {
+                let (logical, provider) = binding(pool, &card).await?;
+                let bound = registry.bound(logical, &provider).await?;
+                let body = followup::blocking_payload(&card);
+                let hash = super::project::settlement::digest(body.as_deref().unwrap_or_default());
+                if let Some(claim) = discussion::claim_blocking(pool, id, place, &hash).await? {
+                    let pool = pool.clone();
+                    tokio::spawn(async move {
+                        let send = || async {
+                            let recipient = Audience::of(&bound, &card)
+                                .await
+                                .and_then(|by| by.recipient);
+                            let config = crate::config::snapshot();
+                            let config = config
+                                .as_ref()
+                                .and_then(|c| c.discord.decisions.blocking_imessage.as_ref());
+                            followup::send_blocking_imessage(config, recipient, body.as_deref()).await
+                        };
+                        if let Err(error) =
+                            followup::dispatch_blocking(&pool, (id, claim), &card.place, send).await
+                        {
+                            tracing::warn!(%id, %error, "blocking decision alert status unavailable");
+                        }
+                    });
+                }
             }
         }
         projected

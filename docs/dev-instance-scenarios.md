@@ -240,6 +240,8 @@ EOF
 - **볼 것**: `POST /api/decisions`가 `201`과 `forum_thread_id`·`forum_message_id`를 돌려주고, `/decisions`의 `기다리는 결정` 목록에 `시험 화면 결정 카드 · Test Claude · 답을 기다리고 있어요`가 뜨는지 본다.
 - **자주 틀리는 점**: 목록 API는 `GET /api/decisions`(405)가 아니라 `GET /api/decision-inbox?status=all`이다. `POST /api/decisions`에 `X-AgentDesk-Decision-Owner`(64자리 16진수) 헤더가 빠지면 `400 decision_owner_required`, `ref`가 빠지면 `422`가 난다. 시험 때 세션을 깨우지 않으려면 `record_only: true`를 넣는다.
 
+- **막힌 결정 알림**: 승인된 시험 수신자와 모의 iMessage 발송기만 설정된 시험 서버에서, 같은 조용한 분류에 일반 결정과 `blocking: true` 결정을 올린다. 일반 결정은 멘션 없이, 막힌 결정은 수신자만 바로 멘션되는지 확인한다. 게시 뒤 10분 동안 선택도 의견도 없다면 모의 기록에 제목과 결정 포럼 또는 DM 주소만 한 번 남아야 한다. 다시 확인하거나 서버가 재시작해도 중복 발송하지 않는다. 답변·닫힘·해제·일반 기록 전용 결정은 알림 0건, 발송 실패·미확인도 재발송 0건인지 본다. 실제 문자 발송은 승인된 운영 수신자에게 배포 뒤 별도로 확인한다.
+
 ### 8. `home-mobile-shell` — 홈·내 작업·모바일 셸 (`/home`·`/my-tasks`)
 
 - **진입 방법**: 대시보드 `http://127.0.0.1:<port>/home`(단축키 `1`)과 `/my-tasks`(단축키 `3`)를 데스크톱과 모바일(390×844) 폭에서 연다.

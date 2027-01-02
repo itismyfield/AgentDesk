@@ -63,6 +63,14 @@ impl Audience {
         self.recipient.unwrap_or(self.owner)
     }
 
+    pub fn notification_recipient(&self, blocking: bool) -> Option<UserId> {
+        if blocking {
+            self.recipient
+        } else {
+            Some(self.forum_recipient())
+        }
+    }
+
     pub fn admits(&self, user: &discord::User) -> bool {
         !user.bot && (self.owner == user.id || self.recipient == Some(user.id))
     }
@@ -156,8 +164,11 @@ pub async fn publish(
     }
     let title: String = request.title.chars().take(100).collect();
     let channel = discord::ChannelId::new(forum.id);
-    let recipient = category_allows_ping(category, &config.quiet_categories)
-        .then_some(audience.forum_recipient());
+    let recipient = if request.blocking || category_allows_ping(category, &config.quiet_categories) {
+        audience.notification_recipient(request.blocking)
+    } else {
+        None
+    };
     let body = |row: &RequestRow| -> Result<Value, Error> {
         let parts = sections(row, recipient, "게시 준비 중");
         let mentions = discord::CreateAllowedMentions::new().users(recipient);
@@ -206,12 +217,13 @@ async fn publish_dm(
         Err(error) => return Err(error.into()),
     };
     let body = |row: &RequestRow| -> Result<Value, Error> {
-        let parts = sections(row, None, "게시 준비 중");
+        let pinged = row.blocking.then_some(recipient);
+        let parts = sections(row, pinged, "게시 준비 중");
         let message = layout(
             row,
             &parts,
             (handles, true),
-            discord::CreateAllowedMentions::new(),
+            discord::CreateAllowedMentions::new().users(pinged),
         )?;
         Ok(json!(message))
     };
@@ -536,7 +548,7 @@ pub async fn project(
     bots: &BotHandles,
     http: &discord::Http,
     request: &RequestRow,
-    recipient: discord::UserId,
+    recipient: Option<discord::UserId>,
 ) -> Result<(), Error> {
     let closed = request.lifecycle == Lifecycle::Closed;
     if !request.moderation_due || (closed && request.moderated_at.is_some()) {
@@ -581,7 +593,7 @@ async fn render(
     bots: &BotHandles,
     http: &discord::Http,
     request: &RequestRow,
-    recipient: discord::UserId,
+    recipient: Option<discord::UserId>,
 ) -> Result<discord::ChannelId, Error> {
     let mut sections = sections(request, None, &status(request));
     let dm = request.place == "dm";
@@ -590,7 +602,7 @@ async fn render(
     } else {
         &request.publication.forum_thread_id
     };
-    let prefix = mention(Some(recipient));
+    let prefix = mention(recipient);
     let revision = request.work_digest.as_ref().map(|_| {
         blake3::hash(sections.join("\n").as_bytes())
             .to_hex()
@@ -602,7 +614,7 @@ async fn render(
     {
         return parsed(channel);
     }
-    if !dm && can_ping(http, request).await {
+    if !dm && (request.blocking || can_ping(http, request).await) {
         sections[0].insert_str(0, &prefix);
     }
     let thread = if dm {
