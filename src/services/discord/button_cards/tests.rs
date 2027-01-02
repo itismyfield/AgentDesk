@@ -3854,6 +3854,7 @@ fn survey_answers_once_in_one_card() {
             }
             let early = await_within(early.wait_with_output(), WAIT_CAP).await;
             assert_eq!(answered(&early.unwrap()), [Value::Null; 0]);
+            desk.disabled(2).await;
             assert!(!desk.press(2, &card, 0).await);
             if parent.is_some() {
                 asks["tool_use_id"] = json!("q3");
