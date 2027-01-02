@@ -1,10 +1,38 @@
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    CODEX_FALLBACK_CONTEXT_WINDOW, ProviderCapabilities, ProviderCompactionAdapter,
-    ProviderDefaultBehavior, ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter,
-    StreamJsonDialectId,
+    CLAUDE_AUTH_CHECK, CODEX_AUTH_CHECK, CODEX_FALLBACK_CONTEXT_WINDOW, ProviderCapabilities,
+    ProviderCompactionAdapter, ProviderDefaultBehavior, ProviderExecutionAdapter, ProviderKind,
+    ProviderReadinessAdapter, StreamJsonDialectId,
 };
+
+pub const EFFORT_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CuratedModelAlias {
+    pub selector: &'static str,
+    pub label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelCatalogSource {
+    CuratedAndGatewayCache,
+    LocalModelsCache,
+    AcpRecordedOptions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuotaScope {
+    PerAuthProfile,
+    PerModel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EffortSpec {
+    pub static_levels: &'static [&'static str],
+    pub supports_ultra_probe: bool,
+    pub verify_on_model_change: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SessionFile {
@@ -110,10 +138,53 @@ pub struct ProviderDescriptor {
     pub launch_context_fallback: Option<LaunchContextFallback>,
     pub shared_knowledge_placement: SharedKnowledgePlacement,
     pub model_tiers: ModelTiers,
+    pub curated_models: &'static [CuratedModelAlias],
+    pub model_catalog_source: Option<ModelCatalogSource>,
+    pub model_catalog_excludes_unknown: bool,
+    pub effort_spec: EffortSpec,
+    pub quota_scope: QuotaScope,
+    pub login_check_argv: Option<&'static [&'static str]>,
+    pub doctor_check_id: &'static str,
 }
 
 pub const fn provider_catalog() -> &'static [ProviderDescriptor] {
     PROVIDER_CATALOG
+}
+
+pub fn default_channel_provider() -> ProviderKind {
+    provider_catalog()
+        .iter()
+        .find(|entry| entry.default_channel_provider)
+        .and_then(ProviderDescriptor::kind)
+        .expect("provider catalog must define a default channel provider")
+}
+
+pub fn curated_model_aliases_for_source(
+    source: ModelCatalogSource,
+) -> &'static [CuratedModelAlias] {
+    provider_catalog()
+        .iter()
+        .find(|entry| entry.model_catalog_source == Some(source))
+        .map_or(&[], |entry| entry.curated_models)
+}
+
+pub fn provider_auth_check_argv(binary: &str) -> Option<&'static [&'static str]> {
+    provider_catalog()
+        .iter()
+        .find(|entry| entry.capabilities.binary_name == binary)
+        .and_then(|entry| entry.login_check_argv)
+}
+
+impl ProviderKind {
+    pub fn doctor_check_id(&self) -> &'static str {
+        if !self.is_supported() {
+            return "provider_unsupported";
+        }
+        provider_catalog()
+            .iter()
+            .find(|entry| entry.id == self.as_str())
+            .map_or("provider_unsupported", |entry| entry.doctor_check_id)
+    }
 }
 
 const RETIRED_PROVIDER_IDS: &[&str] = &["gemini", "grok", "opencode", "qwen"];
@@ -196,6 +267,43 @@ use SettingMethod::{AcpOption, Hosted};
 use TuiSetting::{LiveTui, RelaunchTui};
 
 const VISIBLE_THINKING: Feature<&str> = Ok("완성된 공개 생각 줄");
+const CLAUDE_CURATED_MODELS: &[CuratedModelAlias] = &[
+    CuratedModelAlias {
+        selector: "fable",
+        label: "Fable",
+    },
+    CuratedModelAlias {
+        selector: "opus",
+        label: "Opus",
+    },
+    CuratedModelAlias {
+        selector: "sonnet",
+        label: "Sonnet",
+    },
+    CuratedModelAlias {
+        selector: "haiku",
+        label: "Haiku",
+    },
+    CuratedModelAlias {
+        selector: "fable[1m]",
+        label: "Fable (extended context)",
+    },
+    CuratedModelAlias {
+        selector: "sonnet[1m]",
+        label: "Sonnet (extended context)",
+    },
+    CuratedModelAlias {
+        selector: "opus[1m]",
+        label: "Opus (extended context)",
+    },
+    CuratedModelAlias {
+        selector: "opusplan",
+        label: "Opus Plan",
+    },
+];
+const CLAUDE_STATIC_EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const AGY_AUTH_CHECK: &[&str] = &["agy", "login", "--status"];
+
 const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
     ProviderDescriptor {
         id: "claude",
@@ -242,6 +350,17 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
             middle: &["sonnet"],
             highest: &["opus"],
         },
+        curated_models: CLAUDE_CURATED_MODELS,
+        model_catalog_source: Some(ModelCatalogSource::CuratedAndGatewayCache),
+        model_catalog_excludes_unknown: false,
+        effort_spec: EffortSpec {
+            static_levels: CLAUDE_STATIC_EFFORT_LEVELS,
+            supports_ultra_probe: true,
+            verify_on_model_change: false,
+        },
+        quota_scope: QuotaScope::PerAuthProfile,
+        login_check_argv: Some(CLAUDE_AUTH_CHECK),
+        doctor_check_id: "provider_claude",
     },
     ProviderDescriptor {
         id: "codex",
@@ -292,6 +411,17 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
             middle: &["astra"],
             highest: &["astra"],
         },
+        curated_models: &[],
+        model_catalog_source: Some(ModelCatalogSource::LocalModelsCache),
+        model_catalog_excludes_unknown: true,
+        effort_spec: EffortSpec {
+            static_levels: &[],
+            supports_ultra_probe: false,
+            verify_on_model_change: true,
+        },
+        quota_scope: QuotaScope::PerAuthProfile,
+        login_check_argv: Some(CODEX_AUTH_CHECK),
+        doctor_check_id: "provider_codex",
     },
     ProviderDescriptor {
         id: "antigravity",
@@ -341,6 +471,17 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
             middle: &["neon"],
             highest: &["carbon"],
         },
+        curated_models: &[],
+        model_catalog_source: Some(ModelCatalogSource::AcpRecordedOptions),
+        model_catalog_excludes_unknown: false,
+        effort_spec: EffortSpec {
+            static_levels: &[],
+            supports_ultra_probe: false,
+            verify_on_model_change: false,
+        },
+        quota_scope: QuotaScope::PerModel,
+        login_check_argv: Some(AGY_AUTH_CHECK),
+        doctor_check_id: "provider_antigravity",
     },
 ];
 

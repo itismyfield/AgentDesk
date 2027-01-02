@@ -110,8 +110,10 @@ impl AgentDefinitionEdit {
         }
         let kind = ProviderKind::from_str(&agent.provider);
         let primary = match &kind {
-            Some(ProviderKind::Claude | ProviderKind::Codex) | None => "claude".to_string(),
-            Some(provider) => provider.as_str().to_string(),
+            Some(provider) if !provider.supports_tui_hosting() => provider.as_str().to_string(),
+            _ => crate::domain::provider::default_channel_provider()
+                .as_str()
+                .to_string(),
         };
         let mut wanted = std::collections::BTreeMap::new();
         for (key, value) in [

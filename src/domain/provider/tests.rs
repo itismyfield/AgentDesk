@@ -197,4 +197,37 @@ fn catalog_preserves_provider_labels_model_choices_and_credential_names() {
     for name in ["unknown", "CLAUDE", " codex ", "agy"] {
         assert_eq!(ProviderKind::canonical_short_name(name), None);
     }
+    assert_eq!(super::default_channel_provider(), ProviderKind::Claude);
+    assert_eq!(
+        super::curated_model_aliases_for_source(super::ModelCatalogSource::CuratedAndGatewayCache)
+            .len(),
+        8
+    );
+    assert!(
+        super::curated_model_aliases_for_source(super::ModelCatalogSource::LocalModelsCache)
+            .is_empty()
+    );
+    assert_eq!(
+        super::provider_auth_check_argv("claude"),
+        Some(super::CLAUDE_AUTH_CHECK)
+    );
+    assert_eq!(
+        super::provider_auth_check_argv("codex"),
+        Some(super::CODEX_AUTH_CHECK)
+    );
+    assert_eq!(
+        super::provider_auth_check_argv("agy"),
+        Some(&["agy", "login", "--status"][..])
+    );
+    assert_eq!(super::provider_auth_check_argv("unknown"), None);
+    assert_eq!(ProviderKind::Claude.doctor_check_id(), "provider_claude");
+    assert_eq!(ProviderKind::Codex.doctor_check_id(), "provider_codex");
+    assert_eq!(
+        ProviderKind::Antigravity.doctor_check_id(),
+        "provider_antigravity"
+    );
+    assert_eq!(
+        ProviderKind::Unsupported("claude".into()).doctor_check_id(),
+        "provider_unsupported"
+    );
 }

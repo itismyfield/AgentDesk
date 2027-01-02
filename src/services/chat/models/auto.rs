@@ -401,7 +401,7 @@ async fn candidate_profile(
         let overlay =
             org_schema::preview_resume_launch_overlay(&kind, channel, Some(&agent), None).ok()?;
         let now = chrono::Utc::now();
-        let capacity = if kind == ProviderKind::Antigravity {
+        let capacity = if uses_per_model_quota(&kind) {
             overlay.profile_id == provider_auth_profile::DEFAULT_PROFILE_ID
         } else {
             provider_usage::auth_profiles::profile_reset(
@@ -416,6 +416,12 @@ async fn candidate_profile(
     })
     .await
     .ok()?
+}
+
+fn uses_per_model_quota(provider: &ProviderKind) -> bool {
+    provider
+        .descriptor()
+        .is_ok_and(|entry| entry.quota_scope == crate::domain::provider::QuotaScope::PerModel)
 }
 
 async fn candidate_ready(
@@ -455,12 +461,11 @@ fn lead(provider: &ProviderKind, profile: &ProviderAuthOverlay, model: &str) -> 
         pressure::weekly_lead, snapshots::profile_weekly_lead,
     };
     let now = chrono::Utc::now();
-    match provider {
-        ProviderKind::Antigravity => {
-            let (used, reset) = antigravity::model_week(model, now)?;
-            weekly_lead(used, reset, now.timestamp())
-        }
-        _ => profile_weekly_lead(provider.as_str(), &profile.profile_id, now.timestamp()),
+    if uses_per_model_quota(provider) {
+        let (used, reset) = antigravity::model_week(model, now)?;
+        weekly_lead(used, reset, now.timestamp())
+    } else {
+        profile_weekly_lead(provider.as_str(), &profile.profile_id, now.timestamp())
     }
 }
 
@@ -535,8 +540,7 @@ async fn choose(
     );
     let judged_ms = started.elapsed().as_millis();
     let at_limit = |p: &ProviderKind, model: &str| {
-        *p == ProviderKind::Antigravity
-            && antigravity::model_at_limit(model, danger, chrono::Utc::now())
+        uses_per_model_quota(p) && antigravity::model_at_limit(model, danger, chrono::Utc::now())
     };
     let rows = catalog.await.ok()?;
     let mut picks: Vec<_> = verified

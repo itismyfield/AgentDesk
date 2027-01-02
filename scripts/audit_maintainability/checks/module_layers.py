@@ -209,9 +209,16 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
             lo, hi = bisect_right(offsets, match.start()) - 1, bisect_right(offsets, match.end() - 1)
             used.update(range(max(0, lo), hi))
         if structure is not None:
-            bare_names = structure_ratchet.bare_provider_names(tokens, metadata, provider_imports, used)
-            structure_ratchet.observe_state(structure, rel, {node(owner) for owner, _scope in metadata} | {node(outer)},
-                                            tokens, inv.source_texts[source], bare_names)
+            structure_ratchet.observe_state(
+                structure,
+                rel,
+                {node(owner) for owner, _scope in metadata} | {node(outer)},
+                tokens,
+                inv.source_texts[source],
+                metadata,
+                provider_imports,
+                used,
+            )
         i = 0
         while i < len(tokens):
             token = tokens[i]
@@ -657,6 +664,7 @@ def sdk_declarations(repo):
     yield from _common_input_reaches(repo)
     yield from _common_card_reaches(repo)
     yield from _common_outbound_reaches(repo)
+    yield from _chat_provider_names_guard(repo)
 
 
 def _written_paths(tokens):
@@ -755,6 +763,59 @@ def _card_answer_reaches(repo):
         for forbidden in CARD_ANSWER_FORBIDDEN:
             if any(f"::{forbidden}::" in f"::{path}::" for path in paths):
                 yield relative, f"card answer route reaches Discord code: `{forbidden}`"
+
+
+def _chat_provider_names_guard(repo):
+    allowlist = structure_ratchet.CHAT_PROVIDER_NAME_ALLOWLIST
+    chat_prefix = structure_ratchet.CHAT_PREFIX
+    for rel, entry in sorted(allowlist.items()):
+        if not isinstance(rel, str) or not rel.startswith(chat_prefix) or not rel.endswith(".rs"):
+            yield str(rel), f"invalid chat provider-name allowlist path `{rel}` (must stay inside {chat_prefix})"
+            continue
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            yield rel, "invalid chat provider-name allowlist entry (expected (cap, reason))"
+            continue
+        limit, reason = entry
+        if type(limit) is not int or limit <= 0:
+            yield rel, f"invalid chat provider-name allowlist cap `{limit}` (must be a positive integer)"
+            continue
+        if not isinstance(reason, str) or not reason.strip() or reason.strip().upper().startswith("TODO"):
+            yield rel, "invalid chat provider-name allowlist reason (must be non-empty and not TODO)"
+    chat_dir = repo / "src/services/chat"
+    if not chat_dir.is_dir():
+        return
+    repo_resolved = repo.resolve()
+    sources = {}
+    manifest = repo / "Cargo.toml"
+    if manifest.is_file():
+        try:
+            root_cargo = tomllib.loads(manifest.read_text("utf-8"))
+            listed = workspace_packages(repo, root_cargo)
+            library_roots = workspace_lib_roots(repo, listed)
+            for root in crate_roots(repo, listed, library_roots):
+                inv = walk(root, repo, production=True)
+                for path in inv.reached:
+                    rel = path.resolve().relative_to(repo_resolved).as_posix()
+                    if rel.startswith(chat_prefix) and rel not in sources and path in inv.source_tokens:
+                        sources[rel] = (inv.source_tokens[path], inv.source_texts[path])
+        except (OSError, UnicodeError, ValueError):
+            sources = {}
+    if not sources:
+        for source in sorted(chat_dir.rglob("*.rs")):
+            if not source.is_file() or is_test_rs(source):
+                continue
+            raw = read_text(source)
+            tokens = production_tokens(source, raw=raw)
+            if tokens is None:
+                continue
+            rel = source.relative_to(repo).as_posix()
+            sources[rel] = (tokens, raw)
+    for rel, (tokens, raw) in sorted(sources.items()):
+        count = len(structure_ratchet.file_provider_name_hits(tokens, raw, rel))
+        entry = allowlist.get(rel)
+        limit = entry[0] if isinstance(entry, tuple) and len(entry) == 2 and type(entry[0]) is int else 0
+        if count > limit:
+            yield rel, f"chat code uses {count} provider name condition(s) (allowlist cap {limit})"
 
 
 def _run(allowlist):

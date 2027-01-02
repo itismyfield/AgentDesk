@@ -16,15 +16,6 @@ pub struct ProviderDefaultBehavior {
 pub const CLAUDE_AUTH_CHECK: &[&str] = &["claude", "auth", "status"];
 pub const CODEX_AUTH_CHECK: &[&str] = &["codex", "login", "status"];
 
-pub fn provider_auth_check_argv(binary: &str) -> Option<&'static [&'static str]> {
-    match binary {
-        "claude" => Some(CLAUDE_AUTH_CHECK),
-        "codex" => Some(CODEX_AUTH_CHECK),
-        "agy" => Some(&["agy", "login", "--status"]),
-        _ => None,
-    }
-}
-
 pub const CODEX_FALLBACK_CONTEXT_WINDOW: u64 = 272_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,15 +153,6 @@ impl ProviderKind {
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
             Self::Unsupported(s) => s.as_str(),
-        }
-    }
-
-    pub fn doctor_check_id(&self) -> &'static str {
-        match self {
-            Self::Claude => "provider_claude",
-            Self::Codex => "provider_codex",
-            Self::Antigravity => "provider_antigravity",
-            Self::Unsupported(_) => "provider_unsupported",
         }
     }
 

@@ -95,15 +95,13 @@ pub async fn fast_save_notice(
     let runtime_channel_id = channel_id;
     let channel_id = settings_channel.await;
     let next_enabled = toggle(channel_id).await;
-    if next_enabled && *effective_provider == ProviderKind::Codex {
+    if next_enabled && method == crate::domain::provider::TuiSetting::RelaunchTui {
         let model = resolve_model_for_turn(shared, runtime_channel_id, effective_provider).await;
+        let provider = effective_provider.clone();
         match tokio::task::spawn_blocking(move || {
-            let home = org_schema::predicted_launch_home(
-                ProviderKind::Codex,
-                Some(runtime_channel_id.get()),
-                "",
-            )
-            .ok()?;
+            let home =
+                org_schema::predicted_launch_home(provider, Some(runtime_channel_id.get()), "")
+                    .ok()?;
             codex_supports_fast(model.as_deref(), home.as_deref())
         })
         .await

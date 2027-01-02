@@ -388,7 +388,9 @@ pub async fn update_channel_fast_mode(
     let endpoint = session_endpoint(shared, provider, runtime_channel_id).await;
     let transition;
     let mut _held = None;
-    if matches!(provider, ProviderKind::Claude) && endpoint.is_some() {
+    if provider.session_feature(|f| f.fast) == Ok(crate::domain::provider::TuiSetting::LiveTui)
+        && endpoint.is_some()
+    {
         use super::tui_hosted_settings;
         channel_id = settings_store_channel(runtime_channel_id, async { channel_id }).await;
         transition = shared.session_transition_locks.lock(runtime_channel_id);

@@ -3,7 +3,6 @@ use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 
 pub const DEFAULT_EFFORT: &str = "기본값";
-const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub struct Capability {
     levels: Vec<String>,
@@ -71,10 +70,11 @@ fn refused(reason: String) -> Capability {
     }
 }
 
-pub(in crate::services::chat) fn codex_home(
+pub(in crate::services::chat) fn launch_home(
+    provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Option<std::path::PathBuf>, String> {
-    super::super::org_schema::predicted_launch_home(ProviderKind::Codex, Some(channel.get()), "")
+    super::super::org_schema::predicted_launch_home(provider.clone(), Some(channel.get()), "")
 }
 
 pub fn for_model(
@@ -84,42 +84,57 @@ pub fn for_model(
     cwd: Option<&std::path::Path>,
 ) -> Capability {
     use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
-    match provider.session_feature(|f| f.effort) {
+    let entry = match provider.descriptor() {
+        Ok(entry) => entry,
+        Err(reason) => return refused(reason.into()),
+    };
+    match entry.session_features.effort {
         Ok(Hosted(LiveTui)) => {
-            let (model, cwd) = (model.map(str::to_string), cwd.map(|cwd| cwd.to_path_buf()));
-            claude(move || {
-                let home = super::super::org_schema::predicted_launch_home(
-                    ProviderKind::Claude,
-                    Some(channel.get()),
-                    "",
-                )
-                .map_err(|_| "Claude 실행 계정을 알 수 없어 ultra 지원 여부를 확인하지 못했어요. 모델은 그대로 둬요.".to_string())?;
-                crate::services::claude::capability_probe::ultracode_available(
-                    model.as_deref(),
-                    home.as_deref(),
-                    cwd.as_deref(),
-                )
-            })
+            let levels = entry
+                .effort_spec
+                .static_levels
+                .iter()
+                .map(|level| (*level).to_string())
+                .collect();
+            let ultra = entry.effort_spec.supports_ultra_probe.then(|| {
+                let (provider, model, cwd) = (
+                    provider.clone(),
+                    model.map(str::to_string),
+                    cwd.map(|cwd| cwd.to_path_buf()),
+                );
+                let probe: Box<dyn Fn() -> Result<bool, String> + Send> = Box::new(move || {
+                    let home = launch_home(&provider, channel).map_err(|_| {
+                        format!(
+                            "{} 실행 계정을 알 수 없어 ultra 지원 여부를 확인하지 못했어요. 모델은 그대로 둬요.",
+                            provider.display_name()
+                        )
+                    })?;
+                    crate::services::claude::capability_probe::ultracode_available(
+                        model.as_deref(),
+                        home.as_deref(),
+                        cwd.as_deref(),
+                    )
+                });
+                probe
+            });
+            Capability {
+                levels,
+                reason: None,
+                ultra,
+            }
         }
-        Ok(Hosted(RelaunchTui)) => match codex_home(channel) {
+        Ok(Hosted(RelaunchTui)) => match launch_home(provider, channel) {
             Ok(home) => listed(super::effort::codex_supported_efforts(
                 model,
                 home.as_deref(),
             )),
-            Err(_) => listed(Err(
-                "Codex 실행 계정을 알 수 없어 추론 강도 지원 여부를 확인하지 못했어요.".into(),
-            )),
+            Err(_) => listed(Err(format!(
+                "{} 실행 계정을 알 수 없어 추론 강도 지원 여부를 확인하지 못했어요.",
+                provider.display_name()
+            ))),
         },
         Ok(AcpOption) => listed(super::effort::agy_supported_efforts(model, channel.get())),
         Err(reason) => refused(reason.into()),
-    }
-}
-
-fn claude(ultra: impl Fn() -> Result<bool, String> + Send + 'static) -> Capability {
-    Capability {
-        levels: CLAUDE_LEVELS.into_iter().map(str::to_string).collect(),
-        reason: None,
-        ultra: Some(Box::new(ultra)),
     }
 }
 

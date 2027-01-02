@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-pub const LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+pub use crate::domain::provider::EFFORT_LEVELS as LEVELS;
 const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
