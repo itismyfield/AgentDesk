@@ -225,6 +225,7 @@ impl Data {
         &self,
         channel: ChannelId,
     ) -> futures::future::BoxFuture<'_, Result<bool, Error>> {
+        use crate::services::chat::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::terminal_choice::terminal_open;
         Box::pin(async move {
             let (shared, provider) = (&self.shared, self.provider.as_str());
@@ -237,7 +238,9 @@ impl Data {
             let id = uuid::Uuid::new_v4().to_string();
             let (gate, _) = shared.begin_mode_switch(channel, &id, None).await?;
             let to = (native::Mode::Stream, false);
-            if let Some(switch) = native::admit_with(self, channel, to, async { Ok(()) }).await? {
+            let pool = shared.pg_pool.clone().ok_or("채널 저장소가 없습니다.")?;
+            let settled = async move { settle_move(&pool, channel.get(), None).await };
+            if let Some(switch) = native::admit_with(self, channel, to, settled).await? {
                 let by = (id.as_str(), "/model", "channel-ai");
                 let quiet = |_: String| async { Ok(()) };
                 super::restart::run_switch(self, channel, (switch, Ok(gate)), by, quiet).await?;
