@@ -742,12 +742,15 @@ pub(super) fn expire_binds(snapshot: &mut SnapshotV2, now: u64) {
 }
 
 impl Owner {
-    pub(crate) fn return_handed_off(
+    pub fn return_handed_off(
         &mut self,
         message: u64,
         resumed: Option<u64>,
         rebuild: impl FnOnce(&serde_json::Value, u64) -> Result<PendingQueueItem, String>,
     ) -> Result<u64, String> {
+        if crate::domain::human_input::is_discord_key(message) || message == 0 {
+            return Err("expected a synthetic handoff".into());
+        }
         if self.pending.is_some() {
             self.recover()?;
         }
