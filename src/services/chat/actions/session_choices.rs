@@ -42,9 +42,7 @@ pub async fn session_choices(
     use crate::domain::provider::SessionFile::*;
     #[cfg(unix)]
     let (key, recorded) = match provider.session_feature(|f| f.resume).ok()? {
-        Conversations if *provider == ProviderKind::Antigravity => {
-            agy_recorded(shared, channel).await?
-        }
+        Conversations if provider.stream_only() => agy_recorded(shared, channel).await?,
         Conversations => return None,
         Projects | Rollouts => (resume_key(shared, channel, provider).await?, None),
     };

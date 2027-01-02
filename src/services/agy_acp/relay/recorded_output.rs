@@ -64,15 +64,14 @@ fn reply_notice(
     let result = &reply["result"];
     match method {
         "session/request_permission"
-            if action.expired() || result["outcome"]["outcome"] == "cancelled" =>
+            if !wire::has_refusal_reason(result)
+                && (action.expired() || result["outcome"]["outcome"] == "cancelled") =>
         {
             Some(REFUSAL.into())
         }
-        "elicitation/create"
-            if wire::opens_link(params) && (action.expired() || result["action"] == "cancel") =>
-        {
-            Some(REFUSAL.into())
-        }
+        "elicitation/create" if wire::opens_link(params) => (!wire::has_refusal_reason(result)
+            && (action.expired() || result["action"] == "cancel"))
+            .then(|| REFUSAL.into()),
         "elicitation/create" if result["action"] == "cancel" && params["sessionId"] == session => {
             let why = if dialect.questions(params).is_some() {
                 "이 질문의 답을 받지 못해 양식을 취소했어요. 필요하면 대화에서 다시 물어보도록 요청해 주세요."
@@ -135,6 +134,7 @@ pub(in crate::services::agy_acp::relay) fn system_intent(
 ) -> Option<(TurnKey, wire::SystemHash)> {
     let mut body = body.clone();
     take_baseline(&mut body);
+    take_project_cwd(&mut body);
     let hash = wire::SystemHash {
         full: Some(blake3::Hash::from_hex(body.get("system_hash")?.as_str()?).ok()?),
         sections: body
@@ -152,6 +152,13 @@ pub(in crate::services::agy_acp::relay) fn system_intent(
 
 fn take_baseline(body: &mut Value) -> Option<PromptBaseline> {
     serde_json::from_value(body.as_object_mut()?.remove("baseline")?).ok()
+}
+
+fn take_project_cwd(body: &mut Value) -> Option<String> {
+    body.as_object_mut()?
+        .remove("project_cwd")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 pub(crate) const UNSENT: &str = "prompt_unsent";
@@ -186,6 +193,7 @@ pub struct RecordedPrompt {
     eligible: bool,
     rpc_error: Option<rpc::RpcError>,
     baseline: Option<PromptBaseline>,
+    pub(in crate::services::agy_acp::relay) project_cwd: Option<String>,
     pub failure: Option<TurnFailure>,
     pub followup: bool,
     pub compact: bool,
@@ -297,6 +305,7 @@ impl RecordedPrompt {
             eligible: false,
             rpc_error: None,
             baseline: None,
+            project_cwd: None,
             failure: None,
             followup: false,
             compact: false,
@@ -428,6 +437,7 @@ pub(in crate::services::agy_acp::relay) struct PromptReader {
     session_start: Option<(u64, u64, bool, usize)>,
     media_intent: Option<(u64, u64)>,
     baseline: Option<PromptBaseline>,
+    project_cwd: Option<String>,
     recovered: bool,
     active: Option<(RecordedPrompt, Fold)>,
     exited: bool,
@@ -462,6 +472,7 @@ impl PromptReader {
                 session_start: None,
                 media_intent: None,
                 baseline: None,
+                project_cwd: None,
                 recovered: false,
                 active: None,
                 exited: false,
@@ -474,9 +485,9 @@ impl PromptReader {
         let action_key = prompt_action(key);
         let media_key = format!("{action_key}:media");
         while let Some(mut entry) = reader.prefix.next_until(end)? {
-            let baseline = match &mut entry.record {
-                Record::Intent { body, .. } => take_baseline(body),
-                _ => None,
+            let (baseline, project_cwd) = match &mut entry.record {
+                Record::Intent { body, .. } => (take_baseline(body), take_project_cwd(body)),
+                _ => (None, None),
             };
             match &entry.record {
                 Record::Intent { epoch, body }
@@ -535,12 +546,15 @@ impl PromptReader {
                     if body["kind"] == "foreground_prompt"
                         && (*body == prompt_intent(owner)
                             || system_intent(body).is_some_and(|(k, _)| k == owner))
-                        && reader
+                    {
+                        if reader
                             .intent
                             .replace((entry.span.start, *epoch, owner))
                             .is_some()
-                    {
-                        return Err(invalid("duplicate agy prompt intent"));
+                        {
+                            return Err(invalid("duplicate agy prompt intent"));
+                        }
+                        reader.project_cwd = project_cwd;
                     }
                     reader.baseline = baseline;
                 }
@@ -598,6 +612,7 @@ impl PromptReader {
                         text: prompt_text(&params),
                         accepted_ms: entry.observed_ms,
                         baseline: reader.baseline.take(),
+                        project_cwd: reader.project_cwd.clone(),
                         compact: params["prompt"] == json!([{"type": "text", "text": "/compact"}]),
                         context_lost: recovery.is_some_and(|(_, _, lost, _)| lost),
                         recovery_pairs: recovery.map_or(0, |(.., pairs)| pairs),
@@ -942,7 +957,7 @@ impl Fold {
                         && let Ok(reply) = serde_json::from_slice::<Value>(&action.raw)
                     {
                         !action.expired()
-                            && reply["result"] == wire::approval_outcome(&params, Some(&id))
+                            && wire::is_approval_outcome(&reply["result"], &params, Some(&id))
                     } else {
                         false
                     };
@@ -1183,6 +1198,8 @@ pub struct Segments {
     replies: Replies,
     pub(crate) last_input: u64,
     pub foreground: Option<(String, u64)>,
+    pending_project_cwd: Option<(u64, Option<String>)>,
+    pub(in crate::services::agy_acp::relay) project_cwd: Option<String>,
     pub current: Option<RecordedPrompt>,
     pub closed: VecDeque<RecordedPrompt>,
     pub ended: bool,
@@ -1204,6 +1221,8 @@ impl Segments {
             replies: Replies::new(),
             last_input: 0,
             foreground: None,
+            pending_project_cwd: None,
+            project_cwd: None,
             current: None,
             closed: VecDeque::new(),
             ended: false,
@@ -1303,6 +1322,10 @@ impl Segments {
         let mut over = false;
         match &entry.record {
             Record::Intent { body, .. } if body["kind"] == AUTONOMOUS_STOP => self.stopping = true,
+            Record::Intent { body, .. } if body["kind"] == "foreground_prompt" => {
+                let cwd = body["project_cwd"].as_str().map(str::to_owned);
+                self.pending_project_cwd = Some((entry.span.start, cwd));
+            }
             Record::WriteResult {
                 accepted_start,
                 unsent,
@@ -1351,6 +1374,11 @@ impl Segments {
                 self.requests.insert(request);
                 self.last_input = entry.span.start;
                 if action.key.starts_with("foreground-prompt:") {
+                    self.project_cwd = self
+                        .pending_project_cwd
+                        .as_ref()
+                        .filter(|(start, _)| *start == action.cause)
+                        .and_then(|(_, cwd)| cwd.clone());
                     self.close(entry.span.start, OVER, entry.observed_ms);
                     self.stopping = false;
                     self.foreground = Some((action.key.clone(), request));
