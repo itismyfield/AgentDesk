@@ -3766,26 +3766,44 @@ mod fake_discord {
                 assert_eq!(codex_starts.last().unwrap()["model"], "gpt-6-luna");
                 assert_eq!(codex_starts.last().unwrap()["effort"], "low");
 
-                tokio::time::sleep(Duration::from_millis(600)).await;
                 let mut invalid_config = hot_config.clone();
                 invalid_config["discord"]["auto_models"]["difficulties"]["중"]["effort"] =
                     json!("turbo");
+                let invalid_yaml = serde_yaml::to_string(&invalid_config).unwrap();
                 let rejected_before = read_dcserver_logs(&test)
                     .matches("config hot-reload rejected invalid config; keeping running config")
                     .count();
-                std::fs::write(
-                    &yaml_path,
-                    serde_yaml::to_string(&invalid_config).unwrap(),
-                )
-                .unwrap();
+                let write_invalid = |attempt: usize| {
+                    let body = if attempt == 0 {
+                        invalid_yaml.clone()
+                    } else {
+                        format!("# reload-retry-{attempt}\n{invalid_yaml}")
+                    };
+                    let tmp_path = yaml_path.with_extension("yaml.tmp");
+                    std::fs::write(&tmp_path, body).unwrap();
+                    std::fs::rename(&tmp_path, &yaml_path).unwrap();
+                };
+                let mut attempt = 0usize;
+                write_invalid(attempt);
+                let mut last_write = Instant::now();
                 test.until("invalid hot-reload rejected", || {
                     let logs = read_dcserver_logs(&test);
-                    logs.matches(
-                        "config hot-reload rejected invalid config; keeping running config",
-                    )
-                    .count()
+                    if logs
+                        .matches(
+                            "config hot-reload rejected invalid config; keeping running config",
+                        )
+                        .count()
                         > rejected_before
                         && logs.contains("invalid effort 'turbo'")
+                    {
+                        return true;
+                    }
+                    if last_write.elapsed() >= Duration::from_secs(3) {
+                        attempt += 1;
+                        write_invalid(attempt);
+                        last_write = Instant::now();
+                    }
+                    false
                 })
                 .await;
 
