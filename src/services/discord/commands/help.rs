@@ -1,7 +1,7 @@
 use super::super::{Data, Error, formatting::Context};
 use super::text_command_match::TEXT_COMMANDS;
+use crate::a2ui::command::reply;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::a2ui::command::reply;
 
 fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> String {
     let entry = provider.descriptor().ok();

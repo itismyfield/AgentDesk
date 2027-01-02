@@ -5,7 +5,8 @@ use crate::services::chat::outbound::channel::turn_io;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use crate::services::chat::a2ui::{DiscordMessage, command::reply};
+use crate::a2ui::command::reply;
+use crate::services::chat::discord_a2ui::DiscordMessage;
 use poise::serenity_prelude as serenity;
 use serde_json::json;
 
