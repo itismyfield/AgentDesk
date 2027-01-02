@@ -42,6 +42,22 @@ pub enum HostDecision {
 }
 
 impl HostDecision {
+    pub fn from_observation(
+        channel: u64,
+        provider: &ProviderKind,
+        key: Option<&str>,
+        row: &Result<
+            Option<crate::db::dispatched_sessions::hosted_execution::HostedObservation>,
+            String,
+        >,
+    ) -> Self {
+        let facts = ThreadLaunchFacts::new(channel, Some(provider));
+        facts
+            .preflight(Some(provider))
+            .unwrap_or_else(|| facts.with_observation(provider, key, row).judge(provider))
+            .into()
+    }
+
     fn hosted(endpoint: ChannelEndpoint) -> Self {
         Self::Hosted {
             endpoint_key: endpoint.key,

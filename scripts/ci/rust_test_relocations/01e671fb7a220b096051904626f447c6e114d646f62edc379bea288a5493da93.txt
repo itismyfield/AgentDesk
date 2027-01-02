@@ -1,1 +1,1 @@
-adk-discord src/services/discord/a2ui/chart.rs services::discord::a2ui::chart::tests::vertical_tick_labels_use_aligned_nice_steps adk-chat src/services/discord/a2ui/chart.rs services::chat::a2ui::chart::tests::vertical_tick_labels_use_aligned_nice_steps
+adk-discord src/services/discord/a2ui/chart.rs services::discord::a2ui::chart::tests::vertical_tick_labels_use_aligned_nice_steps adk-chat src/services/chat/a2ui/chart.rs services::chat::a2ui::chart::tests::vertical_tick_labels_use_aligned_nice_steps

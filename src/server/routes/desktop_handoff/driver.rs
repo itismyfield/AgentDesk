@@ -228,7 +228,7 @@ impl Desktop {
         others: &[String],
         until: Instant,
     ) -> Result<(), Reply> {
-        let mut names = vec![SPACE_LIST_BUTTON, name];
+        let mut names = vec![SPACE_LIST_BUTTON, SPACE_HINT, name];
         names.extend(others.iter().map(String::as_str));
         let query = names.join("|");
         let mut tapped = false;
@@ -239,20 +239,37 @@ impl Desktop {
                 if seen.share >= 0.25 {
                     return Ok(());
                 }
-                let small = seen.share >= 0.003;
+                let small = seen.center.is_some();
                 let row = if small || named {
                     None
                 } else {
                     lone_name(&view, name, others)
                 };
                 let target = if small {
-                    (!tapped).then_some(seen.center)
+                    seen.center.filter(|_| !tapped)
                 } else if row.is_some() {
                     row
-                } else if last_click.is_none_or(|at| at.elapsed() >= 3 * SECOND) {
-                    space_list_button(&view)
-                } else {
+                } else if last_click.is_some_and(|at| at.elapsed() < 3 * SECOND) {
                     None
+                } else if seen.list_open {
+                    let mut scroll = args.clone();
+                    scroll["x"] = json!(seen.viewport.0 / 2);
+                    scroll["y"] = json!(seen.viewport.1 / 2);
+                    scroll["direction"] = json!("down");
+                    scroll["by"] = json!("line");
+                    scroll["amount"] = json!(6);
+                    scroll["delivery_mode"] = json!("background");
+                    let mut result = call(&self.driver_bin, "scroll", scroll.clone()).await;
+                    if matches!(result, Err(HandoffError::NoEffect)) {
+                        scroll["delivery_mode"] = json!("foreground");
+                        result = call(&self.driver_bin, "scroll", scroll).await;
+                    }
+                    if result.is_err() {
+                        break;
+                    }
+                    None
+                } else {
+                    space_list_button(&view)
                 };
                 if let Some((x, y)) = target {
                     let mut click = args.clone();
@@ -273,10 +290,10 @@ impl Desktop {
         ))
     }
 
-    async fn plate_view(&self, args: &Value, query: &str) -> Option<(Value, Plate)> {
+    async fn plate_view(&self, target: &Value, query: &str) -> Option<(Value, Plate)> {
         let dir = tempfile::tempdir().ok()?;
         let picture = dir.path().join("window.png");
-        let mut args = args.clone();
+        let mut args = target.clone();
         args["include_accessibility_tree"] = json!(true);
         args["tree_format"] = json!("elements");
         args["query"] = json!(query);
@@ -285,7 +302,14 @@ impl Desktop {
         let view = call(&self.driver_bin, "get_window_state", args)
             .await
             .ok()?;
-        let plate = find_plate(&fs::read(picture).ok()?)?;
+        if ["pid", "window_id"]
+            .iter()
+            .any(|key| view.get(*key).is_some_and(|id| id != &target[*key]))
+        {
+            return None;
+        }
+        let hint = places(&view, |text| text.starts_with(SPACE_HINT));
+        let plate = find_plate(&fs::read(picture).ok()?, &hint)?;
         Some((view, plate))
     }
 
@@ -403,13 +427,14 @@ impl Desktop {
         let (url, displays) = self.remote().await.map_err(no_remote)?;
         self.release_previous(hash, args).await?;
         self.check(args, None).await?;
-        if let Front::SecurityPrompt = self.front(args).await? {
-            return self.shared_link(args, &url, &displays).await;
-        }
+        let front = self.front(args).await?;
         let mut ready = Instant::now() + 8 * SECOND;
         if let Some(space) = space {
             let gone = *plate.insert(self.show_space(args, space).await?);
             ready = gone.max(Instant::now() + 8 * SECOND);
+        }
+        if let Front::SecurityPrompt = front {
+            return self.shared_link(args, &url, &displays).await;
         }
         if ready > limit {
             return Err(failed(
@@ -957,7 +982,8 @@ else {
       if ((await labelled()).length !== 1) fault = "tab";
       if (open && !fault) {
         await task.page(want.tab).cdp("Page.bringToFront");
-        if (!(await labelled())[0]?.active) fault = "tab";
+        const active = await labelled();
+        if (active.length !== 1 || !active[0].active) fault = "tab";
       }
       if (open && !fault) {
         await task.page(want.tab).evaluate((life) => {
@@ -977,18 +1003,23 @@ else {
 console.log("adk:" + JSON.stringify({ id: rows[0]?.id ?? null, fault, others }));
 "#;
 
+const SPACE_HINT: &str = "Hold ⌥ and press S";
 const SPACE_LIST_BUTTON: &str = "Open Space";
 
 fn places(view: &Value, wanted: impl Fn(&str) -> bool) -> Vec<Value> {
+    matching_rects(view, |row| {
+        ["label", "title", "value", "description"]
+            .iter()
+            .any(|key| row[*key].as_str().is_some_and(&wanted))
+    })
+}
+
+fn matching_rects(view: &Value, wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
     ["elements", "observations"]
         .iter()
         .filter_map(|key| view[*key].as_array())
         .flatten()
-        .filter(|row| {
-            ["label", "title", "value", "description"]
-                .iter()
-                .any(|key| row[*key].as_str().is_some_and(&wanted))
-        })
+        .filter(|row| wanted(row))
         .filter_map(|row| picture_rect(view, row))
         .filter(|rect| {
             let tall = view["screenshot_height"].as_f64().unwrap_or(f64::MAX);
@@ -1020,7 +1051,28 @@ fn middle(rect: &Value) -> Option<(f64, f64)> {
 }
 
 fn space_list_button(view: &Value) -> Option<(f64, f64)> {
-    middle(places(view, |text| text.starts_with(SPACE_LIST_BUTTON)).first()?)
+    middle(
+        matching_rects(view, |row| {
+            let mut texts = ["label", "title", "value", "description"]
+                .into_iter()
+                .filter_map(|key| row[key].as_str())
+                .map(str::trim);
+            matches!(row["role"].as_str(), Some("AXButton" | "Button"))
+                && !texts
+                    .clone()
+                    .any(|text| text.starts_with("Open Space in new window"))
+                && texts.any(|text| {
+                    matches!(
+                        text,
+                        SPACE_LIST_BUTTON
+                            | "Open Space (⌥S)"
+                            | "Open Space (Alt+S)"
+                            | "Open Space list"
+                    )
+                })
+        })
+        .first()?,
+    )
 }
 
 fn lone_name(view: &Value, name: &str, others: &[String]) -> Option<(f64, f64)> {
@@ -1040,31 +1092,78 @@ fn lone_name(view: &Value, name: &str, others: &[String]) -> Option<(f64, f64)> 
 
 struct Plate {
     share: f64,
-    center: (f64, f64),
+    center: Option<(f64, f64)>,
+    list_open: bool,
+    viewport: (u32, u32),
 }
 
-fn find_plate(picture: &[u8]) -> Option<Plate> {
+fn find_plate(picture: &[u8], hint: &[Value]) -> Option<Plate> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(picture));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
     let mut pixels = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut pixels).ok()?;
     let step = info.color_type.samples();
-    let (mut count, mut across, mut down) = (0_u64, 0_u64, 0_u64);
-    for (y, row) in pixels.chunks_exact(info.line_size).enumerate() {
-        for (x, pixel) in row.chunks_exact(step).enumerate() {
-            if matches!(pixel, [200..=255, 0..=90, 150..=230, ..]) {
-                count += 1;
-                across += x as u64;
-                down += y as u64;
+    let marked = pixels
+        .chunks_exact(info.line_size)
+        .enumerate()
+        .flat_map(|(y, row)| {
+            row.chunks_exact(step)
+                .enumerate()
+                .filter_map(move |(x, pixel)| {
+                    matches!(pixel, [200..=255, 0..=90, 150..=230, ..])
+                        .then_some((x as f64, y as f64))
+                })
+        });
+    let (count, across, down) = marked.clone().fold((0_u64, 0., 0.), |(n, sx, sy), (x, y)| {
+        (n + 1, sx + x, sy + y)
+    });
+    let total = f64::from(info.width) * f64::from(info.height);
+    let share = count as f64 / total;
+    let mid = (across / count.max(1) as f64, down / count.max(1) as f64);
+    let blocked = hint
+        .iter()
+        .filter_map(|rect| {
+            let (x, y) = middle(rect)?;
+            Some((
+                x,
+                y,
+                rect["width"].as_f64()? / 2. + 6.,
+                rect["height"].as_f64()? / 2. + 6.,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let covered = |(x, y): (f64, f64)| {
+        blocked
+            .iter()
+            .any(|&(cx, cy, w, h)| (cx - x).abs() <= w && (cy - y).abs() <= h)
+    };
+    let center = if !(0.003..0.25).contains(&share) {
+        None
+    } else if !covered(mid) {
+        Some(mid)
+    } else {
+        let mut column = vec![None; info.height as usize];
+        let mut row = vec![None; info.width as usize];
+        for (x, y) in marked.filter(|&point| !covered(point)) {
+            if x == mid.0.round() {
+                column[y as usize] = Some((x, y));
+            }
+            if y == mid.1.round() {
+                row[x as usize] = Some((x, y));
             }
         }
-    }
-    let total = f64::from(info.width) * f64::from(info.height);
-    let seen = count.max(1) as f64;
+        column
+            .split(Option::is_none)
+            .chain(row.split(Option::is_none))
+            .max_by_key(|run| run.len())
+            .and_then(|run| run.get(run.len() / 2).copied().flatten())
+    };
     Some(Plate {
-        share: count as f64 / total,
-        center: (across as f64 / seen, down as f64 / seen),
+        share,
+        center,
+        list_open: !hint.is_empty(),
+        viewport: (info.width, info.height),
     })
 }
 

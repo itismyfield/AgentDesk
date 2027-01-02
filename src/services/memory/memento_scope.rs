@@ -82,7 +82,10 @@ pub(super) fn resolve_remember_agent_id(
     channel_id: Option<u64>,
     channel_name: Option<&str>,
 ) -> Option<String> {
-    if agent_id.is_some() || global || workspace.is_some() {
+    if global {
+        return Some(agent_id.unwrap_or_else(|| "default".into()));
+    }
+    if agent_id.is_some() || workspace.is_some() {
         return agent_id;
     }
     let channel_id = channel_id.filter(|id| *id != 0)?;

@@ -311,7 +311,6 @@ pub mod services {
             make_shared_data_for_tests_with_storage,
         };
 
-        #[path = "../discord/a2ui/mod.rs"]
         pub mod a2ui;
         pub mod actions;
         #[path = "session/key.rs"]
@@ -329,6 +328,8 @@ pub mod services {
         #[path = "actions/audit.rs"]
         pub mod command_audit;
         pub mod decisions;
+        #[path = "../discord/a2ui/render.rs"]
+        pub mod discord_a2ui;
         #[cfg(any(test, feature = "test-support"))]
         #[path = "../discord/test_fixtures/shared_data.rs"]
         pub mod discord_fixture;
