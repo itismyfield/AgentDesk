@@ -47,6 +47,22 @@ macro_rules! due {
     };
 }
 
+macro_rules! turn_at {
+    ($partition:literal) => {
+        concat!(
+            "CASE WHEN state = 'reserved' THEN
+                 MAX(reserved_at) OVER (
+                     PARTITION BY ",
+            $partition,
+            ", (state = 'reserved')
+                     ORDER BY priority NULLS LAST, reserved_at, id
+                     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                 )
+             ELSE check_after END"
+        )
+    };
+}
+
 impl Open {
     async fn reserve(
         &mut self,
@@ -150,17 +166,31 @@ pub async fn look(pool: &PgPool, workspaces: &Workspaces, run: Uuid) -> Result<O
 
 pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
     let rows: Vec<(Json<Run>, String)> = sqlx::query_as(concat!(
-        "SELECT to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex')),
-                w.workspace_id
-         FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
-         JOIN projects p ON p.id = i.project_id
-         JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
-         JOIN projects w ON w.id = v.project_id
-         WHERE ((r.node_id IS NULL OR r.node_id = $1) AND r.executor->>'type' = 'tool'
-                OR r.node_id LIKE 'cloud:%' AND r.executor->>'type' = 'agent')
-           AND (r.executor->>'type' = 'tool' AND r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
+        "WITH due AS (
+             SELECT r.id, r.state, r.resource, r.resource_held, r.check_after, r.reserved_at,
+                    i.priority,
+                    to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex')) AS run,
+                    w.workspace_id
+             FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+             JOIN projects p ON p.id = i.project_id
+             JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
+             JOIN projects w ON w.id = v.project_id
+             WHERE ((r.node_id IS NULL OR r.node_id = $1) AND r.executor->>'type' = 'tool'
+                    OR r.node_id LIKE 'cloud:%' AND r.executor->>'type' = 'agent')
+               AND (r.executor->>'type' = 'tool' AND r.node_id = $1 AND r.check_after IS NULL AND r.state <> 'settled' OR ",
         due!(),
-        ") ORDER BY i.priority NULLS LAST, r.reserved_at"
+        ")
+         ), ranked AS (
+             SELECT run, workspace_id, state, priority, reserved_at, id,
+                    (state <> 'reserved' AND (resource_held OR check_after IS NULL)) AS held,
+                    ",
+        turn_at!("resource"),
+        " AS turn_at
+             FROM due
+         )
+         SELECT run, workspace_id
+         FROM ranked
+         ORDER BY NOT held, turn_at NULLS FIRST, state <> 'reserved', priority NULLS LAST, reserved_at, id"
     ))
     .bind(node)
     .fetch_all(pool)
@@ -686,23 +716,36 @@ pub async fn home(by: impl PgExecutor<'_>, run: &Run) -> Result<(Value, String)>
 
 async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mate>> {
     let mates = sqlx::query_as(concat!(
-        "SELECT r.id, r.item_uid, i.project_id, i.eval IS NOT NULL AS evaluation
-         FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
-         JOIN projects p ON p.id = i.project_id
-         JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
-         JOIN projects w ON w.id = v.project_id
-         JOIN stage_runs l ON l.id = $1 JOIN project_items li ON li.uid = l.item_uid
-         JOIN project_pipeline_revisions lv ON lv.id = l.pipeline_revision_id
-         JOIN projects lw ON lw.id = lv.project_id
-         WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
-             ELSE NOT r.resource_held AND r.kind = l.kind
-                  AND l.started_at IS NULL AND r.started_at IS NULL
-                  AND r.executor = l.executor
-                  AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
-                  AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
-             AND ",
+        "WITH eligible AS (
+             SELECT r.id, r.item_uid, i.project_id, i.eval IS NOT NULL AS evaluation,
+                    r.state, i.priority, r.reserved_at, r.check_after
+             FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+             JOIN projects p ON p.id = i.project_id
+             JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
+             JOIN projects w ON w.id = v.project_id
+             JOIN stage_runs l ON l.id = $1 JOIN project_items li ON li.uid = l.item_uid
+             JOIN project_pipeline_revisions lv ON lv.id = l.pipeline_revision_id
+             JOIN projects lw ON lw.id = lv.project_id
+             WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
+                 ELSE NOT r.resource_held AND r.kind = l.kind
+                      AND l.started_at IS NULL AND r.started_at IS NULL
+                      AND r.executor = l.executor
+                      AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
+                      AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
+                 AND ",
         due!(),
-        ") ORDER BY r.id <> $1, i.priority NULLS LAST, r.reserved_at LIMIT $2"
+        ")
+         ), ranked AS (
+             SELECT id, item_uid, project_id, evaluation, state, priority, reserved_at,
+                    ",
+        turn_at!("(id = $1)"),
+        " AS turn_at
+             FROM eligible
+         )
+         SELECT id, item_uid, project_id, evaluation
+         FROM ranked
+         ORDER BY id <> $1, turn_at NULLS FIRST, state <> 'reserved', priority NULLS LAST, reserved_at, id
+         LIMIT $2"
     ));
     let mates = mates.bind(lead).bind(i64::from(most));
     Ok(mates.fetch_all(conn).await?)
@@ -724,9 +767,14 @@ pub struct InLine<'a> {
 
 impl<'a> From<&'a Run> for InLine<'a> {
     fn from(run: &'a Run) -> Self {
+        let since = if run.state == State::Reserved {
+            run.reserved_at
+        } else {
+            run.check_after.unwrap_or(run.reserved_at)
+        };
         Self {
             resource: run.resource.as_deref(),
-            since: run.reserved_at,
+            since,
             who: run.id.to_string(),
         }
     }
@@ -746,11 +794,13 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, place: InLine<'_>) -> 
                         AND n.last_heartbeat_at < clock_timestamp() - make_interval(mins => $4)))
              RETURNING s.id),
          line AS (
-             SELECT id::TEXT AS who, CASE WHEN state = 'reserved' THEN reserved_at
-                 ELSE (evidence->>'waiting_since')::TIMESTAMPTZ END AS since
+             SELECT id::TEXT AS who, CASE
+                 WHEN state = 'reserved' THEN reserved_at
+                 WHEN evidence ? 'waiting_resource' THEN (evidence->>'waiting_since')::TIMESTAMPTZ
+                 ELSE COALESCE(check_after, reserved_at) END AS since
              FROM stage_runs
              WHERE state <> 'settled' AND NOT resource_held
-               AND CASE WHEN state = 'reserved' THEN resource
+               AND CASE WHEN state = 'reserved' OR NOT (evidence ? 'waiting_resource') THEN resource
                    ELSE evidence->>'waiting_resource' END = $1
                AND (evidence->>'waiting_until')::TIMESTAMPTZ > clock_timestamp()
                AND evidence->'cancel' IS DISTINCT FROM 'true'::JSONB
@@ -951,6 +1001,10 @@ async fn consume_for(
             if cloud || run.node_id.is_none() || run.agent().is_none() {
                 run.deadline_at = minutes.map(|minutes| now + Duration::minutes(minutes));
             }
+        } else if run.executor.tool().is_some()
+            && let Some(fields) = run.evidence.as_object_mut()
+        {
+            fields.remove("waiting_until");
         }
         run.node_id = Some(node.to_owned());
         if cloud {
