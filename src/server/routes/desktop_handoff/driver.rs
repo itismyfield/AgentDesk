@@ -249,19 +249,27 @@ impl Desktop {
                     seen.center.filter(|_| !tapped)
                 } else if row.is_some() {
                     row
+                } else if last_click.is_some_and(|at| at.elapsed() < 3 * SECOND) {
+                    None
                 } else if seen.list_open {
                     let mut scroll = args.clone();
                     scroll["x"] = json!(seen.viewport.0 / 2);
                     scroll["y"] = json!(seen.viewport.1 / 2);
                     scroll["direction"] = json!("down");
-                    scroll["pixels"] = json!(200);
+                    scroll["by"] = json!("line");
+                    scroll["amount"] = json!(6);
                     scroll["delivery_mode"] = json!("background");
-                    let _ = call(&self.driver_bin, "scroll", scroll).await;
+                    let mut result = call(&self.driver_bin, "scroll", scroll.clone()).await;
+                    if matches!(result, Err(HandoffError::NoEffect)) {
+                        scroll["delivery_mode"] = json!("foreground");
+                        result = call(&self.driver_bin, "scroll", scroll).await;
+                    }
+                    if result.is_err() {
+                        break;
+                    }
                     None
-                } else if last_click.is_none_or(|at| at.elapsed() >= 3 * SECOND) {
-                    space_list_button(&view)
                 } else {
-                    None
+                    space_list_button(&view)
                 };
                 if let Some((x, y)) = target {
                     let mut click = args.clone();
@@ -1045,13 +1053,23 @@ fn middle(rect: &Value) -> Option<(f64, f64)> {
 fn space_list_button(view: &Value) -> Option<(f64, f64)> {
     middle(
         matching_rects(view, |row| {
-            row["role"] == "AXButton"
-                && matches!(
-                    ["label", "title", "value", "description"]
-                        .iter()
-                        .find_map(|key| row[*key].as_str().filter(|s| !s.is_empty())),
-                    Some(SPACE_LIST_BUTTON | "Open Space (⌥S)" | "Open Space list")
-                )
+            let mut texts = ["label", "title", "value", "description"]
+                .into_iter()
+                .filter_map(|key| row[key].as_str())
+                .map(str::trim);
+            matches!(row["role"].as_str(), Some("AXButton" | "Button"))
+                && !texts
+                    .clone()
+                    .any(|text| text.starts_with("Open Space in new window"))
+                && texts.any(|text| {
+                    matches!(
+                        text,
+                        SPACE_LIST_BUTTON
+                            | "Open Space (⌥S)"
+                            | "Open Space (Alt+S)"
+                            | "Open Space list"
+                    )
+                })
         })
         .first()?,
     )
@@ -1102,9 +1120,7 @@ fn find_plate(picture: &[u8], hint: &[Value]) -> Option<Plate> {
     });
     let total = f64::from(info.width) * f64::from(info.height);
     let share = count as f64 / total;
-    let distance = |(x, y): &(f64, f64)| {
-        (x - across / count as f64).powi(2) + (y - down / count as f64).powi(2)
-    };
+    let mid = (across / count.max(1) as f64, down / count.max(1) as f64);
     let blocked = hint
         .iter()
         .filter_map(|rect| {
@@ -1117,16 +1133,31 @@ fn find_plate(picture: &[u8], hint: &[Value]) -> Option<Plate> {
             ))
         })
         .collect::<Vec<_>>();
-    let center = if (0.003..0.25).contains(&share) {
-        marked
-            .filter(|&(x, y)| {
-                !blocked
-                    .iter()
-                    .any(|&(cx, cy, w, h)| (cx - x).abs() <= w && (cy - y).abs() <= h)
-            })
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-    } else {
+    let covered = |(x, y): (f64, f64)| {
+        blocked
+            .iter()
+            .any(|&(cx, cy, w, h)| (cx - x).abs() <= w && (cy - y).abs() <= h)
+    };
+    let center = if !(0.003..0.25).contains(&share) {
         None
+    } else if !covered(mid) {
+        Some(mid)
+    } else {
+        let mut column = vec![None; info.height as usize];
+        let mut row = vec![None; info.width as usize];
+        for (x, y) in marked.filter(|&point| !covered(point)) {
+            if x == mid.0.round() {
+                column[y as usize] = Some((x, y));
+            }
+            if y == mid.1.round() {
+                row[x as usize] = Some((x, y));
+            }
+        }
+        column
+            .split(Option::is_none)
+            .chain(row.split(Option::is_none))
+            .max_by_key(|run| run.len())
+            .and_then(|run| run.get(run.len() / 2).copied().flatten())
     };
     Some(Plate {
         share,

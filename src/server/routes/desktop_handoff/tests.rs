@@ -444,17 +444,29 @@ elif tool == "bring_to_front":
 elif tool == "click":
     x, y = args["x"], args["y"]
     if page == "other":
-        state.write_text("list" if (x,y) == (15,15) else "wrong")
-    elif page == "list" and 30 <= x < 70 and 50 <= y < 90 and not 66 <= y < 74:
+        initial = "below" if mode == "scroll" else "list"
+        state.write_text(initial if (x,y) == (15,15) else "wrong")
+    elif page == "list" and mode == "buttons" and abs(x - 70) < 1 and abs(y - 28) < 1:
         state.write_text("open")
+    elif page == "list" and mode in ("hint","scroll") and 30 <= x < 70 and 50 <= y < 90 and not 58 <= y < 82:
+        state.write_text("open")
+elif tool == "scroll":
+    assert set(args) <= {"session","pid","window_id","x","y","direction","by","amount","delivery_mode"}
+    assert args["direction"] == "down" and args["by"] in ("line","page") and 1 <= args["amount"] <= 50
+    assert args["window_id"] == 93 and args["pid"] == 41
+    if args["delivery_mode"] == "background":
+        result = {"code":"background_unavailable","effect":"refused"}
+    elif args["delivery_mode"] == "foreground" and page == "below":
+        state.write_text("list")
 elif tool == "get_window_state":
     assert args["window_id"] == 93 and args["pid"] == 41
     rows = []
     if page == "other":
         if mode == "buttons":
-            rows.append({"role":"AXButton","label":"Open Space in new window","screenshot_frame":{"x":80,"y":10,"w":10,"h":10}})
-        rows.append({"role":"AXButton","label":"Open Space (⌥S)","screenshot_frame":{"x":10,"y":10,"w":10,"h":10}})
-    if page == "list":
+            rows.append({"role":"AXButton","label":"Open Space in new window","description":"Open Space","screenshot_frame":{"x":80,"y":10,"w":10,"h":10}})
+        button = {"role":"Button","label":"Spaces","description":"Open Space (Alt+S)"} if mode == "scroll" else {"role":"AXButton","label":"Open Space (⌥S)"}
+        rows.append({**button,"screenshot_frame":{"x":10,"y":10,"w":10,"h":10}})
+    if page in ("list","below"):
         rows.extend({"role":"AXStaticText","value":name,"screenshot_frame":{"x":20*i,"y":30,"w":18,"h":5}}
                     for i,name in enumerate(["0","1","hand-test-b","dots"]))
         if mode != "buttons":
@@ -465,7 +477,7 @@ elif tool == "get_window_state":
         if page != "list" or mode == "blocked":
             return False
         if mode == "buttons":
-            return 30 <= x < 70 and 50 <= y < 65
+            return 60 <= x < 80 and 20 <= y < 37
         return 30 <= x < 70 and 50 <= y < 90 and not 66 <= y < 74
     data = b"".join(b"\0" + b"".join(b"\xff\0\xc8" if marked(x,y) else b"\xff\xff\xff" for x in range(100)) for y in range(100))
     def chunk(kind, body):
@@ -518,6 +530,11 @@ echo 'adk:{"id":5,"fault":null,"others":["0","1","hand-test-b","dots"]}'
         let (_, Json(body)) = open("blocked").await.unwrap_err();
         assert_eq!(body["error"], "screen_failed");
         assert!(body.get("url").is_none());
+    }
+
+    #[tokio::test]
+    async fn offscreen_space_opens_after_background_scroll_refusal() {
+        assert!(open("scroll").await.unwrap()["url"].is_string());
     }
 
     #[tokio::test]
