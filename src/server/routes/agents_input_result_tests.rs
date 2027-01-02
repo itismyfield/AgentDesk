@@ -1682,11 +1682,14 @@ async fn remote_delegation(stop: bool) {
         };
         let bundle = files::validate_attachment_bundle_v1(bundle, &identity).unwrap();
         let reference = files::store::put_checked(&pool, &bundle).await.unwrap();
-        let (name, secret) = crate::services::chat::local_api::human_press();
+        use crate::services::chat::local_api::{HUMAN_PRESS, human_press};
         for pressed in [false, true] {
             let mut headers = axum::http::HeaderMap::new();
             if pressed {
-                headers.insert(name, secret.parse().unwrap());
+                headers.insert(
+                    HUMAN_PRESS,
+                    human_press(chrono::Utc::now()).parse().unwrap(),
+                );
             }
             let body = json!({
                 "from_agent_id":"work", "requester_channel_id":"7340822", "delegation":true,

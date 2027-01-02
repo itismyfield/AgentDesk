@@ -12,8 +12,9 @@ stages, who does each one, and where a person has to approve.
 - Ask for your approval at a stage, or leave that stage out.
 - Watch every task on a board, and stop or resume the project at any time.
 
-AgentDesk does not break a goal into tasks for you. Add the tasks yourself or
-ask an agent to add them.
+AgentDesk can split one large task into smaller ones when its design stage
+returns a list. See [Split a large task](#split-a-large-task). For anything else,
+add the tasks yourself or ask an agent to add them.
 
 ## Before you start
 
@@ -74,5 +75,59 @@ to let tasks continue without you. This one checks the result of a stage named `
   "options": [{"key": "yes", "label": "Ship it", "result": "pass"},
               {"key": "no", "label": "Send it back", "result": "fail"}]}}}
 ```
+
+## Split a large task
+
+Give the design stage an `items` output and turn on `optional` for that stage and
+for every building stage that another stage follows:
+
+```yaml
+stages:
+  - id: design
+    name: Design
+    optional: true
+    run: {agent: designer, brief: "Write the design. Split a large task into items."}
+    outputs: {doc: file, items: data}
+  - id: design_review
+    name: Design review
+    judges: design
+    run: {agent: reviewer, brief: "Check the design and the list."}
+    criteria: [{id: scope, text: "The list covers the whole task"}]
+  - id: implement
+    name: Build
+    optional: true
+    needs: [design]
+    run: {agent: implementer, brief: "Build it."}
+    outputs: {commit: commit}
+  - id: merge
+    name: Merge
+    optional: true
+    needs: [implement]
+    run: {tool: merge_pr}
+    outputs: {main_commit: commit}
+  - id: close
+    name: Close the issue
+    needs: [merge]
+    run: {tool: close_issue}
+    outputs: {issue: data}
+```
+
+The design returns 2 to 10 items, or `[]` to build the task as it is. Each item
+names the files it changes and the items it waits for. Every completion criterion
+of the large task goes to exactly one item, with the same ID and text. AgentDesk
+refuses a list that breaks a rule and tells the designer why.
+
+The items appear once every check on the design has passed. To approve a split
+yourself, add an approval that judges `design`. The large task then waits for all
+of its items to finish and runs only the stages that are left, such as closing
+the issue. The items stay in AgentDesk; no GitHub sub-issues are made.
+
+If you reopen the issue, the design runs again for the criteria that are left. An
+item that repeats a criterion already deployed also needs `repeat_reason` in its
+`input`, saying why the earlier fix was not enough.
+
+Without an `items` output, nothing about your stages changes.
+
+## Check progress
 
 To see where each task is, run `agentdesk project status <project-id>`.

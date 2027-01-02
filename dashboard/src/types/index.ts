@@ -57,6 +57,11 @@ export type WSEventType =
   | "dashboard_resync"
   | "connected";
 
+export interface RunningTool {
+  name: string | null;
+  started_at: string | null;
+}
+
 export interface DashboardChangedPayload {
   topic: string;
   id: string;
@@ -65,8 +70,8 @@ export interface DashboardChangedPayload {
   revision: number | null;
   hint:
     | { board_stage: string }
-    | { working: boolean }
-    | { agent_id: string | null; channel_id: string | null; running: boolean }
+    | { working: boolean; session?: { key: string; active: boolean } }
+    | { agent_id: string | null; channel_id: string | null; running: boolean; session_key?: string; tool?: RunningTool }
     | null;
 }
 

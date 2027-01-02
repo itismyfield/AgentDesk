@@ -283,7 +283,7 @@ impl Signature {
         }
     }
 
-    pub async fn device(&self, pool: &PgPool, owner: u64) -> Result<MobileDevice, Response> {
+    pub async fn admitted(&self, pool: &PgPool, owner: u64) -> Result<MobileDevice, Response> {
         let found = mobile_devices::find(pool, owner, DeviceKey::Own(&self.key)).await;
         let device = found
             .map_err(database_unavailable)
@@ -300,6 +300,11 @@ impl Signature {
         self.spend(pool)
             .await
             .map_err(IntoResponse::into_response)?;
+        Ok(device)
+    }
+
+    pub async fn device(&self, pool: &PgPool, owner: u64) -> Result<MobileDevice, Response> {
+        let device = self.admitted(pool, owner).await?;
         let renewed = mobile_devices::renewed(pool, device).await;
         renewed.map_err(|error| database_unavailable(error).into_response())
     }

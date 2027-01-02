@@ -1,7 +1,7 @@
 import { ExternalLink } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { isMissing, type Project, type ProjectItem } from "../../api/projects";
+import { isMissing, type Project, type ProjectItem, type TaskState } from "../../api/projects";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { formatDurationMs } from "../../lib/formatDuration";
@@ -59,7 +59,22 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
     return thread && (stage.state === "started" || stage.state === "consumed") ? [{ stage, thread }] : [];
   });
   const passed = stages.filter(({ state }) => state === "passed" || state === "skipped").length;
-  const needs = project.controls?.tasks.filter((task) => detail?.depends_on.includes(task.id) && task.status !== "done") ?? [];
+  const tasks = project.controls?.tasks ?? [];
+  const children = detail?.children.map((child) => {
+    const { status, phases } = tasks.find((task) => task.id === child.id) ?? {
+      status: child.status,
+      phases: [{ stage: nameOf(child.board_stage), kind: child.status === "needs_decision" ? "asking" : child.status, round: 1 }],
+    };
+    return { ...child, status, phases };
+  }) ?? [];
+  const counted = children.filter((child) => child.status !== "cancelled");
+  const finished = counted.filter((child) => child.status === "done").length;
+  const needs = tasks.filter((task) => detail?.depends_on.includes(task.id) && task.status !== "done" && !children.some((child) => child.id === task.id));
+  const taskLink = (task: Pick<TaskState, "id" | "title" | "status" | "phases">, number?: number | null) => (
+    <Link key={task.id} to={projectPath(project.id, task.id)} className={LINK}>
+      {[[number && `#${number}`, plainLine(task.title)].filter(Boolean).join(" "), itemState(task, tr).text].join(" · ")}
+    </Link>
+  );
   const body = detail && readableBody(detail.body);
   const fold = (key: string) => ({ foldable: true, open: Boolean(open[key]), onToggle: () => setOpen((shown) => ({ ...shown, [key]: !shown[key] })) });
   return (
@@ -89,12 +104,14 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
         {agent ? <Fact label={tr("담당", "Assignee")}><span className="inline-flex min-w-0 items-center gap-2"><AgentPersona agent={agent} size={20} />{localeName(language, agent)}</span></Fact> : null}
         {needs.length ? (
           <Fact label={tr("앞선 일감", "Waits for")}>
+            <span className="grid gap-1">{needs.map((task) => taskLink(task, task.number))}</span>
+          </Fact>
+        ) : null}
+        {children.length ? (
+          <Fact label={tr("나눈 일감", "Split into")} testId="item-children">
             <span className="grid gap-1">
-              {needs.map((task) => (
-                <Link key={task.id} to={projectPath(project.id, task.id)} className={LINK}>
-                  {[[task.number && `#${task.number}`, plainLine(task.title)].filter(Boolean).join(" "), itemState(task, tr).text].join(" · ")}
-                </Link>
-              ))}
+              <span>{tr(`${counted.length}개 중 ${finished}개 끝남`, `${finished} of ${counted.length} done`)}</span>
+              {children.map((child) => taskLink(child))}
             </span>
           </Fact>
         ) : null}

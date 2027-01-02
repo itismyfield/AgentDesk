@@ -209,7 +209,11 @@ pub struct RoutineAiRequest<'a> {
     pub same_provider_only: bool,
 }
 
-pub(crate) async fn forward_receipt(pool: &sqlx::PgPool, owner: &str, path: &str) -> Result<bool> {
+pub async fn forward_receipt<T: serde::de::DeserializeOwned>(
+    pool: &sqlx::PgPool,
+    owner: &str,
+    path: &str,
+) -> Result<T> {
     use crate::services::session_forwarding::{
         ForwardCallerContext, ForwardResolution, resolve_forward_target, trusted_request,
     };
@@ -223,7 +227,7 @@ pub(crate) async fn forward_receipt(pool: &sqlx::PgPool, owner: &str, path: &str
         .send()
         .await?
         .error_for_status()?;
-    Ok(response.json::<bool>().await?)
+    Ok(response.json().await?)
 }
 
 pub trait RoutineBotHttpPort: Send + Sync {

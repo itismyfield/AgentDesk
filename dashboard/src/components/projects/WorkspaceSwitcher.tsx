@@ -54,7 +54,7 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
     selectWorkspace(id);
     if (matchPath({ path: "/projects", end: false }, pathname)) {
       const params = new URLSearchParams(search);
-      void navigate(params.get("view") === "timeline" ? `/projects?${timelineSearch(params, { ws: id })}` : "/projects");
+      void navigate(params.get("view") === "timeline" ? `/projects?${timelineSearch(params, { ws: id })}` : params.get("view") === "folders" ? "/projects?view=folders" : "/projects");
     }
   };
   const label = isKo ? `워크스페이스: ${workspace.name}` : `Workspace: ${workspace.name}`;

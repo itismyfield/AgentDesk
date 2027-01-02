@@ -132,7 +132,7 @@ impl Lab {
             runs::Submission::Token(token),
             &report,
             ME,
-            clean_review,
+            (clean_review, async |_, _| None),
         )
         .await
         .unwrap()

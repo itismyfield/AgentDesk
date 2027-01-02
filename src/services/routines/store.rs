@@ -139,6 +139,10 @@ pub fn is_resume_routine_requires_next_due_at(error: &anyhow::Error) -> bool {
     error.is::<ResumeRoutineRequiresNextDueAt>()
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("origin_id belongs to another routine")]
+pub struct OriginTaken;
+
 #[derive(Clone)]
 pub struct RoutineStore {
     pool: Arc<PgPool>,
