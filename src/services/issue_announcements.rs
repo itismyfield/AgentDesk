@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 
 use crate::domain::outbound::{
-    DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
+    DeliveryResult, OutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
     first_raw_message_id,
 };
 
@@ -414,12 +414,12 @@ pub async fn send_issue_announcement_message(
         event_id,
         content,
         OutboundTargetKey::channel(channel_id_num),
-        DiscordOutboundPolicy::review_notification(),
+        OutboundPolicy::review_notification(),
     );
     if let Some(message_id) = edit_message_id {
         let message_id = crate::domain::outbound::result::parse_message_id(message_id.trim())?;
         message.operation = crate::domain::outbound::OutboundOperationKey::Edit { message_id };
-        message.policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
+        message.policy = OutboundPolicy::preserve_inline_content().without_idempotency();
     }
     match client
         .deliver(message.notice(if edit_message_id.is_some() {

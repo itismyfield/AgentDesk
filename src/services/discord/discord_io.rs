@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::chat::outbound::delivery::{deliver_outbound, delivery_raw_message_id};
 use crate::services::chat::outbound::{
-    DiscordOutboundMessage, DiscordOutboundPolicy, HttpOutboundClient, shared_outbound_deduper,
+    DiscordOutboundMessage, OutboundPolicy, HttpOutboundClient, shared_outbound_deduper,
 };
 use poise::serenity_prelude::{CreateAttachment, CreateMessage};
 
@@ -81,7 +81,7 @@ pub async fn send_message_to_channel(
             "discord-io:no-idempotency",
             part,
             ChannelId::new(channel_id),
-            DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
+            OutboundPolicy::preserve_inline_content().without_idempotency(),
         );
         let result = deliver_outbound(&client, shared_outbound_deduper(), outbound_msg).await;
         delivery_raw_message_id(result)?;

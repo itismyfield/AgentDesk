@@ -287,10 +287,14 @@ pub(super) async fn announce(bot: Arc<poise::serenity_prelude::Http>, channel: C
             false,
             None,
         );
-        let embed = crate::domain::outbound::intent::notice_embed(
+        if let Err(error) = http::post_notice(
+            &bot,
+            channel,
+            message,
             crate::services::turn_summary_line::NEW_CHAT_TITLE,
-        );
-        if let Err(error) = http::post_embedded(&bot, channel, message, Some(&embed)).await {
+        )
+        .await
+        {
             tracing::warn!(%channel, %error, "idle conversation notice failed");
             return false;
         }

@@ -656,6 +656,7 @@ def sdk_declarations(repo):
     yield from _card_answer_reaches(repo)
     yield from _common_input_reaches(repo)
     yield from _common_card_reaches(repo)
+    yield from _common_outbound_reaches(repo)
 
 
 def _written_paths(tokens):
@@ -725,6 +726,24 @@ def _common_card_reaches(repo):
     chat_root = repo / "src/adk_chat_lib.rs"
     if chat_root.is_file() and _mounts_adapter(production_tokens(chat_root) or [], CARD_ADAPTER_SOURCE):
         yield chat_root.relative_to(repo).as_posix(), "common chat remounts Discord card interpreter or command"
+
+
+def _common_outbound_reaches(repo):
+    forbidden = {"DiscordOutboundPolicy", "DISCORD_MESSAGE_HARD_LIMIT_CHARS",
+                 "discord_error_code", "embed", "notice_embed", "NOTICE_COLOR"}
+    sources = [repo / "src/domain/outbound.rs", *sorted((repo / "src/domain/outbound").rglob("*.rs"))]
+    for source in sources:
+        if not source.is_file() or is_test_rs(source):
+            continue
+        tokens = production_tokens(source) or []
+        if any(t.kind == "ident" and t.value in forbidden for t in tokens) or "serde_json::Value" in _written_paths(tokens):
+            yield source.relative_to(repo).as_posix(), "common outbound uses Discord payload or names"
+    for source in sorted((repo / "src/services/chat").rglob("*.rs")):
+        if is_test_rs(source) or "discord.com/channels/" not in read_text(source):
+            continue
+        tokens = production_tokens(source) or []
+        if any(t.kind == "string" and "discord.com/channels/" in t.value for t in tokens):
+            yield source.relative_to(repo).as_posix(), "common chat constructs Discord post URL"
 
 
 def _card_answer_reaches(repo):

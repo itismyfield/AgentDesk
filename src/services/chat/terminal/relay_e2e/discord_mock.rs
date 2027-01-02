@@ -540,7 +540,7 @@ pub(crate) fn message_text(message: &Value) -> &str {
 pub fn displayed_text<'a>(payload: &'a Value, content: &'a str) -> &'a str {
     if content.is_empty()
         && let Some([card]) = payload["embeds"].as_array().map(Vec::as_slice)
-        && card["color"] == adk_runtime::domain::outbound::intent::NOTICE_COLOR
+        && card["color"] == 0x3498DB
         && card["title"].is_string()
         && (card["type"].is_null() || card["type"] == "rich")
     {

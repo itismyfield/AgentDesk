@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 
 use super::message::DiscordOutboundMessage;
-use super::policy::LengthStrategy;
+use super::policy::{DISCORD_HARD_LIMIT_CHARS, LengthStrategy};
 use super::transport::{DiscordOutboundClient, OutboundDedupClaim, OutboundDeduper};
 use crate::domain::outbound::key::OutboundOperationKey;
-use crate::domain::outbound::policy::DISCORD_MESSAGE_HARD_LIMIT_CHARS as DISCORD_HARD_LIMIT_CHARS;
 use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult, FallbackUsed};
 use crate::services::chat::formatting::{
@@ -75,7 +74,7 @@ pub(super) async fn try_deliver_outbound<C: DiscordOutboundClient>(
                     (
                         message.operation,
                         message.reference,
-                        error.discord_error_code()
+                        error.platform_error_code()
                     ),
                     (OutboundOperationKey::Edit { .. }, _, Some(10_008))
                         | (OutboundOperationKey::Send, None, Some(10_003))
@@ -202,7 +201,7 @@ mod tests {
     use crate::domain::outbound::key::OutboundTargetKey;
     use crate::domain::outbound::port::DispatchMessagePostErrorKind;
     use crate::services::chat::outbound::message::DiscordOutboundMessage;
-    use crate::services::chat::outbound::policy::DiscordOutboundPolicy;
+    use crate::services::chat::outbound::policy::OutboundPolicy;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -359,7 +358,7 @@ mod tests {
             "task-card-edit:no-dedup",
             "updated card",
             ChannelId::new(123),
-            DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
+            OutboundPolicy::preserve_inline_content().without_idempotency(),
         )
         .with_operation(OutboundOperationKey::Edit {
             message_id: MessageId::new(456),
@@ -401,7 +400,7 @@ mod tests {
             "dispatch:1436:notify",
             "A".repeat(180),
             ChannelId::new(123),
-            DiscordOutboundPolicy::review_notification(),
+            OutboundPolicy::review_notification(),
         )
         .with_summary("minimal fallback message");
 
@@ -436,7 +435,7 @@ mod tests {
                 "notify",
                 body,
                 ChannelId::new(123),
-                DiscordOutboundPolicy::review_notification(),
+                OutboundPolicy::review_notification(),
             );
             let result = deliver_outbound(&client, &OutboundDeduper::new(), message).await;
             assert!(matches!(
@@ -471,7 +470,7 @@ mod tests {
                 "same-event",
                 content,
                 ChannelId::new(123),
-                DiscordOutboundPolicy::preserve_inline_content(),
+                OutboundPolicy::preserve_inline_content(),
             )
         };
         let rejected = deliver_outbound(&client, &dedup, make(format!("{body}x"))).await;
@@ -495,7 +494,7 @@ mod tests {
                     "intake-reaction-control:123:456:already_stopping",
                     "Already stopping...",
                     OutboundTargetKey::channel(123),
-                    DiscordOutboundPolicy::preserve_inline_content(),
+                    OutboundPolicy::preserve_inline_content(),
                 )
             })
         };
@@ -559,7 +558,7 @@ mod tests {
                 semantic_event_id.clone(),
                 "from producer A",
                 ChannelId::new(123),
-                DiscordOutboundPolicy::review_notification(),
+                OutboundPolicy::review_notification(),
             )
         };
         let producer_b = || {
@@ -568,7 +567,7 @@ mod tests {
                 semantic_event_id.clone(),
                 "from producer B",
                 ChannelId::new(123),
-                DiscordOutboundPolicy::review_notification(),
+                OutboundPolicy::review_notification(),
             )
         };
 
@@ -616,7 +615,7 @@ mod tests {
                         "dispatch:2368:notify",
                         "hello",
                         ChannelId::new(123),
-                        DiscordOutboundPolicy::review_notification(),
+                        OutboundPolicy::review_notification(),
                     ),
                 )
             };

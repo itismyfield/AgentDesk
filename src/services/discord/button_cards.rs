@@ -804,7 +804,7 @@ async fn project(
         body = json!({"components":[body["components"][0]["components"][0]]});
         if let Some(notice) = &card.restored_notice {
             body["content"] = json!(notice);
-            let embed = crate::domain::outbound::intent::notice_embed("모델 확인");
+            let embed = super::http::notice_embed("모델 확인");
             body = super::http::with_embed(body, Some(&embed));
         }
         if let Some(reason) = &card.refused {

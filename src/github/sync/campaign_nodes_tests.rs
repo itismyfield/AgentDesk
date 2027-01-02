@@ -1084,11 +1084,18 @@ fn install_test_discord_http_port() {
                     &conn.discord_api_base,
                     &format!("channels/{channel}/messages/{message_id}"),
                 );
+                let embed = intent.notice.as_ref().map(|notice| {
+                    let mut card = json!({"title":notice.title,"color":0x3498DB});
+                    if let Some(footer) = &notice.footer {
+                        card["footer"] = json!({"text":footer});
+                    }
+                    card
+                });
                 let response = conn
                     .client
                     .patch(url)
                     .header("Authorization", format!("Bot {}", conn.token))
-                    .json(&json!({"content": intent.content, "embeds": [intent.embed]}))
+                    .json(&json!({"content": intent.content, "embeds": [embed]}))
                     .send()
                     .await
                     .unwrap()
