@@ -1391,6 +1391,7 @@ pub async fn open_recorded(
     let screen = screen_of(placement, &record, gate)?;
     let mut selected = Selected {
         folder: placement.folder,
+        cwd: placement.launch.cwd().to_owned(),
         projection,
         pool,
         request,

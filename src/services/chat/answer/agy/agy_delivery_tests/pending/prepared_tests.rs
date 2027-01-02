@@ -4678,7 +4678,7 @@ fn streaming_launch_change_defers_during_background_and_blocks_security_changes_
                     let ctx = shared.queue_persistence_context(&shared.provider);
                     mailbox.v2_ensure_channel(&ctx, ch).await.unwrap();
                     let item: PendingQueueItem =
-                        queue_item(rig.channel, wait_msg, 7, 5, "profile-change".into());
+                        queue_item(rig.channel, wait_msg, 7, 5, "profile-change");
                     assert!(matches!(
                         mailbox
                             .v2_admit_ticket(item, format!("wait-notice-{wait_msg}"))

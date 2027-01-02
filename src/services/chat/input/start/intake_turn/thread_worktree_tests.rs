@@ -246,10 +246,11 @@ async fn thread_folder_kept_across_restart_and_entries_pg() -> anyhow::Result<()
     };
     use crate::services::chat::agy_delivery::record_custody_scan;
     use crate::services::chat::input::boot_probe;
+    use crate::services::chat::input::test_fixture::intake_request;
     use crate::services::chat::session_runtime::{
         ReusableFolder, resolve_reusable_folder, select_auto_start_folder,
     };
-    use crate::services::chat::test_fixtures::{discord_http::MockDiscord, input::intake_request};
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use crate::services::git::{is_managed_worktree_path, restored_worktree_belongs_to_parent};
     use crate::services::session_host::{
         HostKind,
@@ -414,7 +415,7 @@ async fn thread_folder_kept_across_restart_and_entries_pg() -> anyhow::Result<()
         let mailbox = shared.mailbox(channel);
         let ctx = shared.queue_persistence_context(&shared.provider);
         mailbox.v2_ensure_channel(&ctx, channel).await.unwrap();
-        let item: PendingQueueItem = queue_item(channel.get(), msg, 7, 5, "hello".into());
+        let item: PendingQueueItem = queue_item(channel.get(), msg, 7, 5, "hello");
         let admitted = mailbox
             .v2_admit_ticket(item, format!("ticket-{channel}-{msg}"))
             .await
