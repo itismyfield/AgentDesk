@@ -264,6 +264,33 @@ mod active_skill_cache_tests {
         );
         assert!(names(&shared).await.is_empty());
 
+        let layout = temp.path().join("layout");
+        for rel in [".claude/commands", ".codex/skills", ".agents/skills"] {
+            let root = layout.join(rel);
+            fs::create_dir_all(root.join("dir-skill")).unwrap();
+            fs::create_dir_all(root.join("group/nested-skill")).unwrap();
+            fs::write(root.join("cmd-file.md"), "---\ndescription: cmd\n---").unwrap();
+            for path in ["dir-skill/SKILL.md", "group/nested-skill/SKILL.md"] {
+                fs::write(root.join(path), "---\ndescription: dir\n---").unwrap();
+            }
+        }
+        let mut claude_skills: Vec<_> = BUILTIN_SKILLS
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(["cmd-file"])
+            .collect();
+        claude_skills.sort();
+        for (p, expected) in [
+            (ProviderKind::Claude, claude_skills),
+            (ProviderKind::Codex, vec!["dir-skill", "nested-skill"]),
+            (ProviderKind::Antigravity, vec!["dir-skill", "nested-skill"]),
+            (ProviderKind::Unsupported("other".into()), Vec::new()),
+        ] {
+            let scanned = scan_project_skills(&p, layout.to_str());
+            let found: Vec<&str> = scanned.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(found, expected, "provider={p:?}");
+        }
+
         add_skill(&home, "shared", "home");
         assert!(
             refresh_active_skills(&shared, &provider, &mut last)
@@ -360,56 +387,5 @@ mod active_skill_cache_tests {
                 .is_none()
         );
         assert_eq!(names(&shared).await, ["b-only", "project-shared", "shared"]);
-    }
-
-    #[test]
-    fn skill_scan_follows_provider_layout_across_providers() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().join("home");
-        let runtime = temp.path().join("runtime");
-        let project = temp.path().join("project");
-        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-        let _home = set("HOME", &home);
-        let _runtime = set("AGENTDESK_ROOT_DIR", &runtime);
-        let _config = set("AGENTDESK_CONFIG", &temp.path().join("config.yaml"));
-
-        for rel in [".claude/commands", ".codex/skills", ".agents/skills"] {
-            let root = project.join(rel);
-            fs::create_dir_all(root.join("dir-skill")).unwrap();
-            fs::create_dir_all(root.join("group/nested-skill")).unwrap();
-            fs::write(root.join("cmd-file.md"), "---\ndescription: cmd\n---").unwrap();
-            fs::write(
-                root.join("dir-skill/SKILL.md"),
-                "---\ndescription: dir\n---",
-            )
-            .unwrap();
-            fs::write(
-                root.join("group/nested-skill/SKILL.md"),
-                "---\ndescription: nested\n---",
-            )
-            .unwrap();
-        }
-
-        let mut claude_expected: Vec<String> = BUILTIN_SKILLS
-            .iter()
-            .map(|(name, _)| (*name).to_owned())
-            .chain(std::iter::once("cmd-file".to_owned()))
-            .collect();
-        claude_expected.sort();
-        let dir_expected = vec!["dir-skill".to_owned(), "nested-skill".to_owned()];
-
-        for (provider, expected) in [
-            (ProviderKind::Claude, claude_expected),
-            (ProviderKind::Codex, dir_expected.clone()),
-            (ProviderKind::Antigravity, dir_expected),
-            (ProviderKind::Unsupported("other".into()), Vec::new()),
-        ] {
-            let found: Vec<String> = scan_project_skills(&provider, project.to_str())
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect();
-            assert_eq!(found, expected, "provider={provider:?}");
-        }
     }
 }
