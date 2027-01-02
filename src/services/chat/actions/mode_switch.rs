@@ -215,7 +215,7 @@ impl Data {
             }
             let id = uuid::Uuid::new_v4().to_string();
             let (_gate, _) = shared.begin_mode_switch(channel, &id, None).await?;
-            super::restart_hosted::close_tui(shared, channel).await?;
+            self.close_tui(channel).await?;
             Ok(!terminal_open(channel.get(), provider))
         })
     }

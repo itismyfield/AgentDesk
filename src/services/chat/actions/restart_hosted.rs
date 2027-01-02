@@ -41,25 +41,27 @@ const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그
 pub type GuardedSwitch = (Switch, Result<Gate, String>);
 
 #[cfg(unix)]
-pub(super) async fn close_tui(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
-    use session_termination::restart_recovery::expected_for_restart;
-    let _order = order(channel.get()).await;
-    let provider = &shared.provider;
-    let epoch = clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get());
-    let target = match select(shared, provider, channel).await {
-        Selected::Target(target) if target.live() && !target.record.is_recorded() => target,
-        Selected::Target(_) | Selected::Vacant => return Ok(()),
-        Selected::External => return Err(EXTERNAL_OWNED_NOTICE.into()),
-        Selected::Refused(why) => return Err(why),
-        Selected::Unread => return Err(REFUSED.into()),
-    };
-    let expected = expected_for_restart(shared, &target.record, target.dispatch.clone())
-        .await
-        .map_err(failure)?;
-    match terminate_restart(shared, *target, expected, Arc::new(epoch), "restart").await {
-        Ok(Applied::Failed) => Err(Applied::Failed.response().into()),
-        Ok(_) => Ok(()),
-        Err(result) => Err(failure(result)),
+impl crate::services::chat::Data {
+    pub(super) async fn close_tui(&self, channel: ChannelId) -> Result<(), String> {
+        use session_termination::restart_recovery::expected_for_restart;
+        let _order = order(channel.get()).await;
+        let (shared, provider) = (&self.shared, &self.provider);
+        let epoch = clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get());
+        let target = match select(shared, provider, channel).await {
+            Selected::Target(target) if target.live() && !target.record.is_recorded() => target,
+            Selected::Target(_) | Selected::Vacant => return Ok(()),
+            Selected::External => return Err(EXTERNAL_OWNED_NOTICE.into()),
+            Selected::Refused(why) => return Err(why),
+            Selected::Unread => return Err(REFUSED.into()),
+        };
+        let expected = expected_for_restart(shared, &target.record, target.dispatch.clone())
+            .await
+            .map_err(failure)?;
+        match terminate_restart(shared, *target, expected, Arc::new(epoch), "restart").await {
+            Ok(Applied::Failed) => Err(Applied::Failed.response().into()),
+            Ok(_) => Ok(()),
+            Err(result) => Err(failure(result)),
+        }
     }
 }
 
