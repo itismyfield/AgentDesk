@@ -2123,7 +2123,13 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
     restarted_turns(Restart::Sweep);
     for generation in [Generation::Quiet, Generation::Tool, Generation::Partial] {
         for replace in [true, false] {
-            restarted_turns(Restart::Stop(Dialect::Claude, generation, replace, false));
+            restarted_turns(Restart::Stop(
+                Dialect::Claude,
+                generation,
+                replace,
+                false,
+                false,
+            ));
         }
     }
     restarted_turns(Restart::Stop(
@@ -2131,16 +2137,31 @@ fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
         Generation::Quiet,
         false,
         true,
+        false,
     ));
     for dialect in [Dialect::Codex, Dialect::Agy] {
         for generation in [Generation::Quiet, Generation::Partial] {
             for replace in [true, false] {
-                restarted_turns(Restart::Stop(dialect, generation, replace, false));
+                restarted_turns(Restart::Stop(dialect, generation, replace, false, false));
             }
         }
     }
     for generation in [Generation::Quiet, Generation::Partial] {
         restarted_turns(Restart::CancelledFirst(generation));
+    }
+    for generation in [Generation::Quiet, Generation::Partial] {
+        for replace in [true, false] {
+            restarted_turns(Restart::Stop(
+                Dialect::Agy,
+                generation,
+                replace,
+                false,
+                true,
+            ));
+        }
+    }
+    for dialect in [Dialect::Claude, Dialect::Codex] {
+        restarted_turns(Restart::Stop(dialect, Generation::Quiet, true, false, true));
     }
 }
 
@@ -2622,7 +2643,7 @@ enum Generation {
 
 #[derive(Clone, Copy)]
 enum Restart {
-    Stop(Dialect, Generation, bool, bool),
+    Stop(Dialect, Generation, bool, bool, bool),
     CancelledFirst(Generation),
     Join(Dialect, Busy),
     Sweep,
@@ -2720,11 +2741,14 @@ fn restarted_turns(restart: Restart) {
         );
         let woken = matches!(restart, Restart::Woken);
         let stop = match restart {
-            Restart::Stop(_, generation, replace, leaving) => Some((generation, replace, leaving)),
+            Restart::Stop(_, generation, replace, leaving, _) => {
+                Some((generation, replace, leaving))
+            }
             Restart::CancelledFirst(generation) => Some((generation, true, false)),
             _ => None,
         };
         let cancelled_first = matches!(restart, Restart::CancelledFirst(_));
+        let errored = matches!(restart, Restart::Stop(.., true));
         let mut stream = Stream::start_on(dialect, channel, root).await;
         let join = match restart {
             Restart::Join(_, busy) => Some(busy),
@@ -2738,7 +2762,8 @@ fn restarted_turns(restart: Restart) {
             let offset = 4 * generation as u64
                 + 2 * u64::from(replace)
                 + 16 * u64::from(leaving || cancelled_first)
-                + 32 * dialect as u64;
+                + 32 * dialect as u64
+                + 128 * u64::from(errored);
             stream.relay.key.id = NonZeroU64::new(940_000_008_834_000 + offset).unwrap();
         } else if join.is_some() {
             stream.relay.key.id = NonZeroU64::new(940_000_008_835_000).unwrap();
@@ -3172,14 +3197,25 @@ fn restarted_turns(restart: Restart) {
                 if dialect == Dialect::Codex {
                     write_stopped_rollout(root, &stream.relay, &steer, generation);
                 }
-                if dialect != Dialect::Agy || cancelled_first {
+                let error = json!({"code":-32603,"message":"Internal error"});
+                if dialect != Dialect::Agy && errored {
+                    agent.refuse(prompt, error).await;
+                } else if dialect != Dialect::Agy || cancelled_first {
                     agent.reply(prompt, cancelled).await;
                 } else if replace {
-                    agent.reply(prompt, cancelled.clone()).await;
+                    if errored {
+                        agent.refuse(prompt, error).await;
+                    } else {
+                        agent.reply(prompt, cancelled.clone()).await;
+                    }
                     agent.reply(steer["id"].clone(), cancelled).await;
                 } else {
                     agent.reply(steer["id"].clone(), cancelled).await;
-                    agent.end(prompt).await;
+                    if errored {
+                        agent.refuse(prompt, error).await;
+                    } else {
+                        agent.end(prompt).await;
+                    }
                 }
                 held
             });
@@ -3320,6 +3356,7 @@ fn restarted_turns(restart: Restart) {
                 for (text, expected) in [
                     ("followup answer", returned),
                     ("partial answer", generation == Generation::Partial),
+                    ("답변을 멈췄어요", true),
                 ] {
                     assert_eq!(
                         answers.iter().filter(|a| a.contains(text)).count(),
@@ -5080,6 +5117,7 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
     use crate::services::chat::make_shared_data_for_tests;
     use crate::services::chat::{shared_state::RegistryPorts, status::HealthRegistry};
     use crate::test_support::wait::poll_within;
+    use adk_runtime::services::transcript_view::TurnOrigin;
 
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let cases = [
@@ -5125,7 +5163,6 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
             );
             let source = TranscriptSource {
-                person_wrote: false,
                 resumed: Vec::new(),
                 typing_bot: None,
                 session_key: session.clone(),
@@ -5138,7 +5175,15 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 prompt_context: None,
                 default_usage_profile: false,
                 usage_profile_id: None,
+                person_wrote: !thread,
             };
+            let routine = crate::db::turns::routine_input_origin(
+                "8f14e45f-ceea-467f-a8b4-0c2d1f3a5b67",
+                "",
+                true,
+                None,
+            );
+            let inputs = Vec::from_iter(thread.then_some(routine));
             let lease = TurnLease {
                 key: relay.key,
                 revision: NonZeroU64::MIN,
@@ -5148,7 +5193,7 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 &gate,
                 epoch,
                 lease,
-                (relay.launch.header().execution_nonce, &[], Some(&source)),
+                (relay.launch.header().execution_nonce, &inputs, Some(&source)),
                 None,
             )
             .unwrap();
@@ -5196,6 +5241,9 @@ async fn recorded_live_transcripts_show_the_running_tool_for_channels_and_thread
                 };
                 let first = current("Read").await;
                 assert_eq!(first.status, "running");
+                assert_eq!(first.turn.user_message, "original");
+                assert_eq!(first.turn.origin, (!thread).then_some(TurnOrigin::Human));
+                assert_eq!(first.turn.input_origin_ids, inputs);
                 assert_eq!(first.turn.channel_id.as_deref(), Some(channel.to_string().as_str()));
                 assert_eq!(first.turn.session_key.as_deref(), Some(session.as_str()));
                 assert_eq!(first.turn.provider.as_deref(), Some(dialect.id()));
