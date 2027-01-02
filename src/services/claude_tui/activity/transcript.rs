@@ -1,5 +1,6 @@
 use super::source::{Source, Stamp};
 use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord, LocalCommand};
+use crate::services::agy_acp::dialect::{Dialect, LONG_IDLE, Wake};
 use crate::services::tui_o::shadow::capture::{read_at, update_guard};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -23,6 +24,31 @@ pub(super) struct Invocation {
     pub offset: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Schedule {
+    repeating: bool,
+    wakes_at: Option<DateTime<Utc>>,
+}
+impl Schedule {
+    fn observe(&mut self, call: &Value, at: DateTime<Utc>) {
+        let Some(tool) = call["name"].as_str() else {
+            return;
+        };
+        match Dialect::Claude.wake(tool, &call["input"], at.into()) {
+            Some(Wake::Repeating) => self.repeating = true,
+            Some(Wake::Once(after)) => {
+                let wake = chrono::Duration::from_std(after).ok();
+                let wake = wake.and_then(|after| at.checked_add_signed(after));
+                self.wakes_at = self.wakes_at.max(wake);
+            }
+            None => {}
+        }
+    }
+    pub fn holds(&self, quiet: chrono::Duration, now: DateTime<Utc>) -> bool {
+        self.wakes_at.is_some_and(|wake| wake > now)
+            || (self.repeating && quiet.to_std().is_ok_and(|quiet| quiet < LONG_IDLE))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Frame {
     pub stamp: Stamp,
@@ -39,6 +65,7 @@ pub(super) struct Frame {
     pub guard: Vec<u8>,
     pub partial: Vec<u8>,
     pub children: super::background::Children,
+    pub schedule: Schedule,
 }
 impl Frame {
     pub(super) fn caught_up(&self) -> bool {
@@ -78,6 +105,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         guard: Vec::new(),
         partial: Vec::new(),
         children: Default::default(),
+        schedule: Schedule::default(),
     });
     let guard_len = frame.guard.len() as u64;
     if stamp.len < frame.stamp.len
@@ -117,6 +145,12 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         }
         let closed = frame.terminal.max(frame.stopped) > frame.continued;
         let record = ClaudeRecord::new(&row);
+        let written = time(&row).unwrap_or(source.launched);
+        if record.kind == ClaudeKind::Assistant && written >= source.launched {
+            for call in record.blocks_of("tool_use") {
+                frame.schedule.observe(call, written);
+            }
+        }
         if record.native_notification() {
             frame.children.observe_record(frame.turn.as_ref(), &row);
             continue;
