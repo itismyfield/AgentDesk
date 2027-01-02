@@ -203,3 +203,74 @@ impl OutboundDelivery for HttpOutbound {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn discord_reqwest_client_reuses_connection_pool_across_calls() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_server = Arc::clone(&accepted);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                accepted_server.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        let n = match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        req.extend_from_slice(&buf[..n]);
+                        while let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                            req.drain(..pos + 4);
+                            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+                            if stream.write_all(reply).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let build_started = std::time::Instant::now();
+        for _ in 0..100 {
+            let _ = build_discord_reqwest_client();
+        }
+        let build_100_us = build_started.elapsed().as_micros();
+
+        let url = format!("http://{addr}/ping");
+        for _ in 0..10 {
+            let body = build_discord_reqwest_client()
+                .get(&url)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert_eq!(body, "ok");
+        }
+        server.abort();
+
+        let conns = accepted.load(Ordering::SeqCst);
+        eprintln!(
+            "MEASURED[discord_http] accepted_connections={conns}/10 build_100_us={build_100_us}"
+        );
+        assert_eq!(
+            conns, 1,
+            "discord reqwest client did not reuse connection pool: accepted_connections={conns}/10 build_100_us={build_100_us}"
+        );
+    }
+}

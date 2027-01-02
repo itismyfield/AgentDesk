@@ -1180,6 +1180,197 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn routine_card_post_and_refresh_do_not_hold_pg_advisory_locks_during_http_pg() {
+    use crate::services::chat::delegation_card::{post_routine_card, refresh_routine_cards};
+    use crate::services::routines::discord_port::RoutineCardNotice;
+    use axum::http::{Method, Uri};
+    use axum::response::IntoResponse;
+    use poise::serenity_prelude::HttpBuilder;
+    use tokio::sync::Notify;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let observer = db.connect_and_migrate().await;
+
+    let post_entered = Arc::new(Notify::new());
+    let post_release = Arc::new(Notify::new());
+    let patch_entered = Arc::new(Notify::new());
+    let patch_release = Arc::new(Notify::new());
+
+    let pe = Arc::clone(&post_entered);
+    let pr = Arc::clone(&post_release);
+    let pae = Arc::clone(&patch_entered);
+    let par = Arc::clone(&patch_release);
+    let app = axum::Router::new().fallback(axum::routing::any(
+        move |method: Method, uri: Uri| {
+            let (pe, pr, pae, par) = (
+                Arc::clone(&pe),
+                Arc::clone(&pr),
+                Arc::clone(&pae),
+                Arc::clone(&par),
+            );
+            async move {
+                let path = uri.path();
+                if method == Method::GET {
+                    if path == "/api/v10/users/@me" {
+                        return axum::Json(
+                            message_json(1, PARENT, OWNER, "", "2026-10-02T00:00:00Z")["author"]
+                                .clone(),
+                        )
+                        .into_response();
+                    }
+                    return axum::Json(json!({
+                        "id": PARENT.to_string(),
+                        "type": 0,
+                        "name": "fixture",
+                        "guild_id": "1234",
+                        "parent_id": null
+                    }))
+                    .into_response();
+                }
+                if method == Method::POST {
+                    pe.notify_one();
+                    pr.notified().await;
+                    return axum::Json(message_json(
+                        900001,
+                        PARENT,
+                        OWNER,
+                        "",
+                        &Utc::now().to_rfc3339(),
+                    ))
+                    .into_response();
+                }
+                if method == Method::PATCH {
+                    pae.notify_one();
+                    par.notified().await;
+                    return axum::Json(message_json(
+                        900001,
+                        PARENT,
+                        OWNER,
+                        "",
+                        &Utc::now().to_rfc3339(),
+                    ))
+                    .into_response();
+                }
+                axum::http::StatusCode::NOT_FOUND.into_response()
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = Arc::new(
+        HttpBuilder::new("test-token")
+            .proxy(format!("http://127.0.0.1:{port}"))
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+
+    let sample_pg = async |obs: &PgPool, target: &PgPool| -> (i64, usize) {
+        let locks: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pg_locks \
+             WHERE locktype = 'advisory' \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .fetch_one(obs)
+        .await
+        .unwrap();
+        let checked_out = (target.size() as usize).saturating_sub(target.num_idle());
+        (locks, checked_out)
+    };
+
+    let started = Utc::now().timestamp();
+    let origin = "routine:input:run:lock-check".to_string();
+    let notice = RoutineCardNotice {
+        pool: pool.clone(),
+        run_id: "run-lock-check".into(),
+        origin_id: origin.clone(),
+        agent_id: "boot-agent".into(),
+        provider: "claude".into(),
+        parent: PARENT,
+        name: "알림".into(),
+        description: None,
+        task_detail: None,
+        detection: None,
+        started,
+        scheduled_for: None,
+    };
+
+    let (post_res, (post_locks, post_checked_out)) = tokio::join!(
+        post_routine_card(&http, PARENT, notice),
+        async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                post_entered.notified(),
+            )
+            .await
+            .expect("routine card POST entered");
+            let stats = sample_pg(&observer, &pool).await;
+            post_release.notify_one();
+            stats
+        }
+    );
+    assert_eq!(post_res.unwrap(), 900001);
+
+    let registry = crate::services::chat::outbound::registry::new_registry();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
+    registry.register("claude".into(), shared).await;
+    let _rest = crate::services::chat::state::test_rest::install(http.clone());
+    let finish = chrono::DateTime::<Utc>::from_timestamp(started + 60, 0).unwrap();
+    sqlx::query(
+        "INSERT INTO turns(turn_id,session_key,channel_id,agent_id,provider,session_id,\
+         started_at,finished_at,duration_ms,input_tokens,consumed_origin_ids,\
+         terminal_outcome,terminal_confirmed_at)\
+         VALUES('routine-lock-check','routine-lock-check',$1,'boot-agent','claude',\
+         'routine-lock-check',$3::timestamptz-INTERVAL '60 seconds',$3,60000,0,\
+         ARRAY[$2]::text[],'completed',$3)",
+    )
+    .bind(PARENT.to_string())
+    .bind(&origin)
+    .bind(finish)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (refresh_res, (refresh_locks, refresh_checked_out)) = tokio::join!(
+        refresh_routine_cards(&registry, &pool),
+        async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                patch_entered.notified(),
+            )
+            .await
+            .expect("routine card PATCH entered");
+            let stats = sample_pg(&observer, &pool).await;
+            patch_release.notify_one();
+            stats
+        }
+    );
+    assert!(!refresh_res.unwrap());
+
+    server.abort();
+    observer.close().await;
+    pool.close().await;
+    db.drop().await;
+
+    eprintln!(
+        "MEASURED[routine_card] post=(locks={post_locks}, checked_out={post_checked_out}) refresh=(locks={refresh_locks}, checked_out={refresh_checked_out})"
+    );
+    assert_eq!(
+        (
+            post_locks,
+            post_checked_out,
+            refresh_locks,
+            refresh_checked_out
+        ),
+        (0, 0, 0, 0),
+        "PG advisory lock held during routine card HTTP call: post=(locks={post_locks}, checked_out={post_checked_out}) refresh=(locks={refresh_locks}, checked_out={refresh_checked_out})"
+    );
+}
+
 fn task_fold(payload: &Value, detection: bool) -> Vec<String> {
     let components = payload["components"][0]["components"].as_array().unwrap();
     let folds: Vec<_> = components

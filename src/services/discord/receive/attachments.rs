@@ -217,4 +217,77 @@ mod attachment_tests {
         ));
         assert!(!is_allowed_discord_attachment_url("not a url"));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_admitted_local_attachment_offloads_disk_io_from_worker_thread() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+        let blocking_threads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&blocking_threads);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })
+            .build()
+            .unwrap();
+
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(None);
+        let channel = crate::domain::ids::ChannelId::new(74_190_201);
+        let url = "https://cdn.discordapp.com/attachments/7419/201/payload.bin".to_string();
+        let payload = vec![0x5Au8; 4 * 1024 * 1024];
+        let attachments = [AttachmentDescriptor {
+            filename: "payload.bin".into(),
+            url: url.clone(),
+        }];
+        let permit = super::LocalAttachmentPreparationPermit::after_local_admission(
+            crate::domain::provider::ProviderKind::Claude
+                .descriptor()
+                .unwrap(),
+        )
+        .unwrap();
+        let http = Arc::new(super::serenity::Http::new("test-token"));
+        let mut io = crate::services::chat::outbound::channel::turn_io(&http);
+        io.upload_status = Arc::new(|_, _, _| Box::pin(async {}));
+
+        let (result, polls, max_poll_us, total_poll_us) = runtime.block_on(async {
+            super::TEST_DOWNLOADS.with(|served| served.borrow_mut().insert(url.clone(), payload));
+            let mut fut = std::pin::pin!(super::prepare_admitted_local_attachment(
+                &io,
+                channel,
+                &attachments,
+                &shared,
+                &permit,
+            ));
+            let mut polls = 0usize;
+            let mut max_poll_us = 0u128;
+            let mut total_poll_us = 0u128;
+            let out = std::future::poll_fn(|cx| {
+                let started = std::time::Instant::now();
+                let ready = fut.as_mut().poll(cx);
+                let elapsed = started.elapsed().as_micros();
+                polls += 1;
+                max_poll_us = max_poll_us.max(elapsed);
+                total_poll_us += elapsed;
+                ready
+            })
+            .await;
+            super::TEST_DOWNLOADS.with(|served| served.borrow_mut().remove(&url));
+            (out, polls, max_poll_us, total_poll_us)
+        });
+
+        assert_eq!(result.expect("attachment saved").len(), 1);
+        let spawned = blocking_threads.load(Ordering::SeqCst);
+        eprintln!(
+            "MEASURED[attachments] blocking_threads={spawned} polls={polls} max_poll_us={max_poll_us} total_poll_us={total_poll_us}"
+        );
+        assert!(
+            spawned >= 1 && polls >= 2,
+            "attachment disk I/O blocked worker thread: blocking_threads={spawned} polls={polls} max_poll_us={max_poll_us} total_poll_us={total_poll_us}"
+        );
+    }
 }
