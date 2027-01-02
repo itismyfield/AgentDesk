@@ -146,6 +146,7 @@ mod submission {
         },
         SkippedDuplicate,
         ConsumedToHold,
+        HeldOnPeer,
         ReplayDeferred(replay_admission::ReplayDefer),
         DeferredOpenRoute {
             target_instance_id: String,
@@ -287,7 +288,8 @@ mod text_intake {
             }
             IntakeAdmission::Forwarded { .. }
             | IntakeAdmission::SkippedDuplicate
-            | IntakeAdmission::ConsumedToHold => {}
+            | IntakeAdmission::ConsumedToHold
+            | IntakeAdmission::HeldOnPeer => {}
         }
         Ok(SourceDisposition::Checkpoint)
     }
