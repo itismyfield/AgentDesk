@@ -1,7 +1,7 @@
 use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
-pub use super::recovery::RecoveryScope;
 use super::recovery::{Recovery, RelayAccess, ScreenRecovery, recover, screen_record, screen_turn};
+pub use super::recovery::{RecoveryScope, restart_token};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
@@ -164,14 +164,6 @@ pub struct RecoveryTurn {
     pub cancel: Option<Arc<crate::services::provider::CancelToken>>,
     pub restarted: bool,
     pub waiting: bool,
-}
-
-pub fn restart_token(lease: super::TurnLease) -> Arc<crate::services::provider::CancelToken> {
-    Arc::new(
-        crate::services::provider::CancelToken::from_persisted_turn_nonce(Some(
-            lease.key.nonce.to_string(),
-        )),
-    )
 }
 
 pub(super) async fn recovery_fence(

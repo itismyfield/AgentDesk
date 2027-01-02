@@ -98,12 +98,12 @@ impl AgyProjection {
                 .contains(&author.get());
             input
         };
-        dispatched::return_to_queue(provider, channel, id)?;
-        let arrival = if !prompt.user_stopped() || prompt.declined.contains_key(&message) {
-            Arrival::Queued
-        } else {
-            Arrival::Returned(key.id.get())
-        };
+        let discord = crate::domain::human_input::is_discord_key(message);
+        if discord {
+            dispatched::return_to_queue(provider, channel, id)?;
+        }
+        let resumed = prompt.user_stopped() && !prompt.declined.contains_key(&message);
+        let arrival = Arrival::Returned(resumed.then_some(key.id.get()));
         let leaving =
             shared.mailbox(channel).v2_input_location(message).await? == InputLocation::Queued;
         let outcome = enqueue_ordered(shared, provider, channel, &input, arrival, &mut None)
@@ -119,6 +119,9 @@ impl AgyProjection {
             None | Some(SourceIdAlreadyQueued | ClaimedSinceObservation) => (),
             Some(SupersededByClear) => return Ok(false),
             Some(refused) => return Err(refused.as_str().into()),
+        }
+        if !discord {
+            dispatched::return_to_queue(provider, channel, id)?;
         }
         let retracted = steering::retract(pool, key, execution, message).await;
         retracted.map(|_| true).map_err(|error| error.to_string())

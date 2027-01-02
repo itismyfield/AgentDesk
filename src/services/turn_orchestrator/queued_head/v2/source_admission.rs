@@ -742,6 +742,101 @@ pub(super) fn expire_binds(snapshot: &mut SnapshotV2, now: u64) {
 }
 
 impl Owner {
+    pub(crate) fn return_handed_off(
+        &mut self,
+        message: u64,
+        resumed: Option<u64>,
+        rebuild: impl FnOnce(&serde_json::Value, u64) -> Result<PendingQueueItem, String>,
+    ) -> Result<u64, String> {
+        if self.pending.is_some() {
+            self.recover()?;
+        }
+        let queue = &self.snapshot;
+        let bind = {
+            let mut matches = queue.binds().filter(|bind| {
+                bind.execution()
+                    .and_then(|context| context["turn_id"].as_str())
+                    .and_then(|id| id.rsplit(':').next()?.parse::<u64>().ok())
+                    == Some(message)
+            });
+            let (Some(bind), None) = (matches.next(), matches.next()) else {
+                return Err("joined source needs exactly one stored admission".into());
+            };
+            bind
+        };
+        let (raw, _) = bind
+            .receipt
+            .strip_prefix("tk:")
+            .and_then(|r| r.split_once(':'))
+            .ok_or("missing stored ticket")?;
+        let ticket = Ticket::new(raw)?;
+        let context = bind.context.as_ref().ok_or("missing execution context")?;
+        let queued = queue.queued_index(&bind.receipt);
+        let generation = queued
+            .map(|i| queue.items[i].queued_generation)
+            .or(context.settled_generation)
+            .ok_or("missing admission generation")?;
+        let mut item = rebuild(bind.execution().ok_or("missing execution")?, generation)?;
+        if item.message_id != message || ticket.receipt(&item) != bind.receipt {
+            return Err("joined source differs from the ticket original".into());
+        }
+        let mut next = queue.clone();
+        if let Some(index) = queued {
+            if index == 0 && self.front_outstanding() {
+                return Err("joined input is still leaving the queue".into());
+            }
+            if next.items[index].resumed_from == resumed {
+                return Ok(generation);
+            }
+            next.items[index].resumed_from = resumed;
+        } else {
+            let BindAt::Settled {
+                attempt,
+                settled_at_ms,
+                source: None,
+            } = &bind.at
+            else {
+                return Err("joined input was not handed off".into());
+            };
+            if attempt != "handed_off" || self.input_location(message) != InputLocation::Left {
+                return Err("joined input has another owner".into());
+            }
+            if next.items.len() >= 30 {
+                return Err(AdmitError::Full.into());
+            }
+            let identity = sources::identity(&item);
+            let closed = next
+                .closed
+                .0
+                .iter()
+                .position(|entry| {
+                    matches!(entry,
+                        ClosedEntry::Terminal(t) if t.identity == identity &&
+                        t.settled_at_ms == *settled_at_ms && t.native_attempt.is_none()
+                    )
+                })
+                .ok_or("missing terminal for joined handoff")?;
+            let index = next
+                .admission_binds
+                .iter()
+                .position(|b| b.receipt == bind.receipt)
+                .ok_or("missing handoff bind")?;
+            next.closed.0.remove(closed);
+            let mut returned = next.admission_binds.remove(index);
+            let context = returned.context.as_mut().ok_or("missing handoff context")?;
+            context.original = Some(canonical(&item));
+            context.settled_generation = None;
+            returned.at = BindAt::Queued {
+                item: original_digest(&item),
+            };
+            item.entry.binds.push(returned);
+            item.resumed_from = resumed;
+            next.push_item(item);
+        }
+        self.commit(next)?;
+        Ok(generation)
+    }
+
     pub(super) fn admit_commit(
         &mut self,
         mut next: SnapshotV2,

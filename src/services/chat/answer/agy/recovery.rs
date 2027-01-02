@@ -155,6 +155,12 @@ pub(super) enum Recovery<'a> {
     Screen(ScreenRecovery<'a>),
 }
 
+pub fn restart_token(lease: TurnLease) -> Arc<CancelToken> {
+    Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+        lease.key.nonce.to_string(),
+    )))
+}
+
 pub(super) async fn recover(
     (root, channel): (&Path, u64),
     source: Recovery<'_>,
@@ -249,7 +255,7 @@ pub(super) async fn recover(
                 let (steps, observed) = tokio::sync::mpsc::unbounded_channel();
                 let restart = screen
                     .filter(|_| cancel.is_none())
-                    .map(|s| super::boot_recovery::restart_token(s.turn.lease));
+                    .map(|s| restart_token(s.turn.lease));
                 let cancel = cancel.or(restart.as_ref());
                 let mut resumed = ResumedTurn {
                     resume: screen
