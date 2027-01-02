@@ -526,7 +526,7 @@ impl Environment {
 
 impl super::TestInstance {
     pub(crate) fn claude_login_slot(&self) -> Option<&Path> {
-        self.environment.claude_login.as_ref()?.slot.as_deref()
+        self.environment.claude_login.as_ref()?.config_dir.parent()
     }
 }
 
