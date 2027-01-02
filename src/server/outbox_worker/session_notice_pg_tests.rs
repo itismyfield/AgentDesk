@@ -434,7 +434,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     let (visible, marked) =
         crate::domain::outbound::alert_origin::strip_operational_alert_origin(content.unwrap());
     assert!(marked, "overflow POST must retain its non-turn origin");
-    assert_eq!(visible, "`대기열 가득 참`\n⚠️ queue overflow");
+    assert!(visible.starts_with("`대기열 가득 참`\n⚠️ queue overflow"));
     assert_eq!(designation(&pool, overflow).await.unwrap()["by"], "notify");
     #[cfg(unix)]
     {

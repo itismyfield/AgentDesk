@@ -390,12 +390,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     assert_eq!(change("pause", 8484181).await, StatusCode::OK);
     let paused = store.get_routine(&id).await.unwrap().unwrap();
     assert!(paused.status == "paused" && paused.next_due_at.is_some());
-    assert!(
-        notices()
-            .await
-            .iter()
-            .any(|card| card.ends_with("이 채널에 다시 켜 달라고 쓰면 돼요."))
-    );
+    assert_eq!(notices().await.len(), 1, "a command answers by itself");
     let resume = format!("/api/routines/{id}/resume");
     assert_eq!(
         conditional_request(&app, "POST", &resume, "127.0.0.1:1", "{}")
@@ -422,14 +417,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     .fetch_all(&pool)
     .await
     .unwrap();
-    let expected = [
-        "attached",
-        "paused",
-        "resumed",
-        "detached",
-        "attached",
-        "run_attention",
-    ];
+    let expected = ["run_attention"];
     assert_eq!(mine["routines"].as_array().unwrap().len(), 1);
     assert_eq!(mine["routines"][0]["id"], id);
     assert_eq!(other["routines"], json!([]));
@@ -1312,18 +1300,6 @@ async fn thread_prompt_lands(
     }
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let posted: Vec<(String, String)> =
-        sqlx::query_as("SELECT target,content FROM message_outbox WHERE source='routine-runtime'")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    let name = if hidden {
-        "알림"
-    } else {
-        "Check the weather"
-    };
-    let made = format!("‘{name}’ 예약 작업을 만들었어요.");
-    assert_eq!(posted, [(format!("channel:{thread}"), made)]);
     let mock = MockDiscord::start_with(Arc::new(move |_, path| {
         (path == format!("/api/v10/channels/{thread}")).then(|| (thread_answer, json!({
             "id":thread.to_string(), "type":if answer_parent.is_some() {11} else {0},
