@@ -724,3 +724,71 @@ async fn check_auto_launches(pool: &sqlx::PgPool, parent: ChannelId) -> anyhow::
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn decision_fixture_records_total_and_first_text_counts_for_family_allowlist_and_secret_cases()
+{
+    use crate::services::chat::terminal::relay_e2e::discord_mock::{
+        self, DecisionFixture, DiscordMockState, USER_ID,
+    };
+    use std::sync::atomic::Ordering;
+
+    let dir = tempfile::tempdir().unwrap();
+    let events_path = dir.path().join("fake-discord-events.jsonl");
+    let mock = DiscordMockState::new();
+    *mock.decision_fixture.lock().unwrap() = Some(DecisionFixture::Answer);
+    *mock.events.lock().unwrap() = Some(std::fs::File::create(&events_path).unwrap());
+    let (origin, _, server) = discord_mock::start(mock.clone()).await;
+    let gate = DecisionGate::for_test(
+        Default::default(),
+        [Some("fake-decision-fixture"), None],
+        format!("{origin}/api/v10/decision-fixture"),
+    );
+    let receiver = crate::services::tui_o::ownership::OwnershipGate::default();
+    let allowed = vec!["family-allowed".to_string()];
+    let non_owner = USER_ID + 8;
+    let cases = [
+        ("family-allowed", USER_ID, "오늘 일정 정리해 줘"),
+        ("family-blocked", USER_ID, "가족 모임 사진 정리해 줘"),
+        ("family-allowed", non_owner, "생활 가계부 정리해 줘"),
+        ("family-allowed", USER_ID, "서버 비번은 synthetic9876 야"),
+    ];
+    for (agent, actor, text) in cases {
+        let opener = Opener::Person {
+            actor: UserId::new(actor),
+            message_id: 1,
+            receiver_epoch: (&receiver, 1),
+        };
+        let can_read = readable(agent, &opener, &allowed, Some(USER_ID));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let chosen = difficulty(Some(&gate), (agent, can_read), text, deadline).await;
+        assert_eq!(chosen, "중", "{agent} {actor}");
+    }
+    assert_eq!(mock.decision_calls.load(Ordering::SeqCst), cases.len());
+    server.abort();
+
+    let log = std::fs::read_to_string(&events_path).unwrap();
+    let records: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|row| row.get("event")?.get("decision_fixture").cloned())
+        .collect();
+    assert_eq!(records.len(), cases.len(), "{log}");
+    assert_eq!(
+        records,
+        vec![
+            json!({"calls": 1, "with_first_text": 1, "has_first_text": true}),
+            json!({"calls": 2, "with_first_text": 1, "has_first_text": false}),
+            json!({"calls": 3, "with_first_text": 1, "has_first_text": false}),
+            json!({"calls": 4, "with_first_text": 1, "has_first_text": false}),
+        ]
+    );
+    for forbidden in [
+        "가족 모임 사진 정리해 줘",
+        "생활 가계부 정리해 줘",
+        "synthetic9876",
+    ] {
+        assert!(!log.contains(forbidden), "event log leaked {forbidden}");
+    }
+}
