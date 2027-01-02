@@ -1838,3 +1838,124 @@ async fn a_split_file_must_be_in_main_or_made_by_an_earlier_item_pg() {
     assert!(taken.status.is_success(), "{}", taken.json());
     site.close().await;
 }
+
+fn shared_check(project: &str, revision: i64) -> Value {
+    json!({"use": {"project": project, "revision": revision, "name": "검사 묶음",
+        "stages": ["check"], "bind": {"make": "write"}}})
+}
+
+fn with_shared(entry: Value) -> Value {
+    json!({"pipeline": "doc", "stages": [
+        {"id": "write", "name": "쓰기", "run": {"tool": "write"}, "outputs": {"doc": "data"}},
+        entry]})
+}
+
+impl Site {
+    async fn shared_projects(&self) {
+        self.project("base", "checked").await;
+        let project =
+            json!({"id": "doc", "workspace_id": "lab", "name": "문서", "status": "active"});
+        let body = json!({"project": project, "pipeline": with_shared(shared_check("base", 1))});
+        self.done("POST", "/projects", body).await;
+    }
+
+    async fn save_pipeline(&self, id: &str, revision: i64, definition: &Value) {
+        let save =
+            json!({"definition": definition, "expected_revision": revision, "reason": "고침"});
+        let path = format!("/projects/{id}/pipeline");
+        self.done("PUT", &path, save).await;
+    }
+}
+
+#[tokio::test]
+async fn shared_stages_are_stored_plain_with_their_origin_and_refused_alike_in_a_preview_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let shown = site.get(path).await;
+    let mut check = pipeline("checked")["stages"][1].take();
+    check["judges"] = json!("write");
+    assert_eq!(shown["pipeline"]["definition"], with_shared(check));
+    let uses = json!([shared_check("base", 1)["use"]]);
+    assert_eq!(shown["pipeline"]["uses"], uses);
+    assert!(shown.get("updates").is_none());
+
+    let project = json!({"id": "secret", "workspace_id": "lab", "name": "비공개", "private": true});
+    let body = json!({"project": project, "pipeline": pipeline("checked")});
+    site.done("POST", "/projects", body).await;
+    sqlx::query("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#123456', 'member', '82')")
+        .execute(&site.pool).await.unwrap();
+    sqlx::query("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'secret'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let mut nested = shared_check("doc", 1);
+    nested["use"]["bind"] = json!({});
+    let mut unknown = shared_check("base", 1);
+    unknown["use"]["stages"] = json!(["nothing"]);
+    let refusals = [
+        ("doc", shared_check("base", 9), "shared_stage_missing"),
+        ("doc", shared_check("nobody", 1), "shared_stage_missing"),
+        ("doc", unknown, "shared_stage_missing"),
+        ("doc", shared_check("doc", 1), "shared_stage_self"),
+        ("base", nested, "shared_stage_nested"),
+        ("doc", shared_check("secret", 1), "shared_stage_private"),
+    ];
+    for (id, entry, reason) in refusals {
+        for dry_run in [true, false] {
+            let save = json!({"definition": with_shared(entry.clone()), "expected_revision": 1,
+                "reason": "교체", "dry_run": dry_run});
+            let path = format!("/projects/{id}/pipeline");
+            let refused = site.send("PUT", &path, save).await.refused(422, reason);
+            if reason == "shared_stage_nested" {
+                assert_eq!(refused["context"]["origin"], uses[0]);
+            }
+        }
+    }
+    sqlx::query("UPDATE projects SET owner_user_id = 'u_owner' WHERE id = 'secret'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let save = json!({"definition": with_shared(shared_check("secret", 1)),
+        "expected_revision": 1, "reason": "교체", "dry_run": true});
+    assert_eq!(site.done("PUT", path, save).await["dry_run"], true);
+
+    let copy = json!({"id": "copy", "workspace_id": "lab", "name": "복사"});
+    let copy = json!({"project": copy, "pipeline_from": "doc"});
+    site.done("POST", "/projects", copy).await;
+    let copied = site.get("/projects/copy/pipeline").await;
+    assert_eq!(copied["pipeline"]["uses"], uses);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_shared_stage_is_edited_only_after_its_group_is_detached_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    let path = "/projects/doc/pipeline";
+    let mut definition = site.get(path).await["pipeline"]["definition"].take();
+    definition["stages"][0]["name"] = json!("새로 쓰기");
+    site.save_pipeline("doc", 1, &definition).await;
+    let kept = site.get(path).await["pipeline"]["uses"].take();
+    assert_eq!(kept, json!([shared_check("base", 1)["use"]]));
+    definition["stages"][1]["pass"][0]["value"] = json!(1);
+    let mut save = json!({"definition": definition, "expected_revision": 2, "reason": "합격선", "dry_run": true});
+    for dry_run in [true, false] {
+        save["dry_run"] = json!(dry_run);
+        let refused = site.send("PUT", path, save.clone()).await;
+        let refused = refused.refused(422, "shared_stage_changed");
+        let context = &refused["context"];
+        let told = ["stage", "project", "name"].map(|key| &context[key]);
+        assert_eq!(told, ["check", "base", "검사 묶음"]);
+    }
+    save["detach"] = json!(["검사 묶음"]);
+    assert_eq!(site.done("PUT", path, save.clone()).await["revision"], 3);
+    let shown = site.get(path).await["pipeline"].take();
+    assert!(shown.get("uses").is_none());
+    assert_eq!(shown["definition"], definition);
+    save["expected_revision"] = json!(3);
+    site.send("PUT", path, save)
+        .await
+        .refused(422, "shared_stage_unknown");
+    site.close().await;
+}

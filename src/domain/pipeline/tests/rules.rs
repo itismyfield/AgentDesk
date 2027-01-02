@@ -744,3 +744,47 @@ fn a_cloud_run_keeps_its_deadline_seat_and_stop_boundary() {
     assert_eq!(flow.run(id).evidence["cancel"], true);
     assert!(flow.run(id).open());
 }
+
+#[test]
+fn a_shared_review_sends_work_back_to_the_bound_maker_and_asks_after_three_misses() {
+    let mut flow = Flow::of(super::definition::shared_game(), "agentdesk", 0);
+    flow.plan();
+    flow.pass("plan");
+    flow.choose("plan_ok", "good");
+    for round in 1..=3 {
+        for place in ["build", "precheck", "editor", "art_review"] {
+            flow.pass(place);
+        }
+        assert_eq!(flow.works("build"), round);
+        let skip = flow.only("review");
+        let judged = json!({"status": "ok", "measures": {"skip": false}});
+        flow.settle(skip, judged).unwrap();
+        flow.plan();
+        flow.miss("review", "default", &[]);
+    }
+    assert_eq!((flow.works("build"), flow.asks("build")), (3, 1));
+}
+
+#[test]
+fn a_shared_review_is_taken_by_its_own_candidate_of_every_provider() {
+    for (provider, builder) in [
+        ("claude", "codex"),
+        ("codex", "claude"),
+        ("antigravity", "codex"),
+    ] {
+        let mut game = super::definition::shared_game();
+        game["roles"]["builder"][0]["provider"] = json!(builder);
+        let stages = game["stages"].as_array_mut().unwrap();
+        let review = stages.iter_mut().find(|by| by["id"] == "review").unwrap();
+        review["run"]["candidates"] = json!([{"agent": "project-agentdesk", "provider": provider}]);
+        let mut flow = Flow::of(game, "agentdesk", 0);
+        flow.plan();
+        flow.pass("plan");
+        flow.choose("plan_ok", "good");
+        for place in ["build", "precheck", "editor", "review"] {
+            flow.pass(place);
+        }
+        let review = flow.run(flow.only("review"));
+        assert_eq!(review.agent().unwrap().provider, provider);
+    }
+}

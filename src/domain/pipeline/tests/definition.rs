@@ -302,3 +302,109 @@ fn a_definition_without_items_runs_exactly_as_before() {
     let skipped = stages.filter(|stage| flow.case.skipped(stage));
     assert!(skipped.map(|stage| &*stage.id).eq([""; 0]));
 }
+
+fn checks() -> Use {
+    let checks = json!({
+        "project": "agentdesk", "revision": 12, "name": "코드 확인",
+        "stages": ["precheck", "review"],
+        "bind": {"implement": "build", "pre_devverify": "editor"}});
+    serde_json::from_value(checks).unwrap()
+}
+
+pub(super) fn game(shared: &Use) -> Value {
+    let mut game = yaml(
+        r#"
+pipeline: game
+release_after: submit
+roles:
+  designer: [{agent: ch-ad, provider: claude}]
+  builder: [{agent: ch-ad, provider: codex}]
+  reviewer: [{agent: project-agentdesk, provider: claude}, {agent: project-agentdesk, provider: antigravity}]
+stages:
+  - {id: plan, name: 기획, run: {agent: designer, brief: 기획서를 쓴다}, outputs: {doc: file}}
+  - id: plan_ok
+    name: 기획 승인
+    judges: plan
+    run: {decision: {ask: 이대로 만들까요?, options: [{key: good, label: 좋아요, result: pass}, {key: again, label: 다시, result: fail}]}}
+  - {id: build, name: 만들기, needs: [plan], run: {agent: builder, brief: 만든다}, outputs: {commit: commit}}
+  - id: editor
+    name: 편집기 확인
+    judges: build
+    needs: [precheck]
+    run: {tool: devverify}
+    pass: [{measure: providers_failed, op: "==", value: 0}]
+  - id: art_review
+    name: 그림 확인
+    judges: build
+    needs: [editor]
+    run: {agent: reviewer, brief: 그림을 본다}
+    criteria: [{id: art, text: 그림이 맞다}]
+  - id: approve
+    name: 승인
+    judges: build
+    needs: [review, art_review]
+    run: {decision: {ask: 낼까요?, options: [{key: good, label: 좋아요, result: pass}, {key: again, label: 다시, result: fail}]}}
+  - {id: submit, name: 제출, needs: [build], run: {tool: close_issue}, outputs: {done: data}}
+"#,
+    );
+    let stages = game["stages"].as_array_mut().unwrap();
+    let shared = shared.expand(&yaml(FLOWS[0].2)).unwrap();
+    stages.splice(3..3, shared);
+    game
+}
+
+pub(super) fn shared_game() -> Value {
+    game(&checks())
+}
+
+#[test]
+fn shared_stages_join_another_definition_under_their_bound_names() {
+    assert_eq!(problems(&shared_game(), "agentdesk"), []);
+    let found = |edit: &dyn Fn(&mut Use)| {
+        let mut shared = checks();
+        edit(&mut shared);
+        problems(&game(&shared), "agentdesk")
+    };
+    let at = |place: &str, code: &str| (place.to_owned(), code.to_owned());
+    let unbound = found(&|by| drop(by.bind.remove("implement")));
+    let judges = [
+        at("stages.precheck.judges", "unknown_name"),
+        at("stages.review.judges", "unknown_name"),
+    ];
+    assert_eq!(unbound, judges);
+    let twice = found(&|by| drop(by.bind.insert("review".into(), "art_review".into())));
+    assert!(twice.contains(&at("stages.art_review", "duplicate_name")));
+    let splits = found(&|by| by.stages.insert(0, "design".into()));
+    let skipped = ["stages.plan.optional", "stages.build.optional"];
+    assert_eq!(splits, skipped.map(|place| at(place, "not_allowed_here")));
+}
+
+#[test]
+fn a_shared_stage_keeps_its_candidates_digest_and_every_bound_reference() {
+    let mut source = yaml(FLOWS[0].2);
+    let own = json!([{"agent": "project-agentdesk", "provider": "antigravity"}]);
+    source["stages"][5]["run"]["candidates"] = own.clone();
+    let mut shared = checks();
+    shared.bind.clear();
+    let digest = |stage: &Value| {
+        let alone = json!({"pipeline": "alone", "stages": [stage]});
+        Definition::parse(&alone).unwrap().stages.remove(0).digest
+    };
+    for stage in shared.expand(&source).unwrap() {
+        let original = stage_of(&source, stage["id"].as_str().unwrap()).unwrap();
+        assert_eq!((&stage, digest(&stage)), (original, digest(original)));
+    }
+    let review = checks().expand(&source).unwrap().remove(1);
+    assert_eq!(review["run"]["candidates"], own);
+    let written = json!({"stages": [
+        {"id": "a", "judges": "b", "needs": ["b", "c"], "on_fail": {"default": "b", "x": "a"}},
+        {"id": "b", "each": "a.b", "on_fail": "a"}]});
+    (shared.stages, shared.bind) = (
+        vec!["a".into(), "b".into()],
+        BTreeMap::from([("a".into(), "b".into()), ("b".into(), "z".into())]),
+    );
+    let bound = json!([
+        {"id": "b", "judges": "z", "needs": ["z", "c"], "on_fail": {"default": "z", "x": "b"}},
+        {"id": "z", "each": "b.b", "on_fail": "b"}]);
+    assert_eq!(json!(shared.expand(&written).unwrap()), bound);
+}

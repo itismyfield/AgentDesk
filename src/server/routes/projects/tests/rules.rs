@@ -1382,3 +1382,36 @@ async fn a_goal_review_starts_only_when_the_leader_has_headroom_pg() {
     assert!(turn.prompt.contains("first"));
     world.site.close().await;
 }
+
+#[tokio::test]
+async fn a_rule_proposal_for_a_shared_stage_is_declined_with_its_origin_pg() {
+    let mut world = setup(true, false).await;
+    let mut definition = world.site.get(PIPE).await["pipeline"]["definition"].take();
+    let base = json!({"project": {"id": "base", "workspace_id": "lab", "name": "원본"},
+        "pipeline": definition});
+    world.site.done("POST", "/projects", base).await;
+    definition["stages"][1] = json!({"use": {
+        "project": "base", "revision": 1, "name": "검사 묶음", "stages": ["check"]}});
+    world.site.save_pipeline("code", 1, &definition).await;
+    world.add("code", "one", "첫째").await;
+    for doc in ["a", "b"] {
+        attempt(&world, "one", doc, json!({"measures":{"score":0}})).await;
+    }
+    tick(&world).await;
+    let turn = world.rules.try_recv().unwrap();
+    reply(
+        &world,
+        &turn,
+        json!([{"path":GATE,"value":2,"reason":"더 엄하게"}]),
+    )
+    .await;
+    let declined = events::list(&world.site.pool, "code", Some("rule_declined"), 0)
+        .await
+        .unwrap();
+    assert_eq!(declined.len(), 1);
+    assert_eq!(declined[0].payload["origin"]["project"], "base");
+    let reason = declined[0].payload["reason"].as_str().unwrap();
+    assert!(reason.contains("base") && reason.contains("더 엄하게"));
+    assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 2);
+    world.site.close().await;
+}

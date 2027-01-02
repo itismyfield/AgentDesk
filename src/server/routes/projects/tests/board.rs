@@ -2479,3 +2479,60 @@ async fn a_reopened_split_issue_is_designed_again_before_it_closes_pg() {
     assert_eq!(site.item("after").await["status"], "ready");
     site.close().await;
 }
+
+#[tokio::test]
+async fn a_shared_column_is_named_and_only_a_changed_source_stage_offers_an_update_pg() {
+    let site = Site::open().await;
+    site.shared_projects().await;
+    site.sql(
+        "INSERT INTO project_items (uid, project_id, id, title, status, board_stage)
+         SELECT gen_random_uuid(), 'doc', 'n' || n, 'n', 'ready', 'check' FROM generate_series(1, 3) n",
+    )
+    .await;
+    let shown = site.get("/projects/doc").await["project"].take();
+    let board = shown["board"].as_array().unwrap().iter();
+    let board: Vec<_> = board.map(|by| (&by["id"], &by["shared"])).collect();
+    let (none, named) = (Value::Null, json!("검사 묶음"));
+    let ids = ["$todo", "write", "check", "$done"].map(|id| json!(id));
+    let expected = [(0, &none), (1, &none), (2, &named), (3, &none)];
+    assert_eq!(board, expected.map(|(at, shared)| (&ids[at], shared)));
+    assert_eq!(shown["counts"]["total"], 3);
+
+    let path = "/projects/doc/pipeline";
+    let mut source = pipeline("checked");
+    source["stages"][0]["name"] = json!("새로 만들기");
+    site.save_pipeline("base", 1, &source).await;
+    assert!(site.get(path).await.get("updates").is_none());
+    source["stages"][1]["pass"][0]["value"] = json!(8);
+    site.save_pipeline("base", 2, &source).await;
+    let offered = site.get(path).await;
+    assert_eq!(
+        offered["updates"],
+        json!([{"name": "검사 묶음", "revision": 3}])
+    );
+    assert_eq!(
+        offered["pipeline"]["definition"]["stages"][1]["pass"][0]["value"],
+        5
+    );
+
+    site.sql("UPDATE projects SET private = true WHERE id = 'base'")
+        .await;
+    site.sql("INSERT INTO dashboard_users (id, name, color, role, discord_user_id) VALUES ('u_other', '다른 사람', '#123456', 'member', '82')")
+        .await;
+    site.sql("UPDATE projects SET owner_user_id = 'u_other' WHERE id = 'base'")
+        .await;
+    assert!(site.get(path).await.get("updates").is_none());
+    site.sql("UPDATE projects SET private = false WHERE id = 'base'")
+        .await;
+
+    site.save_pipeline("doc", 1, &with_shared(shared_check("base", 3)))
+        .await;
+    let raised = site.get(path).await;
+    assert!(raised.get("updates").is_none());
+    assert_eq!(raised["pipeline"]["uses"][0]["revision"], 3);
+    assert_eq!(
+        raised["pipeline"]["definition"]["stages"][1]["pass"][0]["value"],
+        8
+    );
+    site.close().await;
+}

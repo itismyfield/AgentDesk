@@ -350,6 +350,89 @@ pub struct Problem {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PipelineUse"))]
+pub struct Use {
+    pub project: String,
+    pub revision: i64,
+    pub name: String,
+    pub stages: Vec<String>,
+    #[serde(default)]
+    pub bind: BTreeMap<String, String>,
+}
+
+pub fn stage_of<'a>(definition: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut stages = definition["stages"].as_array()?.iter();
+    stages.find(|stage| stage["id"] == id)
+}
+
+impl Use {
+    pub fn read(at: &str, stage: &Value) -> Result<Option<Self>, Problem> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Entry {
+            #[serde(rename = "use")]
+            shared: Use,
+        }
+        if stage.get("use").is_none() {
+            return Ok(None);
+        }
+        let shared = Entry::deserialize(stage).map(|entry| entry.shared);
+        let shared = shared.map_err(|error| malformed(at.to_owned(), error))?;
+        let distinct: BTreeSet<_> = shared.stages.iter().collect();
+        if shared.name.trim().is_empty()
+            || shared.stages.is_empty()
+            || distinct.len() < shared.stages.len()
+        {
+            let rule = "묶음에는 이름(name)과 가져올 단계(stages)를 겹치지 않게 적어 주세요.";
+            return Err(malformed(at.to_owned(), Error::custom(rule)));
+        }
+        Ok(Some(shared))
+    }
+
+    fn bound<'a>(&'a self, id: &'a str) -> &'a str {
+        self.bind.get(id).map_or(id, String::as_str)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.stages.iter().map(|id| self.bound(id))
+    }
+
+    pub fn expand(&self, source: &Value) -> Result<Vec<Value>, &str> {
+        let stages = self.stages.iter().map(|id| {
+            let mut stage = stage_of(source, id).ok_or(id.as_str())?.clone();
+            self.rename(&mut stage);
+            Ok(stage)
+        });
+        stages.collect()
+    }
+
+    fn rename(&self, stage: &mut Value) {
+        let rename = |place: &mut Value| {
+            if let Value::String(id) = place {
+                *id = self.bound(id).to_owned();
+            }
+        };
+        for field in ["id", "judges"] {
+            stage.get_mut(field).into_iter().for_each(rename);
+        }
+        let needs = stage.get_mut("needs").and_then(Value::as_array_mut);
+        needs.into_iter().flatten().for_each(rename);
+        match stage.get_mut("on_fail") {
+            Some(Value::Object(targets)) => targets.values_mut().for_each(rename),
+            Some(target) => rename(target),
+            None => (),
+        }
+        if let Some(Value::String(each)) = stage.get_mut("each")
+            && let Some((from, output)) = each.split_once('.')
+        {
+            *each = format!("{}.{output}", self.bound(from));
+        }
+    }
+}
+
 pub fn digest(value: &impl Serialize) -> String {
     hex::encode(Sha256::digest(json!(value).to_string()))
 }

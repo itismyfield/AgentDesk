@@ -209,7 +209,7 @@ impl Scope {
         &self,
         id: &str,
         wanted: (i64, bool),
-        source: &Value,
+        source: impl Into<pipelines::Draft>,
         actor: &str,
         why: &str,
     ) -> AppResult<pipelines::Saved> {
@@ -480,9 +480,14 @@ pub async fn create(
     body: Body<Create>,
 ) -> AppResult<(StatusCode, Json<ProjectResponse>)> {
     let body = strict_body(body)?;
-    let definition = match (body.pipeline, body.pipeline_from) {
-        (Some(definition), None) => definition,
-        (None, Some(from)) => current(&scope, &from).await?.0.definition,
+    let draft = match (body.pipeline, body.pipeline_from) {
+        (Some(source), None) => {
+            let consumer = (&*body.project.id, &*body.project.owner_user_id);
+            pipelines::expand(&mut *scope.conn().await?, consumer, &source, Vec::new())
+                .await
+                .map_err(error)?
+        }
+        (None, Some(from)) => current(&scope, &from).await?.0.into(),
         _ => {
             let rule = "pipeline과 pipeline_from 가운데 하나만 적으세요.";
             return Err(error(invalid("pipeline_missing", rule)));
@@ -493,13 +498,13 @@ pub async fn create(
         let refused = invalid("workspace_not_found", "등록한 워크스페이스가 아닙니다.");
         return Err(error(refused.with_context("workspace_id", workspace)));
     }
-    scope.check(workspace, &definition).await?;
+    scope.check(workspace, &draft.definition).await?;
     let agent = body.project.decision_agent.as_deref();
     scope.asks(workspace, agent).await?;
     let project = projects::create(
         &scope.pool,
         &body.project,
-        &definition,
+        draft,
         &actor,
         &scope.config.workspaces,
     )
@@ -552,10 +557,10 @@ pub async fn patch(
     Ok(Json(scope.response(&id, repo).await?))
 }
 
-async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, String)> {
+async fn current(scope: &Scope, id: &str) -> AppResult<(pipelines::Revision, Project)> {
     let project = scope.project(id).await?;
     let current = pipelines::get(&mut *scope.conn().await?, id, project.pipeline_revision).await;
-    Ok((current.map_err(error)?, project.workspace_id))
+    Ok((current.map_err(error)?, project))
 }
 
 #[derive(Serialize)]
@@ -565,6 +570,9 @@ pub struct PipelineResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     options: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    updates: Option<Vec<pipelines::UseUpdate>>,
 }
 
 #[derive(Serialize)]
@@ -574,12 +582,18 @@ pub struct PipelineRevisionsResponse {
 }
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
-    let (pipeline, workspace) = current(&scope, &id).await?;
+    let (pipeline, project) = current(&scope, &id).await?;
+    let owner = &project.owner_user_id;
+    let updates = pipelines::updates(&mut *scope.conn().await?, &pipeline, owner).await;
+    let updates = Some(updates.map_err(error)?).filter(|updates| !updates.is_empty());
     let saved = pipelines::candidates(&scope.pool, &id).await;
     let saved = saved.map_err(error)?;
-    let Some(ws) = scope.config.workspaces.get(&workspace) else {
-        let options = None;
-        return Ok(Json(PipelineResponse { pipeline, options }));
+    let Some(ws) = scope.config.workspaces.get(&project.workspace_id) else {
+        return Ok(Json(PipelineResponse {
+            pipeline,
+            options: None,
+            updates,
+        }));
     };
     let threads = agent_threads(&scope, &saved).await?;
     let options = Some(pipeline_options::list(
@@ -588,7 +602,11 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
         &threads,
         false,
     ));
-    Ok(Json(PipelineResponse { pipeline, options }))
+    Ok(Json(PipelineResponse {
+        pipeline,
+        options,
+        updates,
+    }))
 }
 
 async fn agent_threads(scope: &Scope, saved: &[Value]) -> AppResult<Vec<Value>> {
@@ -770,6 +788,7 @@ pub async fn revision(
     json_result(found.map(|pipeline| PipelineResponse {
         pipeline,
         options: None,
+        updates: None,
     }))
 }
 
@@ -781,6 +800,8 @@ pub struct Save {
     reason: String,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    detach: Vec<String>,
 }
 
 pub async fn save(
@@ -791,11 +812,18 @@ pub async fn save(
 ) -> AppResult<Json<pipelines::Saved>> {
     let body = strict_body(body)?;
     let project = scope.project(&id).await?;
-    scope.check(&project.workspace_id, &body.definition).await?;
-    let reason = explained(&body.reason)?;
-    let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
+    let consumer = (&*project.id, &*project.owner_user_id);
+    let mut conn = scope.conn().await?;
+    let draft = pipelines::expand(&mut conn, consumer, &body.definition, body.detach).await;
+    drop(conn);
+    let draft = draft.map_err(error)?;
     scope
-        .save_definition(&id, wanted, definition, &actor, reason)
+        .check(&project.workspace_id, &draft.definition)
+        .await?;
+    let reason = explained(&body.reason)?;
+    let wanted = (body.expected_revision, body.dry_run);
+    scope
+        .save_definition(&id, wanted, draft, &actor, reason)
         .await
         .map(Json)
 }

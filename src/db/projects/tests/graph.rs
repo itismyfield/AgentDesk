@@ -668,3 +668,84 @@ async fn a_split_item_still_asks_about_a_lost_item_outside_the_split_pg() {
     assert_eq!(lab.view("code", "big-b").await.depends_on, ["big-a"]);
     lab.close().await;
 }
+
+async fn shared(lab: &Lab, revision: i64) -> pipelines::Draft {
+    let mut source = lab.pipelines["checked"].clone();
+    source["stages"][1] = json!({"use": {
+        "project": "base", "revision": revision, "name": "검사 묶음", "stages": ["check"]}});
+    let mut conn = lab.pool.acquire().await.unwrap();
+    let draft = pipelines::expand(&mut conn, ("doc", "u_owner"), &source, Vec::new()).await;
+    draft.unwrap()
+}
+
+#[tokio::test]
+async fn a_raised_shared_stage_reaches_a_running_item_only_through_a_repin_pg() {
+    let lab = Lab::new().await;
+    lab.project("base", "checked").await;
+    let input = ProjectInput {
+        id: "doc".to_owned(),
+        name: "doc".to_owned(),
+        workspace_id: "lab".to_owned(),
+        status: ProjectStatus::Active,
+        ..ProjectInput::default()
+    };
+    let first = shared(&lab, 1).await;
+    create(&lab.pool, &input, first, ME, &lab.workspaces)
+        .await
+        .unwrap();
+    let uid = lab.add("doc", "a", &[]).await.unwrap().uid;
+    lab.finish(uid, "make", "", made(json!({"doc": 1}))).await;
+    let run = lab.start(uid, "check", "").await;
+    let mut edited = lab.pipelines["checked"].clone();
+    edited["stages"][1]["pass"][0]["value"] = json!(7);
+    let spaces = &lab.workspaces;
+    pipelines::save(&lab.pool, "base", (1, false), &edited, ME, "합격선", spaces)
+        .await
+        .unwrap();
+    let raised = shared(&lab, 2).await;
+    pipelines::save(&lab.pool, "doc", (1, false), raised, ME, "올림", spaces)
+        .await
+        .unwrap();
+    let kept = lab.view("doc", "a").await.item.pipeline_revision_id;
+    assert_eq!(kept, Some(run.pipeline_revision_id));
+    assert!(lab.plan(uid).await.0.cancel.is_empty());
+    let plan = repin(&lab.pool, spaces, ("doc", "a"), None, ME, "새 판").await;
+    assert_eq!(plan.unwrap().cancel, [run.id]);
+    let late = json!({"status": "ok", "measures": {"score": 6}});
+    lab.report(&run, late).await;
+    let again = lab.start(uid, "check", "").await;
+    assert_ne!(again.pipeline_revision_id, run.pipeline_revision_id);
+    let runs = lab.runs(uid).await;
+    let count = |stage: &str| runs.iter().filter(|run| run.stage_id == stage).count();
+    assert_eq!((count("make"), count("check")), (1, 2));
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_definition_without_shared_stages_is_stored_exactly_as_written_pg() {
+    let lab = Lab::new().await;
+    lab.project("doc", "checked").await;
+    let text = include_str!("../../../../tests/fixtures/pipeline/code.yaml");
+    let mut source: Value = serde_yaml::from_str(text).unwrap();
+    source["stages"][2]["run"]["candidates"] =
+        json!([{"agent": "project-agentdesk", "provider": "codex"}]);
+    let mut conn = lab.pool.acquire().await.unwrap();
+    let draft = pipelines::expand(&mut conn, ("doc", "u_owner"), &source, Vec::new());
+    let draft = draft.await.unwrap();
+    pipelines::save(
+        &lab.pool,
+        "doc",
+        (1, false),
+        draft,
+        ME,
+        "그대로",
+        &lab.workspaces,
+    )
+    .await
+    .unwrap();
+    let stored = pipelines::get(&mut conn, "doc", 2).await.unwrap();
+    assert_eq!(stored.definition.to_string(), source.to_string());
+    assert!(stored.uses.is_none());
+    drop(conn);
+    lab.close().await;
+}
