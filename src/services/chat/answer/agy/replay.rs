@@ -198,6 +198,7 @@ pub enum Effect {
 
 #[derive(Default)]
 pub struct TranscriptMetadata<'a> {
+    pub(super) answered_inputs: &'a [u64],
     pub(super) model: Option<&'a str>,
     pub(super) final_start: Option<usize>,
     pub(super) permission_timeout: bool,
@@ -208,6 +209,7 @@ pub struct TranscriptMetadata<'a> {
 impl<'a> TranscriptMetadata<'a> {
     pub(super) fn recorded(recorded: &'a Recorded) -> Self {
         Self {
+            answered_inputs: &recorded.answered_inputs,
             model: recorded.model.as_deref(),
             final_start: recorded.final_start,
             permission_timeout: recorded.permission_timeout,
@@ -349,6 +351,14 @@ pub trait Projection {
     }
 
     fn progressed(&self, _: u64) {}
+
+    fn resume_turn(
+        &self,
+        _: TurnLease,
+        _: std::sync::Arc<crate::services::provider::CancelToken>,
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
 
     fn wait_for_login(
         &self,
