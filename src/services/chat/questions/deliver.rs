@@ -84,11 +84,11 @@ pub(crate) fn send<W: FnOnce()>(
         let survey = matches!(asked, Some(ChoiceRequest::Survey(_)));
         let picked = || {
             let mut picked = card.answers.clone();
-            picked.push(card.picked_labels(at, &card.selected));
+            picked.push(card.survey_answer(at, &card.selected));
             picked
         };
         let label = match choice {
-            Answer::Option(..) | Answer::Select(_) if survey => json!(picked()),
+            Answer::Option(..) | Answer::Select(_) | Answer::Write if survey => json!(picked()),
             Answer::Option(_, label) => json!(label),
             Answer::Select(_) => json!(card.selected),
             Answer::Write => json!({"written":card.selected.concat()}),
@@ -97,7 +97,7 @@ pub(crate) fn send<W: FnOnce()>(
             Answer::Trust => return Sent::Changed,
         };
         let name = if survey {
-            let names = picked().into_iter().map(|labels| labels.join(", "));
+            let names = picked().into_iter().map(|answer| answer.text());
             names.collect::<Vec<_>>().join(" · ")
         } else {
             card.answer_name(at).unwrap_or_default()
