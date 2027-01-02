@@ -256,7 +256,7 @@ fn remote_read_ids(
     config
         .bindings
         .iter()
-        .filter_map(|binding| NonZeroU64::new(binding.channel_id))
+        .filter_map(|binding| binding.channel_id.and_then(NonZeroU64::new))
 }
 
 pub async fn channel_messages(

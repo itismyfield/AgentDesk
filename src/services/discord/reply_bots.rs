@@ -42,6 +42,9 @@ pub fn init_reply_bots(bots: &BotHandles, config: &Config) {
             })
             .collect();
         for binding in &config.remote_agents.bindings {
+            let Some(channel_id) = binding.channel_id else {
+                continue;
+            };
             let name = binding.reply_bot.as_deref().unwrap_or_default();
             let reason = match config.discord.bots.get(name) {
                 _ if name.trim().is_empty() => "empty reply_bot",
@@ -53,7 +56,6 @@ pub fn init_reply_bots(bots: &BotHandles, config: &Config) {
                 Some(_) if !clients.contains_key(name) => "reply_bot credential file unavailable",
                 Some(_) => continue,
             };
-            let channel_id = binding.channel_id;
             tracing::warn!(channel_id, reason, "remote_agents binding disabled");
         }
         clients

@@ -8,13 +8,7 @@ const MAX_QUESTION_UTF16: usize = 32_768;
 const MAX_REGISTRATION_BYTES: usize = 65_536;
 pub const PULL_RECEIPT: &str = "remote_agent.pull_receipt";
 pub const PULL_PROGRESS: &str = "remote_agent.pull_progress";
-fn pull_receipt_prefix(service: &str) -> &'static str {
-    if remote_agents::is_hourly_pickup(service) {
-        "다음 정시 확인 때 가져가요. 받는 곳: "
-    } else {
-        "다음에 확인할 때 가져가요(10분마다). 받는 곳: "
-    }
-}
+const PULL_RECEIPT_PREFIX: &str = "다음에 확인할 때 가져가요(10분마다). 받는 곳: ";
 pub const PICKED_UP: &str = "가져갔어요. 답을 기다리고 있어요.";
 pub(super) const MAX_REPLY_UTF16: usize = 8000;
 const CALL_FIELDS: &str = "request_id,service,reply_text AS reply,deadline_at,
@@ -53,11 +47,10 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     }
     let id = Uuid::new_v4();
     check_question(id, request.service, request.text)?;
-    if (request.service == "grokbot") != request.grok_agent.is_some() {
+    if remote_agents::is_channel_less(request.service) {
         return Err(Error::InvalidInput);
     }
-    let node = request.mailbox.node(request.service);
-    let offline = offline(pool, request.service, node).await?;
+    let node = &request.mailbox.home_node;
     let (message_id, guild, channel, input_digest) = (
         request.discord_message_id.to_string(),
         request.origin_guild_id.to_string(),
@@ -72,9 +65,9 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     let inserted = sqlx::query_scalar(
         "WITH new AS (INSERT INTO remote_agent_requests
          (request_id,discord_message_id,origin_guild_id,origin_channel_id,reply_bot_identity,
-          service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at,grok_agent)
+          service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,statement_timestamp(),
-                 statement_timestamp()+make_interval(secs=>$11::double precision),$13)
+                 statement_timestamp()+make_interval(secs=>$11::double precision))
          ON CONFLICT (discord_message_id) DO NOTHING RETURNING request_id)
          SELECT request_id,pg_notify('adk_cluster_intake',json_build_array($12::text,'')::text) FROM new",
     )
@@ -90,33 +83,28 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     .bind(&input_digest)
     .bind(f64::from(request.timeout_secs))
     .bind(WAKE_TARGET)
-    .bind(request.grok_agent)
     .fetch_optional(&mut *tx)
     .await?;
     let result = if let Some(request_id) = inserted {
-        if offline || remote_agents::is_pull(request.service) {
+        if remote_agents::is_pull(request.service) {
             let row: Locked = sqlx::query_as(
                 "SELECT *, FALSE AS late_reply FROM remote_agent_requests WHERE request_id=$1",
             )
             .bind(request_id)
             .fetch_one(&mut *tx)
             .await?;
-            if offline {
-                settle(&mut tx, &row, Terminal::Failed("node_offline")).await?;
-            } else {
-                let name = request
-                    .display_name
-                    .map(str::trim)
-                    .filter(|name| {
-                        !name.is_empty()
-                            && name.chars().count() <= 80
-                            && !name.chars().any(char::is_control)
-                            && crate::utils::redact::redact_known_secrets(name) == *name
-                    })
-                    .unwrap_or_else(|| display_name(&row));
-                let notice = format!("{}{name}", pull_receipt_prefix(request.service));
-                queue_pull_display(&mut tx, &row, PULL_RECEIPT, &notice).await;
-            }
+            let name = request
+                .display_name
+                .map(str::trim)
+                .filter(|name| {
+                    !name.is_empty()
+                        && name.chars().count() <= 80
+                        && !name.chars().any(char::is_control)
+                        && crate::utils::redact::redact_known_secrets(name) == *name
+                })
+                .unwrap_or_else(|| display_name(&row));
+            let notice = format!("{PULL_RECEIPT_PREFIX}{name}");
+            queue_pull_display(&mut tx, &row, PULL_RECEIPT, &notice).await;
         }
         Acceptance {
             request_id,
@@ -261,10 +249,10 @@ pub async fn answer(pool: &PgPool, caller: &str, request_id: Uuid) -> Result<Cal
 pub(super) async fn begin_wake(
     pool: &PgPool,
     mailbox: &Mailbox,
-    agent: Option<&str>,
+    grokbot: bool,
 ) -> Result<Vec<Wake>, Error> {
     let mut tx = pool.begin().await?;
-    if agent.is_some() {
+    if grokbot {
         sqlx::query("SELECT pg_advisory_xact_lock(11379,2)")
             .execute(&mut *tx)
             .await?;
@@ -276,14 +264,12 @@ pub(super) async fn begin_wake(
              AND (wake_started_at IS NULL OR (service=ANY($5::text[]) AND NOT wake_accepted
                AND wake_started_at<=statement_timestamp()-INTERVAL '30 seconds'))
              AND deadline_at>statement_timestamp()
-             AND CASE WHEN $4::text IS NULL THEN service<>'grokbot'
-                 ELSE service='grokbot' AND (grok_agent IS NOT NULL OR caller_agent_id IS NOT NULL)
-                 AND COALESCE(grok_agent,'뉴스견')=$4 AND NOT EXISTS (
+             AND CASE WHEN NOT $4 THEN service<>'grokbot'
+                 ELSE service='grokbot' AND caller_agent_id IS NOT NULL AND NOT EXISTS (
                    SELECT 1 FROM remote_agent_requests WHERE service='grokbot'
-                     AND (grok_agent IS NOT NULL OR caller_agent_id IS NOT NULL)
-                     AND COALESCE(grok_agent,'뉴스견')=$4 AND home_node=$1 AND mailbox=$2
+                     AND caller_agent_id IS NOT NULL AND home_node=$1 AND mailbox=$2
                      AND settled_at IS NULL AND wake_started_at IS NOT NULL) END
-           ORDER BY accepted_at,request_id LIMIT CASE WHEN $4 IS NOT NULL THEN 1 ELSE 4 END FOR UPDATE SKIP LOCKED
+           ORDER BY accepted_at,request_id LIMIT CASE WHEN $4 THEN 1 ELSE 4 END FOR UPDATE SKIP LOCKED
          ), begun AS (
            UPDATE remote_agent_requests r SET wake_started_at=clock_timestamp()
            FROM due WHERE r.request_id=due.request_id
@@ -294,7 +280,7 @@ pub(super) async fn begin_wake(
     .bind(&mailbox.home_node)
     .bind(endpoint(mailbox))
     .bind(WAKE_TARGET)
-    .bind(agent)
+    .bind(grokbot)
     .bind(remote_agents::pull_services())
     .fetch_all(&mut *tx)
     .await?;
@@ -398,7 +384,7 @@ async fn registered_display_name(
         .bind(row.request_id).bind(PULL_RECEIPT).fetch_optional(&mut **tx).await?;
     Ok(text
         .as_deref()
-        .and_then(|text| text.strip_prefix(pull_receipt_prefix(&row.service)))
+        .and_then(|text| text.strip_prefix(PULL_RECEIPT_PREFIX))
         .unwrap_or_else(|| display_name(row))
         .to_owned())
 }
@@ -634,49 +620,6 @@ pub(super) async fn publish(
     Ok(())
 }
 
-pub(super) async fn publication_starts(
-    pool: &PgPool,
-    scopes: &[String],
-) -> Result<Vec<DateTime<Utc>>, Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(11379,1)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "DELETE FROM remote_agent_delivery_batches WHERE outbox_id<0 AND publication_id=$1
-           AND starts_with(publication_scope,'grokbot:') AND publication_scope<>ALL($2)",
-    )
-    .bind(Uuid::nil())
-    .bind(scopes)
-    .execute(&mut *tx)
-    .await?;
-    let mut starts = Vec::with_capacity(scopes.len());
-    for scope in scopes {
-        sqlx::query(
-            "INSERT INTO remote_agent_delivery_batches
-               (outbox_id,publication_id,channel,guild,bot,digest,part_count,confirmed,publication_scope)
-             SELECT LEAST(min(outbox_id),0)-1,$1,'','','','',1,ARRAY[''],$2 FROM remote_agent_delivery_batches
-             ON CONFLICT (publication_scope,publication_id) DO NOTHING",
-        )
-        .bind(Uuid::nil())
-        .bind(scope)
-        .execute(&mut *tx)
-        .await?;
-        starts.push(
-            sqlx::query_scalar(
-                "SELECT accepted_at FROM remote_agent_delivery_batches
-                 WHERE publication_id=$1 AND publication_scope=$2",
-            )
-            .bind(Uuid::nil())
-            .bind(scope)
-            .fetch_one(&mut *tx)
-            .await?,
-        );
-    }
-    tx.commit().await?;
-    Ok(starts)
-}
-
 pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> Result<(), Error> {
     let text = &reply.text;
     let hash = body_digest(text)?;
@@ -714,7 +657,7 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
     }
     match reply.kind {
         Kind::Progress | Kind::PickleProgress => {
-            progress_notice(&mut tx, &row, text, true).await?;
+            progress_notice(&mut tx, &row, text).await?;
         }
         Kind::Final | Kind::GrokFinal | Kind::PickleFinal => {
             settle(&mut tx, &row, Terminal::Final(text)).await?
@@ -728,9 +671,8 @@ async fn progress_notice(
     tx: &mut Transaction<'_, Postgres>,
     row: &Locked,
     text: &str,
-    confirmed: bool,
 ) -> Result<(), Error> {
-    let picked_up = confirmed && remote_agents::is_pull(&row.service);
+    let picked_up = remote_agents::is_pull(&row.service);
     let notice = if picked_up {
         if row.state != "progress" {
             queue_pull_display(tx, row, PULL_PROGRESS, PICKED_UP).await;
@@ -742,35 +684,29 @@ async fn progress_notice(
     let (hashes, ids): (Vec<String>, Vec<i64>) =
         notice.map(|id| (digest(text), id)).into_iter().unzip();
     sqlx::query(
-        "UPDATE remote_agent_requests SET state=CASE WHEN $4 THEN 'progress' ELSE state END,
-          collected_at=CASE WHEN $5 THEN coalesce(collected_at,clock_timestamp()) ELSE collected_at END,
-          wake_accepted=wake_accepted OR $4, progress_digests=progress_digests||$2::text[],
+        "UPDATE remote_agent_requests SET state='progress',
+          collected_at=CASE WHEN $4 THEN coalesce(collected_at,clock_timestamp()) ELSE collected_at END,
+          wake_accepted=TRUE, progress_digests=progress_digests||$2::text[],
           progress_outbox_ids=progress_outbox_ids||$3::bigint[] WHERE request_id=$1",
     )
     .bind(row.request_id)
     .bind(hashes)
     .bind(ids)
-    .bind(confirmed)
     .bind(picked_up)
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-const WAIT_NOTICE: &str =
-    "질문을 받은 지 10분이 지났어요. 답을 기다리고 있어요. 접수 후 40분이 되면 요청을 마쳐요.";
 const NEXT_DUE: &str = "LEAST(deadline_at,
-    CASE WHEN NOT wake_accepted AND service<>'grokbot' AND service<>ALL($2::text[])
-        THEN wake_started_at+INTERVAL '30 seconds' END,
-    CASE WHEN origin_channel_id IS NOT NULL AND service='grokbot'
-         AND $1 <> ALL(progress_digests) THEN accepted_at+INTERVAL '10 minutes' END)";
+    CASE WHEN NOT wake_accepted AND service<>'grokbot' AND service<>ALL($1::text[])
+        THEN wake_started_at+INTERVAL '30 seconds' END)";
 
 pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error> {
     let seconds: Option<f64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXTRACT(EPOCH FROM MIN({NEXT_DUE})-statement_timestamp())::double precision
          FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL",
     )))
-    .bind(digest(WAIT_NOTICE))
     .bind(remote_agents::pull_services())
     .fetch_one(pool)
     .await?;
@@ -789,17 +725,14 @@ async fn expire_at(pool: &PgPool, now: DateTime<Utc>) -> Result<(), Error> {
     let rows: Vec<Locked> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
                 deadline_at,state,progress_digests,terminal_digest,service,FALSE AS late_reply
-         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND {NEXT_DUE}<=$3
+         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND {NEXT_DUE}<=$2
          ORDER BY deadline_at,request_id LIMIT 16 FOR UPDATE SKIP LOCKED",
     )))
-    .bind(digest(WAIT_NOTICE)).bind(remote_agents::pull_services()).bind(now)
+    .bind(remote_agents::pull_services())
+    .bind(now)
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
-        if row.deadline_at > now && row.service == "grokbot" {
-            progress_notice(&mut tx, row, WAIT_NOTICE, false).await?;
-            continue;
-        }
         let direct_pull = row.origin_channel_id.is_some() && remote_agents::is_pull(&row.service);
         let outcome = if !direct_pull && row.wake_started_at.is_some() && !row.wake_accepted {
             Terminal::Unknown
@@ -1241,7 +1174,6 @@ fi
             reply_bot_identity: 30,
             display_name: None,
             service: "pilot",
-            grok_agent: None,
             mailbox: &mailbox,
             text: "the original",
             timeout_secs: 600,

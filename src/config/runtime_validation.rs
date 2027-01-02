@@ -314,7 +314,9 @@ impl ValidatedWriter {
             );
         }
         for binding in &remote.bindings {
-            let channel = binding.channel_id;
+            let Some(channel) = binding.channel_id else {
+                continue;
+            };
             let id = channel.to_string();
             ensure!(
                 !config.session_hosts.tmux_channels.contains(&id)
