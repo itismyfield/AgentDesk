@@ -45,7 +45,29 @@ impl Case {
                 if let Some(code) = refused(&report.question, &report.options) {
                     return Err(Refusal::new(code, report.question));
                 }
-                run.input.ask = Some(Ask::new(report.question, report.options));
+                let ask = Ask::new(report.question, report.options);
+                let previous = self.runs[..index].iter().rev().filter(|by| by.beside(&run));
+                if let Some(answered) = previous
+                    .filter(|by| !by.voided())
+                    .take_while(|by| {
+                        by.input_digest == run.input_digest
+                            && by.pipeline_revision_id == run.pipeline_revision_id
+                            && by.revoked_at.is_none()
+                            && by.evidence["manual_redo"] != true
+                            && (by.kind == Kind::Ask || by.ended(Outcome::NeedsDecision))
+                    })
+                    .find(|by| by.answered() && by.input.ask.as_ref() == Some(&ask))
+                {
+                    let answer = answered.stop_reason().unwrap_or_default();
+                    return Err(Refusal::new(
+                        "already_answered",
+                        format!("같은 질문에 이미 답했어요. 이 답으로 계속하세요. {answer}"),
+                    ));
+                }
+                if report.owner_device == Some(true) {
+                    run.evidence["owner_device"] = json!(true);
+                }
+                run.input.ask = Some(ask);
                 if kind == Kind::Triage {
                     run.executor = Executor::Decision;
                     run.state = State::Reserved;

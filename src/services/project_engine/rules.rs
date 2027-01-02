@@ -94,7 +94,11 @@ pub async fn draft(
     use std::time::Duration;
     const PROMPT: &str = include_str!("../../../prompts/project-stage-draft.md");
     let failed = || conflict("draft_agent_failed", "담당의 답을 확인하지 못했어요.");
-    let route = agent::parent_of(pool, who, None)
+    let project = match base {
+        Some((id, _)) => Some(projects::find(&mut *pool.acquire().await?, id).await?),
+        None => None,
+    };
+    let route = agent::owner_route(pool, who, project.as_ref(), None)
         .await
         .map_err(|_| failed())?;
     let origin = format!("project-draft:{}", Uuid::new_v4());
@@ -114,15 +118,20 @@ pub async fn draft(
             let Some(space) = config.workspaces.get(&ws) else {
                 return Ok(false);
             };
-            let same = if let Some((id, n)) = base {
+            let project = if let Some((id, n)) = base {
                 let p = projects::find(&mut *pool.acquire().await?, &id).await?;
-                p.pipeline_revision == n && p.workspace_id == ws && asker(&config, &p) == who
+                if p.pipeline_revision != n || p.workspace_id != ws || asker(&config, &p) != who {
+                    return Ok(false);
+                }
+                Some(p)
             } else {
-                space.decision_agent == who
+                if space.decision_agent != who {
+                    return Ok(false);
+                }
+                None
             };
-            Ok(same
-                && live.upgrade().is_some()
-                && agent::parent_of(&pool, &who, None).await? == route
+            Ok(live.upgrade().is_some()
+                && agent::owner_route(&pool, &who, project.as_ref(), None).await? == route
                 && crate::db::global_stop::current(&pool).await?.is_none())
         })
     });
@@ -130,7 +139,7 @@ pub async fn draft(
     let target = (route.0.as_str(), route.1);
     let run = async {
         claim.check().await.map_err(|_| failed())?;
-        let thread = ("단계 초안", None, true);
+        let thread = ("단계 초안", route.2, true);
         let opened =
             super::decision::review_turn(bots, target, thread, claim, origin.clone(), prompt);
         let channels = [opened.await.map_err(|_| failed())?.to_string()];
@@ -268,7 +277,7 @@ impl Engine {
             return Ok(tx.commit().await?);
         }
         let who = asker(config, &project);
-        let route = agent::parent_of(&mut *tx, who, None).await?;
+        let route = agent::owner_route(&mut *tx, who, Some(&project), None).await?;
         let fresh = evals::review(&mut tx, &project).await?;
         let Some(mut review) = fresh.filter(|_| admit(&route.0)) else {
             return Ok(());
@@ -288,7 +297,7 @@ rule_approval_required가 오면 context.proposals의 각 key와 유지용 conte
             pipelines::TRIAL_ITEMS
         );
         review["review"] = json!(id);
-        review["recipient"] = json!([who, route.0, route.1]);
+        review["recipient"] = route.recipient(who);
         review["token"] = json!(digest(&token));
         let origin = format!("project-rule:{id}");
         let turn = (id, who, token);
@@ -296,8 +305,8 @@ rule_approval_required가 오면 context.proposals의 각 key와 유지용 conte
             &route,
             turn,
             origin,
-            (&title, None),
-            (task, true),
+            (&title, route.2),
+            (task, super::decision::Review::Escalate),
             (&project, None),
         );
         review["thread"] = json!(start.await?.to_string());
@@ -628,9 +637,9 @@ impl Engine {
                 events::record(&mut tx, p.at(), "goal_wait", who, json!({"goals":waiting})).await?;
                 return Ok(tx.commit().await?);
             };
-            agent::parent_of(&mut *tx, who, Some(other.as_str())).await?
+            agent::owner_route(&mut *tx, who, Some(&p), Some(other.as_str())).await?
         } else {
-            agent::parent_of(&mut *tx, who, None).await?
+            agent::owner_route(&mut *tx, who, Some(&p), None).await?
         };
         if !admit(&route.0) {
             if waiting.iter().any(|r| r["waiting"].is_null()) {
@@ -645,7 +654,10 @@ impl Engine {
         let title = format!("{} 목표 점검", p.name);
         let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
         let target = bots.input_target(&route.0, route.1, true).await?;
-        let thread = target.open_thread(route.1, &title).await?;
+        let thread = match route.2 {
+            Some(thread) => thread,
+            None => target.open_thread(route.1, &title).await?,
+        };
         for row in &mut waiting {
             row["waiting"] = Value::Null;
             row["step"] = json!(step);
@@ -657,7 +669,7 @@ impl Engine {
             }
         }
         let review = json!({"pipeline":p.pipeline_revision,"review":id,"goals":waiting,
-            "recipient":[who,route.0,route.1],"thread":thread.to_string()});
+            "recipient":route.recipient(who),"thread":thread.to_string()});
         events::record(&mut tx, p.at(), "goal_review", who, review).await?;
         Ok(tx.commit().await?)
     }
@@ -670,9 +682,11 @@ impl Engine {
         review: Value,
     ) -> Result<()> {
         let who = asker(config, p);
-        let route = agent::parent_of(&mut *tx, who, review["recipient"][1].as_str()).await?;
+        let second = review["goals"][0]["step"] == "second";
+        let provider = review["recipient"][1].as_str().filter(|_| second);
+        let route = agent::owner_route(&mut *tx, who, Some(p), provider).await?;
         anyhow::ensure!(
-            review["recipient"] == json!([who, route.0, route.1]),
+            review["recipient"] == route.recipient(who),
             "goal route changed"
         );
         let id: Uuid = review["review"].as_str().context("review")?.parse()?;
@@ -729,7 +743,7 @@ more를 고르려면 이번 점검을 시작한 뒤 agentdesk api --agent {who} 
             (id, who, token),
             origin,
             ("", Some(thread)),
-            (task, false),
+            (task, super::decision::Review::Goal(second)),
             (p, None),
         )
         .await?;

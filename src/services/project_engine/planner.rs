@@ -1109,8 +1109,15 @@ impl Engine {
         by: &Candidate,
         key: &str,
     ) -> Result<()> {
-        let (agent, provider) = by.subject();
-        let (bot, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
+        let (worker, provider) = by.subject();
+        let (bot, channel) = if project.owner_channel_id.is_some() {
+            let owner = decision::asker(config, project);
+            let route = agent::owner_route(&self.pool, owner, Some(project), None).await?;
+            let channel = route.target();
+            (route.0, channel)
+        } else {
+            agent::parent_of(&self.pool, worker, Some(provider)).await?
+        };
         let guide = W::ProviderLogin.label().split_once('\n');
         let (title, page) = (format!("{provider} 계정"), page(config, &project.id, None));
         let card = CardNotice {

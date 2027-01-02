@@ -483,7 +483,12 @@ impl Open {
         } else {
             brief_trial(&self.stored, self.case.revision_id).cloned()
         };
-        for run in &mut self.case.runs {
+        for index in 0..self.case.runs.len() {
+            let (history, current) = self.case.runs.split_at_mut(index);
+            let run = &mut current[0];
+            if !known.contains_key(&run.id) && self.item.eval.is_none() {
+                super::waiting::join_device(conn, &self.item, run, history).await?;
+            }
             if let Some(by) = &trial
                 && (starting || by["stage"] == run.stage_id)
                 && !known.contains_key(&run.id)

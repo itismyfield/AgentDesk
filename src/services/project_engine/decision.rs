@@ -160,23 +160,43 @@ pub(super) async fn review_turn(
     Ok(thread)
 }
 
+pub fn worker_question(run: &Run) -> bool {
+    run.kind == Kind::Ask
+        && !run.input_digest.is_empty()
+        && run.evidence["hold_review"].is_null()
+        && run.input.ask.is_some()
+}
+
+pub(super) enum Review {
+    Goal(bool),
+    Escalate,
+    OwnerOnly,
+    Forward,
+}
+
 impl Engine {
     pub(super) async fn review(
         &self,
-        (provider, parent): &(String, u64),
+        route: &agent::OwnerRoute,
         (id, who, token): (Uuid, &str, Uuid),
         origin_id: String,
         (title, existing): (&str, Option<u64>),
-        (task, escalate): (String, bool),
+        (task, mode): (String, Review),
         (project, pending): (&Project, Option<Run>),
     ) -> Result<u64> {
-        let goal = origin_id.starts_with("project-goal:");
-        let (submit, guide) = if goal {
+        let agent::OwnerRoute(provider, parent, _) = route;
+        let second = matches!(mode, Review::Goal(true));
+        let (submit, guide) = if matches!(mode, Review::Goal(_)) {
             (
                 "판단 결과는 대화에 쓰지 말고",
                 "목표는 사용자만 바꿉니다. 결정 글은 서버가 올립니다. 내부 이름, 번호, 경로 없이 사용자가 읽을 수 있는 말로 근거를 쓰세요.",
             )
-        } else if escalate {
+        } else if matches!(mode, Review::Forward) {
+            (
+                "결과는 대화에 쓰지 말고",
+                r#"담당이 결정할 수 있으면 {"choice":"선택지 key"}를 제출하세요. key가 없으면 label을 쓰세요. 사용자만 정할 일은 {"forward":true}로 원문 그대로 포럼에 올리세요."#,
+            )
+        } else if matches!(mode, Review::Escalate) {
             (
                 "결과는 대화에 쓰지 말고",
                 r#"사용자만 정할 일은 decision-forum처럼 쉬운 말로 쓰세요. 각 선택지에 받은 key를 그대로 한 번씩 적으세요. key가 없으면 원래 label을 key로 쓰세요. 이름에는 내부 번호를 쓰지 마세요. 이 글이 그대로 올라갑니다. 빠지거나 길면 이유를 보고 고쳐서 다시 내세요. 서버가 선택을 처리하고 결과를 남깁니다. 선택 전에 물음을 거둘 때만 agentdesk decision close <request_id> "결론"으로 닫으세요.
@@ -193,7 +213,7 @@ impl Engine {
 {guide}
 {task}"#
         );
-        let recipient = (who.to_owned(), (provider.clone(), *parent));
+        let recipient = (who.to_owned(), route.clone());
         let claim = (self.pool.clone(), project.clone(), pending, recipient);
         let admission = RoutineInputClaim::new(move || {
             let (pool, project, pending, (who, route)) = claim.clone();
@@ -211,7 +231,13 @@ impl Engine {
                 Ok(current.id == project.id
                     && (pending.is_some() || current == project)
                     && asker(&config, &current) == who
-                    && agent::parent_of(&pool, &who, goal.then_some(route.0.as_str())).await?
+                    && agent::owner_route(
+                        &pool,
+                        &who,
+                        Some(&current),
+                        second.then_some(route.0.as_str()),
+                    )
+                    .await?
                         == route
                     && crate::db::global_stop::current(&pool).await?.is_none())
             })
@@ -237,14 +263,14 @@ impl Engine {
     ) -> Result<()> {
         let (pool, id, spaces) = (&self.pool, run.id, &config.workspaces);
         let who = asker(config, &open.project);
-        let route = match agent::parent_of(pool, who, None).await {
+        let route = match agent::owner_route(pool, who, Some(&open.project), None).await {
             Ok(route) => route,
             Err(e) if matches!(e.downcast_ref(), Some(ProviderRouteError::Database(_))) => {
                 return Err(e);
             }
             Err(e) => return end(pool, config, run, Outcome::Errored, &e.to_string()).await,
         };
-        let recipient = json!([who, route.0, route.1]);
+        let recipient = route.recipient(who);
         let (can_retry, owner_only) = review_options(open, run);
         let escalate = owner_only.is_none();
         let tool = owner_only == Some(OwnerOnly::ToolFailure);
@@ -319,7 +345,10 @@ impl Engine {
             return Ok(());
         };
         let claim = (&open.project, Some(pending));
-        let retry = if hold["split"].is_string() {
+        let forward = escalate && worker_question(run);
+        let retry = if forward {
+            ""
+        } else if hold["split"].is_string() {
             r#"이 일감에서 나눈 일감이 실패했거나 취소됐습니다. 남은 완료 기준을 새 일감으로 다시 나눠야 하면 {"hold_choice":"go","reason":"근거"}를 내고, 그 일감을 다시 열지 사용자가 정해야 하면 decision을 내세요."#
         } else if hold["needs"].is_object() {
             r#"앞 작업이 실패했거나 취소됐습니다. 그 결과 없이 할 수 있으면 {"hold_choice":"go","reason":"근거"}로 이 순서만 풀고, 아니면 decision을 내세요."#
@@ -351,10 +380,23 @@ impl Engine {
             let show = format!("agentdesk project run show {id}");
             format!("{retry} `{show}`로 기록을 확인하세요.\n{}", json!(ask))
         };
-        let title = work::title(open, run);
+        let title = work::short_title(&format!("[판단] {}", work::title(open, run)));
         let turn = (id, who, token);
-        let task = (task, escalate);
-        let start = self.review(&route, turn, origin.clone(), (&title, None), task, claim);
+        let mode = if forward {
+            Review::Forward
+        } else if escalate {
+            Review::Escalate
+        } else {
+            Review::OwnerOnly
+        };
+        let start = self.review(
+            &route,
+            turn,
+            origin.clone(),
+            (&title, route.2),
+            (task, mode),
+            claim,
+        );
         let thread = match start.await {
             Ok(thread) => thread,
             Err(error) => {
@@ -382,6 +424,19 @@ impl Engine {
         run: &Run,
         admit: impl FnOnce(&str) -> bool,
     ) -> Result<()> {
+        if run.evidence["device_lead"].is_string() || run.evidence["device_hold"].is_object() {
+            if open.admits(run) {
+                projects::waiting::follow_device(
+                    &self.pool,
+                    &config.workspaces,
+                    &open.item,
+                    run,
+                    ACTOR,
+                )
+                .await?;
+            }
+            return Ok(());
+        }
         let sql = "SELECT request_id FROM decision_requests WHERE stage_run_id = $1";
         let bound = sqlx::query_scalar::<_, Uuid>(sql).bind(run.id);
         let Some(request) = bound.fetch_optional(&self.pool).await? else {
