@@ -30,7 +30,7 @@ impl Reader {
 
     pub(super) fn watch_growth(
         &mut self,
-        (watch, live): (RetiredWatch, bool),
+        watch: RetiredWatch,
         store: &ChannelStore,
         now: Instant,
     ) -> bool {
@@ -38,11 +38,7 @@ impl Reader {
             RetiredWatch::Descriptor(_) => self.descriptor_grew(),
             RetiredWatch::PathUntil(_) | RetiredWatch::Path => {
                 store.cursor(&self.source).is_some_and(|cursor| {
-                    let through = cursor.captured_through;
-                    Fingerprint::path(&self.source).map_or_else(
-                        |(kind, _)| live && kind == SourceAnomalyKind::Replaced,
-                        |fp| fp.len > through || (live && fp.len < through),
-                    )
+                    Fingerprint::path(&self.source).is_ok_and(|fp| fp.len > cursor.captured_through)
                 })
             }
             RetiredWatch::Expired => false,
