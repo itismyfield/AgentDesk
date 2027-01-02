@@ -86,14 +86,14 @@ impl RoutineStore {
                  screen_checkpoint=$4, screen_quiet_until=$5, lease_expires_at=NULL, updated_at=t.now
              FROM routines r, t WHERE rr.id=$1 AND rr.routine_id=r.id AND r.in_flight_run_id=rr.id
                  AND rr.run_spec->>'agent_id'=$2 AND r.agent_id=$2 AND rr.run_spec->>'execution_mode' IS NOT DISTINCT FROM r.execution_mode
-                 AND (r.name, r.fallback_agent_id, r.max_retries, r.timeout_secs, COALESCE(r.script_ref,''),r.execution_strategy)
-                     IS NOT DISTINCT FROM ($6,$7,$8,$9,$10,$11)
+                 AND (r.name, r.fallback_agent_id, r.timeout_secs, COALESCE(r.script_ref,''),r.execution_strategy)
+                     IS NOT DISTINCT FROM ($6,$7,$8,$9,$10)
                  AND r.status='enabled' AND rr.status='running' AND rr.action IS NULL
-                 AND rr.finished_at IS NULL AND rr.decision_request_id IS NULL AND rr.screen_state IS NULL AND rr.screen_generation=$12
+                 AND rr.finished_at IS NULL AND rr.decision_request_id IS NULL AND rr.screen_state IS NULL AND rr.screen_generation=$11
                  AND rr.lease_expires_at > t.now AND (r.expires_at IS NULL OR r.expires_at > t.now)
              RETURNING screen_generation"
         ).bind(&claim.run_id).bind(agent).bind(Uuid::new_v4()).bind(checkpoint).bind(until)
-            .bind(&claim.name).bind(&claim.fallback_agent_id).bind(claim.max_retries).bind(claim.timeout_secs).bind(&claim.script_ref).bind(&claim.execution_strategy).bind(claim.screen_generation.unwrap_or(0))
+            .bind(&claim.name).bind(&claim.fallback_agent_id).bind(claim.timeout_secs).bind(&claim.script_ref).bind(&claim.execution_strategy).bind(claim.screen_generation.unwrap_or(0))
             .fetch_optional(&mut *tx).await?;
         if registered.is_none() {
             let live: bool = sqlx::query_scalar(
@@ -154,7 +154,7 @@ impl RoutineStore {
              FROM routines r", display_join!(), "WHERE rr.id=$1 AND r.id=rr.routine_id AND r.in_flight_run_id=rr.id
                  AND rr.screen_state='ready' AND rr.screen_generation=$3 AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
              RETURNING rr.id AS run_id, rr.routine_id, rr.run_spec->>'agent_id' AS agent_id,
-                 r.fallback_agent_id, r.max_retries, COALESCE(r.script_ref,'') AS script_ref, r.name, ", display_name!(), " AS display_name, r.execution_strategy,
+                 r.fallback_agent_id, COALESCE(r.script_ref,'') AS script_ref, r.name, ", display_name!(), " AS display_name, r.execution_strategy,
                  NULL::jsonb AS checkpoint, rr.run_spec->>'discord_thread_id' AS discord_thread_id,
                  r.timeout_secs, rr.lease_expires_at, rr.screen_generation"
         )).bind(run).bind(RUN_LEASE_SECS).bind(generation).fetch_optional(&mut **tx).await?;

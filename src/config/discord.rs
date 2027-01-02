@@ -272,15 +272,17 @@ impl AutoModelsConfig {
             );
             if let Some(prefix) = &tiers.id_prefix {
                 anyhow::ensure!(
-                    !prefix.trim().is_empty() && !prefix.chars().any(char::is_whitespace),
-                    "discord.auto_models.providers.{key}.id_prefix must not be empty or contain whitespace"
+                    !prefix.trim().is_empty()
+                        && !prefix.chars().any(|c| c.is_whitespace() || c.is_control()),
+                    "discord.auto_models.providers.{key}.id_prefix must not be empty or contain whitespace or control characters"
                 );
             }
             for (tier_name, families) in [("middle", &tiers.middle), ("highest", &tiers.highest)] {
                 for family in families.iter().flatten() {
                     anyhow::ensure!(
-                        !family.trim().is_empty() && !family.chars().any(char::is_whitespace),
-                        "discord.auto_models.providers.{key}.{tier_name} must not contain an empty model family"
+                        !family.trim().is_empty()
+                            && !family.chars().any(|c| c.is_whitespace() || c.is_control()),
+                        "discord.auto_models.providers.{key}.{tier_name} must not contain an empty, whitespace, or control-character model family"
                     );
                 }
             }
@@ -315,8 +317,10 @@ impl AutoModelsConfig {
         }
         for agent in self.work_agents.iter().flatten() {
             anyhow::ensure!(
-                !agent.trim().is_empty(),
-                "discord.auto_models.work_agents must not contain an empty agent id"
+                !agent.trim().is_empty()
+                    && agent.trim() == agent.as_str()
+                    && !agent.chars().any(char::is_control),
+                "discord.auto_models.work_agents must not contain an empty, padded, or control-character agent id"
             );
         }
         if let Some(lead) = self.similar_lead {

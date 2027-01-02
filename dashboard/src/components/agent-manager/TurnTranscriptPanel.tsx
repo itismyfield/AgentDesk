@@ -435,11 +435,12 @@ export default function TurnTranscriptPanel({
     copyTimer.current = window.setTimeout(() => setCopyState("idle"), 1800);
   };
 
-  const { spans, total } = turnSpans(transcripts);
-  const axis = timeAxis(total);
+  const transcriptsWithErrors = useMemo(() => new Set(transcripts.filter((transcript) => transcriptEvents(transcript).some((event) => eventTone(event) === "error"))), [transcripts]);
+  const { spans, total } = useMemo(() => turnSpans(transcripts), [transcripts]);
+  const axis = useMemo(() => timeAxis(total), [total]);
   const pct = (seconds: number) => (100 * seconds) / axis.range;
   const prompt = selectedTranscript?.user_message.trim() ?? "";
-  const stepTicks = orderTicks(events.length);
+  const stepTicks = useMemo(() => orderTicks(events.length), [events.length]);
   const stepPct = (order: number) => (100 * order) / Math.max(1, events.length);
 
   return (
@@ -501,7 +502,7 @@ export default function TurnTranscriptPanel({
                 const transcript = span.transcript;
                 const selected = transcript.turn_id === selectedTranscript?.turn_id;
                 const label = formatTranscriptTimestamp(transcript.created_at, isKo);
-                const hasError = transcriptEvents(transcript).some((event) => eventTone(event) === "error");
+                const hasError = transcriptsWithErrors.has(transcript);
                 const duration = span.duration == null ? tr("소요 미기록", "No duration") : formatElapsedCompact(span.duration * 1000, isKo);
                 const meta = `${(transcript.provider ?? "unknown").toUpperCase()} · ${label}`;
                 return (

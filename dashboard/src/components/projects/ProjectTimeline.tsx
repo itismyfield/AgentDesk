@@ -21,15 +21,15 @@ export function TimelinePath({ project, tr }: { project: Project; tr: Tr }) {
   const projects = tr("프로젝트", "Projects");
   return (
     <nav aria-label={tr("현재 위치", "Breadcrumb")} className="flex min-w-0 flex-wrap items-center gap-1.5 text-[13px] text-[var(--fg-muted)] [overflow-wrap:anywhere]">
-      {phone ? <Link className="flex min-h-11 items-center gap-1" to={focus ? parent : up}>
-        <ChevronLeft size={16} aria-hidden className="shrink-0" />{focus ? project.name : projects}
-      </Link> : <>
-        <Link className="text-[var(--accent-fg)]" to={up}>{projects}</Link><ChevronRight size={14} aria-hidden />
-        {focus ? <>
-          <Link className="text-[var(--accent-fg)]" to={parent}>{project.name}</Link><ChevronRight size={14} aria-hidden />
-          <span>{focus.replace(/^issue-(\d+)$/, "#$1")}</span>
-        </> : <span>{project.name}</span>}
-      </>}
+      <ol className="m-0 flex min-w-0 list-none flex-wrap items-center gap-1.5 p-0">
+        {phone ? <li><Link className="flex min-h-11 items-center gap-1" to={focus ? parent : up}>
+          <ChevronLeft size={16} aria-hidden className="shrink-0" />{focus ? project.name : projects}
+        </Link></li> : <>
+          <li><Link className="text-[var(--accent-fg)]" to={up}>{projects}</Link></li><li aria-hidden><ChevronRight size={14} /></li>
+          {focus && <><li><Link className="text-[var(--accent-fg)]" to={parent}>{project.name}</Link></li><li aria-hidden><ChevronRight size={14} /></li></>}
+        </>}
+        <li aria-current="page" className={phone ? "sr-only" : undefined}>{focus ? focus.replace(/^issue-(\d+)$/, "#$1") : project.name}</li>
+      </ol>
     </nav>
   );
 }
@@ -157,9 +157,9 @@ export function ProjectTimeline(props: Props) {
           head={<>
             {rows.length ? <span>{STATES.flatMap((name) => counts.get(name) ? `${stateText(name, tr)} ${counts.get(name)}` : []).join(" · ")}</span> : <span className="text-[var(--fg-muted)]">{empty}</span>}
             {slow > 0 && <span className="text-[var(--warn)]">{tr(`보통보다 오래 걸리는 단계 ${slow}개`, `${slow} stages running long`)}</span>}
-            <span className="ml-auto flex items-center gap-1 text-xs text-[var(--fg-muted)] tabular-nums">
+            <span className="ml-auto flex min-w-0 flex-wrap items-center gap-1 text-xs text-[var(--fg-muted)] tabular-nums">
               <IconButton size="sm" icon={<ChevronLeft size={15} />} label={tr("이전 기간", "Earlier")} onClick={() => shift(-1)} />
-              {stamp(shown.from)} – {stamp(shown.to)}
+              <time dateTime={new Date(shown.from).toISOString()}>{stamp(shown.from)}</time> – <time dateTime={new Date(shown.to).toISOString()}>{stamp(shown.to)}</time>
               <IconButton size="sm" icon={<ChevronRight size={15} />} label={tr("다음 기간", "Later")} onClick={() => shift(1)} />
             </span>
           </>}

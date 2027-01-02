@@ -415,6 +415,7 @@ async fn post(
         .map_err(replied);
     }
     let current = publication::read_thread(&ctx.http, &request).await?;
+    let quiet = !publication::can_ping(&ctx.http, &request).await;
     if let Some(route) = route {
         if shared.restart.input_grants.stopped()
             || crate::db::global_stop::current(pool).await?.is_some()
@@ -426,16 +427,20 @@ async fn post(
         if !discussion::lock_result_due(&mut reservation, id).await? {
             return Err(Post::Answered);
         }
-        let notice = notice(
-            &route,
-            pool,
-            &ctx.http,
-            &shared.token_hash,
-            current.guild_id.get(),
-            id,
-            body,
-        )
-        .await?;
+        let notice = if quiet {
+            None
+        } else {
+            notice(
+                &route,
+                pool,
+                &ctx.http,
+                &shared.token_hash,
+                current.guild_id.get(),
+                id,
+                body,
+            )
+            .await?
+        };
         if let Some(turn) = notice {
             let turn_id = registry.remind(turn).await?;
             return Ok(serde_json::json!({"ok":true,"turn_id":turn_id}));
@@ -445,14 +450,13 @@ async fn post(
         let card = CardNotice::new("decision_result", request.title.clone(), None, link);
         let (guild, key) = (current.guild_id.get(), followup.to_string());
         return crate::services::chat::delegation_card::send_notice(
-            &ctx.http, logical, &card, guild, &key,
+            &ctx.http, logical, &card, guild, &key, quiet,
         )
         .await
         .map(receipt)
         .map_err(replied);
     }
-    let pinged = ((pings || reminds) && publication::can_ping(&ctx.http, &request).await)
-        .then_some(audience.forum_recipient());
+    let pinged = ((pings || reminds) && !quiet).then_some(audience.forum_recipient());
     let mut reservation;
     if reminds {
         reservation = pool.begin().await?;
@@ -470,6 +474,22 @@ async fn post(
         .transpose()?;
     let prefix = publication::mention(pinged);
     let text = format!("{prefix}{body}\n{}", footer(followup));
+    if quiet {
+        let mut payload = serde_json::json!({"content":text});
+        if let Some(reply_to) = reply_to {
+            let reply_to: crate::domain::ids::MessageId = reply_to;
+            payload["message_reference"] = serde_json::json!({"message_id":reply_to.to_string(),"channel_id":thread.to_string()});
+        }
+        publication::quiet_payload(&mut payload);
+        return crate::services::chat::http::post_message(
+            &ctx.http,
+            ids::channel_id(thread),
+            payload,
+        )
+        .await
+        .map(receipt)
+        .map_err(replied);
+    }
     crate::services::chat::http::send_channel_message_pinging_only(
         &ctx.http,
         ids::channel_id(thread),

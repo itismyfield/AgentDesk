@@ -233,7 +233,10 @@ pub async fn keep_stage_place(pool: &PgPool, run: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE stage_runs SET evidence = jsonb_set(evidence, '{waiting_until}',
              to_jsonb(clock_timestamp() + make_interval(secs => $2)))
-         WHERE id = $1 AND state = 'reserved' AND NOT resource_held",
+         WHERE id = $1 AND NOT resource_held
+           AND (state = 'reserved'
+                OR state = 'consumed' AND started_at IS NULL AND check_after <= clock_timestamp()
+                   AND NOT (evidence ? 'waiting_resource'))",
     )
     .bind(run)
     .bind(STAGE_WAIT_SECONDS)

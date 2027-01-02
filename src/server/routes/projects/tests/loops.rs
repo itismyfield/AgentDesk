@@ -3246,6 +3246,7 @@ async fn project_login_wait_tells_each_project_per_outage_once_without_account_d
     };
     let posts = notices().await.unwrap();
     assert_eq!(posts.len(), 1);
+    assert!(posts[0].contains("초안"));
     assert!(posts[0].to_lowercase().contains("claude") && posts[0].contains("컴퓨터"));
     for id in &ids {
         assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
@@ -4606,6 +4607,7 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
         }
         plan_with(&world, &config, &both).await;
         world.waits("code", "two", "provider_login").await;
+        assert_eq!(told(&world).await, 1, "{provider}");
         login(&world, "left", true).await;
         plan_with(&world, &config, &both).await;
         assert_eq!(placed(&world, &["two"]).await, [at("left")]);
@@ -4620,18 +4622,18 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
             assert!(world.setup_failure.lock().unwrap().is_none());
         };
         world.write(&first).await;
-        let before = told(&world).await;
+        assert_eq!(told(&world).await, 1, "{provider}");
         refuse(&mut world, "left").await;
         plan_with(&world, &config, &both).await;
         assert_eq!(placed(&world, &["two"]).await, [at("right")], "{provider}");
-        assert_eq!(told(&world).await, before);
+        assert_eq!(told(&world).await, 1, "{provider}");
         let tries = item_runs(&world, "code", "two").await.len();
         refuse(&mut world, "right").await;
         for _ in 0..2 {
             plan_with(&world, &config, &both).await;
             world.waits("code", "two", "provider_login").await;
             assert_eq!(item_runs(&world, "code", "two").await.len(), tries);
-            assert_eq!(told(&world).await, before + 1);
+            assert_eq!(told(&world).await, 2, "{provider}");
         }
         recheck(&world).await;
         plan_with(&world, &config, &both).await;
@@ -4666,6 +4668,10 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
         .unwrap();
         plan_with(&world, &config, &both).await;
         assert_eq!(placed(&world, &["four"]).await, [at(other)]);
+        refuse(&mut world, node).await;
+        refuse(&mut world, other).await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(told(&world).await, 3, "{provider}");
         world.site.close().await;
     }
     for provider in ["claude", "codex"] {
@@ -4913,16 +4919,77 @@ async fn an_assigned_run_waits_when_load_rises_before_its_start_pg() {
 }
 
 #[tokio::test]
+async fn antigravity_prefers_project_cloud_over_ready_workers_pg() {
+    let nodes = ["left", "right"];
+    let world = World::with(|source| {
+        let lab = &mut source["workspaces"]["lab"];
+        lab["nodes"] = json!(nodes);
+        lab["tools"]["agy_cloud"] = json!({"argv":["agy_cloud.py"]});
+        lab["clouds"]["agy_mac"] = json!({
+            "provider":"antigravity","tool":"agy_cloud","seats":1,
+            "repos":["Owner/Repo"],"stages":["implement"]
+        });
+        source["projects"]["max_agent_runs"] = json!(2);
+    })
+    .await;
+    let mut config = (*world.site.config).clone();
+    crate::config::validate_config(&config).unwrap();
+    assert!(
+        config.workspaces["lab"]
+            .cloud_tool_hash("agy_mac")
+            .is_some()
+    );
+    config.cluster.enabled = true;
+    install(config.clone());
+    world.channels(json!({"antigravity":"4444"})).await;
+    for node in nodes {
+        ready_input_worker(&world.site.pool, node, "antigravity").await;
+        load_is(&world, node, 60, 20.0, 600_000).await;
+    }
+    cloud_project(&world, "antigravity").await;
+    for (id, issue) in [("one", 100), ("two", 101)] {
+        add_cloud_item(&world, id, issue).await;
+        plan_with(&world, &config, &nodes).await;
+    }
+    let placement = placed(&world, &["one", "two"]).await;
+    assert_eq!(placement[0], at("cloud:agy_mac"));
+    assert!(matches!(placement[1].as_deref(), Some("left" | "right")));
+    world.site.close().await;
+}
+
+async fn cloud_project(world: &World, provider: &str) {
+    world
+        .shaped("code", json!({"agent":"lab-agent","provider":provider}), |body| {
+            body["project"]["max_active_items"] = json!(8);
+            body["project"]["private"] = json!(false);
+            body["pipeline"]["stages"] = json!([{
+                "id":"implement","name":"Implementation","run":{"agent":"writer","brief":"Create a file"},
+                "timeout_min":30,"outputs":{"commit":"commit"}
+            }]);
+        })
+        .await;
+}
+
+async fn add_cloud_item(world: &World, id: &str, issue: i64) {
+    world.site.done("POST","/projects/code/items",json!({
+        "id":id,"title":"Add file","body":"Add a plain text file.","repo":"Owner/Repo",
+        "issue_number":issue,"priority":"1","acceptance":[{"id":"made","text":"File exists."}]
+    })).await;
+}
+
+#[tokio::test]
 async fn cloud_result_and_deadline_survive_runner_restart_pg() {
     for (provider, branch_result, scenario) in [
         ("claude", true, "widened"),
         ("codex", false, "revoked"),
         ("claude", true, "ok"),
         ("codex", false, "ok"),
+        ("antigravity", false, "ok"),
         ("claude", true, "lost_start"),
         ("codex", true, "published"),
         ("claude", true, "wrong_branch"),
         ("claude", true, "wrong_base"),
+        ("codex", true, "secret_in_message"),
         ("codex", false, "registered_marker"),
         ("claude", false, "failed"),
         ("codex", false, "timeout"),
@@ -4938,7 +5005,9 @@ async fn cloud_result_and_deadline_survive_runner_restart_pg() {
             });
             source["projects"]["max_agent_runs"] = json!(1);
         }).await;
-        world.channels(json!({"codex":"4343"})).await;
+        world
+            .channels(json!({"codex":"4343","antigravity":"4444"}))
+            .await;
         let _repo = world.repository();
         let local = world.tools.path().join("repo");
         let remote = world.tools.path().join("cloud-origin.git");
@@ -4987,21 +5056,8 @@ json.dump({"results":results}, sys.stdout)
             ready_input_worker(&world.site.pool, node, provider).await;
             load_is(&world, node, 1, 100.0, 600_000).await;
         }
-        world.shaped("code",json!({"agent":"lab-agent","provider":provider}),|body|{
-            body["project"]["max_active_items"]=json!(8);
-            body["project"]["private"]=json!(false);
-            body["pipeline"]["stages"]=json!([{
-                "id":"implement","name":"Implementation","run":{"agent":"writer","brief":"Create a file"},
-                "timeout_min":30,"outputs":{"commit":"commit"}
-            }]);
-        }).await;
-        let add = async |id: &str, issue: i64| {
-            world.site.done("POST","/projects/code/items",json!({
-                "id":id,"title":"Add file","body":"Add a plain text file.","repo":"Owner/Repo",
-                "issue_number":issue,"priority":"1","acceptance":[{"id":"made","text":"File exists."}]
-            })).await;
-        };
-        add("one", 100).await;
+        cloud_project(&world, provider).await;
+        add_cloud_item(&world, "one", 100).await;
         plan_with(&world, &config, &["left", "right"]).await;
         if scenario == "unapproved" {
             assert!(placed(&world, &["one"]).await[0].is_none());
@@ -5025,7 +5081,7 @@ json.dump({"results":results}, sys.stdout)
         let run = item_runs(&world, "code", "one").await.remove(0);
         assert_eq!(run["node_id"], "cloud:sim");
         assert_eq!(run["state"], "reserved");
-        add("queued", 101).await;
+        add_cloud_item(&world, "queued", 101).await;
         plan_with(&world, &config, &["left", "right"]).await;
         assert!(placed(&world, &["queued"]).await[0].is_none());
         let id = run["id"].as_str().unwrap();
@@ -5136,6 +5192,11 @@ json.dump({"results":results}, sys.stdout)
             std::fs::write(local.join("result.txt"), "result\n").unwrap();
             world::git(&local, "add result.txt");
             let marker = format!("ADK_CLOUD_RESULT {id} {{\"status\":\"ok\"}}");
+            let marker = if scenario == "secret_in_message" {
+                format!("token={base}\n\n{marker}")
+            } else {
+                marker
+            };
             crate::services::git::GitCommand::new()
                 .repo(&local)
                 .args(["commit", "-m", &marker])

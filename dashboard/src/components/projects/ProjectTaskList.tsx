@@ -1,5 +1,5 @@
 import { ArrowDownWideNarrow, ChevronRight, GitPullRequest } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { Project, ProjectItem } from "../../api/projects";
 import { ItemProgress } from "./ProjectBoard";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
@@ -7,7 +7,6 @@ import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import AgentPersona from "../AgentPersona";
 import { Cap, KitCard, ROW_HOVER_CLASS, SELECTED_ROW_STYLE, StatusDot, cn, type DotTone } from "../common/KitPrimitives";
-import ProjectOrder from "./ProjectOrder";
 import { TASK_TOGGLE, TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { TODO_STAGE, type Board } from "./projectQueries";
 import { plainLine } from "../../lib/plainLine";
@@ -34,20 +33,25 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
   project: Project; board: Board; selectedId: string | null; controls?: string; onOpen: (id: string) => void; onMoreFinished: () => void; today: string; language: string; tr: Tr;
 }) {
   const roster = useWorkspaceAgents();
+  const agents = useMemo(() => new Map((roster ?? []).slice().reverse().map((agent) => [agent.id, agent] as const)), [roster]);
   const id = useId();
   const filter = useTaskFilter(board.items);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [shown, setShown] = useState<Record<string, number>>({});
   const [byPriority, setByPriority] = useState(false);
-  const sections = (byPriority ? PRIORITY : SECTIONS).flatMap((section) => {
+  const grouped = useMemo(() => (byPriority ? PRIORITY : SECTIONS).flatMap((section) => {
     const items = filter.matching
       .filter((item) => byPriority ? !isFinished(item) : sectionOf(item) === section.id)
       .sort((a, b) => (byPriority && rank(a) - rank(b)) || b.updated_at.localeCompare(a.updated_at));
+    return items.length ? [{ ...section, items }] : [];
+  }), [byPriority, filter.matching]);
+  const sections = grouped.map((section) => {
+    const { items } = section;
     const more = section.id === "done" && !filter.filtered && Boolean(board.finishedCursor);
     const isOpen = open[section.id] ?? (section.id !== "done" || filter.filtered);
     const limit = shown[section.id] ?? PAGE;
     const visible = isOpen ? items.slice(0, limit) : [];
-    return items.length ? [{ ...section, items, isOpen, limit, visible, more, total: more ? Math.max(project.counts.done, items.length) : items.length }] : [];
+    return { ...section, isOpen, limit, visible, more, total: more ? Math.max(project.counts.done, items.length) : items.length };
   });
 
   return (
@@ -57,7 +61,6 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
           <ArrowDownWideNarrow size={14} aria-hidden className="max-[899px]:size-4" /><span className="max-[899px]:sr-only">{tr("우선순위순", "By priority")}</span>
         </button>
       </TaskFilterBar>
-      <ProjectOrder project={project} items={board.items} selectedId={selectedId} onOpen={onOpen} isKo={language === "ko"} tr={tr} />
       {sections.length === 0 && (
         <Cap className="block py-8 text-center">
           {filter.filtered ? tr("맞는 일감이 없어요.", "No item matches.")
@@ -85,7 +88,7 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
             {isOpen ? (
               <KitCard id={`${id}-${section.id}`}>
                 {visible.map((item) => {
-                  const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
+                  const agent = item.agent && agents.get(item.agent.id);
                   const why = waitingLine(item, tr);
                   return (
                     <button

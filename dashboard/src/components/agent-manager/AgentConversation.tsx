@@ -1,5 +1,5 @@
 import { ArrowDown, ChevronRight, Search } from "lucide-react";
-import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { ConversationChannel, ConversationPage, ConversationTurn, LiveTurn } from "../../api/agentActivity";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { localeName } from "../../i18n";
@@ -143,7 +143,7 @@ const Turn = memo(function Turn({ agent, name, turn, place, isKo, tr }: {
   const answer = turn.assistant_message.trim();
   const starter = startedBy(turn, tr);
   return (
-    <article data-turn={turn.turn_id} aria-label={tr(`${timeText(startedAt(turn), isKo)} 대화`, `Conversation at ${timeText(startedAt(turn), isKo)}`)} className="flex min-w-0 flex-col gap-5">
+    <article data-turn={turn.turn_id} tabIndex={-1} aria-label={tr(`${timeText(startedAt(turn), isKo)} 대화`, `Conversation at ${timeText(startedAt(turn), isKo)}`)} className="flex min-w-0 flex-col gap-5 focus-visible:outline-2 focus-visible:outline-(--accent-fg)">
       {!request ? null : starter
         ? <FoldedRequest label={starter} text={request} at={startedAt(turn)} isKo={isKo} />
         : <RequestBubble text={request} at={startedAt(turn)} isKo={isKo} tr={tr} />}
@@ -163,7 +163,7 @@ const Turn = memo(function Turn({ agent, name, turn, place, isKo, tr }: {
   );
 });
 
-function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olderFailed, loadOlder, spot, onLatest, isKo, tr }: {
+function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olderFailed, loadOlder, spot, onLatest, focusLatest, isKo, tr }: {
   agent: Agent;
   name: string;
   turns: DisplayTurn[];
@@ -175,6 +175,7 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
   loadOlder: () => void;
   spot: ConversationSpot | null;
   onLatest: () => void;
+  focusLatest: RefObject<boolean>;
   isKo: boolean;
   tr: Tr;
 }) {
@@ -198,11 +199,16 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
     if (unseen.current) {
       const found = node.querySelector<HTMLElement>(`[data-turn="${CSS.escape(unseen.current)}"]`);
       if (found) node.scrollTop = found.offsetTop;
+      (found ?? node).focus({ preventScroll: true });
       unseen.current = null;
+    }
+    if (focusLatest.current) {
+      focusLatest.current = false;
+      (node.querySelectorAll<HTMLElement>("[data-turn]").item(turns.length - 1) ?? node).focus({ preventScroll: true });
     }
     const first = node.querySelector<HTMLElement>("[data-turn]");
     anchor.current = first ? { id: first.dataset.turn ?? "", top: first.offsetTop } : null;
-  }, [turns, working.length]);
+  }, [turns, working.length, focusLatest]);
 
   const canLoad = hasOlder && !loadingOlder && !olderFailed;
   useEffect(() => {
@@ -232,6 +238,7 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
     const near = node.scrollHeight - node.scrollTop < node.clientHeight * 3;
     const smooth = near && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     node.scrollTo({ top: node.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    (node.querySelectorAll<HTMLElement>("[data-turn]").item(turns.length - 1) ?? node).focus({ preventScroll: true });
   };
 
   return (
@@ -265,7 +272,7 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
             const newDay = !previous || dayKey(startedAt(previous)) !== dayKey(at);
             return (
               <Fragment key={turn.turn_id}>
-                {newDay ? <Cap role="separator" className="block text-center">{dayText(at, isKo)}</Cap> : null}
+                {newDay ? <Cap role="separator" aria-label={dayText(at, isKo)} className="block text-center">{dayText(at, isKo)}</Cap> : null}
                 <Turn agent={agent} name={name} turn={turn} place={places?.get(turn.channel_id ?? "") ?? null} isKo={isKo} tr={tr} />
               </Fragment>
             );
@@ -340,7 +347,7 @@ function FoundConversations({ search, onOpen, isKo, tr }: {
   );
 }
 
-function ChannelConversation({ agent, name, channelId, channels, places, sessions, onPage, spot, onLatest, isKo, tr }: {
+function ChannelConversation({ agent, name, channelId, channels, places, sessions, onPage, spot, onLatest, focusLatest, isKo, tr }: {
   agent: Agent;
   name: string;
   channelId: string | null;
@@ -350,6 +357,7 @@ function ChannelConversation({ agent, name, channelId, channels, places, session
   onPage: (page: ConversationPage) => void;
   spot: ConversationSpot | null;
   onLatest: () => void;
+  focusLatest: RefObject<boolean>;
   isKo: boolean;
   tr: Tr;
 }) {
@@ -385,6 +393,7 @@ function ChannelConversation({ agent, name, channelId, channels, places, session
         {...older}
         spot={spot}
         onLatest={onLatest}
+        focusLatest={focusLatest}
         isKo={isKo}
         tr={tr}
       />
@@ -402,6 +411,7 @@ export default function AgentConversation({ agent, sessions, spot, onSpot, local
   tr: Tr;
 }) {
   const [chosenChannel, setChannelId] = useState<string | null>(null);
+  const focusLatest = useRef(false);
   const channelId = spot ? null : chosenChannel;
   const [word, setWord] = useState("");
   const [seenSpot, setSeenSpot] = useState(spot);
@@ -473,7 +483,8 @@ export default function AgentConversation({ agent, sessions, spot, onSpot, local
         sessions={sessions}
         onPage={onPage}
         spot={spot}
-        onLatest={() => onSpot(null)}
+        onLatest={() => { focusLatest.current = true; onSpot(null); }}
+        focusLatest={focusLatest}
         isKo={isKo}
         tr={tr}
       />}

@@ -48,7 +48,7 @@ macro_rules! routine_select {
                        OR runner #>> '{$adk,requested_in_thread}' = 'true'
                   THEN requester_channel_id END AS requester_thread_id,
              last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
-             max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
+             in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
              r.expires_at, created_at, updated_at, source_message_url FROM routines r",
             display_join!()
         )
@@ -57,7 +57,7 @@ macro_rules! routine_select {
 macro_rules! claim_select {
     () => {
         concat!(
-            "SELECT '' AS run_id, id AS routine_id, agent_id, fallback_agent_id, max_retries,
+            "SELECT '' AS run_id, id AS routine_id, agent_id, fallback_agent_id,
              COALESCE(script_ref, '') AS script_ref, r.name, ", display_name!(), " AS display_name,
              execution_strategy, checkpoint, discord_thread_id, timeout_secs, NOW() AS lease_expires_at,
              NULL::bigint AS screen_generation"
@@ -156,7 +156,6 @@ pub struct ClaimedRoutineRun {
     pub routine_id: String,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
-    pub max_retries: i32,
     pub script_ref: String,
     pub name: String,
     pub display_name: String,
@@ -184,7 +183,6 @@ pub struct NewRoutine {
     pub is_test: bool,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
-    pub max_retries: Option<i32>,
     pub script_ref: Option<String>,
     pub name: String,
     pub status: Option<String>,
@@ -205,7 +203,6 @@ pub struct RoutinePatch {
     pub is_test: Option<bool>,
     pub name: Option<String>,
     pub fallback_agent_id: Option<Option<String>>,
-    pub max_retries: Option<i32>,
     pub execution_strategy: Option<String>,
     pub schedule: Option<Option<String>>,
     pub next_due_at: Option<Option<DateTime<Utc>>>,

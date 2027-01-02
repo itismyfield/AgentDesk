@@ -467,7 +467,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/db/projects/runs.rs`
 - `src/domain/pipeline/definition.rs`
 - `src/domain/pipeline/plan.rs`
-- `src/domain/tool_summary.rs`
 - `src/receipt.rs`
 - `src/server/routes/agents.rs`
 - `src/server/routes/desktop_handoff/driver.rs`
@@ -494,6 +493,8 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/chat/stop/codex_stop_delivery.rs`
 - `src/services/chat/watch/activity.rs`
 - `src/services/claude/hosted_turn/handoff.rs`
+- `src/services/discord/button_cards.rs`
+- `src/services/discord/decisions/publication.rs`
 - `src/services/discord/delegation_card.rs`
 - `src/services/discord/session_choice.rs`
 - `src/services/discord/subagent_card.rs`

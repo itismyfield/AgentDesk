@@ -14,13 +14,13 @@ use adk_runtime::services::discord_http::admitted;
 use std::future::Future;
 use std::time::Duration;
 
+use crate::config::TuiOConfig;
 use crate::db::o_channel_activation::{IntakeFence, fenced_activation_rows};
 use crate::services::channel_roles::config_projection::remember_channel_identity;
 use crate::services::chat::agy_delivery::recovery_ports::ChannelLeases;
 use crate::services::chat::outbound::answer_port::GatewayPort;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::turn_mode::TurnConfig;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::actor::POLL_INTERVAL;

@@ -1,0 +1,3 @@
+[
+  {"file": "src/cli/doctor/orchestrator/core_checks.rs", "function": "check_config_file", "signature": "fncheck_config_file()->Check", "kind": "standalone", "reason": "Manual doctor explicitly validates the requested file and audits its current roster without relying on a published daemon snapshot; startup doctor retains the published report.", "tests": ["src/cli/doctor/orchestrator/core_checks_tests.rs::doctor_config_file_reports_malformed_and_valid_candidates_without_server"], "apis": {"crate::config::resolved_config_path": 1, "crate::config::load_from_path": 1}, "sha256": "964231032a1d8afdd095563222c8c696983b6db1582f0324f00bbc79322e536d", "callers": {"src/cli/doctor/orchestrator.rs::run_doctor_report": 1}}
+]

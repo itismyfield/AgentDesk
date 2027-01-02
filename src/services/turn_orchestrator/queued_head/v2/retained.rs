@@ -318,6 +318,7 @@ impl Owner {
             if native.is_some_and(|expected| expected != members.as_slice()) {
                 return Err("native completion original cohort changed".into());
             }
+            next.deliver_setup_members(&members);
             next.deliver_hold_notices(&members);
             for identity in members {
                 next.closed.0.push(ClosedEntry::Terminal(TerminalIdentity {

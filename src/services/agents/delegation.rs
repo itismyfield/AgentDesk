@@ -947,9 +947,7 @@ fn title(masked: &str) -> String {
 }
 
 pub fn masked_text(text: &str) -> String {
-    let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(text);
-    let masked = crate::utils::redact::redact_known_secrets(&masked);
-    crate::domain::tool_summary::redact_token_prefixes(&masked)
+    crate::utils::redact::redact_text_with_identity(text)
 }
 
 fn short_text(text: &str) -> String {

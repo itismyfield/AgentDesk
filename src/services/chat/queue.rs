@@ -7,6 +7,7 @@ pub mod input_owner;
 pub use input_owner::admission as input_admission;
 pub mod resume_intent;
 pub mod retained_notice;
+pub(in crate::services::chat) mod setup_notice;
 pub(in crate::services) use backstop::BackstopSlot;
 pub use backstop::QueueReleaseWatch;
 #[cfg(any(test, feature = "test-support"))]

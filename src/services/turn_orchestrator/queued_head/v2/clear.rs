@@ -435,6 +435,7 @@ impl Owner {
             if held {
                 source_admission::settle_binds(&mut next, key, at);
                 next.retained_inputs.remove(index);
+                next.deliver_setup_members(members);
                 next.deliver_hold_notices(members);
                 for member in members {
                     if !next

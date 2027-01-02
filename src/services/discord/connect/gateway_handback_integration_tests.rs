@@ -876,7 +876,7 @@ async fn restart_proof_child() {
             &registry_for_wait,
             &ProviderKind::Codex,
             &codex_for_wait,
-            crate::services::tui_o::shadow::tap::TuiOConfig::or_default(None),
+            crate::config::TuiOConfig::or_default(None),
             TOKEN,
             breaker,
         )

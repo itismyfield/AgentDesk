@@ -6,8 +6,10 @@ version = 4
 name = "adk-base"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -59,6 +61,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
+ "unicode-normalization",
  "url",
  "uuid",
  "zstd",

@@ -4168,6 +4168,35 @@ fn survey_answers_once_in_one_card() {
 
 #[cfg(unix)]
 #[test]
+fn question_card_counts_only_credentials_in_auth_choices_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_081, Some(86_030_082)), async |desk| {
+        let asked = json!({"tool_input":{"questions":[{"question":"Which auth?","options":[
+            {"label":"Bearer","description":"Allow"},
+            {"label":"Basic","description":"Skip"},
+            {"label":"Examples","description":"Bearer -demo42 and Basic ZGVtbzpwYXNz"}
+        ]}]}});
+        for hook in ["PreToolUse", "PermissionRequest"] {
+            desk.hook(hook, "AskUserQuestion", Some("q1"), asked.clone())
+                .await;
+        }
+        desk.ask(
+            "question",
+            "answer: Which auth? (Bearer · Basic · Examples)",
+        )
+        .await;
+        let shown = desk.shown(1).await.to_string();
+        assert!(
+            shown.contains("Bearer — Allow") && shown.contains("Basic — Skip"),
+            "{shown}"
+        );
+        assert!(shown.contains("비밀값 2곳"), "{shown}");
+        assert!(!shown.contains("demo42") && !shown.contains("ZGVtbzpwYXNz"));
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
     if relayed_permission() {
         return;
@@ -4519,7 +4548,7 @@ E
             ),
             (
                 "echo \"TOKEN={value} next\" && git status",
-                "echo \"TOKEN=*** next\" && git status",
+                "echo \"TOKEN=***\" && git status",
                 hidden,
             ),
             ("TOKEN={value}) && echo ok", "TOKEN=***) && echo ok", hidden),

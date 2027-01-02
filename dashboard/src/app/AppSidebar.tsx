@@ -80,12 +80,13 @@ function SidebarProjects({ isKo }: { isKo: boolean }) {
         <Link
           key={project.id}
           to={projectPath(project.id)}
-          title={project.name}
+          title={`${project.name} · ${projectState(project, tr).text}`}
           aria-current={selected === project.id ? "page" : undefined}
           className={cn(ITEM_CLASS, "gap-2.5 px-2")}
         >
           <span aria-hidden className="grid size-4 shrink-0 place-items-center"><StatusDot tone={projectState(project, tr).tone} /></span>
           <span className="min-w-0 flex-1 truncate">{project.name}</span>
+          <span className="max-w-[6rem] shrink-0 truncate text-[11px] text-[var(--fg-muted)]">{projectState(project, tr).text}</span>
           <span className="shrink-0 text-[11px] text-[var(--fg-faint)] tabular-nums">{project.counts.total - project.counts.done}</span>
         </Link>
       ))}

@@ -6,6 +6,8 @@
 #[macro_use]
 mod enum_label_macros;
 
+pub mod redact;
+
 pub mod domain {
     pub mod fix_safety;
     pub mod host_observation;

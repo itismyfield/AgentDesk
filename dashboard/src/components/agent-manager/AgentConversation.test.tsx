@@ -146,9 +146,13 @@ describe("AgentConversation", () => {
     await act(async () => button(/예약했어요/)!.click());
     await settle();
     expect(order()).toEqual([1, 2, 3]);
+    const found = container.querySelector<HTMLElement>('[data-turn="t3"]');
+    expect(document.activeElement).toBe(found);
+    expect(found?.tabIndex).toBe(-1);
     await act(async () => button(/최신으로/)!.click());
     await settle();
     expect(order().at(-1)).toBe(9);
+    expect(document.activeElement).toBe(container.querySelector('[data-turn="t9"]'));
 
     mocks.search.mockRejectedValueOnce(new Error("offline"));
     await type("실패");
@@ -305,6 +309,7 @@ describe("AgentConversation", () => {
     expect(separators().map((node) => node.closest("[data-turn]"))).toEqual([null]);
     await reachTop();
     expect(separators()).toHaveLength(1);
+    expect(separators()[0].getAttribute("aria-label")).toBe(separators()[0].textContent);
     expect(separators()[0].nextElementSibling?.getAttribute("data-turn")).toBe("t1");
   });
 

@@ -1,6 +1,6 @@
 import { useI18n, type UiLanguage } from "../../i18n";
 import { useNow } from "../../lib/useNow";
-import { getSystemHealthTone, type SystemHealthTone } from "../../theme/statusTokens";
+import { getSystemHealthTone } from "../../theme/statusTokens";
 
 interface FreshnessIndicatorProps {
   timestamp: number;
@@ -33,7 +33,7 @@ function deriveTone(
   deltaSeconds: number,
   staleAfterSeconds: number,
   criticalAfterSeconds: number,
-): SystemHealthTone {
+): "healthy" | "warning" | "critical" {
   if (deltaSeconds >= criticalAfterSeconds) return "critical";
   if (deltaSeconds >= staleAfterSeconds) return "warning";
   return "healthy";
@@ -50,7 +50,13 @@ export function FreshnessIndicator({
   const now = useNow(5_000);
   const ms = timestamp > 1e12 ? timestamp : timestamp * 1000;
   const deltaSeconds = Math.max(0, (now - ms) / 1000);
-  const tone = getSystemHealthTone(deriveTone(deltaSeconds, staleAfterSeconds, criticalAfterSeconds));
+  const health = deriveTone(deltaSeconds, staleAfterSeconds, criticalAfterSeconds);
+  const tone = getSystemHealthTone(health);
+  const status = ({
+    healthy: { ko: "최신", en: "Current", ja: "最新", zh: "最新" },
+    warning: { ko: "오래됨", en: "Stale", ja: "更新遅れ", zh: "已过时" },
+    critical: { ko: "갱신 지연", en: "Update overdue", ja: "更新期限超過", zh: "更新逾期" },
+  } as const)[health][lang];
 
   return (
     <span
@@ -73,7 +79,7 @@ export function FreshnessIndicator({
           flexShrink: 0,
         }}
       />
-      {`${label} · ${formatRelative(deltaSeconds, lang)}`}
+      {`${label} · ${status} · ${formatRelative(deltaSeconds, lang)}`}
     </span>
   );
 }

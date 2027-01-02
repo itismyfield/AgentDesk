@@ -773,3 +773,193 @@ async fn campaign_decision_takes_the_blocked_node_deadline_and_expires_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn decision_display_claim_preserves_names_and_hides_private_relations_pg() {
+    use crate::db::decisions::{
+        inbox,
+        requests::{self, NewRequest, Scope},
+    };
+    use uuid::Uuid;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        "INSERT INTO projects (id,workspace_id,name,status,pipeline_revision,private)
+         VALUES ('public','space','Original','active',1,false),('secret','private-space','Secret','active',1,true);
+         INSERT INTO project_pipeline_revisions (id,project_id,revision,definition,actor,reason)
+         VALUES ('00000000-0000-0000-0000-000000000001','public',1,'{}','asker','test');
+         INSERT INTO project_items (uid,project_id,id,title,status)
+         VALUES ('00000000-0000-0000-0000-000000000002','public','item','Original item','draft');
+         INSERT INTO stage_runs (id,item_uid,pipeline_revision_id,stage_id,attempt,kind,owner,input_digest,input,executor,control_epoch,state)
+         VALUES ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000002',
+                 '00000000-0000-0000-0000-000000000001','review',1,'ask','server','x','{}','{}',1,'reserved');"
+    ).execute(&pool).await.unwrap();
+    let run = Uuid::from_u128(3);
+    let mut tx = pool.begin().await.unwrap();
+    let mut ids = Vec::new();
+    for (key, stage, record_only, scope) in [
+        ("stage", Some(run), false, Scope::Forum),
+        ("review", None, true, Scope::Forum),
+        ("private", None, true, Scope::Forum),
+        ("dm", None, true, Scope::Dm),
+        ("v1", None, false, Scope::Forum),
+    ] {
+        ids.push(
+            requests::create_on_tx(
+                &mut tx,
+                &NewRequest {
+                    agent_id: "asker",
+                    logical_channel_id: 1,
+                    target_channel_id: 1,
+                    request_ref: key,
+                    idempotency_key: key,
+                    title: "Question",
+                    record_only,
+                    scope,
+                    recipient: Some("42"),
+                    stage_run_id: stage,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+        );
+    }
+    for (id, project, actor, kind) in [
+        (ids[0], "secret", "asker", "goal_asked"),
+        (ids[1], "public", "asker", "rule_answer"),
+        (ids[1], "public", "asker", "goal_asked"),
+        (ids[1], "secret", "stranger", "goal_asked"),
+        (ids[2], "public", "asker", "rule_answer"),
+        (ids[2], "secret", "asker", "goal_asked"),
+        (ids[3], "secret", "asker", "goal_asked"),
+        (ids[4], "public", "asker", "goal_asked"),
+    ] {
+        sqlx::query("INSERT INTO project_events (project_id,kind,actor,payload) VALUES ($1,$2,$3,jsonb_build_object('request',$4::uuid))")
+            .bind(project).bind(kind).bind(actor).bind(id).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let before = requests::load(&pool, ids[0]).await.unwrap().unwrap();
+    assert_eq!(before.workspace_id.as_deref(), Some("space"));
+    assert_eq!(before.item_title.as_deref(), Some("Original item"));
+    assert_eq!(before.project_name.as_deref(), Some("Original"));
+    assert!(before.related_project && before.display.is_none());
+    let private = requests::load(&pool, ids[2]).await.unwrap().unwrap();
+    assert!(
+        private.related_project && private.workspace_id.is_none() && private.project_name.is_none()
+    );
+    for id in &ids[..3] {
+        assert!(
+            requests::claim_display(
+                &pool,
+                *id,
+                Some(11),
+                None,
+                (12, 13),
+                &[],
+                ("First asker", true)
+            )
+            .await
+            .unwrap()
+        );
+    }
+    assert!(
+        requests::claim_display(
+            &pool,
+            ids[3],
+            None,
+            Some(55),
+            (12, 13),
+            &[],
+            ("DM asker", false)
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        requests::begin_publication(&pool, ids[4], 11, 12, 13, &[])
+            .await
+            .unwrap()
+    );
+    assert!(
+        requests::load(&pool, ids[4])
+            .await
+            .unwrap()
+            .unwrap()
+            .display
+            .is_none()
+    );
+    sqlx::raw_sql("UPDATE projects SET name='Renamed' WHERE id='public'; UPDATE project_items SET title='Renamed item'")
+        .execute(&pool).await.unwrap();
+    assert!(
+        !requests::claim_display(
+            &pool,
+            ids[0],
+            Some(11),
+            None,
+            (12, 13),
+            &[],
+            ("Renamed asker", false)
+        )
+        .await
+        .unwrap()
+    );
+    let held = requests::load(&pool, ids[0])
+        .await
+        .unwrap()
+        .unwrap()
+        .display
+        .unwrap()
+        .0;
+    assert_eq!(
+        (held.version, held.quiet, held.agent_name.as_str()),
+        (2, true, "First asker")
+    );
+    assert_eq!(held.item_title.as_deref(), Some("Original item"));
+    assert_eq!(held.project_name.as_deref(), Some("Original"));
+    let (_, entries) = inbox::page(&pool, None, None, 100, None).await.unwrap();
+    assert_eq!(entries.len(), 4);
+    for (id, name, project, item) in [
+        (
+            ids[0],
+            "First asker",
+            Some("Original"),
+            Some("Original item"),
+        ),
+        (ids[1], "First asker", Some("Original"), None),
+        (ids[2], "First asker", None, None),
+        (ids[4], "asker", None, None),
+    ] {
+        let listed = json!(entries.iter().find(|entry| entry.request_id == id).unwrap());
+        let detail = json!(inbox::detail(&pool, id, None).await.unwrap().unwrap());
+        for view in [listed, detail] {
+            assert_eq!(view["agent_name"], name);
+            assert_eq!(view["project_name"], json!(project));
+            assert_eq!(view["item_title"], json!(item));
+            assert!(view.get("display").is_none() && view.get("frozen_display").is_none());
+        }
+    }
+    assert!(
+        inbox::detail(&pool, ids[3], Some("other"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let dm = json!(
+        inbox::detail(&pool, ids[3], Some("42"))
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert!(dm["project_name"].is_null());
+    sqlx::query("UPDATE projects SET private=true WHERE id='public'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hidden = json!(inbox::detail(&pool, ids[0], None).await.unwrap().unwrap());
+    assert!(hidden["project_name"].is_null() && hidden["item_title"].is_null());
+    assert_eq!(hidden["agent_name"], "First asker");
+    pool.close().await;
+    db.drop().await;
+}
