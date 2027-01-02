@@ -117,6 +117,121 @@ impl Transport for History {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn first_reply_recovers_after_restart_without_a_prior_bot_message() {
+    use super::recovery_ports::delivery_fixture::{Delivery, Wire};
+    use crate::services::tui_o::repost::probe::evidence::{FIRST_PASS_AFTER, SECOND_PASS_AFTER};
+    use std::sync::atomic::Ordering::Relaxed;
+    use tokio::time::{Duration, advance};
+
+    for (user, delivered, lose_again) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut lease = lease();
+        lease.key.destination = NonZeroU64::new(71).unwrap();
+        let thread = lease.key.destination.get();
+        let plan = Plan::sealed_answer_for_test(root.path(), lease, Uuid::new_v4(), "first reply");
+        let wire = Wire::default();
+        wire.own(900, &plan.body[0].payload);
+        wire.append_unrelated(thread, usize::from(user));
+        let effects = History(root.path().join("unused"), String::new());
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &plan).unwrap();
+        wire.lose_next();
+        for _ in 0..4 {
+            if matches!(
+                replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+                Progress::UnconfirmedPost(_)
+            ) {
+                break;
+            }
+        }
+        assert_eq!(wire.posts(), 1);
+        let original = wire.messages.lock().unwrap().last().unwrap().id;
+        drop(replay);
+        if !delivered {
+            wire.drop_last();
+        }
+        let saved = Plan::restore(&survey(root.path(), thread).unwrap()[0]).unwrap();
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let reopen = || Replay::recover_recorded(root.path(), &gate, epoch, &saved).unwrap();
+        let mut replay = reopen();
+        let step = async |replay: &mut Replay<'_>| {
+            replay.advance(&wire, &Delivery, &effects).await.unwrap()
+        };
+        if delivered {
+            assert_eq!(step(&mut replay).await, Progress::More);
+            assert_eq!(replay.journal.state().receipts[0].message, original);
+            assert_eq!(wire.posts(), 1);
+            continue;
+        }
+        let tick = Duration::from_secs(1);
+        for elapsed in [
+            Duration::ZERO,
+            FIRST_PASS_AFTER - tick,
+            tick,
+            SECOND_PASS_AFTER - tick,
+        ] {
+            advance(elapsed).await;
+            assert!(matches!(
+                step(&mut replay).await,
+                Progress::UnconfirmedPost(_)
+            ));
+            assert_eq!(wire.posts(), 1);
+        }
+        advance(tick).await;
+        if !lose_again {
+            wire.history_access_denied.store(true, Relaxed);
+            assert!(matches!(
+                step(&mut replay).await,
+                Progress::UnconfirmedPost(_)
+            ));
+            assert_eq!(wire.posts(), 1);
+            wire.history_access_denied.store(false, Relaxed);
+            for elapsed in [Duration::ZERO, FIRST_PASS_AFTER] {
+                advance(elapsed).await;
+                assert!(matches!(
+                    step(&mut replay).await,
+                    Progress::UnconfirmedPost(_)
+                ));
+            }
+            advance(SECOND_PASS_AFTER).await;
+        }
+        assert_eq!(step(&mut replay).await, Progress::More);
+        if lose_again {
+            wire.lose_next();
+            assert!(matches!(
+                step(&mut replay).await,
+                Progress::UnconfirmedPost(_)
+            ));
+            wire.drop_last();
+            drop(replay);
+            let mut replay = reopen();
+            for _ in 0..4 {
+                advance(SECOND_PASS_AFTER).await;
+                assert!(matches!(
+                    step(&mut replay).await,
+                    Progress::UnconfirmedPost(_)
+                ));
+            }
+        } else {
+            assert_eq!(step(&mut replay).await, Progress::More);
+            assert_eq!(
+                replay.journal.state().receipts[0].message,
+                wire.messages.lock().unwrap().last().unwrap().id
+            );
+        }
+        assert_eq!(wire.posts(), 2);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn recorded_post_survives_exit_before_send_after_send_and_after_receipt() {
     const ROOT: &str = "ADK_TEST_POST_ROOT";

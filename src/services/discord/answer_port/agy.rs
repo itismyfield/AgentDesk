@@ -194,6 +194,14 @@ impl Transport for GatewayPort {
         Ok(messages.into_iter().map(evidence).collect())
     }
 
+    async fn history_message(
+        &self,
+        channel: u64,
+        id: NonZeroU64,
+    ) -> Result<Option<Evidence>, String> {
+        crate::services::chat::agy_delivery::LiveTransport::activity(self, channel, id).await
+    }
+
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
         let http = &*self.http;
         let mut channel = match admitted(http.get_channel(serenity::ChannelId::new(channel)))
