@@ -49,10 +49,11 @@ succeeded. Independent mirror failures, failed pins, and mismatched upstreams
 block retry. See [the retry classifier](../../scripts/ci/known-flaky-rerun.py) for the mappings.
 Both classifiers check the current open PR head against the failed run's SHA
 immediately before requesting a retry. Missing PR evidence or an advanced head
-blocks the request. The PostgreSQL classifier repeats this check for each shard.
-The existing PostgreSQL infrastructure classifier remains the fallback even if
-the flaky step fails with an exception; cancellation or a handled flaky retry
-suppresses that fallback.
+blocks the request. The infrastructure-worker classifier
+(`scripts/ci/infra-failure-rerun.sh`) remains the fallback even if the flaky
+step fails with an exception. It checks the current attempt and PR head,
+and validates failed worker artifacts before requesting a retry. Cancellation
+or a handled flaky retry suppresses that fallback.
 Attempt 2 never requests another automatic retry, even if it fails differently.
 
 After a root-cause fix passes ten consecutive runs under load, remove its

@@ -1,6 +1,4 @@
 use crate::domain::ids::ChannelId;
-use regex::Regex;
-use std::sync::LazyLock;
 
 use super::DispatchProfile;
 use super::channel_recent_context::ChannelRecentContextManifestInput;
@@ -67,12 +65,7 @@ pub(super) fn channel_recent_context_manifest_layer(
 }
 
 pub(super) fn redacted_prompt_manifest_preview(input: &str) -> String {
-    static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b").expect("valid email regex")
-    });
-
-    let redacted = EMAIL_RE.replace_all(input, "[redacted-email]");
-    let redacted = crate::domain::tool_text::redact_sensitive_for_placeholder(&redacted);
+    let redacted = adk_base::redact::redact_text_with_identity(input);
     truncate_prompt_manifest_preview(&redacted, REDACTED_PREVIEW_MAX_BYTES)
 }
 

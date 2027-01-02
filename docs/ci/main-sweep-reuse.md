@@ -16,7 +16,7 @@ selection. Reviewed changes run through the normal gates on the landing PR.
 
 The checkout must be the event's synthetic merge commit with the event base
 and head as its parents. The tested tree and the comparison base tree both
-have to match a successful first attempt from the same repository. A
+have to match a successful run from the same repository. A
 comparison base can have a different commit SHA with the same contents.
 For example, a stacked PR can rebase onto a squash merge of its lower PR.
 
@@ -28,9 +28,12 @@ or another PR supplies the Linux lib and non-lib sweep only. The current PR
 still builds the archive and runs the base comparison, lint, script shards,
 and applicable PR-specific checks. A reuse hit publishes no new sweep proof.
 
-Fork runs, reruns, and changes to protected CI paths take the normal route.
-Incomplete, expired, or inconsistent evidence and API failures also take
-that route.
+New reuse lookups run only on eligible first attempts; fork runs, reruns of the
+consumer, and changes to protected CI paths take the normal route. A successful
+source run may have been retried: `verify_jobs` resolves the actual attempt of
+each required job and `verify_source` checks the worker records against those
+attempts. Incomplete, expired, or inconsistent evidence and API failures also
+take the normal route.
 
 ## CI Main
 
@@ -47,7 +50,7 @@ parent. A completed original sweep can also be found by tree when the merged
 PR reused an earlier result. Changes to CI paths do not block the main
 reuse because the matched tree already contains them.
 
-CI Main independently audits the first-attempt worker records as data. It
+CI Main independently audits the matched worker execution records as data. It
 publishes one `nextest-reused` bundle
 before skipping the normal sweep, fake E2E included. The bundle records the original execution
 identity, binds the inventory baseline to the landed SHA, and keeps the

@@ -194,6 +194,7 @@ impl TestRelay {
             resume: None,
             cancel,
             budget: WAIT_CAP,
+            project: false,
         }
     }
 

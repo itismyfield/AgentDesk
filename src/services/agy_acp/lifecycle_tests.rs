@@ -1228,6 +1228,7 @@ mod screen_turns {
                 resume: Some(id),
                 cancel: None,
                 budget: WAIT_CAP,
+                project: false,
             };
             let mut seen = Observation::default();
             let sent = prompt_on((&launch, Some(&screen)), request, authority, &mut seen).await;
@@ -1288,6 +1289,7 @@ mod screen_turns {
             effort: None,
             cswap_account: None,
             fast: None,
+            project: false,
         };
         let first = tokio::sync::Notify::new();
         let later = tokio::sync::Notify::new();
