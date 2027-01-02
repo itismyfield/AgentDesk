@@ -269,7 +269,10 @@ where
 {
     let mut tx = pool.begin().await?;
     let (status, reason) = if discussion::lock_blocking(&mut tx, request, place).await? {
-        send().await
+        tx.commit().await?;
+        let result = send().await;
+        tx = pool.begin().await?;
+        result
     } else {
         ("skipped", "decision_no_longer_waiting")
     };
@@ -306,6 +309,7 @@ pub(crate) async fn send_blocking_imessage(
     if !config.script.is_absolute() {
         return ("failed", "imessage_script_not_configured");
     }
+    use crate::services::process;
     let mut command = tokio::process::Command::new("python3");
     command
         .arg(&config.script)
@@ -314,14 +318,25 @@ pub(crate) async fn send_blocking_imessage(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    match tokio::time::timeout(std::time::Duration::from_secs(10), command.status()).await {
+    process::configure_child_process_group(command.as_std_mut());
+    let Ok(mut child) = command.spawn() else {
+        return ("failed", "sender_unavailable");
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(75), child.wait()).await {
         Ok(Ok(status)) => match status.code() {
             Some(0) => ("sent", "delivered"),
             Some(1) => ("failed", "sender_failed"),
+            Some(2) => ("failed", "sender_invalid_input"),
+            Some(4) => ("failed", "sender_not_configured"),
             _ => ("uncertain", "delivery_unconfirmed"),
         },
         Ok(Err(_)) => ("failed", "sender_unavailable"),
-        Err(_) => ("uncertain", "sender_timeout"),
+        Err(_) => {
+            if let Some(pid) = child.id() {
+                let _ = tokio::task::spawn_blocking(move || process::kill_pid_tree(pid)).await;
+            }
+            ("uncertain", "sender_timeout")
+        }
     }
 }
 

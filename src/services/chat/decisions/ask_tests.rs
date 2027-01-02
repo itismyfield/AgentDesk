@@ -3740,7 +3740,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 from pathlib import Path
 args = sys.argv[1:]
 Path(__file__).with_suffix(".json").write_text(json.dumps(args))
-sys.exit({"sent": 0, "failed": 1, "uncertain": 3}[args[2]])
+sys.exit({"sent": 0, "failed": 1, "invalid": 2, "uncertain": 3, "unmapped": 4}[args[2]])
 "#,
         )
         .unwrap();
@@ -3755,6 +3755,8 @@ sys.exit({"sent": 0, "failed": 1, "uncertain": 3}[args[2]])
             ("closed", true, false, 11, "close", None),
             ("expired", true, false, 11, "expire", None),
             ("failed", true, false, 11, "", Some(("failed", "sender_failed"))),
+            ("invalid", true, false, 11, "", Some(("failed", "sender_invalid_input"))),
+            ("unmapped", true, false, 11, "", Some(("failed", "sender_not_configured"))),
             ("uncertain", true, false, 11, "", Some(("uncertain", "delivery_unconfirmed"))),
             ("missing-map", true, false, 11, "", Some(("failed", "recipient_not_mapped"))),
             ("delisted", true, false, 11, "", Some(("failed", "recipient_not_allowed"))),
@@ -3852,8 +3854,7 @@ sys.exit({"sent": 0, "failed": 1, "uncertain": 3}[args[2]])
                 async { tokio::join!(claim(), claim()) },
                 crate::test_support::wait::WAIT_CAP,
             )
-            .await
-            .unwrap();
+            .await;
             let (a, b) = (a.unwrap(), b.unwrap());
             if let Some(expected) = expected {
                 assert_ne!(a.is_some(), b.is_some(), "{name}");
@@ -3868,6 +3869,8 @@ sys.exit({"sent": 0, "failed": 1, "uncertain": 3}[args[2]])
                 let mock_person = if dm { "sent" } else { name };
                 let result = || async {
                     sends.set(sends.get() + 1);
+                    sqlx::query("SELECT 1 FROM decision_requests WHERE request_id=$1 FOR UPDATE NOWAIT")
+                        .bind(id).fetch_one(&rig.pool).await.unwrap();
                     let people_by_user_id = if name == "missing-map" {
                         Default::default()
                     } else {
@@ -3888,7 +3891,7 @@ sys.exit({"sent": 0, "failed": 1, "uncertain": 3}[args[2]])
                 followup::dispatch_blocking(&rig.pool, (id, claim_id), place, result)
                     .await.unwrap();
                 assert_eq!(sends.get(), usize::from(name != "resolved-after-claim"));
-                if ["sent", "failed", "uncertain"].contains(&mock_person) {
+                if ["sent", "failed", "invalid", "uncertain", "unmapped"].contains(&mock_person) {
                     let args: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
                     assert_eq!(args, json!(["send", "--person", mock_person, "--text", body]));
                 } else {
