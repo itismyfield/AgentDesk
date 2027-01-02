@@ -98,13 +98,32 @@ mod scenario {
 
     impl DiscordMockState {
         pub(crate) fn visible_texts(&self, channel: u64) -> Vec<String> {
+            fn collect_displays<'a>(node: &'a Value, texts: &mut Vec<&'a str>) {
+                for part in node["components"].as_array().into_iter().flatten() {
+                    if part["type"] == 10
+                        && let Some(text) = part["content"].as_str()
+                    {
+                        texts.push(text);
+                    }
+                    collect_displays(part, texts);
+                }
+            }
+
             let channel = channel.to_string();
             self.history
                 .lock()
                 .unwrap()
                 .iter()
                 .filter(|m| m["channel_id"] == channel && m["author"]["bot"] == true)
-                .map(|m| discord_mock::message_text(m).to_owned())
+                .map(|m| {
+                    let mut texts = Vec::new();
+                    collect_displays(m, &mut texts);
+                    let body = discord_mock::message_text(m);
+                    if !body.is_empty() && !texts.contains(&body) {
+                        texts.insert(0, body);
+                    }
+                    texts.join("\n")
+                })
                 .collect()
         }
     }

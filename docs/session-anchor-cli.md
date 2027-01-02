@@ -28,6 +28,8 @@ metadata, verifies its count against context, and retains only `workspace:null`
 fragments. Missing metadata/count mismatches fail open without injecting a partial
 or mixed scope. `MEMENTO_MCP_URL` can explicitly override the configured endpoint.
 
+The helper only reads anchors. For global writes, pass `workspace=""` (an empty string) and `agentId=default` to `remember`. See [memory scopes](memory-scope.md).
+
 An existing tmux session is only attached. Resume/continue/fork use saved provider
 instructions without fetching or retrofitting anchors, with a short notice.
 Therefore old sessions created before this change do not gain anchors; start a

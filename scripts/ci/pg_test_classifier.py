@@ -165,13 +165,13 @@ _FN = re.compile(r"\b(?:async\s+)?(?:unsafe\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-
 
 
 _CALL = re.compile(
-    r"(?<![.:])\b(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*!?\s*\("
+    r"(?<![.:])\b(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*!?\s*\("
 )
 
 
 _UFCS_CALL = re.compile(
-    r"<\s*(?P<type>[A-Za-z_][A-Za-z0-9_]*(?:::\s*[A-Za-z_][A-Za-z0-9_]*)*)"
-    r"\s+as\s+[A-Za-z_][A-Za-z0-9_]*(?:::\s*[A-Za-z_][A-Za-z0-9_]*)*\s*>"
+    r"<\s*(?P<type>[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)"
+    r"\s+as\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*\s*>"
     r"\s*::\s*(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\("
 )
 
@@ -869,7 +869,8 @@ def discover_pg_inventory(
         occupied = [match.span() for match in (*calls, *ufcs_calls)]
         targets = set()
         for call in (*calls, *ufcs_calls):
-            path = "".join((call.group("path") if call.re is _CALL else call.group("type")).split())
+            path = call.group("path") if call.re is _CALL else call.group("type")
+            path = "".join(path.split())
             scoped_import = scoped_imports.get(path.partition("::")[0], False)
             if call.re is _UFCS_CALL and not methods:
                 found = resolve(module, path, local_aliases, local_wildcards, scoped_import=scoped_import)

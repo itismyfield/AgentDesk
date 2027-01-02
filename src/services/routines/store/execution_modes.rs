@@ -12,9 +12,30 @@ impl RoutineStore {
     ) -> Result<ClaimedRoutineRun> {
         let run = Self::insert_running_run(tx, candidate, false).await?;
         sqlx::query(
-            "UPDATE routine_runs rr SET run_spec = rr.run_spec || jsonb_build_object(
-                 'scheduled_start', TRUE, 'scheduled_for', EXTRACT(EPOCH FROM r.next_due_at))
-             FROM routines r WHERE rr.id = $1 AND r.id = rr.routine_id",
+            "WITH due AS (
+                 SELECT r.id, COALESCE(prior.retry_count + 1, 0) AS retry_count,
+                        COALESCE(prior.run_spec -> 'scheduled_for',
+                                 to_jsonb(EXTRACT(EPOCH FROM r.next_due_at))) AS scheduled_for
+                 FROM routines r
+                 LEFT JOIN LATERAL (
+                     SELECT retry_count, run_spec FROM routine_runs
+                     WHERE routine_id = r.id AND status = 'failed' AND next_retry_at = r.next_due_at
+                     ORDER BY started_at DESC LIMIT 1) prior ON TRUE)
+             UPDATE routine_runs rr SET retry_count = due.retry_count,
+                 run_spec = COALESCE(tried.location, '{}'::jsonb) || rr.run_spec || jsonb_build_object(
+                     'scheduled_start', TRUE, 'scheduled_for', due.scheduled_for)
+             FROM due LEFT JOIN LATERAL (
+                 SELECT jsonb_strip_nulls(jsonb_build_object(
+                     'node', run_spec->'node', 'input_provider', run_spec->'input_provider',
+                     'input_channel_id', run_spec->'input_channel_id',
+                     'input_thread_id', run_spec->'input_thread_id',
+                     'input_origin', run_spec->'input_origin')) AS location
+                 FROM routine_runs
+                 WHERE routine_id = due.id AND status IN ('failed', 'interrupted')
+                   AND run_spec->'scheduled_for' = due.scheduled_for
+                   AND run_spec ? 'input_origin' AND NOT run_spec ? 'watch_checkpoint'
+                 ORDER BY started_at DESC LIMIT 1) tried ON TRUE
+             WHERE rr.id = $1 AND due.id = rr.routine_id",
         )
         .bind(&run.run_id)
         .execute(&mut **tx)

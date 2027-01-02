@@ -611,14 +611,14 @@ impl Owner {
         Ok(true)
     }
 
-    pub fn wait_for_login(&mut self, message: u64) -> Result<Option<bool>, String> {
+    pub fn wait_for_login(&mut self, message: u64, until: u64) -> Result<Option<bool>, String> {
         let Some(front) = self.front().filter(|f| f.1.message_id == message) else {
             return Ok(None);
         };
         self.end_episode_for_turn(&front)?;
         let mut next = self.snapshot.clone();
         let notified = next.login_wait.is_some_and(|(id, _)| id == message);
-        next.login_wait = Some((message, next.admission_sequence));
+        next.login_wait = Some((message, next.admission_sequence.max(until)));
         self.commit(next)?;
         self.revoke_front();
         self.held = Some(message);
@@ -628,9 +628,9 @@ impl Owner {
     fn front_block(&self, original: &PendingQueueItem) -> Option<DriveBlock> {
         if self.snapshot.head_injection.is_some() {
             Some(DriveBlock::HeadInjection)
-        } else if self.snapshot.login_wait
-            == Some((original.message_id, self.snapshot.admission_sequence))
-        {
+        } else if self.snapshot.login_wait.is_some_and(|(id, until)| {
+            id == original.message_id && until >= self.snapshot.admission_sequence
+        }) {
             Some(DriveBlock::RetryWait)
         } else if self.effort_blocks(Some(original)) {
             Some(DriveBlock::EffortRestart)

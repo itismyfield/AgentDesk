@@ -127,7 +127,33 @@ fn a_login_needed_after_a_failed_launch_is_still_told() {
     fail_setup(&mut owner, 0);
     admit(&mut owner, 11);
     assert!(launchable(&mut owner));
-    assert_eq!(owner.wait_for_login(10).unwrap(), Some(false));
+    assert_eq!(owner.wait_for_login(10, 0).unwrap(), Some(false));
+}
+
+#[test]
+fn a_refused_setting_outlasts_new_input_and_restart_until_the_setting_changes() {
+    let dir = queue_dir();
+    let mut owner = adopt(&dir);
+    admit(&mut owner, 10);
+    claim(&mut owner);
+    assert_eq!(owner.wait_for_login(10, u64::MAX).unwrap(), Some(false));
+    admit(&mut owner, 11);
+    assert!(owner.front().is_none());
+    drop(owner);
+    let mut owner = adopt(&dir);
+    assert!(owner.front().is_none());
+
+    assert!(owner.resume_setup_wait().unwrap());
+    claim(&mut owner);
+    assert_eq!(owner.wait_for_login(10, u64::MAX).unwrap(), Some(true));
+    assert!(owner.front().is_none());
+
+    assert!(owner.resume_waiting().unwrap());
+    assert!(!owner.resume_waiting().unwrap());
+    let (front, number) = claim(&mut owner);
+    assert_eq!(front.1.message_id, 10);
+    owner.hand_off_claimed((&front, number), 0).unwrap();
+    assert_eq!(claim(&mut owner).0.1.message_id, 11);
 }
 
 #[test]
@@ -181,7 +207,7 @@ fn switch_moves_a_message_waiting_for_the_previous_ai_login() {
     let mut owner = adopt(&dir);
     admit(&mut owner, 10);
     claim(&mut owner);
-    assert_eq!(owner.wait_for_login(10).unwrap(), Some(false));
+    assert_eq!(owner.wait_for_login(10, 0).unwrap(), Some(false));
     drop(owner);
     let mut owner = adopt(&dir);
     assert!(owner.front().is_none());

@@ -1,9 +1,12 @@
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::outbound::outbox::AWAY;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::queue::retained_notice;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::message_outbox::forward_exhausted;
 use crate::services::message_outbox::recovery_refusal::{CORRELATION, REASON, SOURCE};
+
+const UNAVAILABLE: &str = "refusal notice runtime unavailable or ambiguous";
 
 pub async fn deliver(
     registry: &HealthRegistry,
@@ -25,7 +28,7 @@ pub async fn deliver(
         }
         _ => return None,
     };
-    let result = async {
+    let result: Result<MessageId, String> = async {
         let channel = target
             .strip_prefix("channel:")
             .and_then(|id| id.parse::<u64>().ok())
@@ -46,7 +49,7 @@ pub async fn deliver(
         let shared = registry
             .shared_for_provider_on_channel(&provider, channel)
             .await
-            .ok_or("refusal notice runtime unavailable or ambiguous")?;
+            .ok_or(UNAVAILABLE)?;
         let event = format!("claim-{claim}");
         shared
             .lifecycle_notice(
@@ -66,6 +69,7 @@ pub async fn deliver(
             "200 OK".into(),
             serde_json::json!({"ok":true,"message_id":id.get().to_string()}).to_string(),
         ),
+        Err(error) if error == UNAVAILABLE => (AWAY.into(), error),
         Err(error) => ("503 Service Unavailable".into(), error),
     })
 }

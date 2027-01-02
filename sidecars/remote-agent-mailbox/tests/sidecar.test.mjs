@@ -1199,6 +1199,32 @@ test('signed work access survives renewal but never crosses clients or outlives 
   const off = config({ ...f.env, ADK_MAILBOX_WORK_SUBJECT: undefined })
   await f.restart(off, liveHooks(off))
   assert.equal(await status(valid), 401)
+
+  offline = false
+  const env = {
+    ...f.env, ADK_MAILBOX_DUET_2_PULL: '1', ADK_MAILBOX_DUET_2_MCP_CLIENT: 'second',
+    ADK_MAILBOX_DUET_3_PULL: '1', ADK_MAILBOX_DUET_3_MCP_CLIENT: 'third', ADK_MAILBOX_DUET_3_MCP_SUBJECT: 'other',
+  }
+  const duet = { client_id: 'second', sub: f.cfg.owner, scope: 'pickup:read pickup:reply' }
+  const second = await jwt(duet)
+  const third = await jwt({ ...duet, client_id: 'third', sub: 'other' })
+  const both = config(env)
+  await f.restart(both, liveHooks(both))
+  assert.equal(await status(second), 200)
+  offline = true
+  assert.deepEqual(await list(third), ['pickup_request', 'reply_request'])
+  assert.equal(await status(valid), 200)
+  assert.equal(await status(await jwt({ ...duet, sub: 'other' })), 401)
+  assert.equal(await status(await jwt(duet, {}, other.privateKey)), 401)
+  assert.equal(await status(await jwt({ ...duet, scope: 'work:submit mailbox:read' })), 403)
+  offline = false
+  const pickupOnly = config({ ...env, ADK_MAILBOX_WORK_SUBJECT: undefined })
+  await f.restart(pickupOnly, liveHooks(pickupOnly))
+  assert.deepEqual(await list(second), ['pickup_request', 'reply_request'])
+  assert.doesNotThrow(() => config({
+    ...f.env, ADK_MAILBOX_DUET_2_MCP_CLIENT: undefined, ADK_MAILBOX_DUET_2_MCP_SUBJECT: undefined,
+  }))
+  assert.throws(() => config({ ...f.env, ADK_MAILBOX_DUET_2_MCP_CLIENT: 'second' }))
 })
 
 test('Gemini may only submit and collect work, even with all Dot scopes', async (t) => {
@@ -1693,4 +1719,59 @@ test('Gemini collects and answers only its own requests on the existing MCP conn
   assert.deepEqual(await pickup(), { request_id: delegatedId, text: delegated + '\n' + text })
   f.advance(1001)
   assert.match(await reply(delegatedId, '늦은 답'), /410/)
+})
+
+test('Duet MCP clients collect and answer only their own requests', async t => {
+  const { f, post } = await pickleClient(t)
+  Object.assign(f.env, {
+    ADK_MAILBOX_PICKLE_PULL: '1', ADK_MAILBOX_GEMINI_PULL: '1',
+    ADK_MAILBOX_DUET_2_PULL: '1', ADK_MAILBOX_DUET_2_MCP_CLIENT: 'second',
+    ADK_MAILBOX_DUET_3_PULL: '1', ADK_MAILBOX_DUET_3_MCP_CLIENT: 'third',
+    ADK_MAILBOX_DUET_3_MCP_SUBJECT: 'other',
+  })
+  const scope = f.claims.scope + ' work:read work:submit pickup:read pickup:reply'
+  const clients = {
+    'duet-2': { ...f.claims, scope, client_id: 'second' },
+    'duet-3': { ...f.claims, scope, client_id: 'third', sub: 'other' },
+    gemini: { ...f.claims, scope, client_id: 'web', sub: 'connector' },
+  }
+  f.hooks.introspect = async token => clients[token] ?? { active: false }
+  await f.restart(config(f.env))
+  const pickup = async who => JSON.parse((await f.call('pickup_request', {}, who)).content[0].text)
+  const reply = async (who, request_id) =>
+    (await f.call('reply_request', { request_id, text: who }, who)).content[0].text
+  const duets = ['duet-2', 'duet-3']
+  for (const who of duets) {
+    const list = await (await f.rpc('tools/list', {}, who)).json()
+    assert.deepEqual(list.result.tools.map(x => x.name).sort(), ['pickup_request', 'reply_request'])
+    for (const name of ['submit_work', 'work_status', 'work_result', 'read_request', 'reply', 'report_progress', 'publish_message']) {
+      assert.equal((await f.call(name, {}, who)).content[0].text, 'not authorized')
+    }
+    assert.ok((await (await f.rpc('events/list', {}, who)).json()).error)
+  }
+  for (const service of ['pickle', 'gemini', ...duets]) {
+    const request_id = randomUUID()
+    const registered = await f.post(f.cfg.register.host, '/requests', { request_id, service, text: service }, {
+      'x-mailbox-deadline-ms': String(f.now() + 2400000),
+    })
+    assert.equal(registered.status, 202)
+    const task = service === 'pickle' ? await (await post('pull')).json() : await pickup(service)
+    assert.equal(task.request_id, request_id)
+    for (const who of duets) {
+      if (who === service) continue
+      assert.deepEqual(await pickup(who), { empty: true })
+      assert.match(await reply(who, request_id), /404/)
+    }
+    if (duets.includes(service)) assert.match(await reply(service, request_id), /204/)
+  }
+  const retired = 'pickle_' + randomBytes(32).toString('hex')
+  await writeFile(join(f.dir, 'duet-2.sha256'), createHash('sha256').update(retired).digest('hex'))
+  assert.equal((await post('pull', {}, retired)).status, 401)
+  clients.read = { ...clients['duet-2'], scope: 'pickup:read' }
+  clients.answer = { ...clients['duet-3'], scope: 'pickup:reply' }
+  assert.equal((await f.call('reply_request', {}, 'read')).content[0].text, 'not authorized')
+  assert.equal((await f.call('pickup_request', {}, 'answer')).content[0].text, 'not authorized')
+  clients.mismatch = { ...clients['duet-3'], sub: f.cfg.owner }
+  clients.unscoped = { ...clients['duet-2'], scope: f.claims.scope }
+  for (const token of ['mismatch', 'unscoped']) assert.equal((await f.rpc('tools/list', {}, token)).status, 403)
 })

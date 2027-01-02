@@ -139,15 +139,12 @@ class CiWorkflowTests(unittest.TestCase):
             (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\n')
             (root / "src/lib.rs").write_text(
                 "#[cfg(test)]\nmod tests {\n"
-                "    mod helper {\n"
-                "        pub fn open_db() { TestPostgresDb::create(); }\n"
-                "    }\n"
+                "    mod support { pub fn open() { TestPostgresDb::create(); } }\n"
+                "    #[test]\n    fn wrapped() { support::\n        open(); }\n"
                 "    #[test]\n    fn opens() {\n"
                 "        fn check() { connect(); }\n"
                 "        fn connect() { TestPostgresDb::create(); }\n"
                 "        check();\n    }\n"
-                "    #[test]\n    fn wrapped() {\n"
-                "        helper::\n            open_db();\n    }\n"
                 "    #[test]\n    fn plain() {\n"
                 "        fn unused() { TestPostgresDb::create(); }\n"
                 "        assert!(true);\n    }\n}\n")

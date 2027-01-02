@@ -13,7 +13,7 @@ use super::recovery::Step;
 use crate::services::chat::queue::resume_intent::{record_hosted, stored};
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::services::chat) enum Restart {
-    Restarted { continues: bool, told: bool },
+    Restarted { continues: bool },
     Admitting,
     Kept(String),
     Unfinished(String),
@@ -96,10 +96,9 @@ pub(in crate::services::chat) async fn notice(
                 ),
             );
         }
-        (Restart::Restarted { continues, told }, _) => {
+        (Restart::Restarted { continues }, _) => {
             if continues {
-                let work = if told { "" } else { resume };
-                format!("맥락을 유지한 채 같은 세션에서 지금 TUI를 다시 시작해요.{work}")
+                format!("맥락을 유지한 채 같은 세션에서 지금 TUI를 다시 시작해요.{resume}")
             } else {
                 "TUI를 종료했어요. 맥락을 유지하고 다음 글부터 같은 세션에서 이 값으로 이어 가요."
                     .into()
@@ -247,18 +246,12 @@ async fn restart(
     };
     drop(gate);
     if turn.is_none() {
-        let done = Restart::Restarted {
-            continues: false,
-            told: false,
-        };
+        let done = Restart::Restarted { continues: false };
         return (done, Some(saved));
     }
     let restart = match Step::advance(shared, provider, channel, &operation).await {
-        Step::Admitted { told } => Restart::Restarted {
-            continues: true,
-            told,
-        },
-        Step::Admitting { .. } => Restart::Admitting,
+        Step::Admitted => Restart::Restarted { continues: true },
+        Step::Admitting => Restart::Admitting,
         Step::Unproven(reason) => Restart::Unfinished(format!(
             "이전 TUI가 멈춘 곳을 아직 기록하지 못했어요({}). 기록되면 이어 가요",
             command_reason(reason)

@@ -90,7 +90,15 @@ POST /pickle/reply 에 {"request_id":"받은 번호 그대로","text":"답과 �
 
 ## Pickup accounts
 
-For each new pickup account, reuse the [app instructions](#피클-앱에-붙여-넣을-글) above with the account’s own address, path and authorization scheme.
+### MCP connectors
+
+1. In Pocket ID, create a separate public OAuth client for each account (for example, `duet-2` and `duet-3`). Require PKCE S256, register `https://claude.ai/api/mcp/auth_callback` and enable refresh with `offline_access`. Grant only `pickup:read` and `pickup:reply` for the mailbox resource. Exclude `work:*` (including `work:submit`) and `mailbox:*`. Set `accessTokenDurationMinutes` to 10 for each connector. The sidecar verifies RS256 `at+jwt` tokens locally using the issuer’s JWKS. Revoked access tokens may remain usable until expiry.
+2. Set `ADK_MAILBOX_<ACCOUNT>_PULL=1` and `ADK_MAILBOX_<ACCOUNT>_MCP_CLIENT` to that client's ID. Use `DUET_2` and `DUET_3` for the example accounts. Set `ADK_MAILBOX_<ACCOUNT>_MCP_SUBJECT` if the authorized subject differs from `ADK_MAILBOX_OWNER`. Keep Gemini on its existing work client. Restart the sidecar. MCP accounts ignore digest files and cannot use the key routes below.
+3. Connect each account to the existing `/mcp` URL and approve access separately. Check that each connector lists only `pickup_request` and `reply_request`, then verify a question and answer in each [bound channel](../../docs/remote-agent-mailbox.md#personal-channels).
+
+### Key-based pickup
+
+For each new key-based pickup account, reuse the [app instructions](#피클-앱에-붙여-넣을-글) above with the account’s own address, path and authorization scheme.
 
 Enable each account independently. Keep the same state directory and encryption key when upgrading. Existing questions retain their original restrictions and deadlines. Each account has its own digest file under the state directory. A missing file disables access. Duplicate matching digests fail authentication. Rotate a digest only for its original account.
 
@@ -104,7 +112,7 @@ Enable each account independently. Keep the same state directory and encryption 
 1. Block channel writes and pause internal calls. Keep the old settings, mailbox state and encryption key. Upgrade the home sidecar first, then all AgentDesk servers. Check the existing apps before enabling new accounts.
 2. Choose a unique name matching `[a-z][a-z0-9-]{0,63}`. Avoid Dot, its configured service alias, Grok, Grok Bot and variants of the built-in names. Place the SHA-256 digest of a separate approved Pickle-format key in `ADK_MAILBOX_STATE/<service>.sha256`. Give only that app the key. Uppercase the name, replace **every** hyphen with an underscore, set `ADK_MAILBOX_<ACCOUNT>_PULL=1` and restart the sidecar. No new public route is needed. Keep the same polling interval and JSON contract as Pickle.
 3. Add the same [binding](../../docs/remote-agent-mailbox.md#personal-channels) to both Macs with the service, channel, ingress bot, one `writer_user_id` and a token-only `reply_bot`. Only the owner's accounts can have internal callers. Restart both servers before allowing input. Check one question and one answer.
-4. To retire an account, block channel writes, new internal calls and scheduled notices first. Keep polling until pending questions finish or expire (two hours from acceptance for Gemini, 40 minutes for other pickup accounts). Check queued deliveries. Set `_PULL` to `0` and restart the sidecar. **Keep the variable defined** so accepted replies can finish delivery. Remove the binding and its callers from both Macs and restart both servers.
+4. To retire an account, block channel writes, new internal calls and scheduled notices first. Keep polling until pending questions finish or expire (two hours from acceptance for hourly MCP pickup accounts (Gemini, `duet-2`, `duet-3`), 40 minutes for other pickup accounts). Check queued deliveries. Set `_PULL` to `0` and restart the sidecar. **Keep the variable defined** so accepted replies can finish delivery. Remove the binding and its callers from both Macs and restart both servers.
 5. For rollback, drain pending requests, then restore the sidecar and all AgentDesk servers together with their previous settings. Preserve the mailbox state and encryption key. Never start an older server with new pickup bindings.
 
 Muse uses a `muse_` prefix followed by 64 lowercase hexadecimal characters. Its app sends a saved credential either as `Bearer <key>` or as the bare key, so the `/muse` routes accept both, along with `Muse <key>`. Prefer `Bearer <key>`. Use the same JSON POST contract for pull and reply as Pickle. Expose only the required paths. Keep the schedule comfortably below 40 minutes and verify that the app can authenticate unattended. Disable automation if the app cannot keep credentials private.
@@ -121,7 +129,7 @@ Register a separate subject and a dedicated OAuth client with your identity prov
 
 Allow only `work:submit` and `work:read` for this subject and client. Request both scopes and the exact `ADK_MAILBOX_RESOURCE` URI. Set the access token lifetime to **10 minutes** for this app alone (`accessTokenDurationMinutes` in Pocket ID). Keep Dot's lifetime and introspection credentials unchanged.
 
-Only a token whose `client_id` matches `ADK_MAILBOX_WORK_CLIENT` selects local signature verification. The sidecar obtains the HTTPS `jwks_uri` from the configured issuer’s `/.well-known/openid-configuration` and accepts only RS256 `at+jwt` access tokens. It checks the signed issuer, audience, issue time, optional not-before time, expiry, subject, client ID and scopes. Key lookups are shared for 30 seconds, including failures. A newly rotated key may take that long to become usable.
+Gemini (`ADK_MAILBOX_WORK_CLIENT`) and [MCP pickup clients](#mcp-connectors) share local signature verification. Each client ID must match its own configured subject. The sidecar obtains the HTTPS `jwks_uri` from the configured issuer’s `/.well-known/openid-configuration` and accepts only RS256 `at+jwt` access tokens. It checks the signed issuer, audience, issue time, optional not-before time, expiry, subject, client ID and scopes. Key lookups are shared for 30 seconds, including failures. A newly rotated key may take that long to become usable.
 
 Revoking the app at the issuer can leave an issued token usable until expiry. To block new work submissions, remove the principal from the home allowlist. This does not disable mailbox pickup. To disable pickup, set `ADK_MAILBOX_GEMINI_PULL=0` and restart the sidecar. To disable the whole connection, also remove the three work settings.
 

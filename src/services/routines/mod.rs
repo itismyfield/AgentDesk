@@ -22,7 +22,7 @@ mod text;
 pub use action::{RoutineAction, validate_routine_action};
 #[cfg(any(test, feature = "test-support"))]
 pub use check_window::CHECK_NOW;
-pub use discord_log::{RoutineDiscordLogger, RoutineLifecycleEvent};
+pub use discord_log::RoutineDiscordLogger;
 pub use loader::{
     RoutineScriptLoader, discover_routine_script_refs, unregistered_routine_script_refs,
 };
