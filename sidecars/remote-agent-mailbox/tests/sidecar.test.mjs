@@ -1619,3 +1619,78 @@ test('explicit publication is scoped by account, durable and rejects destination
   }
   assert.throws(() => config({ ...f.env, ADK_MAILBOX_PICKLE_B_PUBLISH_TOKEN: f.env.ADK_MAILBOX_PUBLISH_TOKEN }))
 })
+
+test('Gemini collects and answers only its own requests on the existing MCP connection', async t => {
+  const { f, accounts } = await pickupAccounts(t)
+  const service = 'gemini', text = '자료를 찾아 줘', request_id = randomUUID()
+  const register = (id, who = service, direct = false, deadline = f.now() + 7200000) =>
+    f.post(f.cfg.register.host, '/requests', { request_id: id, service: who, text }, {
+      'x-mailbox-deadline-ms': String(deadline), ...(direct ? { 'x-mailbox-direct': '1' } : {}),
+    })
+  const gemini = randomUUID(), read = randomUUID(), submit = randomUUID()
+  const grants = new Map([[gemini, 'work:read work:submit mailbox:write'], [read, 'work:read'], [submit, 'work:submit']])
+  const dot = f.hooks.introspect
+  f.hooks.introspect = async token => grants.has(token)
+    ? { ...f.claims, sub: 'connector', client_id: 'web', scope: grants.get(token), exp: f.now() / 1000 + 600 }
+    : dot(token)
+  const tools = async token => (await (await f.rpc('tools/list', {}, token)).json()).result.tools
+  const call = (name, args = {}, token = gemini) => f.call(name, args, token)
+  const pickup = async () => JSON.parse((await call('pickup_request', {}, read)).content[0].text)
+  const reply = async (id, text, token = gemini) => (await call('reply_request', { request_id: id, text }, token)).content[0].text
+  assert.equal((await register(request_id)).status, 403)
+  assert.equal((await call('pickup_request')).isError, true)
+  f.env.ADK_MAILBOX_GEMINI_PULL = '1'
+  await f.restart(config(f.env))
+  assert.equal((await register(request_id, service, true)).status, 202)
+  assert.throws(() => config({ ...f.env, ADK_MAILBOX_WORK_SUBJECT: undefined }))
+  assert.throws(() => config({ ...f.env, ADK_MAILBOX_SERVICE: service }))
+  assert.deepEqual((await tools(read)).map(x => x.name).sort(), ['pickup_request', 'work_result', 'work_status'])
+  assert.equal((await tools(read)).find(x => x.name === 'pickup_request').annotations.readOnlyHint, true)
+  const hint = (await tools(submit)).find(x => x.name === 'reply_request').annotations
+  assert.equal(hint.readOnlyHint, false)
+  assert.equal(hint.idempotentHint, true)
+  assert.match(await reply(request_id, '답', read), /not authorized/)
+  assert.equal((await call('pickup_request', {}, submit)).isError, true)
+  const work = { request_id: randomUUID(), agent: 'asker', text: '맡길 일' }
+  assert.deepEqual(JSON.parse((await call('submit_work', work)).content[0].text), { state: 'waiting' })
+  f.probe.agents = []
+  assert.deepEqual((await tools(gemini)).map(x => x.name).sort(), ['pickup_request', 'reply_request'])
+  assert.equal((await call('submit_work', work)).isError, true)
+  assert.deepEqual(await pickup(), { request_id, text: channelAnswer + '\n' + text })
+  await f.subscribe()
+  const dotId = randomUUID()
+  assert.equal((await f.register(dotId)).status, 202)
+  for (const name of ['read_request', 'reply', 'report_progress', 'publish_message']) {
+    assert.equal((await call(name, { request_id: dotId, text })).content[0].text, 'not authorized')
+  }
+  assert.match(await reply(dotId, text), /404/)
+  assert.equal((await f.call('read_request', { request_id })).isError, true)
+  assert.match((await f.call('reply', { request_id, text })).content[0].text, /404/)
+  for (const [who, , post] of accounts) {
+    const other = randomUUID()
+    assert.equal((await register(other, who)).status, 202)
+    assert.equal((await (await post('pull')).json()).request_id, other)
+    assert.equal((await post('reply', { request_id, text })).status, 404)
+    assert.match(await reply(other, text), /404/)
+  }
+  for (const [route, prefix] of [['pickle', 'Pickle '], ['muse', 'Bearer ']]) {
+    const key = route + '_' + randomBytes(32).toString('hex')
+    await writeFile(join(f.dir, 'gemini.sha256'), createHash('sha256').update(key).digest('hex'))
+    assert.equal((await f.post(f.cfg.mcp.host, '/' + route + '/pull', {}, { authorization: prefix + key })).status, 401)
+  }
+  assert.match(await reply(request_id, f.env.ADK_MAILBOX_WORK_TOKEN), /invalid arguments/)
+  f.advance(3600000)
+  await f.flush()
+  assert.match(await reply(request_id, '같은 채널 답'), /204/)
+  assert.match(await reply(request_id, '같은 채널 답'), /204/)
+  assert.match(await reply(request_id, '다른 답'), /409/)
+  assert.deepEqual(f.delivered.filter(x => x.kind === 'pickle_final'), [
+    { request_id, text: '같은 채널 답', service, kind: 'pickle_final' },
+  ])
+  assert.deepEqual(await pickup(), { empty: true })
+  const delegatedId = randomUUID()
+  assert.equal((await register(delegatedId, service, false, f.now() + 1000)).status, 202)
+  assert.deepEqual(await pickup(), { request_id: delegatedId, text: delegated + '\n' + text })
+  f.advance(1001)
+  assert.match(await reply(delegatedId, '늦은 답'), /410/)
+})

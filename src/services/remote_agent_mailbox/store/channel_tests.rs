@@ -373,6 +373,142 @@ async fn channel_wait_and_expiry_pg() {
 }
 
 #[tokio::test]
+async fn gemini_channel_and_ask_deadlines_are_isolated_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let m = mailbox();
+    let mut config: remote_agents::RemoteAgentsConfig = serde_json::from_value(serde_json::json!({
+        "mailbox": m,
+        "bindings":[{"service":"gemini","channel_id":23,"ingress_bot_user_id":6,
+                     "reply_bot":"reader"}],
+        "callers":{"gemini":["reader"]}
+    }))
+    .unwrap();
+    assert!(config.validate(false, Some(7)).is_ok());
+    config.bindings[0].writer_user_id = Some(7);
+    assert!(config.validate(false, Some(7)).is_ok());
+    config.bindings[0].writer_user_id = Some(8);
+    assert!(config.validate(false, Some(7)).is_err());
+    config.bindings[0].writer_user_id = None;
+    config.bindings[0].reply_bot = None;
+    assert!(config.validate(false, Some(7)).is_err());
+    config.bindings[0].reply_bot = Some("reader".into());
+    config.bindings[0].publication = Some(remote_agents::ChannelPublication {
+        guild_id: 10,
+        reply_bot_user_id: 30,
+    });
+    assert!(config.validate(false, Some(7)).is_err());
+    config.bindings[0].publication = None;
+    let binding = &config.bindings[0];
+    assert!(binding.personal() && binding.admits_writer(7, Some(7)));
+    assert!(!binding.admits_writer(8, Some(7)));
+    assert!(remote_agents::is_pull(&binding.service));
+    assert!(config.may_call("reader", &binding.service));
+    assert!(!config.may_call("stranger", &binding.service));
+    let direct = accept(
+        &pool,
+        NewRequest {
+            service: &binding.service,
+            display_name: Some("fixture-reader"),
+            grok_agent: None,
+            timeout_secs: remote_agents::request_timeout_secs(&binding.service, binding.personal()),
+            ..question(&m, 301, binding.channel_id, "channel question")
+        },
+    )
+    .await
+    .unwrap()
+    .request_id;
+    assert_eq!(
+        posted(&pool).await,
+        [(
+            "channel:23".into(),
+            "다음 정시 확인 때 가져가요. 받는 곳: fixture-reader".into()
+        )]
+    );
+    let call = ask(
+        &pool,
+        Question {
+            request_id: Uuid::new_v4(),
+            caller_agent_id: "reader",
+            service: "gemini",
+            mailbox: &m,
+            text: "external question",
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(call.state, "waiting_for_pickup");
+    let durations: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT request_id, EXTRACT(EPOCH FROM deadline_at-accepted_at)::bigint
+         FROM remote_agent_requests WHERE request_id IN ($1,$2)",
+    )
+    .bind(direct)
+    .bind(call.request_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(durations.len(), 2);
+    assert!(durations.iter().all(|(_, duration)| *duration == 7200));
+    let wakes = begin_wake(&pool, &m, None).await.unwrap();
+    assert_eq!(wakes.len(), 2);
+    let wake = wakes.iter().find(|wake| wake.request_id == direct).unwrap();
+    assert!(wake.direct);
+    assert!(
+        wakes
+            .iter()
+            .any(|wake| wake.request_id == call.request_id && !wake.direct)
+    );
+    for request_id in [direct, call.request_id] {
+        assert_eq!(
+            receive(
+                &pool,
+                &m,
+                Reply {
+                    request_id,
+                    kind: Kind::PickleFinal,
+                    service: Some("muse".into()),
+                    text: "wrong account".into(),
+                },
+            )
+            .await,
+            Err(Error::Denied)
+        );
+    }
+    expire_at(&pool, wake.deadline_at - chrono::Duration::minutes(80))
+        .await
+        .unwrap();
+    assert_eq!(posted(&pool).await.len(), 1);
+    receive(
+        &pool,
+        &m,
+        Reply {
+            request_id: call.request_id,
+            kind: Kind::PickleFinal,
+            service: Some("gemini".into()),
+            text: "found".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        answer(&pool, "reader", call.request_id)
+            .await
+            .unwrap()
+            .reply
+            .as_deref(),
+        Some("found")
+    );
+    assert_eq!(posted(&pool).await.len(), 1);
+    expire_at(&pool, wake.deadline_at).await.unwrap();
+    assert_eq!(
+        posted(&pool).await[1],
+        ("channel:23".into(), "fixture-reader에서 확인하러 오지 않아 전하지 못했어요. 앱이 켜져 있는지 보고 다시 보내 주세요.".into())
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn scoped_publication_once_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
