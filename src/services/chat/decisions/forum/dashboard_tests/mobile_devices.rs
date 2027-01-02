@@ -1103,15 +1103,12 @@ async fn device_message_author_is_the_signed_user_pg() {
         .v2_request(|owner| owner.as_ref().unwrap().json())
         .await
         .unwrap();
-    let queued = state["items"].as_array().unwrap();
-    let retained = state["retained_inputs"].as_array().unwrap();
     let mut origins = Vec::new();
-    for item in queued
-        .iter()
-        .chain(retained.iter().map(|entry| &entry["input"]["original"]))
-    {
-        assert_eq!(item["author_id"], OWNER);
-        let execution = &item["queued_execution"];
+    for binding in state["admission_binds"].as_array().unwrap() {
+        let context = &binding["context"];
+        assert_eq!(context["original"]["author_id"], OWNER);
+        let execution = &context["execution"];
+        assert_eq!(execution["request_owner"], OWNER);
         assert_eq!(execution["source"], "phone");
         let human = &execution["metadata"]["human_input"];
         assert_eq!(human["source"], "phone");
@@ -1210,7 +1207,11 @@ async fn device_is_never_a_local_operator_pg() {
 async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
     use crate::domain::ids::ChannelId;
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::chat::status::{claim_kinded, end_turn};
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+
     let (hosted, previous) = prepare_owner_channel(rig).await;
+    let _active = claim_kinded(&rig.shared, CHANNEL, ActiveTurnKind::UserOrAgent).await;
     let valid_body = json!({
         "text": "hello from phone",
         "author_discord_user_id": OWNER.to_string(),
@@ -1246,6 +1247,7 @@ async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
     assert_eq!(after_cancel.status, 200, "{}", after_cancel.body);
     assert_eq!(after_cancel.body["count"], 0, "{}", after_cancel.body);
 
+    end_turn(&rig.shared, CHANNEL).await;
     let clear_path = format!("/api/channels/{CHANNEL}/clear");
     for forwarded in [
         json!({"reason": "new chat", "discord_actor": OWNER}),
@@ -1257,6 +1259,8 @@ async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
     }
 
     drop(hosted);
+    // The queue fixture never starts a terminal process for clear to stop.
+    let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
     let cleared = phone
         .post_json(talk, &clear_path, &json!({"reason": "new chat"}))
         .await;
@@ -1468,6 +1472,9 @@ async fn check_device_stages(rig: &Rig) {
     }
     stop_older_channel(rig, &phone).await;
     talk_actions(rig, &phone, &talk_port).await;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let hosts = crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)])
+        .with_screen();
     let settings = phone.ask(&manage_port, "GET", &settings_path).await;
     assert_eq!(settings.status, 200, "{}", settings.body);
     assert_eq!(settings.body["provider"], "claude");
@@ -1477,13 +1484,15 @@ async fn check_device_stages(rig: &Rig) {
     assert_eq!(set_effort.status, 200, "{}", set_effort.body);
     let updated = phone.ask(&manage_port, "GET", &settings_path).await;
     assert_eq!(updated.body["effort"], "high", "{}", updated.body);
-    let model = settings.body["available_models"]
+    let available = &settings.body["available_models"];
+    let current = &settings.body["model"];
+    let model = available
         .as_array()
-        .unwrap()
+        .expect("Claude settings should list selectable models")
         .iter()
         .filter_map(Value::as_str)
-        .find(|m| m.starts_with("claude-") && settings.body["model"] != *m)
-        .unwrap();
+        .find(|m| current != *m)
+        .unwrap_or_else(|| panic!("no alternative to {current} in {available}"));
     let set_model = phone
         .post_json(&manage_port, &settings_path, &json!({"model":model}))
         .await;
@@ -1491,6 +1500,7 @@ async fn check_device_stages(rig: &Rig) {
     let saved = phone.ask(&manage_port, "GET", &settings_path).await;
     assert_eq!(saved.status, 200, "{}", saved.body);
     assert_eq!(saved.body["model"], model, "{}", saved.body);
+    drop(hosts);
 
     rig.sql(
         "INSERT INTO routines (id,agent_id,name,script_ref,status,next_due_at)
