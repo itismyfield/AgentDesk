@@ -169,6 +169,26 @@ impl Engine {
             }
             return Ok(true);
         }
+        let paused = run
+            .node_id
+            .as_deref()
+            .is_some_and(|node| config.projects.paused_build_nodes.contains(node))
+            && super::tool::pause_restricted(run, open.workspace());
+        if run.state == State::Consumed
+            && run.agent().is_none()
+            && run.started_at.is_none()
+            && !run.resource_held
+            && run.resource.is_some()
+            && run.check_after.is_some_and(|at| at <= now)
+            && open.project.control == crate::db::projects::Control::Running
+            && run.control_epoch == open.project.control_epoch
+            && run.evidence["cancel"] != true
+            && !full
+            && !paused
+            && !runs::free(&self.pool, &config.projects.resources, run.into()).await?
+        {
+            keep_stage_place(&self.pool, run.id).await?;
+        }
         if run.flagged() || run.deadline_at.is_none_or(|at| now <= at) {
             return Ok(false);
         }
