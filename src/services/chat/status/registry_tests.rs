@@ -2174,7 +2174,7 @@ async fn assert_messenger_destinations() {
                         assert_eq!(parent.get(), SECOND);
                         assert!(matches!(open, ThreadOpen::Routine { private: true, .. }));
                         PRIVATE.fetch_add(1, Ordering::SeqCst);
-                        Err("private threads are unavailable".into())
+                        Err((0, "private threads are unavailable".into()))
                     })
                 },
                 ..base

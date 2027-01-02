@@ -747,7 +747,7 @@ async fn resume_thread(fault: Option<StartFault>) {
         assert_eq!(rejected.lines().count(), 1);
         let notices = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM message_outbox
-             WHERE target = $1 AND content LIKE '%다시 로그인해야 해요%'",
+             WHERE target = $1 AND reason_code = 'project_login'",
         )
         .bind(format!("channel:{PARENT}"))
         .fetch_one(&world.site.pool)

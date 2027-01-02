@@ -165,7 +165,7 @@ _FN = re.compile(r"\b(?:async\s+)?(?:unsafe\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-
 
 
 _CALL = re.compile(
-    r"(?<![.:])\b(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*!?\s*\("
+    r"(?<![.:])\b(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*!?\s*\("
 )
 
 
@@ -870,6 +870,7 @@ def discover_pg_inventory(
         targets = set()
         for call in (*calls, *ufcs_calls):
             path = call.group("path") if call.re is _CALL else call.group("type")
+            path = "".join(path.split())
             scoped_import = scoped_imports.get(path.partition("::")[0], False)
             if call.re is _UFCS_CALL and not methods:
                 found = resolve(module, path, local_aliases, local_wildcards, scoped_import=scoped_import)

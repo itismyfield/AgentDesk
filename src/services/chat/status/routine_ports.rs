@@ -13,6 +13,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::adk_session::registered_channel_fallback_name;
 use crate::services::chat::agentdesk_config::thread_inheritance_enabled;
 use crate::services::chat::input::HeadlessTurnStartError;
+use crate::services::chat::recovery::boot::owner_execution::claim_routine;
 impl RoutineOwner {
     fn owns(self, target: &RoutineInputTarget) -> bool {
         target.owns(self.owner)
@@ -352,7 +353,6 @@ impl RoutineBotHttpPort for HealthRegistry {
                     (shared.messenger(parent).open_thread)(&shared.http, parent, name, open)
                         .await
                         .map(ChannelId::get)
-                        .map_err(anyhow::Error::msg)
                 })
             }));
             let (owner, pool) = (owner.clone(), pool.clone());
@@ -420,7 +420,7 @@ pub(super) async fn start_routine_turn(
     let provider = ProviderKind::from_str(&request.provider)
         .ok_or_else(|| anyhow!("unknown routine channel provider"))?;
     let thread = if channel != parent {
-        let thread = ThreadTurnRuntime::startable(registry, parent, &provider, channel)
+        let thread = ThreadTurnRuntime::startable_with(registry, parent, &provider, channel, true)
             .await
             .map_err(anyhow::Error::msg)?;
         if !ready_owner(&thread.shared, channel)?.0.owns(target) {
@@ -444,15 +444,16 @@ pub(super) async fn start_routine_turn(
     if !bot.owns(target) {
         bail!("routine channel owner changed before start");
     }
-    let lock = PooledAdvisoryLock::acquire(pool, INPUT_LOCK, &request.origin_id).await?;
+    let pool = pool.clone();
+    let lock = PooledAdvisoryLock::acquire(&pool, INPUT_LOCK, &request.origin_id).await?;
     let (turn_id, status) = match start
-        .previous(pool, &request.origin_id)
+        .previous(&pool, &request.origin_id)
         .await
         .map_err(anyhow::Error::msg)?
     {
         Some((turn_id, status)) => (turn_id, status),
         None => {
-            bind_run_turn(pool, &request.origin_id, &start.turn_id()).await?;
+            bind_run_turn(&pool, &request.origin_id, &start.turn_id()).await?;
             if crate::services::session_host::surface_policy::uses_relay(&provider, channel.get()) {
                 use crate::services::chat::agy_delivery::official_ready;
                 official_ready(&provider, channel.get(), &start.shared().settings)
@@ -462,11 +463,14 @@ pub(super) async fn start_routine_turn(
             let outcome = start
                 .preserving_prompt_whitespace()
                 .start_after_ready(request.prompt, async {
-                    request
-                        .admission
-                        .check()
-                        .await
-                        .map_err(|error| HeadlessTurnStartError::Conflict(error.to_string()))?;
+                    claim_routine(
+                        &pool,
+                        &provider,
+                        (parent.get(), channel.get()),
+                        &request.admission,
+                    )
+                    .await
+                    .map_err(HeadlessTurnStartError::Conflict)?;
                     starting();
                     Ok(())
                 })
