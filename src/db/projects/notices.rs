@@ -182,7 +182,7 @@ pub async fn pending(
                  item.id AS item, CASE WHEN f.what = 'merged' THEN f.place ELSE item.pr_url END AS pr,
                  CASE WHEN f.what = 'person' THEN f.place END AS decision,
                  COALESCE(CASE WHEN f.what IN ('released', 'unordered') THEN f.place END,
-                     '<#' || (r.evidence->>'thread_id') || '>', 
+                     '<#' || (r.evidence->>'thread_id') || '>',
                      (SELECT '<#' || (n.evidence->>'thread_id') || '>' FROM stage_runs n WHERE n.item_uid = f.uid
                         AND n.evidence->>'thread_id' IS NOT NULL ORDER BY n.reserved_at DESC, n.id LIMIT 1)) AS thread, f.wait_reason,
                  (SELECT jsonb_agg(jsonb_build_array(COALESCE(d.title, n.key), n.value) ORDER BY n.key)

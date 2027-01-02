@@ -36,6 +36,7 @@ pub(crate) struct DashboardAccess {
     devices: DashboardState,
     device_sockets: Arc<DashMap<Uuid, usize>>,
     devices_only: bool,
+    mobile_access: crate::config::MobileAccess,
 }
 
 pub(super) struct DeviceSocket {
@@ -78,7 +79,12 @@ impl DashboardAccess {
             devices: DashboardState::new(None, None),
             device_sockets: Arc::default(),
             devices_only: false,
+            mobile_access: config.mobile.access,
         }
+    }
+
+    pub(super) fn device_decisions(&self) -> bool {
+        self.mobile_access == crate::config::MobileAccess::Manage
     }
 
     pub(super) fn with_devices(mut self, devices: DashboardState) -> Self {

@@ -85,7 +85,7 @@ impl Owner {
             && snapshot.head_injection.is_none()
             && let Some(channel) = self.snapshot.items.first().and_then(|item| item.channel_id)
         {
-            adk_runtime::services::observability::ops_alerts::released_input(channel);
+            adk_runtime::services::observability::ops_alerts::released_input(channel, true);
         }
         self.bytes = Some(bytes);
         self.snapshot = snapshot;
