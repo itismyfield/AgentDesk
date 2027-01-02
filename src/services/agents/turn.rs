@@ -173,14 +173,32 @@ pub async fn find_agent_turn_session_pg(
     pool: &sqlx::PgPool,
     agent_id: &str,
 ) -> Result<Option<AgentTurnSession>, sqlx::Error> {
+    find_agent_turn_session_matching_pg(pool, agent_id, |_| true).await
+}
+
+pub async fn find_agent_turn_session_matching_pg(
+    pool: &sqlx::PgPool,
+    agent_id: &str,
+    matches_channel: impl Fn(Option<&str>) -> bool,
+) -> Result<Option<AgentTurnSession>, sqlx::Error> {
     let rows = load_agent_turn_rows_pg(pool, agent_id)
         .await?
         .iter()
         .map(|row| AgentTurnSessionRow::from_pg(row, agent_id))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(select_agent_turn_session(&resolve_agent_turn_sessions(
-        rows,
-    )))
+    let mut other_active = None;
+    let mut idle = None;
+    for session in resolve_agent_turn_sessions(rows) {
+        if session.is_working {
+            if matches_channel(session.runtime_channel_id.as_deref()) {
+                return Ok(Some(session));
+            }
+            other_active.get_or_insert(session);
+        } else if idle.is_none() && matches_channel(session.runtime_channel_id.as_deref()) {
+            idle = Some(session);
+        }
+    }
+    Ok(other_active.or(idle))
 }
 
 async fn load_agent_turn_rows_pg(
