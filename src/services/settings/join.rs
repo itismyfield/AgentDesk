@@ -2,7 +2,6 @@ use crate::config::{self, AgentDef, ClusterRole, Config, WorkspaceConfig, sessio
 use crate::db::postgres::shared_config;
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_auth_profile::{DEFAULT_PROFILE_ID, FallbackPolicy};
-use crate::domain::tool_text::redact_sensitive_for_placeholder;
 use crate::services::cluster::node_registry;
 use crate::services::cswap::{ClaudeAccount, CswapService};
 use crate::services::provider_auth_profile::{
@@ -31,8 +30,7 @@ pub struct JoinSettings {
 }
 
 fn check(value: &Value, at: &str) -> Result<(), String> {
-    let private =
-        |s: &str| redact::redact_known_secrets(s) != s || redact_sensitive_for_placeholder(s) != s;
+    let private = |s: &str| redact::redact_text_with_identity(s) != s;
     let secret = |s: &str| redact::is_secret_key_name(s) || redact::is_cookie_header_name(s);
     let arg = |s: &str| at.contains(".argv[") && secret(s.trim_start_matches('-'));
     let denied = || Err(format!("check private values in {at}"));

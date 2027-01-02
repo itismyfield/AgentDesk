@@ -1,4 +1,3 @@
-use super::host_input;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
@@ -9,4 +8,5 @@ pub(crate) use composer_lock::with_composer_mutation_lock;
 pub use composer_lock::{try_with_composer_mutation_lock, wait_with_composer_mutation_lock};
 pub use submission::owned_prompt_plan;
 
-pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
+pub const PROMPT_READY_CANCELLED_ERROR: &str =
+    crate::services::claude_tui::host_input::LegacyInput::Codex.cancelled();

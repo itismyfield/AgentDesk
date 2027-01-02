@@ -1129,7 +1129,6 @@ async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg
                     script_ref: Some(script_ref),
                     next_due_at: Some(chrono::Utc::now() - chrono::Duration::minutes(1)),
                     execution_strategy: "persistent".into(),
-                    max_retries: Some(0),
                     description: None,
                     fallback_agent_id: None,
                     status: None,

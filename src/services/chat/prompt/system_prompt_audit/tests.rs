@@ -41,6 +41,31 @@ fn system_prompt_fences_cannot_close_the_wrapper() {
 
 #[test]
 fn system_prompt_masks_keys_and_token_shapes_and_counts_values_once() {
+    use crate::domain::tool_summary::{self, CardText};
+    use crate::domain::tool_text::CardChanges;
+
+    for (input, shown, count) in [
+        ("src/main.rs 요청 완료", "src/main.rs 요청 완료", 0),
+        ("src/main.rs 토큰=fixture-value", "src/main.rs 토큰=***", 1),
+        ("Bearer fixture-value", "Bearer ***", 1),
+        ("client --key fixture-value", "client --key ***", 1),
+    ] {
+        assert_eq!(redact(input), (shown.to_string(), count));
+        assert_eq!(
+            super::super::manifest::redacted_prompt_manifest_preview(input),
+            shown
+        );
+        assert_eq!(tool_summary::sanitized(input).as_deref(), Some(shown));
+        for card in [CardText::Permission, CardText::Question] {
+            let mut changes = CardChanges::default();
+            assert_eq!(card.render(input, &mut changes), shown);
+            if count == 0 {
+                assert!(changes.unchanged_except_home());
+            } else {
+                assert!(changes.summary().contains("비밀값 1곳"));
+            }
+        }
+    }
     let values = [
         "private-key",
         "a spaced value",
@@ -67,7 +92,10 @@ fn system_prompt_masks_keys_and_token_shapes_and_counts_values_once() {
             0
         )
     );
-    assert_eq!(redact("--key sk-keyToken123"), ("--key ***".into(), 1));
+    assert_eq!(
+        redact(&["--key s", "k-keyToken123"].concat()),
+        ("--key ***".into(), 1)
+    );
     assert_eq!(redact("xoxe.xoxb-sensitive_123-token"), ("***".into(), 1));
     assert_eq!(
         redact(&format!("{}ZmixedSuffix123", "a".repeat(40))),
@@ -80,7 +108,7 @@ fn system_prompt_masks_bounded_opaque_keys_and_labeled_values() {
     for text in [
         "Ab9+Z0".repeat(10),
         format!("sk-{}", "Ab9X".repeat(4)),
-        "ghp_sensitive123".into(),
+        ["gh", "p_sensitive123"].concat(),
     ] {
         assert_eq!(
             redact(&format!("before ({text}) after")),
@@ -131,11 +159,12 @@ fn system_prompt_masks_env_assignments_and_standard_base64() {
 
 #[test]
 fn system_prompt_preserves_multiline_labels_identifiers_and_hash_paths() {
+    let ambiguous = ["s", "k-learn-compatible-estimators"].concat();
+    assert_eq!(redact(&ambiguous), ("***".into(), 1));
     let hash = "a9".repeat(32);
     for text in [
         "## Secret:\nNext line".into(),
         "`build_codex_memento_prompt_for_issue_4309`".into(),
-        concat!("sk-", "learn-compatible-estimators").into(),
         format!("/tmp/{hash}/notes"),
         format!("~/{hash}/notes"),
         format!("./{hash}/notes"),

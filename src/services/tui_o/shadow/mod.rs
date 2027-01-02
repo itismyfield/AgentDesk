@@ -6,8 +6,6 @@ mod recap;
 pub(super) mod seal;
 pub mod unit_plan;
 
-pub mod tap;
-
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 

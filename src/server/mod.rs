@@ -534,6 +534,17 @@ where
     }
 
     for row in &pending {
+        if crate::db::message_outbox::setup_notice::handles(&row.source, row.reason_code.as_deref())
+        {
+            outbox_actionable_delivery::run_setup(
+                pg_pool,
+                row.clone(),
+                MESSAGE_OUTBOX_CLAIM_STALE_SECS,
+                &mut deliver,
+            )
+            .await;
+            continue;
+        }
         if crate::services::message_outbox::routine_incident::is_fenced(
             &row.source,
             row.reason_code.as_deref(),

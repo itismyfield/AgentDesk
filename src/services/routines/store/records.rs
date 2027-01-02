@@ -10,7 +10,6 @@ pub struct RoutineRecord {
     pub id: String,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
-    pub max_retries: i32,
     pub script_ref: Option<String>,
     pub name: String,
     pub status: String,

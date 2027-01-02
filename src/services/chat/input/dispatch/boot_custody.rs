@@ -22,7 +22,7 @@ mod retry {
     use serde::{Deserialize, Serialize};
     use tokio::task::AbortHandle;
 
-    use crate::domain::channel::MarkedMessage;
+    use crate::domain::channel::{MarkedMessage, NoticeMark};
     use crate::domain::ids::{ChannelId, MessageId};
     use crate::domain::outbound::intent::direct_intent;
     use crate::domain::outbound::result::delivery_message_id;
@@ -535,15 +535,17 @@ mod retry {
         let wanted = MarkedMessage {
             channel,
             after: input,
-            texts: &[
-                NOTICE_TEXT,
-                STARTING_NOTICE_TEXT,
-                OLD_NOTICE_TEXT,
-                OLD_STARTING_NOTICE_TEXT,
-                "대화를 준비하고 있어요. 준비되면 바로 처리해요. 따로 하실 일은 없어요.",
-                "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.",
-            ],
-            footer: format!("hold-{input}"),
+            mark: NoticeMark::Footer {
+                texts: &[
+                    NOTICE_TEXT,
+                    STARTING_NOTICE_TEXT,
+                    OLD_NOTICE_TEXT,
+                    OLD_STARTING_NOTICE_TEXT,
+                    "대화를 준비하고 있어요. 준비되면 바로 처리해요. 따로 하실 일은 없어요.",
+                    "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.",
+                ],
+                footer: format!("hold-{input}"),
+            },
         };
         let find = (shared.messenger(channel).marked_message)(&shared.http, wanted);
         tokio::time::timeout(DISCORD_TIMEOUT, find)

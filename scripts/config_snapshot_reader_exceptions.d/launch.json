@@ -1,0 +1,3 @@
+[
+  {"file": "src/launch.rs","function": "after_database_ready","signature": "fnafter_database_ready<F,Fut>(config:&crate::config::Config,pool:Option<&sqlx::PgPool>,serve:F,)->Result<()>whereF:FnOnce()->Fut,Fut:std::future::Future<Output=Result<()>>,","kind": "boot","reason": "Boot preparation or watcher path selection precedes daemon intake; never an input-time config authority.","tests": ["src/config/daemon_snapshot_pg_tests.rs::daemon_boot_snapshot_precedes_policy_engine_failure_pg"],"apis": {"crate::config::resolved_config_path": 1},"sha256": "3deb57362fe56b78d94d781bf9599024af27f1d40e8c6260593406363cb2bf80","callers": {"src/launch.rs::launch_server": 1}}
+]

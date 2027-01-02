@@ -55,7 +55,7 @@ pub fn edited_files(workspace: &str, calls: Vec<(String, String, String)>) -> Op
         if private_path(relative) || relative.contains('\n') || relative.chars().any(invisible) {
             return;
         }
-        let masked = mask_raw_secrets(relative);
+        let masked = redact_text_with_identity(relative);
         if seen.insert(masked.clone()) {
             files.push(masked);
         }

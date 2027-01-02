@@ -220,7 +220,7 @@ fn prepare_issue(
         _ => "API 사용",
     };
     let public = |line: &str| {
-        let masked = tool_summary::mask_prose(&crate::utils::redact::redact_known_secrets(line));
+        let masked = crate::utils::redact::redact_text_with_identity(line);
         masks
             .iter()
             .fold(masked, |s, re| re.replace_all(&s, "***").into_owned())

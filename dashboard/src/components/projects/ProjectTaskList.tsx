@@ -7,7 +7,6 @@ import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import AgentPersona from "../AgentPersona";
 import { Cap, KitCard, ROW_HOVER_CLASS, SELECTED_ROW_STYLE, StatusDot, cn, type DotTone } from "../common/KitPrimitives";
-import ProjectOrder from "./ProjectOrder";
 import { TASK_TOGGLE, TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { TODO_STAGE, type Board } from "./projectQueries";
 import { plainLine } from "../../lib/plainLine";
@@ -57,7 +56,6 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
           <ArrowDownWideNarrow size={14} aria-hidden className="max-[899px]:size-4" /><span className="max-[899px]:sr-only">{tr("우선순위순", "By priority")}</span>
         </button>
       </TaskFilterBar>
-      <ProjectOrder project={project} items={board.items} selectedId={selectedId} onOpen={onOpen} isKo={language === "ko"} tr={tr} />
       {sections.length === 0 && (
         <Cap className="block py-8 text-center">
           {filter.filtered ? tr("맞는 일감이 없어요.", "No item matches.")

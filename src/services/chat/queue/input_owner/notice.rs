@@ -1,4 +1,5 @@
 use crate::services::chat::SharedData;
+use crate::services::chat::queue::setup_notice::{clear_setup, clear_setup_later};
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use adk_engine::services::turn_cancel_queue_guard::close_unstarted;
 use serde_json::{Value, json};
@@ -53,7 +54,7 @@ pub async fn drain(
 async fn owed(
     handle: &ChannelMailboxHandle,
     held: Vec<u64>,
-) -> Result<(String, Vec<Value>), String> {
+) -> Result<(String, Vec<Value>, bool), String> {
     let withheld = move |entry: &Value| {
         let members = entry["members"].as_array().into_iter().flatten();
         std::iter::once(&entry["input"]["original"]["message_id"])
@@ -63,7 +64,7 @@ async fn owed(
     };
     handle
         .v2_request(move |slot| {
-            let owner = slot.as_ref().ok_or("no input owner")?;
+            let owner = slot.as_mut().ok_or("no input owner")?;
             let state = owner.json()?;
             let waiting = owner.owed_setup_notice()?.map(|mut entry| {
                 entry[WAITING] = true.into();
@@ -82,7 +83,11 @@ async fn owed(
                 })
                 .cloned()
                 .collect();
-            Ok((namespace.to_string(), owed))
+            Ok((
+                namespace.to_string(),
+                owed,
+                owner.has_delivered_setup_notice(),
+            ))
         })
         .await
 }
@@ -92,9 +97,16 @@ async fn finish(
     handle: &ChannelMailboxHandle,
     provider: &str,
     channel: u64,
-    (namespace, owed): &(String, Vec<Value>),
+    (namespace, owed, clear): &(String, Vec<Value>, bool),
     runtime: Option<&SharedData>,
 ) -> Result<usize, String> {
+    if *clear {
+        if runtime.is_some() {
+            clear_setup_later(pool, handle, provider, channel);
+        } else if let Err(error) = clear_setup(pool, handle, provider, channel).await {
+            tracing::warn!(channel_id=channel,%error,"held notice cleanup remains owed");
+        }
+    }
     let until = Instant::now() + Duration::from_secs(2);
     let result = async {
         let notice = crate::services::chat::queue::retained_notice::enqueue;

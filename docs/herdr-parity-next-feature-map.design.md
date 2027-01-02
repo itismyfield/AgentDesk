@@ -73,7 +73,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 |---|---|
 | [U1](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-7211830575) | 11-27: hc 터미널은 사람이 붙어 함께 쓰는 채널이 아니다. 화면 판독과 초안 감지를 가져가지 않는다 |
 | [U2](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-7231323150) | 11-28: 유휴 정리는 hc에도 같은 계약으로 넣는다 |
-| [U3](https://github.com/itismyfield/AgentDesk/issues/7583) · 12-19 `osc-a2ui-1219` 프로그램 상태 신호 · [물음 카드](discord-session-lifecycle.md#where-to-answer) | ① Claude가 스스로 알린 물음 창은 그 알림마다 한 번만 읽고, 정해 둔 모양과 맞을 때만 카드를 낸다.<br>② 모델 메뉴는 열렸을 때 읽고, 정해 둔 모양과 맞을 때만 카드를 낸다. |
+| [U3](https://github.com/itismyfield/AgentDesk/issues/7583) · 12-19 `osc-a2ui-1219` 프로그램 상태 신호 · [물음 카드](discord-session-lifecycle/prompt-cards.md#where-to-answer) | ① Claude가 스스로 알린 물음 창은 그 알림마다 한 번만 읽고, 정해 둔 모양과 맞을 때만 카드를 낸다.<br>② 모델 메뉴는 열렸을 때 읽고, 정해 둔 모양과 맞을 때만 카드를 낸다. |
 | [U4](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8039050030) | 12-24 `lean7583 ③`: Claude `/model`과 `/effort ultra`는 쉴 때 같은 대화로 다시 여는 방식으로 hc·rex에만 넣는다 |
 | U5 | 11-13 20:15: `/restart` 인사말이 대기 글보다 먼저 나가는 순서를 승인([설계 §3.8](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정)) |
 | [U6](https://github.com/itismyfield/AgentDesk/issues/11414) | 12-26: 밖에서 띄운 세션을 hc와 rex에서도, Claude·Codex·agy 모두 스레드에 붙이고 뗄 수 있게 한다. Herdr는 그 뒤에 지운다 |
