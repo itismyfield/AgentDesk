@@ -286,6 +286,10 @@ pub trait RoutineBotHttpPort: Send + Sync {
         })
     }
 
+    fn drop_ended_runs<'a>(&'a self, _pool: &'a sqlx::PgPool) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
     fn input_target<'a>(
         &'a self,
         provider: &'a str,

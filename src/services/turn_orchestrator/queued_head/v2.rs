@@ -75,6 +75,7 @@ pub struct Owner {
 pub struct DriveState {
     pub source: Option<(u64, u64)>,
     pub blocked: Option<DriveBlock>,
+    pub retry: Option<crate::domain::retry_wait::RetryCause>,
     pub due: Option<u64>,
     pub changes: tokio::sync::watch::Receiver<()>,
 }
@@ -665,6 +666,7 @@ impl Owner {
         Some(DriveState {
             source: front.map(|front| front.source),
             blocked: front.and_then(|front| front.blocked),
+            retry: (self.snapshot.retry_wait()).map(|wait| wait.cause.clone()),
             due: self.drive_due(notices),
             changes: self.drive_changes.subscribe(),
         })

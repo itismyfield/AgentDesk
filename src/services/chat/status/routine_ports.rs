@@ -208,6 +208,32 @@ impl RoutineBotHttpPort for HealthRegistry {
         })
     }
 
+    fn drop_ended_runs<'a>(&'a self, pool: &'a PgPool) -> BoxFuture<'a, ()> {
+        use crate::db::projects::runs;
+        use crate::services::{project_engine::agent::project_input, turn_orchestrator as queue};
+        Box::pin(async move {
+            for shared in self.provider_runtimes().await {
+                let ai = shared.provider.as_str();
+                for channel in queue::boot_queue_channels(&shared.provider, &shared.token_hash).1 {
+                    let inputs = queue::live_origins(ai, channel.get());
+                    for (_, input, sent) in inputs.unwrap_or_default() {
+                        if let Some((id, _)) = project_input(std::slice::from_ref(&input))
+                            && let Ok(run) = runs::get(pool, id).await
+                            && !sent
+                            && (!run.open() || run.evidence["cancel"] == true)
+                        {
+                            let input = Some(queue::QueuedCancelTarget::Origin(input));
+                            let done = self.cancel_waiting_inputs(channel, Some(ai), input);
+                            if !done.await.is_ok_and(|report| report.error.is_none()) {
+                                tracing::warn!(%channel, %id, "ended project input still waiting");
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     fn choose_ai<'a>(&'a self, request: RoutineAiRequest<'a>) -> BoxFuture<'a, Result<RunAi>> {
         use crate::services::chat::models::auto::{ConversationInput, Opener, choose_for_run};
         Box::pin(async move {
