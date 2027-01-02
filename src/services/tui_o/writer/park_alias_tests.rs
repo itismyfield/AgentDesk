@@ -191,7 +191,6 @@ async fn a_source_cleared_in_after_ready_and_lost_releases_the_absent_claim() {
     ));
     until(&h, || h.port.posts().len() == 1).await;
     assert_eq!(h.port.posts(), [REPLY]);
-    append(&path, &row("unread", "unread when its source vanished"));
     std::fs::remove_file(&path).unwrap();
     until(&h, || false).await;
     past(&h, 1, || !host.live()).await;
@@ -243,7 +242,6 @@ async fn missing_active_source_without_successor_alarms_then_keeps_claim_quarant
     until(&h, || h.port.posts().len() == 1).await;
     assert_eq!(h.port.posts(), [REPLY]);
     let saved = path.with_extension("saved");
-    append(&path, &row("unread", "unread when its source vanished"));
     std::fs::rename(&path, &saved).unwrap();
     until(&h, || false).await;
     let alarmed = |kind: fn(&WriterAlarm) -> bool| h.alarms.raised.lock().unwrap().iter().any(kind);

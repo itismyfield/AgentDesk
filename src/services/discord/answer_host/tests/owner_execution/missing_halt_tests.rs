@@ -9,7 +9,7 @@ use crate::services::tui_o::cutover::test_override::isolated_binding_case as iso
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
-use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within, recv_within};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
@@ -700,7 +700,21 @@ async fn scenario(wake: Wake) {
     if wake == Wake::ClaudeDormant {
         accepts(channel).await;
         assert!(!retained_bytes(root.path(), channel, &source).is_empty());
+        let (arm, armed) = tokio::sync::oneshot::channel();
+        *log.1.lock().unwrap() = Some(Box::new(move || {
+            let barrier = crate::services::chat::queue_dispatch::kickoff::install_owner_race_pause(
+                ChannelId::new(channel),
+                "activity_before_final_publication",
+            );
+            assert!(arm.send(barrier).is_ok());
+        }));
         std::fs::rename(&source.path, &saved).unwrap();
+        let admission = enable_launch();
+        let (entered, resume) = await_within(armed, WAIT_CAP).await.unwrap();
+        await_within(entered.notified(), WAIT_CAP).await;
+        expect_missing_route(channel, false).await;
+        resume.notify_one();
+        drop(admission);
     }
     if dormant {
         if fresh_allowed {
@@ -723,9 +737,6 @@ async fn scenario(wake: Wake) {
                 .contains(&format!("tui_o:halted:{channel}")),
             !fresh_allowed
         );
-        if wake == Wake::ClaudeDormant {
-            assert_eq!(log.count("writer actor stopped"), 0);
-        }
         assert_eq!(log.count("RetryCapReached"), 0);
         assert_eq!(
             host::process_readiness().hosted_by(channel),
@@ -1494,16 +1505,7 @@ async fn each_halt_reason_restarts_once_before_its_repeat_isolates_pg() {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Vanish {
-    Replaced,
-    Current,
-    Stopped,
-    Unread,
-    Recreated,
-}
-
-async fn live_claude_loses(vanish: Vanish, thread: bool) {
+async fn live_claude_loses_replaced(thread: bool) {
     let root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _binding = activity::tests::BindingRoot::enter(root.path());
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
@@ -1621,79 +1623,41 @@ async fn live_claude_loses(vanish: Vanish, thread: bool) {
     let halted = || {
         crate::services::tui_o::alarm::health_reasons().contains(&format!("tui_o:halted:{channel}"))
     };
-    let polls = || tokio::time::sleep(Duration::from_millis(3200));
     let mut handles = start();
     accepts(channel).await;
     say(&source, "before");
     until(|| shown("before") == 1).await;
-    match vanish {
-        Vanish::Replaced => {
-            let second = switch("second");
-            until(|| shown("second") == 1).await;
-            let third = switch("third");
-            until(|| shown("third") == 1).await;
-            std::fs::remove_file(&source.path).unwrap();
-            std::fs::remove_file(&second.path).unwrap();
-            polls().await;
-            say(&third, "next");
-        }
-        Vanish::Current => {
-            std::fs::rename(&source.path, &kept).unwrap();
-            polls().await;
-            assert!(host::channel_accepts(channel));
-            std::fs::rename(&kept, &source.path).unwrap();
-            say(&source, "returned");
-            until(|| shown("returned") == 1).await;
-            std::fs::remove_file(&source.path).unwrap();
-            polls().await;
-            switch("next");
-        }
-        Vanish::Stopped => {
-            handles.remove(0).stop_and_join().await.unwrap();
-            std::fs::remove_file(&source.path).unwrap();
-            drop(handles);
-            until(|| !host::process_readiness().is_hosted(channel)).await;
-            handles = start();
-            accepts(channel).await;
-            switch("next");
-        }
-        Vanish::Recreated => {
-            std::fs::rename(&source.path, &kept).unwrap();
-            polls().await;
-            assert!(host::channel_accepts(channel) && !halted());
-            say(&source, "recreated");
-            until(|| halted() && !host::channel_accepts(channel)).await;
-            assert_eq!((shown("before"), shown("recreated")), (1, 0));
-        }
-        Vanish::Unread => {
-            say(&source, "unread");
-            std::fs::remove_file(&source.path).unwrap();
-            until(|| log.count("writer actor stopped") == 1).await;
-            polls().await;
-            assert!(halted() && !host::channel_accepts(channel));
-            assert!(handles[0].live());
-            assert_eq!(log.count("writer actor stopped"), 1);
-            assert_eq!((shown("before"), shown("unread")), (1, 0));
-        }
-    }
-    if !matches!(vanish, Vanish::Unread | Vanish::Recreated) {
-        until(|| shown("next") == 1).await;
-        assert!(host::channel_accepts(channel) && !halted());
-        assert_eq!(log.count("writer actor stopped"), 0);
-        handles.remove(0).stop_and_join().await.unwrap();
-        drop(handles);
-        until(|| !host::process_readiness().is_hosted(parent)).await;
-        handles = start();
-        accepts(channel).await;
-        polls().await;
-        let posts = discord.posts.lock().unwrap().clone();
-        let texts: std::collections::BTreeSet<_> = posts
+    let second = switch("second");
+    until(|| shown("second") == 1).await;
+    let third = switch("third");
+    until(|| shown("third") == 1).await;
+    std::fs::remove_file(&source.path).unwrap();
+    std::fs::remove_file(&second.path).unwrap();
+    until(|| {
+        let cursors = store.peek_cursors(channel).unwrap();
+        [&source, &second]
             .iter()
-            .map(|post| post["content"].to_string())
-            .collect();
-        assert_eq!(texts.len(), posts.len(), "{posts:?}");
-        assert_eq!(shown("before"), 1);
-    }
+            .all(|gone| cursors.iter().any(|c| c.source == **gone && c.retired))
+    })
+    .await;
+    say(&third, "next");
+    until(|| shown("next") == 1).await;
+    assert!(host::channel_accepts(channel) && !halted());
+    assert_eq!(log.count("writer actor stopped"), 0);
+    handles.remove(0).stop_and_join().await.unwrap();
+    drop(handles);
+    until(|| !host::process_readiness().is_hosted(parent)).await;
+    handles = start();
+    accepts(channel).await;
+    say(&third, "after restart");
+    until(|| shown("after restart") == 1).await;
+    let posts = discord.posts.lock().unwrap().clone();
+    let texts: std::collections::BTreeSet<_> = posts
+        .iter()
+        .map(|post| post["content"].to_string())
+        .collect();
+    assert_eq!(texts.len(), posts.len(), "{posts:?}");
+    assert_eq!(shown("before"), 1);
     handles.remove(0).stop_and_join().await.unwrap();
     gate.lost();
     pool.close().await;
@@ -1705,7 +1669,7 @@ async fn live_claude_keeps_posting_after_replaced_sources_vanish_pg() {
         module_path!(),
         "::live_claude_keeps_posting_after_replaced_sources_vanish_pg"
     )) {
-        live_claude_loses(Vanish::Replaced, false).await;
+        live_claude_loses_replaced(false).await;
     }
 }
 
@@ -1715,56 +1679,6 @@ async fn live_claude_thread_keeps_posting_after_replaced_sources_vanish_pg() {
         module_path!(),
         "::live_claude_thread_keeps_posting_after_replaced_sources_vanish_pg"
     )) {
-        live_claude_loses(Vanish::Replaced, true).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn live_claude_continues_when_its_current_source_vanishes_and_returns_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::live_claude_continues_when_its_current_source_vanishes_and_returns_pg"
-    )) {
-        live_claude_loses(Vanish::Current, false).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn live_claude_thread_continues_when_its_current_source_vanishes_and_returns_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::live_claude_thread_continues_when_its_current_source_vanishes_and_returns_pg"
-    )) {
-        live_claude_loses(Vanish::Current, true).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn live_claude_resumes_when_its_source_vanished_while_stopped_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::live_claude_resumes_when_its_source_vanished_while_stopped_pg"
-    )) {
-        live_claude_loses(Vanish::Stopped, false).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn live_claude_holds_when_the_vanished_source_has_unread_answers_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::live_claude_holds_when_the_vanished_source_has_unread_answers_pg"
-    )) {
-        live_claude_loses(Vanish::Unread, false).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn live_claude_holds_when_its_vanished_source_is_recreated_pg() {
-    if isolated(concat!(
-        module_path!(),
-        "::live_claude_holds_when_its_vanished_source_is_recreated_pg"
-    )) {
-        live_claude_loses(Vanish::Recreated, false).await;
+        live_claude_loses_replaced(true).await;
     }
 }

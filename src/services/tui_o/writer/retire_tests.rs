@@ -318,9 +318,24 @@ async fn cleanup_retirement_keeps_health_and_notifications_clear_but_missing_und
 
 #[tokio::test(start_paused = true)]
 async fn a_running_claude_writer_keeps_a_replaced_source_that_vanishes_and_returns() {
-    use super::super::super::rotation::Sources;
+    use super::super::super::rotation::{RETIRED_WATCH, Sources};
 
-    for behind in [false, true] {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Guard {
+        Ready,
+        Behind,
+        Unresolved,
+        Unread,
+        Current,
+    }
+
+    for guard in [
+        Guard::Ready,
+        Guard::Behind,
+        Guard::Unresolved,
+        Guard::Unread,
+        Guard::Current,
+    ] {
         let (harness, path, old, bindings) = started(&row("m0", "before"));
         let (_, new) = transcript(&path, "next.jsonl", "s2", b"");
         let mut writer = harness.writer();
@@ -330,29 +345,79 @@ async fn a_running_claude_writer_keeps_a_replaced_source_that_vanishes_and_retur
         sources
             .resume(&mut writer, &mut deriver, &mut owed)
             .unwrap();
-        bindings.commit(hop_at(2, "tmux", Some(&old), &new, BindingCause::Clear, ""));
-        sources.follow(&mut writer).unwrap();
+        if guard != Guard::Current {
+            bindings.commit(hop_at(2, "tmux", Some(&old), &new, BindingCause::Clear, ""));
+            sources.follow(&mut writer).unwrap();
+        }
         sources
             .capture(&mut writer, &mut deriver, &mut owed)
             .unwrap();
         owed.clear();
-        if behind {
+        if guard == Guard::Behind {
             bindings.commit(resumed(3, "tmux", &new));
+        } else if guard == Guard::Unresolved {
+            let store = writer.store();
+            let (serial, anchor_id) = (store.ledger().next_serial(), store.ledger().anchor());
+            store
+                .append_ledger(LedgerEntry::Prepared {
+                    tool_card_members: Vec::new(),
+                    reply_to: None,
+                    summary: None,
+                    notice_origin: None,
+                    nonce: None,
+                    local_retry: None,
+                    serial,
+                    unit_key: unit("unknown:0"),
+                    piece_index: 0,
+                    payload: "in flight".into(),
+                    anchor_id,
+                    epoch: 1,
+                })
+                .unwrap();
+        } else if guard == Guard::Unread {
+            append(&path, &row("m-unread", "unread before vanish"));
         }
         let saved = path.with_extension("saved");
         std::fs::rename(&path, &saved).unwrap();
-        sources
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        assert_eq!(sources.is_parked(&old), behind);
-        assert_eq!(writer.store().cursor(&old).unwrap().retired, !behind);
+        let result = sources.capture(&mut writer, &mut deriver, &mut owed);
+        if guard != Guard::Ready {
+            assert!(matches!(
+                result,
+                Err(WriterAlarm::HaltedMissingSource { .. })
+            ));
+            assert!(!sources.is_parked(&old));
+            assert!(!writer.store().cursor(&old).unwrap().retired);
+            if guard != Guard::Behind {
+                continue;
+            }
+            sources.follow(&mut writer).unwrap();
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+        } else {
+            result.unwrap();
+        }
+        assert!(!sources.is_parked(&old));
+        assert!(writer.store().cursor(&old).unwrap().retired);
+        if guard == Guard::Ready {
+            drop((sources, writer, deriver, owed));
+            writer = harness.writer();
+            sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+            deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            owed = VecDeque::new();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            tokio::time::advance(RETIRED_WATCH + std::time::Duration::from_secs(60)).await;
+            sources.tend(&mut writer).unwrap();
+        }
         std::fs::rename(&saved, &path).unwrap();
         append(&path, &row("m1", "after return"));
         sources.tend(&mut writer).unwrap();
         sources
             .capture(&mut writer, &mut deriver, &mut owed)
             .unwrap();
-        assert_eq!(owed.is_empty(), behind);
+        assert!(!owed.is_empty());
         assert!(!writer.store().cursor(&old).unwrap().retired);
     }
 }
