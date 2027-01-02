@@ -1110,8 +1110,25 @@ fn switching_ai_keeps_the_running_command_then_closes_the_departed_terminal_pg()
         tokio::time::sleep(Duration::from_secs(4)).await;
         assert!(hc.world().sessions[0].live);
 
+        let pool = node.pool.clone();
+        let (observed, recovery) = tokio::sync::oneshot::channel();
+        probe_before_postlude(Box::new(move || {
+            Box::pin(async move {
+                use crate::services::session_host::terminal_choice::SwitchInProgress;
+                use crate::services::session_host::terminal_switch::{interrupted, restore_choices};
+                restore_choices(&pool).await.unwrap();
+                let available = SwitchInProgress::check(CHANNEL).is_ok();
+                let replay = interrupted(&pool, &Codex).await.unwrap();
+                observed.send((available, replay.is_empty())).unwrap();
+            })
+        }));
         command.kill().unwrap();
         command.wait().unwrap();
+        assert_eq!(
+            tokio::time::timeout(WAIT, recovery).await.unwrap().unwrap(),
+            (true, true),
+            "recovery allows Claude mode changes without replaying Codex /tuimode"
+        );
         tokio::time::timeout(WAIT, async {
             while hc.world().sessions[0].live
                 || mode(&Codex, CHANNEL) != Ok(Mode::Stream)
