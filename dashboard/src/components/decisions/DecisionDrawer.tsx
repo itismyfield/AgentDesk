@@ -46,15 +46,15 @@ function DecisionImage({ decision, index, tr }: { decision: Decision; index: num
     <a href={decision.discord.thread_url} target="_blank" rel="noopener noreferrer">{tr("Discord 글 보기", "Open Discord post")}</a>}</div>;
   if (!src) return <span role="status">{tr("그림 불러오는 중", "Loading image")}</span>;
   return <Dialog.Root><Dialog.Trigger asChild>
-    <button type="button" className="grid min-w-0 gap-2 rounded border border-[var(--line-soft)] p-2 text-left" aria-label={name + " · " + tr("크게 보기", "Enlarge")}>
+    <button type="button" className="grid min-w-0 gap-2 rounded border border-[var(--line-soft)] p-2 text-left [overflow-wrap:anywhere]" aria-label={name + " · " + tr("크게 보기", "Enlarge")}>
       <img src={src} alt={name} onError={() => setFailed(true)} className="h-24 max-w-full object-contain" />{name}
     </button>
   </Dialog.Trigger><Dialog.Portal>
     <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/80" />
-    <Dialog.Content aria-describedby={undefined} className="fixed inset-0 z-[101] flex flex-col items-center justify-center gap-3 p-4 text-white">
-      <Dialog.Title className="text-base">{name}</Dialog.Title>
-      <img src={src} alt={name} className="max-h-[78dvh] max-w-full object-contain" />
-      <Dialog.Close asChild><button className="rounded border border-white px-4 py-2" type="button">{tr("닫기", "Close")}</button></Dialog.Close>
+    <Dialog.Content aria-describedby={undefined} className="fixed inset-0 z-[101] flex min-w-0 flex-col items-center gap-3 overflow-y-auto p-4 text-white">
+      <Dialog.Close asChild><button className="sticky top-0 z-10 shrink-0 self-end rounded border border-white bg-black px-4 py-2" type="button">{tr("닫기", "Close")}</button></Dialog.Close>
+      <Dialog.Title className="w-full max-w-full shrink-0 whitespace-pre-wrap text-center text-base [overflow-wrap:anywhere]">{name}</Dialog.Title>
+      <img src={src} alt={name} className="max-h-[78dvh] max-w-full shrink-0 object-contain" />
     </Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
 
@@ -71,16 +71,17 @@ function Options({ decision, picked, onPick, busy, tr }: {
     <div role={!decision.selectable ? "list" : decision.multiple ? "group" : "radiogroup"} aria-label={tr("선택지", "Options")} className="min-w-0 overflow-hidden rounded-[var(--r-lg)] border border-[var(--line-soft)]">
       {decision.options.map(({ ordinal, label, detail, recommended, recommendation_percent: percent }) => {
         const on = shown.includes(ordinal);
-        const Row = decision.selectable ? "label" : "div";
+        const Label = decision.selectable ? "label" : "span";
         return (
-          <Row
+          <div
             key={ordinal}
             role={decision.selectable ? undefined : "listitem"}
-            className={cn("flex min-w-0 items-start gap-3 border-t border-[var(--line-soft)] px-3 py-3 first:border-t-0 sm:px-4", decision.selectable && "cursor-pointer", on && "bg-[var(--accent-soft)]")}
+            className={cn("flex min-w-0 items-start gap-3 border-t border-[var(--line-soft)] px-3 py-3 first:border-t-0 sm:px-4", on && "bg-[var(--accent-soft)]")}
           >
             {decision.selectable ? (
               <input
                 type={decision.multiple ? "checkbox" : "radio"}
+                id={`${id}-${ordinal}-input`}
                 name={id}
                 checked={on}
                 disabled={busy}
@@ -95,16 +96,16 @@ function Options({ decision, picked, onPick, busy, tr }: {
               </span>
             )}
             <span className="min-w-0 flex-1">
-              <span className="flex min-w-0 items-baseline justify-between gap-3">
+              <Label htmlFor={decision.selectable ? `${id}-${ordinal}-input` : undefined} className={cn("flex min-w-0 flex-wrap items-baseline justify-between gap-3", decision.selectable && "cursor-pointer")}>
                 <strong id={`${id}-${ordinal}`} className="min-w-0 text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere]">{label}</strong>
                 {percent === null ? null : <Cap className="shrink-0 tabular-nums">{tr(`추천 ${percent}%`, `${percent}% recommended`)}</Cap>}
                 {recommended ? <Cap className="shrink-0">{tr("추천", "Recommended")}</Cap> : null}
-              </span>
+              </Label>
               <span id={`${id}-${ordinal}-detail`} className="mt-1 block text-[13px] leading-5 text-[var(--fg-dim)]">
                 <DiscordText className="[&_ul]:m-0! [&_ul]:list-none! [&_ul]:p-0!">{detail}</DiscordText>
               </span>
             </span>
-          </Row>
+          </div>
         );
       })}
     </div>

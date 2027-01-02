@@ -53,9 +53,9 @@ export function ItemProgress({ item, today, tr, isKo }: { item: ProjectItem; tod
 }
 
 function BoardCard({ item, selected, controls, onOpen, roster, today, language, tr, stage }: {
-  item: ProjectItem; selected: boolean; stage?: string; controls?: string; onOpen: (id: string) => void; roster: Agent[] | null; today: string; language: string; tr: Tr;
+  item: ProjectItem; selected: boolean; stage?: string; controls?: string; onOpen: (id: string) => void; roster: ReadonlyMap<string, Agent>; today: string; language: string; tr: Tr;
 }) {
-  const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
+  const agent = item.agent && roster.get(item.agent.id);
   const number = itemNumber(item);
   const why = waitingLine(item, tr);
   const done = isFinished(item);
@@ -133,6 +133,7 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
 }) {
   const phone = useIsMobile();
   const roster = useWorkspaceAgents();
+  const agents = useMemo(() => new Map((roster ?? []).slice().reverse().map((agent) => [agent.id, agent] as const)), [roster]);
   const id = useId();
   const filter = useTaskFilter(board.items);
   const [shown, setShown] = useState<Record<string, number>>({});
@@ -157,7 +158,7 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
     return (
       <>
         {visible.map((item) => (
-          <BoardCard key={item.id} item={item} stage={column.collapsed ? stageName(project.board, item.board_stage, tr) : undefined} selected={item.id === selectedId} controls={controls} onOpen={onOpen} roster={roster} today={today} language={language} tr={tr} />
+          <BoardCard key={item.id} item={item} stage={column.collapsed ? stageName(project.board, item.board_stage, tr) : undefined} selected={item.id === selectedId} controls={controls} onOpen={onOpen} roster={agents} today={today} language={language} tr={tr} />
         ))}
         {column.total === 0 ? <Cap className="block px-1 py-2">{tr("일감이 없어요", "No items")}</Cap> : null}
         {rest > 0 ? (
