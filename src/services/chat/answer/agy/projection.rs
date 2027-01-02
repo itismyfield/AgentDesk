@@ -471,7 +471,7 @@ impl Projection for AgyProjection {
             }
         }
         let resumed = source
-            .filter(|_| stopped)
+            .filter(|_| stopped && answered_inputs.binary_search(&id).is_err())
             .map_or(&[][..], |s| s.resumed.as_slice());
         if !resumed.is_empty()
             || !steered.is_empty()

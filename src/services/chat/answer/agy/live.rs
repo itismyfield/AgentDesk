@@ -1114,11 +1114,17 @@ impl<'a> LiveReplay<'a> {
         display: Option<String>,
     ) -> Result<Plan, Error> {
         let output = prompt.map(|p| &p.output);
-        let answered_inputs = seal
+        let live = self.journal.state().live.as_ref();
+        let resumed = live
+            .and_then(|live| live.transcript.as_ref())
+            .is_some_and(|source| !source.resumed.is_empty());
+        let opening = output.is_some_and(|out| out.opening_answered && resumed);
+        let answered_inputs: std::collections::BTreeSet<_> = seal
             .steered
             .iter()
             .copied()
             .filter(|id| output.is_some_and(|out| out.answered_inputs.contains(id)))
+            .chain(opening.then_some(seal.key.id.get()))
             .collect();
         let mut plan = Plan::record_with_display(
             seal,
@@ -1149,7 +1155,7 @@ impl<'a> LiveReplay<'a> {
                 thoughts,
                 final_start,
                 prompt.is_some_and(RecordedPrompt::permission_timeout),
-                answered_inputs,
+                answered_inputs.into_iter().collect(),
             )
         })
         .map_err(damage)?;
