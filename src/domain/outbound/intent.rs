@@ -30,6 +30,7 @@ pub fn notice_links(text: &str, escaped: bool) -> std::borrow::Cow<'_, str> {
 pub struct NoticeCard {
     pub title: String,
     pub footer: Option<String>,
+    pub url: Option<String>,
 }
 
 impl NoticeCard {
@@ -37,6 +38,7 @@ impl NoticeCard {
         Self {
             title: title.into(),
             footer: None,
+            url: None,
         }
     }
 }
@@ -48,8 +50,8 @@ impl OutboundIntent {
 
     pub fn notice_with_footer(mut self, title: &str, footer: &str) -> Self {
         self.notice = Some(NoticeCard {
-            title: title.into(),
             footer: Some(footer.into()),
+            ..NoticeCard::new(title)
         });
         self
     }

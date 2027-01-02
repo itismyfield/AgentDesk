@@ -1,6 +1,6 @@
 #[path = "status_panel_v2_formatter_tests/a0_characterization_tests"]
 mod a0_characterization_tests {
-    use super::super::{char_count, long_message_reply_builders, split_message};
+    use super::super::{char_count, delivery::long_message_reply_builders, split_message};
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
 
     #[test]

@@ -771,7 +771,6 @@ impl<'a> Routines<'a> {
                     description: body.description,
                     is_test: body.is_test,
                     fallback_agent_id: None,
-                    max_retries: None,
                     script_ref,
                     name,
                     status: None,

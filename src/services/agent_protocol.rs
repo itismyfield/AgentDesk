@@ -5,9 +5,8 @@ use std::sync::OnceLock;
 pub mod choice;
 pub(crate) mod claude_record;
 pub(crate) mod codex_record;
-mod handoff_kind;
+pub use crate::domain::runtime_handoff::RuntimeHandoffKind;
 pub use codex_record::codex_payload_turn_id;
-pub use handoff_kind::RuntimeHandoffKind;
 
 pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
     "Bash",

@@ -1,0 +1,3 @@
+[
+  {"file": "src/services/chat/watch/activity/unbound/live.rs","function": "registrations","signature": "fnregistrations()->Result<Arc<[RegisteredChannelBinding]>,String>","kind": "shared-fallback","reason": "LIVE Some returns the validated configuration; only snapshot absence parses the boot/standalone fallback.","tests": ["src/services/chat/watch/activity/unbound/live_review_tests.rs::s1e_publication_fallback_change_pg"],"apis": {"crate::config::config_path::config_path_in": 1, "raw-config-yaml": 1},"sha256": "ffe5d7433e87902d601be3feb5c484c779b633f251ba6423a693d6c30bc6b69c"}
+]

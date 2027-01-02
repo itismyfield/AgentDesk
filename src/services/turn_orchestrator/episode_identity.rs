@@ -365,6 +365,11 @@ impl ChannelMailboxState {
             active_turn_nonce: self.active_turn_nonce.clone(),
             active_turn_kind: self.active_turn_kind,
             v2_queue: self.v2_queue(),
+            owed_setup_cleanup: self
+                .queued_head
+                .v2
+                .as_ref()
+                .is_some_and(|owner| owner.has_delivered_setup_notice()),
             queued_message: self.queued_head.v2.as_ref().is_some_and(|owner| {
                 owner
                     .snapshot

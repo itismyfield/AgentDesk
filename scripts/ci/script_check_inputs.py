@@ -72,7 +72,7 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     ),
     "Config snapshot disk-reader zero guard": (
         "scripts/check_config_snapshot_readers.py",
-        "scripts/config_snapshot_reader_exceptions.json",
+        "scripts/config_snapshot_reader_exceptions.d/*.json",
         "tests/test_config_snapshot_readers.py",
         "tests/**.rs",
         *RUST_SCAN_INPUTS,

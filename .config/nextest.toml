@@ -34,6 +34,19 @@ leak-timeout = { period = "2s", result = "fail" }
 
 [[profile.ci.overrides]]
 filter = '''
+binary_id(=adk-chat) & test(/_pg$/) & (
+    test(/^services::chat::(catch_up::classification_order_tests|decisions::ingress::tests|stall_recovery::ke_queue_unix_tests::queue_cancel_effects_v2)::/) |
+    test(/^services::chat::dl_misc_(test_host::canary_workspace_tests|unix_test_host::(host_defer_readiness_tests|restore_cwd_locator_tests|session_locator_pg_tests))::/) |
+    test(/^services::chat::dl_(recovery_engine_test_host::session_reader_tests::missing|session_termination_unix_test_host::restart_recovery_tests)::/) |
+    test(/^services::chat::dl_turn_(finalizer_tests::decision_drain_tests|presence_unix_test_host::(activity_tests|tail_switch_unbound_tests))::/) |
+    test(/^services::chat::status::(routine_ports::tests|snapshot::health_observation::tests|turn_deliver::(decision_target::tests|inject::first_input::pg_tests))::/) |
+    test(/^services::chat::dl_turn_bridge_test_host::hosted_stop_pane_tests::n2a_foreign_provider_binding_cannot_send_a_hosted_stop_key_pg$/)
+) & not test(/::(imessage_waits_only_for_its_own_history_and_is_admitted_once|unavailable_command_id_preserves_handoff_until_resolved|receipt_outage_preserves_retirement_and_recovers_both_unread_inputs|released_thread_recovers_only_unanswered_input_after_a_remote_followup|exhausted_recovery_ttl_respects_sender_authorization|exhausted_recovery_expired_hold_does_not_authorize_fresh_dispatch|canary_without_core_session_and_unresolved_workspace_parks_original|mm_final_current_change_keeps_successor|decision_reaches_a_live_thread_after_the_server_restarted)_pg$/)
+'''
+test-group = "@global"
+
+[[profile.ci.overrides]]
+filter = '''
 binary_id(=agentdesk) & test(/_pg$/) &
     test(/^services::chat::(input|actions|dl_turn_presence_test_host|dl_session_termination_test_host|terminal)::/)
 | (binary_id(=adk-discord) & test(/_pg$/))

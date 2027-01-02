@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 use crate::domain::provider::ProviderKind;
 use sqlx::PgPool;
 
-use super::shadow::{source_key, tap::TuiOConfig};
+use super::shadow::source_key;
 #[cfg(test)]
 use super::writer::AlarmSink;
 use super::writer::WriterAlarm;
+use crate::config::TuiOConfig;
 
 mod sink;
 

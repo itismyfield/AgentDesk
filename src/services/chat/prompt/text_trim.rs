@@ -1,5 +1,5 @@
-use crate::domain::tool_text::redact_sensitive_for_placeholder;
 use crate::utils::redact::{is_secret_key_name, serialize_redacted_json};
+use adk_base::redact::redact_text_with_identity;
 
 pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
     (
@@ -139,7 +139,7 @@ pub fn shorten_path(path: &str) -> String {
 }
 
 fn redacted_json(v: &serde_json::Value) -> String {
-    serialize_redacted_json(v, "***", redact_sensitive_for_placeholder)
+    serialize_redacted_json(v)
 }
 
 fn compact_json_fallback(v: &serde_json::Value) -> String {
@@ -167,8 +167,8 @@ fn format_command_tool_input(v: &serde_json::Value) -> String {
         return compact_json_fallback(v);
     }
 
-    let desc = redact_sensitive_for_placeholder(desc);
-    let cmd = redact_sensitive_for_placeholder(cmd);
+    let desc = redact_text_with_identity(desc);
+    let cmd = redact_text_with_identity(cmd);
     if !desc.is_empty() {
         if cmd.is_empty() {
             truncate_str(&desc, 200)
@@ -182,7 +182,7 @@ fn format_command_tool_input(v: &serde_json::Value) -> String {
 
 pub fn format_tool_input(name: &str, input: &str) -> String {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(input) else {
-        let redacted = redact_sensitive_for_placeholder(input);
+        let redacted = redact_text_with_identity(input);
         return truncate_str(&redacted, 200).to_string();
     };
 
@@ -366,20 +366,20 @@ pub fn format_tool_input(name: &str, input: &str) -> String {
                 } else {
                     redacted_json(&v)
                 };
-                let short_name = redact_sensitive_for_placeholder(short_name);
+                let short_name = redact_text_with_identity(short_name);
                 return truncate_str(&format!("{short_name}: {shown}"), 200).to_string();
             }
             return compact_json_fallback(&v);
         }
     };
-    redact_sensitive_for_placeholder(&summary)
+    redact_text_with_identity(&summary)
 }
 
 #[cfg(test)]
 #[path = "text_trim/assignment_redaction_tests"]
 mod assignment_redaction_tests {
     use super::format_tool_input;
-    use crate::domain::tool_text::redact_sensitive_for_placeholder;
+    use adk_base::redact::redact_text_with_identity;
 
     #[test]
     fn summaries_mask_quoted_and_spaced_assignments_before_display() {
@@ -388,7 +388,7 @@ mod assignment_redaction_tests {
             r#"API_KEY='fake secret words'"#,
             r#"{"client_secret": "fake secret words"}"#,
         ] {
-            let redacted = redact_sensitive_for_placeholder(input);
+            let redacted = redact_text_with_identity(input);
             assert!(!redacted.contains("fake secret words"), "{redacted}");
             assert!(!redacted.contains("secret words"), "{redacted}");
             assert!(redacted.contains("***"), "{redacted}");
@@ -485,7 +485,7 @@ mod assignment_redaction_tests {
             r#"{"a": "\u001B[31m***"#
         );
         assert_eq!(
-            redact_sensitive_for_placeholder("api_key_id=public-id"),
+            redact_text_with_identity("api_key_id=public-id"),
             "api_key_id=public-id"
         );
     }

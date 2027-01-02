@@ -1,0 +1,1 @@
+adk-discord src/services/discord/commands/diagnostics/recovery_command_tests.rs commands::diagnostics::recovery_command_tests::status_shows_complete_session_cwd_and_missing_transcript adk-discord src/services/discord/commands/diagnostics/recovery_command_tests/status.rs commands::diagnostics::recovery_command_tests::status::status_shows_complete_session_cwd_and_missing_transcript

@@ -268,11 +268,11 @@ pub(crate) mod connect {
     #[path = "../answer_host"]
     mod answer_host {
         use super::*;
+        use crate::config::TuiOConfig;
         use crate::services::chat::outbound::answer_port::GatewayPort;
         use crate::services::tui_o::alarm::AlarmRouter;
         use crate::services::tui_o::ownership::execution::OwnerPermit;
         use crate::services::tui_o::shadow::ShadowProvider;
-        use crate::services::tui_o::shadow::tap::TuiOConfig;
         use crate::services::tui_o::writer::activation::ActivationFacts;
         use crate::services::tui_o::writer::host::{self, HostIo};
         use adk_discord::connect::answer_host::*;

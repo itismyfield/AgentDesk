@@ -1,4 +1,6 @@
-use crate::domain::{human_input::is_real_discord_message_id_value, ids::MessageId};
+use crate::domain::{
+    human_input::is_real_discord_message_id_value, ids::MessageId, provider::ProviderKind,
+};
 pub(super) use crate::services::agy_acp::relay::output::transcript_start;
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
@@ -295,7 +297,8 @@ impl<'a> TranscriptMetadata<'a> {
             }
             events.push(SessionTranscriptEvent {
                 content: body.to_owned(),
-                status: matches!(provider, "claude" | "codex").then(|| "success".to_owned()),
+                status: ProviderKind::supports_tui_hosting_canonical_id(provider)
+                    .then(|| "success".to_owned()),
                 model: self.model.map(str::to_owned),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
             });

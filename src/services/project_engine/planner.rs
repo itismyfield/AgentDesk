@@ -196,10 +196,12 @@ enum LoginEvidence {
     Verified,
 }
 
+type LoginSubject<'a> = (&'a Candidate, &'a str);
+
 #[derive(Default)]
 struct LoginHistory<'a> {
-    missing: Option<&'a Candidate>,
-    latest: Option<(DateTime<Utc>, Option<&'a Candidate>)>,
+    missing: Option<LoginSubject<'a>>,
+    latest: Option<(DateTime<Utc>, Option<LoginSubject<'a>>)>,
     verified: bool,
 }
 
@@ -1084,6 +1086,7 @@ impl Engine {
             .filter(|o| o.project.live() || o.item.eval.is_some())
         {
             let initial = || (open, LoginHistory::default());
+            let title = open.item.title.as_str();
             for run in &open.case.runs {
                 let Some(by) = run.agent() else { continue };
                 let failed = run.provider_wait() == Some(W::ProviderLogin);
@@ -1102,7 +1105,7 @@ impl Engine {
                 history.verified |= evidence == LoginEvidence::Verified;
                 if history.latest.is_none_or(|(seen, _)| at > seen) {
                     let notify = failed && evidence == LoginEvidence::Retry;
-                    history.latest = Some((at, notify.then_some(by)));
+                    history.latest = Some((at, notify.then_some((by, title))));
                 }
             }
             let pipeline = &open.case.definition;
@@ -1122,7 +1125,7 @@ impl Engine {
                 for by in candidates {
                     let key = (&open.project.id, &by.provider);
                     let (missing, verified) = match room.login(open, by, makes, None, None) {
-                        Err(W::ProviderLogin) => (Some(by), false),
+                        Err(W::ProviderLogin) => (Some((by, title)), false),
                         Ok((_, LoginEvidence::Unrefused)) => (None, false),
                         Ok((_, LoginEvidence::Verified)) | Err(W::ProviderLimited) => (None, true),
                         _ => continue,
@@ -1137,8 +1140,8 @@ impl Engine {
         for ((id, provider), (open, history)) in logins {
             let key = format!("project:{id}:login:{provider}");
             let failure = history.latest.and_then(|(_, failed)| failed);
-            if let Some(by) = history.missing.or(failure.filter(|_| !history.verified)) {
-                if let Err(error) = self.tell_login(config, &open.project, by, &key).await {
+            if let Some(subject) = history.missing.or(failure.filter(|_| !history.verified)) {
+                if let Err(error) = self.tell_login(config, &open.project, subject, &key).await {
                     tracing::warn!(%error, "project login notice failed");
                 }
             } else {
@@ -1147,7 +1150,12 @@ impl Engine {
                     project: id,
                     provider,
                     verified: history.verified,
-                    hosts: room.physical_hosts(open),
+                    hosts: open
+                        .workspace()
+                        .into_iter()
+                        .flat_map(|w| room.eligible(w))
+                        .map(String::as_str)
+                        .collect(),
                 });
             }
         }
@@ -1158,7 +1166,7 @@ impl Engine {
         &self,
         config: &Config,
         project: &Project,
-        by: &Candidate,
+        (by, item): LoginSubject<'_>,
         key: &str,
     ) -> Result<()> {
         let (worker, provider) = by.subject();
@@ -1171,7 +1179,10 @@ impl Engine {
             agent::parent_of(&self.pool, worker, Some(provider)).await?
         };
         let guide = W::ProviderLogin.label().split_once('\n');
-        let (title, page) = (format!("{provider} 계정"), page(config, &project.id, None));
+        let (title, page) = (
+            format!("{provider} 계정 · {}", work::shown_title(item)),
+            page(config, &project.id, None),
+        );
         let card = CardNotice {
             reason: guide.map(|(_, guide)| guide.into()),
             ..CardNotice::new("project_login", title, Some(&project.name), page)

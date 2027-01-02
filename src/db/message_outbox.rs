@@ -21,6 +21,7 @@ macro_rules! leased_update {
 
 pub(crate) mod notice;
 pub mod routine_incident;
+pub mod setup_notice;
 
 pub(crate) struct NewRow<'a> {
     pub message: OutboxMessage<'a>,
@@ -174,7 +175,7 @@ pub struct LoginRecovery<'a> {
     pub project: &'a str,
     pub provider: &'a str,
     pub verified: bool,
-    pub hosts: Vec<String>,
+    pub hosts: Vec<&'a str>,
 }
 
 pub async fn release_dedupe_keys(

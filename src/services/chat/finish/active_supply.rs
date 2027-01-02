@@ -82,7 +82,7 @@ pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
 }
 
 pub fn drain_agy_at_boot(shared: &Arc<SharedData>) {
-    if shared.provider != ProviderKind::Antigravity {
+    if !shared.provider.stream_only() {
         return;
     }
     let shared = shared.clone();
