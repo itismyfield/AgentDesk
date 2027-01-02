@@ -232,7 +232,7 @@ async fn submit_once(
     if !open.admits(run) || !valid(&open.project, review) {
         return Err(denied());
     }
-    let (retry, escalate) = review_options(&open, run);
+    let (retry, owner_only) = review_options(&open, run);
     if hold.is_some() || report["choice"] == "retry" {
         let reason = report["reason"]
             .as_str()
@@ -263,11 +263,9 @@ async fn submit_once(
         tx.commit().await?;
         return Ok(Break(json!({"accepted":accepted})));
     }
-    if !escalate {
-        return Err(conflict(
-            "implementation_pending",
-            "구현 커밋이 나오기 전에는 담당 에이전트만 판단합니다.",
-        ));
+    if let Some(scope) = owner_only {
+        let (reason, why) = scope.refusal();
+        return Err(conflict(reason, why));
     }
     let ask = run.input.ask.as_ref().ok_or_else(denied)?;
     let (mut keys, mut images) = (BTreeMap::new(), Vec::new());
