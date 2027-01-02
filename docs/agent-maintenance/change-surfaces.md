@@ -467,7 +467,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/db/projects/runs.rs`
 - `src/domain/pipeline/definition.rs`
 - `src/domain/pipeline/plan.rs`
-- `src/domain/tool_summary.rs`
 - `src/receipt.rs`
 - `src/server/routes/agents.rs`
 - `src/server/routes/desktop_handoff/driver.rs`
