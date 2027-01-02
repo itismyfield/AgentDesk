@@ -16,7 +16,7 @@ use axum::http::StatusCode as Code;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
-    ModalInteraction, User,
+    Message, ModalInteraction, User,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -768,11 +768,13 @@ async fn project(
         return Ok(cards::displayed(pool, token, shown, View::Hidden).await?);
     };
     let mut body = json!(rendered.message);
-    if token == receipt::answer_token(card.card_message_id as u64) {
-        let message = adk_runtime::services::discord_http::admitted(http.get_message(
-            poise::serenity_prelude::ChannelId::new(card.channel_id as u64),
-            poise::serenity_prelude::MessageId::new(card.card_message_id as u64),
-        ))
+    let id = ChannelId::new(card.channel_id as u64);
+    let message = MessageId::new(card.card_message_id as u64);
+    let agent_channel = (token == receipt::answer_token(message.get())).then_some(id);
+    if agent_channel.is_some() {
+        let message = adk_runtime::services::discord_http::admitted(
+            http.get_message(ids::sdk_channel(id), ids::sdk_message(message)),
+        )
         .await;
         let message = match message {
             Err(e) if super::decision_forums::status(&e) == Some(404) => {
@@ -811,10 +813,9 @@ async fn project(
     } else if resend_message(token).is_some() && card.closed {
         body["components"] = json!([{"type":10,"content":"다시 보냈어요."}]);
     }
-    let id = ChannelId::new(card.channel_id as u64);
-    let message = MessageId::new(card.card_message_id as u64);
     let activity = pg_wakeup::subscribe_thread(pool, id.get());
-    let view = match dispatch_channel_edit(http, id, message, body).await {
+    let edit = super::http::patch_message::<Message>(http, id, message, body, agent_channel);
+    let view = match edit.await {
         Ok(_) => View::Shown,
         Err(e) if super::http::is_archived_thread(&e) => {
             if !card.closed {

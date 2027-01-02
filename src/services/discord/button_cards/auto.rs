@@ -954,10 +954,8 @@ pub(super) fn edit(
     if embed_footer || had_embed || (body.get("content").is_some() && !embeds.is_empty()) {
         body["embeds"] = json!(embeds);
     }
-    if embed_footer {
+    if embed_footer || (embeds.is_empty() && (had_embed || body.get("content").is_some())) {
         body["flags"] = json!(flags & !no_previews);
-    } else if embeds.is_empty() && (had_embed || (body.get("content").is_some() && flags != 0)) {
-        body["flags"] = json!(flags | no_previews);
     }
     body
 }
