@@ -41,7 +41,7 @@ impl PromotionFixture {
             "agentdesk_gateway_promotion_{}",
             uuid::Uuid::new_v4().simple()
         );
-        crate::db::postgres::create_test_database(&admin_url, &database_name, label)
+        crate::db::postgres::create_migrated_test_database(&admin_url, &database_name, label)
             .await
             .unwrap_or_else(|error| panic!("{label}: create test database: {error}"));
         let database_url = format!("{base}/{database_name}");
@@ -405,7 +405,7 @@ async fn gateway_lease_keeps_live_session_despite_stale_worker_record_pg() {
         .unwrap_or_else(|| "postgres".to_string());
     let admin_url = format!("{base}/{admin_db}");
     let database_name = format!("agentdesk_gateway_reap_{}", uuid::Uuid::new_v4().simple());
-    crate::db::postgres::create_test_database(
+    crate::db::postgres::create_migrated_test_database(
         &admin_url,
         &database_name,
         "gateway orphan holder pg",

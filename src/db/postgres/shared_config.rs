@@ -558,7 +558,7 @@ mod tests {
     #[tokio::test]
     async fn named_settings_keep_values_and_expiry_across_mixed_versions_pg() {
         use crate::db::postgres::{POSTGRES_MIGRATOR, connect_test_pool};
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create_empty().await;
         let pool = connect_test_pool(&db.database_url, "named settings upgrade")
             .await
             .unwrap();

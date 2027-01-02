@@ -28,6 +28,28 @@ pub struct TestPostgresDb {
 
 impl TestPostgresDb {
     pub async fn create() -> Self {
+        let mut db = Self::on_shared_base();
+        postgres::create_migrated_test_database(
+            &db.admin_url,
+            &db.database_name,
+            "db::auto_queue tests",
+        )
+        .await
+        .expect("create postgres auto_queue test db");
+        db.cleanup_armed = true;
+        db
+    }
+
+    pub async fn create_empty() -> Self {
+        let mut db = Self::on_shared_base();
+        postgres::create_test_database(&db.admin_url, &db.database_name, "db::auto_queue tests")
+            .await
+            .expect("create postgres auto_queue test db");
+        db.cleanup_armed = true;
+        db
+    }
+
+    fn on_shared_base() -> Self {
         let lock = crate::db::postgres::lock_test_lifecycle();
         let base = crate::db::postgres::postgres_test_database_url_base()
             .expect("POSTGRES_TEST_DATABASE_URL_BASE required for shared PG tests"); // agentdesk-audit: allow-unwrap — test-only fixture constructor requires an explicitly configured shared base
@@ -35,12 +57,7 @@ impl TestPostgresDb {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "postgres".to_string());
-        let mut db = Self::uncreated(&base, format!("{base}/{admin_db}"), Some(lock));
-        postgres::create_test_database(&db.admin_url, &db.database_name, "db::auto_queue tests")
-            .await
-            .expect("create postgres auto_queue test db");
-        db.cleanup_armed = true;
-        db
+        Self::uncreated(&base, format!("{base}/{admin_db}"), Some(lock))
     }
 
     fn uncreated(base: &str, admin_url: String, lock: Option<PostgresTestLifecycleGuard>) -> Self {

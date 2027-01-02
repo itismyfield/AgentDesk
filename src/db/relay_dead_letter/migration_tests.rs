@@ -48,7 +48,7 @@ fn original_migrator_through_0150() -> Migrator {
 }
 
 async fn original_database() -> (TestPostgresDb, PgPool) {
-    let fixture = TestPostgresDb::create().await;
+    let fixture = TestPostgresDb::create_empty().await;
     let pool = postgres::connect_test_pool_with_max_connections(
         &fixture.database_url,
         "relay dead letter migration upgrade",

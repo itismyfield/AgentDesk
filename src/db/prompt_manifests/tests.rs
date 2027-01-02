@@ -24,9 +24,13 @@ impl PromptManifestPgDatabase {
             uuid::Uuid::new_v4().simple()
         );
         let database_url = format!("{base}/{database_name}");
-        crate::db::postgres::create_test_database(&admin_url, &database_name, "prompt manifest pg")
-            .await
-            .expect("create prompt manifest postgres test db");
+        crate::db::postgres::create_migrated_test_database(
+            &admin_url,
+            &database_name,
+            "prompt manifest pg",
+        )
+        .await
+        .expect("create prompt manifest postgres test db");
         Self {
             _lifecycle: lifecycle,
             admin_url,

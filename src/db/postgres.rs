@@ -526,11 +526,13 @@ pub fn postgres_test_database_url_base() -> Option<String> {
 #[cfg(any(test, feature = "test-support"))]
 mod test_database_create;
 #[cfg(any(test, feature = "test-support"))]
+mod test_database_template;
+#[cfg(any(test, feature = "test-support"))]
 mod test_db_reclaim;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::db) use test_database_create::clone_test_database;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_database_create::create_test_database;
+pub use test_database_create::{create_migrated_test_database, create_test_database};
 #[cfg(any(test, feature = "test-support"))]
 const TEST_POSTGRES_OP_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(any(test, feature = "test-support"))]

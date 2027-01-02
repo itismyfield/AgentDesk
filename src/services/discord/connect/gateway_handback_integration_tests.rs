@@ -64,7 +64,7 @@ impl Fixture {
             Some(database) => database,
             None => {
                 let database = format!("agentdesk_handback_{}", uuid::Uuid::new_v4().simple());
-                postgres::create_test_database(&admin, &database, LABEL)
+                postgres::create_migrated_test_database(&admin, &database, LABEL)
                     .await
                     .unwrap();
                 database

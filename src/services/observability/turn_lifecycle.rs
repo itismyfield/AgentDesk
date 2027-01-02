@@ -295,7 +295,7 @@ mod tests {
             let database_name =
                 format!("agentdesk_turn_lifecycle_{}", uuid::Uuid::new_v4().simple());
             let database_url = format!("{base}/{database_name}");
-            if let Err(error) = crate::db::postgres::create_test_database(
+            if let Err(error) = crate::db::postgres::create_migrated_test_database(
                 &admin_url,
                 &database_name,
                 "turn_lifecycle tests",

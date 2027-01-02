@@ -624,7 +624,7 @@ async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() 
 
 #[tokio::test]
 async fn postgres_campaign_stale_reports_legacy_blocked_node_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create_empty().await;
     let pool = crate::db::postgres::connect_test_pool(&fixture.database_url, "legacy campaign")
         .await
         .unwrap();

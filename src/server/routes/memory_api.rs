@@ -483,9 +483,13 @@ mod request_body_tests {
             let admin_url = format!("{base}/{admin_db}");
             let database_name = format!("agentdesk_memory_api_{}", uuid::Uuid::new_v4().simple());
             let database_url = format!("{base}/{database_name}");
-            crate::db::postgres::create_test_database(&admin_url, &database_name, PG_TEST_LABEL)
-                .await
-                .unwrap_or_else(|error| panic!("{PG_TEST_LABEL}: create test database: {error}"));
+            crate::db::postgres::create_migrated_test_database(
+                &admin_url,
+                &database_name,
+                PG_TEST_LABEL,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{PG_TEST_LABEL}: create test database: {error}"));
 
             Self {
                 _lock: lock,

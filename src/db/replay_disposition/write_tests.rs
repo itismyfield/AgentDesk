@@ -80,7 +80,7 @@ fn fenced(result: Result<sqlx::postgres::PgQueryResult, sqlx::Error>, operation:
 
 #[tokio::test(flavor = "current_thread")]
 async fn exact_attempt_migration_preserves_0136_rows_and_reapplies_pg() {
-    let fixture = TestPostgresDb::create().await;
+    let fixture = TestPostgresDb::create_empty().await;
     let pool = crate::db::postgres::connect_test_pool_with_max_connections(
         &fixture.database_url,
         "replay exact migration",

@@ -265,7 +265,7 @@ async fn core_status_checks_are_validated_after_full_migration_pg() {
 #[tokio::test]
 async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
     use sqlx::Row;
-    let db = TestPostgresDb::create().await;
+    let db = TestPostgresDb::create_empty().await;
     let pool =
         crate::db::postgres::connect_test_pool(&db.database_url, "stale session close upgrade")
             .await
@@ -316,7 +316,7 @@ async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
 async fn turn_upgrade_keeps_connected_held_and_recent_sessions_pg() {
     use crate::db::replay_disposition::tests::receipt_on;
 
-    let db = TestPostgresDb::create().await;
+    let db = TestPostgresDb::create_empty().await;
     let pool = crate::db::postgres::connect_test_pool(&db.database_url, "turn upgrade")
         .await
         .unwrap();
@@ -407,7 +407,7 @@ async fn table_counts(pool: &PgPool) -> Result<BTreeMap<String, i64>, sqlx::Erro
 #[tokio::test]
 async fn retiring_tables_is_atomic_and_preserves_other_rows_pg()
 -> Result<(), sqlx::migrate::MigrateError> {
-    let db = TestPostgresDb::create().await;
+    let db = TestPostgresDb::create_empty().await;
     let pool = crate::db::postgres::connect_test_pool(&db.database_url, "retired tables")
         .await
         .unwrap();
@@ -479,7 +479,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
 
     type MigrationRow = (i64, Vec<u8>, bool, chrono::DateTime<chrono::Utc>, i64);
     const RECORDS: &str = "SELECT version, checksum, success, installed_on, execution_time FROM _sqlx_migrations ORDER BY version";
-    let fixture = TestPostgresDb::create().await;
+    let fixture = TestPostgresDb::create_empty().await;
     let pool = postgres::connect_test_pool(&fixture.database_url, "main at 0161 upgrade")
         .await
         .unwrap();
@@ -724,7 +724,7 @@ async fn migration_upgrades_main_schema_and_preserves_legacy_records_pg() {
     use crate::db::{campaigns as legacy, postgres};
     use sqlx::migrate::Migrator;
 
-    let fixture = TestPostgresDb::create().await;
+    let fixture = TestPostgresDb::create_empty().await;
     let pool = postgres::connect_test_pool(&fixture.database_url, "server campaign upgrade")
         .await
         .unwrap();

@@ -333,7 +333,7 @@ mod external_admission_tests {
         include_str!("../../migrations/postgres/0152_imsg_external_admission.sql");
 
     async fn old_schema() -> (TestPostgresDb, PgPool) {
-        let db = TestPostgresDb::create().await;
+        let db = TestPostgresDb::create_empty().await;
         let pool = crate::db::postgres::connect_test_pool_with_max_connections(
             &db.database_url,
             "origin source migration",
