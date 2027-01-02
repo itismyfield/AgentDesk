@@ -25,8 +25,6 @@ impl Drop for ScreenMenu<'_> {
     }
 }
 
-static MISSING_WATCH_WARNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
-
 fn is_missing_watch_dir(error: &notify::Error) -> bool {
     matches!(error.kind, notify::ErrorKind::PathNotFound)
         || matches!(&error.kind, notify::ErrorKind::Io(io) if io.kind() == ErrorKind::NotFound)
@@ -40,19 +38,13 @@ fn observe_screen_dir(
     match watch_directory(parent, tx) {
         Ok(watch) => {
             if watch.1 == parent {
-                MISSING_WATCH_WARNED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(parent);
+                watches().missing_screen_dirs.remove(parent);
             }
             Some(watch)
         }
         Err(error) => {
             let should_warn = !is_missing_watch_dir(&error)
-                || MISSING_WATCH_WARNED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(parent.to_path_buf());
+                || watches().missing_screen_dirs.insert(parent.to_path_buf());
             if should_warn {
                 tracing::warn!(channel, %error, "agy screen watch unavailable");
             }
