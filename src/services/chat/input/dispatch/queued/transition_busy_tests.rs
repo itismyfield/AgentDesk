@@ -1046,7 +1046,7 @@ async fn remote_login_wait_survives_catch_up_without_local_retry_or_delay_card_p
     let row = promote_and_receive(&f, id).await;
     let peer = f.shared.mailbox(f.channel);
     assert_eq!(
-        peer.v2_request(move |slot| slot.as_mut().unwrap().wait_for_login(message.get()))
+        peer.v2_request(move |slot| slot.as_mut().unwrap().wait_for_login(message.get(), 0))
             .await
             .unwrap(),
         Some(false)
@@ -1319,4 +1319,142 @@ async fn queued_before_self_delivery_routes_at_the_front_then_starts_once_pg() {
         Some((channel, raw.message_id.get(), true))
     );
     assert!(starts.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unstarted_receipt_hold_waits_for_route_change_without_recheck_loop_pg() {
+    use crate::db::intake_outbox as outbox;
+    use crate::services::chat::queue::cancel_backstop_test_support::{
+        run_owner_wake_for_tests, set_owner_wake_for_tests,
+    };
+    use crate::services::chat::queue::input_owner::drive::{Drive, wake};
+    use crate::services::cluster::intake_router_hook::owner_record::custody;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct WakeReset(ChannelId);
+    impl Drop for WakeReset {
+        fn drop(&mut self) {
+            set_owner_wake_for_tests(self.0, None);
+        }
+    }
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let mut f = Fixture::new(8_093_400).await;
+    f.shared
+        .http
+        .cached_bot_token
+        .set("r1-test-token".into())
+        .unwrap();
+    f.shared
+        .restart
+        .reconcile_done
+        .store(true, Ordering::Relaxed);
+    chat::finish::native_prepare::fixtures::activate(&f.shared, f.root.path());
+    Arc::get_mut(&mut f.shared).unwrap().owner_wake = |_, channel| {
+        run_owner_wake_for_tests(channel);
+    };
+    let _rest = chat::state::test_rest::install(f.http.clone());
+    let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let hub = chat::pg_wakeup::listening_for_tests(f.shared.pg_pool.as_ref().unwrap()).await;
+    let (started_tx, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    let _probe = chat::input::boot_probe::install_final_local_probe(move |submission| {
+        started_tx
+            .send((
+                submission.request.channel_id.get(),
+                submission.request.user_msg_id.get(),
+                submission.request.intake_outbox_id,
+            ))
+            .unwrap();
+        Ok(IntakeExecution::Executed)
+    });
+
+    let raw = routed_original();
+    f.enqueue(raw.clone()).await;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let id = stage_routed(&f, &local, None).await;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let (pass_tx, mut pass_rx) = tokio::sync::mpsc::unbounded_channel();
+    let shared = f.shared.clone();
+    let channel = f.channel;
+    let seen = attempts.clone();
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        mailbox: f.shared.mailbox(channel),
+        channel: channel.get(),
+        settled: None,
+        notice: None,
+        handoff: Arc::new(move |front| {
+            let shared = shared.clone();
+            let seen = seen.clone();
+            let pass_tx = pass_tx.clone();
+            Box::pin(async move {
+                let result = chat::input::start::start_idle_for_test(shared, channel, front).await;
+                let count = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                let error = result.as_ref().err().map(|e| e.as_str().to_owned());
+                let _ = pass_tx.send((count, error));
+                result
+            })
+        }),
+    });
+    let woken = drive.clone();
+    set_owner_wake_for_tests(channel, Some(Arc::new(move || wake(woken.clone()))));
+    let _wake_reset = WakeReset(channel);
+
+    wake(drive.clone());
+    let (count, err) = tokio::time::timeout(Duration::from_secs(5), pass_rx.recv())
+        .await
+        .expect("first unstarted-receipt pass completes")
+        .expect("pass channel open");
+    assert_eq!(count, 1);
+    assert!(
+        err.as_deref()
+            .is_some_and(|detail| detail.contains("owner_front_not_admitted")),
+        "unexpected first pass outcome: {err:?}"
+    );
+    assert!(f.shared.restart.queue_release_waits.contains_key(&channel));
+    assert!(starts.try_recv().is_err());
+    assert_eq!(f.items().await.len(), 1);
+
+    let repeated = tokio::time::timeout(Duration::from_secs(4), pass_rx.recv()).await;
+    assert!(
+        repeated.is_err(),
+        "unchanged unstarted receipt must not recheck in a loop: {repeated:?}"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    let pool = f.shared.pg_pool.as_ref().unwrap();
+    assert!(
+        custody::promote(pool, id, &local, None, custody::SwitchReadiness::Wait)
+            .await
+            .unwrap()
+    );
+    let row = outbox::claim_pending_for_target(pool, &local, f.provider.as_str(), "worker")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.id, id);
+    f.writer
+        .get_or_init(|| ready_delivery_writer(pool, &row))
+        .await;
+    assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
+    assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
+
+    let started = tokio::time::timeout(Duration::from_secs(5), starts.recv())
+        .await
+        .expect("released route wakes and starts the queued front");
+    assert_eq!(
+        started,
+        Some((channel.get(), raw.message_id.get(), Some(id)))
+    );
+    assert!(starts.try_recv().is_err());
+    let settled = tokio::time::timeout(Duration::from_secs(5), async {
+        while !f.items().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(settled.is_ok(), "started front leaves the queue");
+    drop(hub);
+    f.shared.mailboxes.remove_fixture_for_test(channel);
 }

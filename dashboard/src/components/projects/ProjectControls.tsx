@@ -8,6 +8,8 @@ import { ExistingItem, inputClass, ProjectItemForm } from "./ProjectItemForm";
 import { itemState, projectPath, projectState, type Tr } from "./projectView";
 import { useProjectChange } from "./useProjectChange";
 
+const BESIDE_TITLE_ON_PHONE = "max-[899px]:contents max-[899px]:[&>h3]:col-start-2 max-[899px]:[&>h3]:row-start-1 max-[899px]:[&>div]:col-span-full max-[899px]:[&>div]:row-start-2";
+
 export default function ProjectControls({ project, tr, connected, online, locked, observed }: {
   project: Project; tr: Tr; connected: boolean; online: boolean; locked: boolean; observed: number;
 }) {
@@ -36,7 +38,7 @@ export default function ProjectControls({ project, tr, connected, online, locked
     } catch { show(tr("복사할 수 없어요.", "Could not copy.")); }
   };
   return <>
-    <AgentDetailSection title={tr("프로젝트 제어", "Project controls")} fold={{ foldable: true, open, keepMounted: true, onToggle: () => setOpen(!open) }}>
+    <AgentDetailSection title={tr("프로젝트 제어", "Project controls")} className={BESIDE_TITLE_ON_PHONE} fold={{ foldable: true, open, keepMounted: true, onToggle: () => setOpen(!open) }}>
       <div className="grid min-w-0 grid-cols-1 gap-2 text-[13px] [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
           <select className={inputClass + " w-full sm:w-72"} aria-label={tr("일감 편집", "Edit item")} name="task" value={selection} disabled={busy} onChange={(e) => { select(e.target.value); show(""); }}>
@@ -64,6 +66,6 @@ export default function ProjectControls({ project, tr, connected, online, locked
         {dialog}
       </div>
     </AgentDetailSection>
-    {message && <span role="status" className="text-[13px] [overflow-wrap:anywhere]">{message}</span>}
+    {message && <span role="status" className="col-span-full text-[13px] [overflow-wrap:anywhere]">{message}</span>}
   </>;
 }

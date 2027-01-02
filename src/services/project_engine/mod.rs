@@ -4,7 +4,7 @@ pub mod decision;
 pub mod planner;
 pub mod retention;
 pub mod rules;
-mod tell;
+pub(crate) mod tell;
 pub mod tool;
 mod triage;
 pub mod work;

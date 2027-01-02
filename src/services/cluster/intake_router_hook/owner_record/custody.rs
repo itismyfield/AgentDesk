@@ -262,9 +262,6 @@ pub async fn promote(
         .bind(generation)
         .execute(&mut *tx)
         .await?;
-    if let Some(plan) = plan.as_ref() {
-        announce_on_tx(&mut tx, &id, plan, target, prior_generation, generation).await?;
-    }
     let head:Option<i64> = sqlx::query_scalar("SELECT id FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_state='held' ORDER BY id LIMIT 1")
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(&mut *tx).await?;
     if head != Some(delivery) {
@@ -295,38 +292,6 @@ pub async fn promote(
     }
     tx.commit().await?;
     Ok(true)
-}
-
-async fn announce_on_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &OwnerIdentity,
-    plan: &super::plan::Plan,
-    target: &str,
-    prior_generation: Option<i64>,
-    generation: i64,
-) -> Result<(), sqlx::Error> {
-    let unchanged = prior_generation == Some(generation);
-    if unchanged {
-        return Ok(());
-    }
-    let previous_home: Option<String> = sqlx::query_scalar("SELECT COALESCE(routing_notice->>'home',owner_instance_id) FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND generation<$3 ORDER BY generation DESC LIMIT 1")
-        .bind(id.provider()).bind(id.raw_channel_id()).bind(generation).fetch_optional(&mut **tx).await?;
-    super::event::reserve_on_tx(
-        tx,
-        id,
-        generation,
-        super::event::Description {
-            home: &plan.home,
-            home_label: &plan.home,
-            target_label: target,
-            new_session: false,
-            home_changed: target == plan.home
-                && previous_home.is_some_and(|home| home != plan.home),
-            bot: super::event::BOT,
-        },
-    )
-    .await?;
-    Ok(())
 }
 
 async fn retire_open_on_tx(

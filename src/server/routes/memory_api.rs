@@ -57,6 +57,8 @@ pub struct RecallBody {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct RememberBody {
+    #[serde(rename = "agentId")]
+    pub agent_id: Option<String>,
     pub content: String,
     pub topic: String,
     #[serde(rename = "type")]
@@ -145,6 +147,11 @@ pub async fn memory_remember(
 }
 
 fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
+    if body.agent_id.as_deref().is_some_and(|id| id != "default") {
+        return Some(
+            "agentId must be default for shared writes or omitted for private writes".into(),
+        );
+    }
     let global = body.global.unwrap_or(false);
     let workspace = trimmed_nonempty(body.workspace.as_deref());
     if global && workspace.is_some() {
@@ -370,6 +377,7 @@ async fn memento_remember(body: &RememberBody) -> Result<(), String> {
     let memento = crate::services::memory::MementoBackend::new(settings);
 
     let request = MementoRememberRequest {
+        agent_id: body.agent_id.clone(),
         content: body.content.trim().to_string(),
         topic: body.topic.trim().to_string(),
         kind: body.kind.trim().to_string(),

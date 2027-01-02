@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::ChoiceRequest;
+use crate::services::agent_protocol::choice::SurveyAnswer;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -15,6 +16,7 @@ pub(crate) const DELIVERY_TTL: Duration = Duration::from_secs(60 * 60);
 pub(crate) const LEDGER_RETENTION: Duration = Duration::from_secs(2 * 60 * 60);
 
 pub(crate) const QUESTION: &str = "x-agentdesk-permission-id";
+pub(crate) const WRITTEN_ANSWERS: &str = "x-agentdesk-written-answers";
 pub(crate) const LIFETIME: u64 = 86390;
 
 pub(crate) fn decision(allow: bool) -> Value {
@@ -62,7 +64,7 @@ fn joins_ambiguously(labels: &[&str]) -> bool {
     false
 }
 
-pub(crate) fn survey(input: &Value) -> Option<Vec<ChoiceRequest>> {
+pub(crate) fn survey(input: &Value, writes: bool) -> Option<Vec<ChoiceRequest>> {
     let asked = input["questions"].as_array()?;
     if !(1..=4).contains(&asked.len()) {
         return None;
@@ -72,13 +74,17 @@ pub(crate) fn survey(input: &Value) -> Option<Vec<ChoiceRequest>> {
     let mut longest = Vec::new();
     for q in asked {
         let title = q["question"].as_str().filter(|t| !t.trim().is_empty())?;
-        let question = ChoiceRequest::question(q, "options", "label", None)?;
+        let mut question = ChoiceRequest::question(q, "options", "label", None)?;
         let ChoiceRequest::Question {
-            options, multiple, ..
-        } = &question
+            options,
+            multiple,
+            written,
+            ..
+        } = &mut question
         else {
             return None;
         };
+        *written = writes;
         let labels: Vec<&str> = options.iter().map(|(label, _)| label.as_str()).collect();
         let distinct = labels.iter().collect::<HashSet<_>>().len() == labels.len();
         if !titles.insert(title) || !distinct || *multiple && joins_ambiguously(&labels) {
@@ -92,8 +98,12 @@ pub(crate) fn survey(input: &Value) -> Option<Vec<ChoiceRequest>> {
         });
         questions.push(question);
     }
-    let signed = json!({"selected":wire(json!(longest)),"proof":"0".repeat(64)});
-    (signed.to_string().len() <= RESPONSE_BYTES).then_some(questions)
+    fits(json!(longest)).then_some(questions)
+}
+
+pub fn fits(picked: Value) -> bool {
+    let signed = json!({"selected":wire(picked),"proof":"0".repeat(64)});
+    signed.to_string().len() <= RESPONSE_BYTES
 }
 
 pub(crate) fn wire(mut picked: Value) -> Value {
@@ -104,8 +114,9 @@ pub(crate) fn wire(mut picked: Value) -> Value {
 }
 
 pub(crate) fn selection(input: &Value, selected: Value) -> Option<Value> {
-    let questions = survey(input)?;
-    let picked: Vec<Vec<String>> = if questions.len() == 1 && selected[0].is_string() {
+    let questions = survey(input, true)?;
+    let bare = selected.is_object() || selected[0].is_string();
+    let picked: Vec<SurveyAnswer> = if questions.len() == 1 && bare {
         vec![serde_json::from_value(selected).ok()?]
     } else {
         serde_json::from_value(selected).ok()?
@@ -114,14 +125,14 @@ pub(crate) fn selection(input: &Value, selected: Value) -> Option<Value> {
         return None;
     }
     let mut answers = serde_json::Map::new();
-    for (question, labels) in questions.iter().zip(picked) {
+    for (question, answer) in questions.iter().zip(picked) {
         let ChoiceRequest::Question { title, .. } = question else {
             return None;
         };
-        if !question.accepts(&labels) {
+        if !question.accepts(&answer) {
             return None;
         }
-        answers.insert(title.clone(), labels.join(", ").into());
+        answers.insert(title.clone(), answer.text().into());
     }
     let mut updated = input.clone();
     updated["answers"] = answers.into();

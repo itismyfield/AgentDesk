@@ -31,7 +31,9 @@ async fn inline_media_recorded_planner_progress_prevents_duplicate_delivery() {
 #[cfg(unix)]
 #[tokio::test]
 async fn inline_media_model_refusal_leaves_a_resumable_fresh_session() {
-    recorded_budget("config").await;
+    for mode in ["config", "unavailable"] {
+        recorded_budget(mode).await;
+    }
 }
 
 #[cfg(unix)]
@@ -86,8 +88,9 @@ for line in sys.stdin:
         continue
     elif method == "session/new":
         session = "7c9e6679-7425-40de-944b-e07fc1f90ae8"
+        models = [dict(value="default")] if mode == "unavailable" else [dict(value="default"), dict(value="flash")]
         result = dict(sessionId=session, configOptions=[dict(id="model", type="select",
-            currentValue="default", options=[dict(value="default"), dict(value="flash")])])
+            currentValue="default", options=models)])
     else:
         assert method == "session/prompt" and frame["params"]["sessionId"] == session
         assert frame["params"]["prompt"][0]["text"] == "original"
@@ -151,7 +154,7 @@ for line in sys.stdin:
     let mut request = relay.request(None);
     let quota = mode.starts_with("quota");
     request.resume = (!quota && mode != "safety").then_some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
-    if mode == "config" {
+    if matches!(mode, "config" | "unavailable") {
         use crate::services::agy_acp::relay::launch::{PromptFailure, prompt_recorded};
         let epoch = gate.acquired();
         let mut seen = Observation {
@@ -160,8 +163,13 @@ for line in sys.stdin:
         };
         request.model = Some("flash");
         let failure = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen).await;
+        let expected = if mode == "config" {
+            "config refused"
+        } else {
+            "'flash' is unavailable"
+        };
         assert!(
-            matches!(&failure, Err(PromptFailure::Held(why)) if why.contains("config refused")),
+            matches!(&failure, Err(PromptFailure::Held(why)) if why.contains(expected)),
             "{failure:?}"
         );
         relay.reattach();

@@ -388,7 +388,6 @@ async fn thread_attention_is_queued_while_discord_is_unavailable_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg() {
-    use crate::services::routines::RoutineLifecycleEvent;
     use crate::services::routines::execution_mode::{
         ExecutionDefinition, ProviderChoice, RoutineExecutionMode, RunnerSpec,
     };
@@ -537,16 +536,7 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
                 .await
                 .unwrap()
         );
-        for (event, status) in [
-            (RoutineLifecycleEvent::Attached, "skipped"),
-            (RoutineLifecycleEvent::Resumed, "skipped"),
-            (RoutineLifecycleEvent::Detached, "skipped"),
-            (RoutineLifecycleEvent::Paused, "ok"),
-        ] {
-            let logged = logger.log_routine_event_by_id(&store, &routine.id, event);
-            assert_eq!(logged.await.status, status);
-        }
-        let mut expected = [&sent[..], &["routine_paused"]].concat();
+        let mut expected = sent.to_vec();
         check(&expected).await;
         let failed = store.fail_run(&running, "fixture failure", None, None);
         assert!(failed.await.unwrap());

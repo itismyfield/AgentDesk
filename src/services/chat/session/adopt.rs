@@ -183,7 +183,7 @@ async fn place(
         ThreadOpen::Session,
     )
     .await
-    .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
+    .map_err(|(_, error)| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {
         shared,
         io,

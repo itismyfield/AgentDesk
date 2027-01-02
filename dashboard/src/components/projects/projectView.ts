@@ -48,7 +48,7 @@ export function projectState(project: Project, tr: Tr): StateLabel {
 
 export const progressOf = (project: Project) => (project.counts.total && !unconfirmed(project) ? project.counts.done / project.counts.total : 0);
 
-export function countsLine(project: Project, tr: Tr): string {
+export function countsLine(project: Project, tr: Tr, brief = false): string {
   const { counts } = project;
   return [
     !unconfirmed(project) && tr(`${counts.total}개 중 ${counts.done}개 끝남`, `${counts.done} of ${counts.total} done`),
@@ -56,7 +56,7 @@ export function countsLine(project: Project, tr: Tr): string {
     counts.active > 0 && tr(`진행 중 ${counts.active}`, `${counts.active} running`),
     counts.pending > 0 && tr(`기다림 ${counts.pending}`, `${counts.pending} waiting`),
     counts.todo > 0 && tr(`시작 전 ${counts.todo}`, `${counts.todo} to start`),
-  ].filter(Boolean).join(" · ");
+  ].filter(Boolean).slice(0, brief ? 1 : undefined).join(" · ");
 }
 
 export const itemNumber = (item: Pick<ProjectItem, "issue">) => (item.issue ? `#${item.issue.number}` : null);
@@ -124,7 +124,7 @@ const PHASE_LABELS: Record<string, [DotTone, string, string]> = {
   designing: ["info", "설계 중", "Designing"],
   reviewing: ["info", "리뷰 중", "In review"],
   checking: ["info", "자동 검사 중", "Checking"],
-  merging: ["info", "합치는 중", "Merging"],
+  merging: ["info", "머지하는 중", "Merging"],
   landing: ["info", "PR 여는 중", "Opening PR"],
   deploy: ["neutral", "배포 기다림", "Awaiting deployment"],
   verifying: ["info", "배포 뒤 확인 중", "Verifying deployment"],

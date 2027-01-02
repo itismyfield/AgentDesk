@@ -191,6 +191,12 @@ pub async fn start_owner_front(
             owner.hold_before_submit("refusal_not_posted").await;
             return Err(held(Cause::FrontChanged, "refusal_not_posted"));
         }
+        IntakeAdmission::ReplayDeferred(_) => {
+            let reason = NoKey::new(Cause::CustodyRetry, "owner_front_not_admitted");
+            owner.hold_before_submit_refusal(reason.clone()).await;
+            release.arm("queued_route_released");
+            return Err(Failure::veto(reason));
+        }
         _ => {
             owner.hold_before_submit("owner_front_not_admitted").await;
             release.arm("queued_route_released");

@@ -2228,7 +2228,7 @@ async fn chosen_work_folder(nodes: Value) {
 }
 
 #[tokio::test]
-async fn a_finished_tree_with_unsaved_work_is_kept_told_once_and_comes_back_pg() {
+async fn a_finished_tree_goes_once_a_branch_keeps_its_work_and_comes_back_pg() {
     use crate::services::maintenance::jobs::worktree_orphan_sweep::run as sweep;
     use world::git;
 
@@ -2253,33 +2253,27 @@ async fn a_finished_tree_with_unsaved_work_is_kept_told_once_and_comes_back_pg()
     world
         .until(&turn.run(), "run", |run| run["state"] == "settled")
         .await;
-    let notices = async |world: &World| -> Vec<(String, String)> {
-        sqlx::query_as(
-            "SELECT target, content FROM message_outbox WHERE reason_code='worktree_kept'",
-        )
-        .fetch_all(&world.site.pool)
-        .await
-        .unwrap()
-    };
     for _ in 0..2 {
         sweep(world.site.pool.clone()).await.unwrap();
         assert!(path.join("draft").is_file());
     }
-    let told = notices(&world).await;
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0].0, "channel:4242");
-    assert!(told[0].1.contains("커밋하지 않은 변경") && told[0].1.lines().count() == 1);
+    let kept = "SELECT (SELECT count(*) FROM project_events WHERE kind = 'worktree_kept'),
+                       (SELECT count(*) FROM message_outbox)";
+    let kept: (i64, i64) = sqlx::query_as(kept)
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, (1, 0));
 
     git(&tree, "add draft");
     git(&tree, "commit -m draft");
     let head = git(&tree, "rev-parse HEAD");
-    sqlx::query("DELETE FROM message_outbox WHERE reason_code='worktree_kept'")
-        .execute(&world.site.pool)
-        .await
-        .unwrap();
+    let branch = git(&tree, "symbolic-ref --short HEAD");
+    git(&tree, "checkout --detach");
+    git(&tree, &format!("branch -D {branch}"));
     sweep(world.site.pool.clone()).await.unwrap();
-    assert!(path.is_dir() && notices(&world).await.is_empty());
-    git(&tree, "update-ref refs/remotes/origin/fix HEAD");
+    assert!(path.is_dir(), "no branch keeps this commit");
+    git(&tree, &format!("checkout -b {branch}"));
     sweep(world.site.pool.clone()).await.unwrap();
     assert!(!path.exists());
 
@@ -3157,7 +3151,8 @@ async fn project_login_wait_tells_each_project_per_outage_once_without_account_d
     service.switch_account("fixture").await.unwrap();
     world.project("code", thread()).await;
     world.add("code", "fix", "초안").await;
-    let config = crate::config::snapshot().unwrap();
+    let mut config = (*crate::config::snapshot().unwrap()).clone();
+    config.cluster.api_base_url = Some("https://desk.example.com".into());
     world.add("code", "later", "초안").await;
     for _ in 0..5 {
         tick_engine(&world, Some(world.bots()))
@@ -3185,6 +3180,14 @@ async fn project_login_wait_tells_each_project_per_outage_once_without_account_d
     for id in &ids {
         assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
     }
+    let links: Option<Value> = sqlx::query_scalar(
+        "SELECT session_notice->'links' FROM message_outbox WHERE reason_code = 'project_login'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let page = "https://desk.example.com/projects?id=code";
+    assert_eq!(links, Some(json!([["프로젝트 보기", page]])));
     let later = world.site.get("/projects/code/items/later").await["item"].take();
     assert_eq!(later["pending"]["reason"], "provider_login");
     assert!(world.runs(&later).await.is_empty());
