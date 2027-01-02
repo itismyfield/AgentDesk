@@ -1,11 +1,9 @@
 use crate::domain::ids::ChannelId;
 use crate::domain::memory::MemoryBackendKind;
-use crate::domain::tool_summary::redact_token_prefixes;
-use crate::domain::tool_text::redact_bearer_tokens;
 use crate::services::channel_roles::config_projection::channel_name;
 use crate::services::channel_roles::{SettingsChannel, resolve_role_binding, resolve_workspace};
 use crate::services::memory::{MementoBackend, MementoRuntimeConfig, resolve_memento_agent_id};
-use crate::utils::redact::redact_known_secrets;
+use adk_base::redact::redact_text as redact;
 use std::time::Duration;
 
 use axum::{Json, extract::State, http::StatusCode};
@@ -241,8 +239,6 @@ async fn memento_recall(state: &AppState, body: RecallBody) -> Reply {
 }
 
 fn recall_fragment(row: &Value) -> Result<Value, StatusCode> {
-    let redact =
-        |value: &str| redact_token_prefixes(&redact_bearer_tokens(&redact_known_secrets(value)));
     let text = |key: &str| row[key].as_str().map(redact);
     let content = text("content").ok_or(StatusCode::BAD_GATEWAY)?;
     let keywords: Vec<_> = row["keywords"]

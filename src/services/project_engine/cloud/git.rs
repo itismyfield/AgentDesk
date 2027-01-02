@@ -285,16 +285,19 @@ impl Git {
             "새 결과 커밋이 없어요."
         );
         let raw = self.read(&["cat-file", "commit", commit])?;
-        let header = raw
+        let (header, _) = raw
             .split_once("\n\n")
-            .context("결과 커밋을 읽지 못했어요.")?
-            .0;
+            .context("결과 커밋을 읽지 못했어요.")?;
         let parents = header
             .lines()
             .filter_map(|line| line.strip_prefix("parent "));
         ensure!(
             parents.eq([base]),
             "기준과 다른 커밋이거나 결과가 하나가 아니에요."
+        );
+        ensure!(
+            !work::holds_secret_value(&raw),
+            "클라우드 결과에 비밀값이 있어요."
         );
         Ok(())
     }
@@ -360,11 +363,6 @@ impl Git {
         ensure!(
             !change.contains('\0') && !work::holds_secret_value(&added),
             "클라우드 결과에 비밀값이 있거나 내용을 확인할 수 없어요."
-        );
-        let raw = self.read(&["cat-file", "commit", commit])?;
-        ensure!(
-            !work::holds_secret_value(&raw),
-            "클라우드 결과에 비밀값이 있어요."
         );
         Ok(())
     }
