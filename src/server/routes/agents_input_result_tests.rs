@@ -936,6 +936,17 @@ async fn routine_starts_on_standby_and_rejects_a_replaced_owner_pg() {
         .unwrap();
     current.start_agent_turn(&target, request()).await.unwrap();
     assert_eq!(queue_texts(&shared, channel).await, ["routine input"]);
+    let claude = crate::domain::provider::ProviderKind::Claude;
+    crate::db::agents::channel_ai(&pool, channel, channel, &claude, None)
+        .await
+        .unwrap();
+    shared.settings.write().await.allowed_channel_ids = vec![channel + 1];
+    let chosen = current.input_target("claude", channel, false).await;
+    assert!(
+        chosen.is_ok(),
+        "the chosen AI's only bot: {:?}",
+        chosen.err()
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -1487,11 +1498,14 @@ async fn remote_delegation(stop: bool) {
         };
         let bundle = files::validate_attachment_bundle_v1(bundle, &identity).unwrap();
         let reference = files::store::put_checked(&pool, &bundle).await.unwrap();
-        let (name, secret) = crate::services::chat::local_api::human_press();
+        use crate::services::chat::local_api::{HUMAN_PRESS, human_press};
         for pressed in [false, true] {
             let mut headers = axum::http::HeaderMap::new();
             if pressed {
-                headers.insert(name, secret.parse().unwrap());
+                headers.insert(
+                    HUMAN_PRESS,
+                    human_press(chrono::Utc::now()).parse().unwrap(),
+                );
             }
             let body = json!({
                 "from_agent_id":"work", "requester_channel_id":"7340822", "delegation":true,

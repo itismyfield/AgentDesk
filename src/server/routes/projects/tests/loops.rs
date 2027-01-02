@@ -2083,6 +2083,163 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
 }
 
 #[tokio::test]
+async fn a_chosen_work_folder_is_waited_for_and_used_to_the_end_pg() {
+    for nodes in [json!([]), json!(["here"])] {
+        chosen_work_folder(nodes).await;
+    }
+}
+
+async fn chosen_work_folder(nodes: Value) {
+    use crate::services::maintenance::jobs::worktree_orphan_sweep::run as sweep;
+    use world::git;
+
+    let disk = tempfile::tempdir().unwrap();
+    let place = disk.path().canonicalize().unwrap().join("trees");
+    let chosen = json!({"here": place});
+    let mut world = World::with(|s| {
+        s["workspaces"]["lab"]["worktree_dirs"] = chosen;
+        s["workspaces"]["lab"]["nodes"] = nodes;
+    })
+    .await;
+    let repo = world.repository();
+    world.channels(json!({"codex":"4343"})).await;
+    let judged = |body: &mut Value| {
+        world::commits(body);
+        body["pipeline"]["roles"]["reviewer"] = json!([claude()]);
+        body["pipeline"]["stages"][1] = json!({
+            "id": "check", "name": "심사", "judges": "make", "criteria": "acceptance",
+            "run": {"agent": "reviewer", "brief": "완료 기준을 확인한다"}});
+    };
+    world.shaped("code", codex(), judged).await;
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let item = world.waits("code", "fix", "work_disk").await;
+    assert_eq!(item["pending"]["text"], "외장 디스크를 기다려요");
+    let status = world.site.get("/projects/code/status").await;
+    assert_eq!(
+        status["items"][0]["blocked_reason"],
+        "외장 디스크를 기다려요"
+    );
+    let inside = world.tools.path().join("worktrees");
+    assert!(world.quiet() && !place.exists() && !inside.exists());
+    assert_eq!(world.runs(&item).await[0]["state"], "reserved");
+
+    std::fs::create_dir(&place).unwrap();
+    let turn = world.turn().await;
+    let tree = turn.session.as_ref().unwrap().cwd.clone().unwrap();
+    let name = format!("project-{}", item["uid"].as_str().unwrap());
+    assert_eq!(std::path::Path::new(&tree), place.join("repo").join(&name));
+    git(world.tools.path().join("repo"), "worktree prune");
+    assert!(crate::services::git::is_managed_worktree_path(&tree));
+
+    let mut moved = (*world.site.config).clone();
+    let dirs = &mut moved.workspaces.get_mut("lab").unwrap().worktree_dirs;
+    dirs.insert("here".into(), disk.path().display().to_string());
+    install(moved);
+    git(&tree, "commit --allow-empty -m work");
+    let mut report = world::built();
+    report["outputs"]["commit"] = json!(git(&tree, "rev-parse HEAD"));
+    world.report(&turn, report).await;
+    let review = world.turn().await;
+    let reviewed = review.session.as_ref().unwrap().cwd.clone().unwrap();
+    assert_eq!(
+        std::path::Path::new(&reviewed),
+        place.join("repo").join(format!("{name}-review-check"))
+    );
+    git(&tree, "update-ref refs/remotes/origin/work HEAD");
+    sweep(world.site.pool.clone()).await.unwrap();
+    let passed = json!({"status":"ok","criteria":[{"id":"done","pass":true,"reason":"됩니다"}]});
+    world.report(&review, passed).await;
+    world.status("code", "fix", "done").await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, agent_id, provider, thread_channel_id, status)
+         VALUES ('open', 'lab-agent', 'codex', $1, 'idle')",
+    )
+    .bind(turn.channel.to_string())
+    .execute(&world.site.pool)
+    .await
+    .unwrap();
+    sweep(world.site.pool.clone()).await.unwrap();
+    assert!(std::path::Path::new(&tree).is_dir() && std::path::Path::new(&reviewed).is_dir());
+    sqlx::query("UPDATE sessions SET status='disconnected' WHERE session_key='open'")
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    sweep(world.site.pool.clone()).await.unwrap();
+    assert!(!std::path::Path::new(&tree).exists() && !std::path::Path::new(&reviewed).exists());
+    assert!(place.is_dir());
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_finished_tree_with_unsaved_work_is_kept_told_once_and_comes_back_pg() {
+    use crate::services::maintenance::jobs::worktree_orphan_sweep::run as sweep;
+    use world::git;
+
+    let mut world = World::open().await;
+    let repo = world.repository();
+    world.shaped("code", thread(), world::commits).await;
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let turn = world.turn().await;
+    world
+        .until(&turn.run(), "run", |run| run["state"] == "started")
+        .await;
+    let tree = turn.session.as_ref().unwrap().cwd.clone().unwrap();
+    let path = std::path::Path::new(&tree);
+    let root = world.tools.path().canonicalize().unwrap();
+    assert!(path.starts_with(root.join("worktrees/repo")));
+    std::fs::write(path.join("draft"), "쓰던 글").unwrap();
+    let actions = "/projects/code/items/fix/actions";
+    let cancel = json!({"action": "cancel", "reason": "취소"});
+    world.site.done("POST", actions, cancel).await;
+    world.leave(&turn).await;
+    world
+        .until(&turn.run(), "run", |run| run["state"] == "settled")
+        .await;
+    let notices = async |world: &World| -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT target, content FROM message_outbox WHERE reason_code='worktree_kept'",
+        )
+        .fetch_all(&world.site.pool)
+        .await
+        .unwrap()
+    };
+    for _ in 0..2 {
+        sweep(world.site.pool.clone()).await.unwrap();
+        assert!(path.join("draft").is_file());
+    }
+    let told = notices(&world).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "channel:4242");
+    assert!(told[0].1.contains("커밋하지 않은 변경") && told[0].1.lines().count() == 1);
+
+    git(&tree, "add draft");
+    git(&tree, "commit -m draft");
+    let head = git(&tree, "rev-parse HEAD");
+    sqlx::query("DELETE FROM message_outbox WHERE reason_code='worktree_kept'")
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    sweep(world.site.pool.clone()).await.unwrap();
+    assert!(path.is_dir() && notices(&world).await.is_empty());
+    git(&tree, "update-ref refs/remotes/origin/fix HEAD");
+    sweep(world.site.pool.clone()).await.unwrap();
+    assert!(!path.exists());
+
+    let reopen = json!({"action": "reopen", "reason": "다시"});
+    world.site.done("POST", actions, reopen).await;
+    let again = world.turn().await;
+    let cwd = again.session.as_ref().unwrap().cwd.as_ref().unwrap();
+    assert_eq!(cwd, &tree);
+    assert_eq!(git(cwd, "rev-parse HEAD"), head);
+    assert!(path.join("draft").is_file());
+    drop(repo);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_branch_conflicting_with_main_resumes_in_its_writer_session_pg() {
     use crate::services::git::GitCommand;
     use world::git;
@@ -3980,6 +4137,60 @@ async fn repository_wait_tracks_the_mapping_and_starts_the_same_run_pg() {
     world.site.close().await;
 }
 
+#[tokio::test]
+async fn a_workspace_keeps_only_work_folders_its_computer_can_use_pg() {
+    let world = World::open().await;
+    let root = world.tools.path().canonicalize().unwrap();
+    let file = crate::config::config_path::config_path_in(&root);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    crate::config::save_to_path(&file, &world.site.config).unwrap();
+    let place = root.join("trees");
+    std::fs::create_dir(&place).unwrap();
+    std::os::unix::fs::symlink(&place, root.join("alias")).unwrap();
+    let path = "/workspaces/lab";
+    for (node, dir, why) in [
+        ("here", "trees".into(), "절대 경로"),
+        (
+            "here",
+            root.join("absent").display().to_string(),
+            "찾지 못했어요",
+        ),
+        ("here", root.join("alias").display().to_string(), "링크"),
+        ("here", "/".into(), "그 안에"),
+        ("away", place.display().to_string(), "물어보지 못했어요"),
+    ] {
+        let body = json!({"worktree_dirs": {node: dir}});
+        let refused = world.site.send("PATCH", path, body).await;
+        let refused = refused.refused(422, "worktree_dir_unusable");
+        assert!(
+            refused["error"].as_str().unwrap().contains(why),
+            "{refused}"
+        );
+    }
+    let body = json!({"worktree_dirs": {"here": place}});
+    let missing = world
+        .site
+        .send("PATCH", "/workspaces/none", body.clone())
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    let saved = world.site.done("PATCH", path, body).await;
+    assert_eq!(saved["worktree_dirs"], json!({"here": place}));
+    let listed = world.site.get("/workspaces").await;
+    assert_eq!(
+        listed["workspaces"][0]["worktree_dirs"],
+        json!({"here": place})
+    );
+    let written = crate::config::load_from_path(&file).unwrap();
+    assert_eq!(
+        written.workspaces["lab"].worktree_dirs["here"],
+        place.display().to_string()
+    );
+    let body = json!({"worktree_dirs": {"here": null}});
+    let cleared = world.site.done("PATCH", path, body).await;
+    assert_eq!(cleared["worktree_dirs"], json!({}));
+    world.site.close().await;
+}
+
 async fn computers(nodes: &[&str]) -> (World, Config) {
     let world = World::with(|s| {
         s["workspaces"]["lab"]["nodes"] = json!(nodes);
@@ -4095,7 +4306,9 @@ async fn an_agent_run_goes_to_the_computer_with_the_most_free_seats_pg() {
 async fn an_assigned_run_moves_once_when_its_computer_is_lost_before_the_start_pg() {
     use crate::db::projects::runs::consume_expected;
     let both = ["left", "right"];
-    let (mut world, config) = computers(&both).await;
+    let (mut world, mut config) = computers(&both).await;
+    config.workspaces.get_mut("lab").unwrap().worktree_dirs =
+        both.map(|node| (node.into(), format!("/{node}"))).into();
     world.add("code", "one", "초안").await;
     plan_with(&world, &config, &both).await;
     assert_eq!(placed(&world, &["one"]).await, [at("left")]);
@@ -4130,6 +4343,8 @@ async fn an_assigned_run_moves_once_when_its_computer_is_lost_before_the_start_p
     assert_eq!(after.len(), 1);
     assert_eq!(after[0]["id"], before[0]["id"]);
     assert_eq!(after[0]["node_id"], "right");
+    assert_eq!(before[0]["evidence"]["worktree_dir"], "/left");
+    assert_eq!(after[0]["evidence"]["worktree_dir"], "/right");
     assert_eq!(after[0]["state"], "started");
     assert!(after[0]["evidence"]["error"].is_null());
 

@@ -7,6 +7,7 @@ use super::error::Result;
 use super::events::record;
 use super::items::Item;
 use super::runs::{Open, ask_person, busy, change_open, close_down, open};
+use super::split;
 use super::waiting::{reconsider, validate, write_hold};
 use super::{
     Control, Project, Workspaces, conflict, find, fresh, invalid, items, lock, missing, overlaid,
@@ -148,7 +149,7 @@ impl Action {
         }
     }
 
-    fn apply(&self, open: &mut Open) -> Result<Vec<Uuid>> {
+    pub(super) fn apply(&self, open: &mut Open) -> Result<Vec<Uuid>> {
         open.project.editable()?;
         let started = open.item.pipeline_revision_id.is_some();
         match self {
@@ -168,7 +169,7 @@ impl Action {
                 return Ok(open.case.halt(true));
             }
             Self::Redo { stage, key, reason } => {
-                open.case.redo(stage, key, reason)?;
+                open.redo(stage, key, reason)?;
             }
             Self::Reopen { .. } if open.item.over() => {
                 let back = [ItemStatus::Draft, ItemStatus::Running];
@@ -208,7 +209,8 @@ pub async fn act_at<'a>(
     }
     let mut tx = pool.begin().await?;
     let uid = items::uid(&mut tx, project, item).await?;
-    let mut opened = open(&mut tx, uid, false, workspaces).await?;
+    let whole = matches!(action, Action::Cancel { .. });
+    let mut opened = open(&mut tx, uid, whole, workspaces).await?;
     opened.project.edit_at(&mut tx, false).await?;
     if let Some(version) = expected {
         let (revision, epoch, pipeline) = version.values();
@@ -234,7 +236,10 @@ pub async fn act_at<'a>(
         open.notes.push(("item_action", json!(action)));
         action.apply(open)
     };
-    let (cancel, plan) = change_open(&mut tx, &mut opened, actor, apply).await?;
+    let (mut cancel, plan) = change_open(&mut tx, &mut opened, actor, apply).await?;
+    if whole {
+        cancel.extend(split::cancel_rest(&mut tx, workspaces, &opened, action, actor).await?);
+    }
     if matches!(action, Action::Reopen { .. }) {
         let restored =
             |r: &&Run| r.ended(Outcome::Stopped) && r.revoked_at == Some(opened.case.now);

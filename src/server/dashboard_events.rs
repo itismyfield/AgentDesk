@@ -28,12 +28,30 @@ enum Hint {
     },
     Agent {
         working: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<Session>,
     },
     Turn {
         agent_id: Option<String>,
         channel_id: Option<String>,
         running: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<Tool>,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+struct Session {
+    key: String,
+    active: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Tool {
+    name: Option<String>,
+    started_at: Option<String>,
 }
 
 pub(super) fn spawn(pool: &PgPool, events: BroadcastTx) -> Arc<DashboardReads> {

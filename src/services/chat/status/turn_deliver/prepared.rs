@@ -144,11 +144,12 @@ impl HealthRegistry {
         writer: Option<&crate::services::imsg_reply::agy_input::WriterSelection>,
     ) -> Result<LivePorts, HumanInputError> {
         let shared = match thread {
-            Some(thread) => thread.shared.clone(),
-            None => resolve_direct_channel_shared(self, request.channel_id, &request.provider)
-                .await
-                .map_err(HumanInputError::RuntimeUnavailable)?,
-        };
+            Some(thread) => thread.input_runtime(),
+            None => {
+                resolve_direct_channel_shared(self, request.channel_id, &request.provider).await
+            }
+        }
+        .map_err(HumanInputError::RuntimeUnavailable)?;
         authorize_on_shared(&shared, request.author_id).await?;
         let channel = request.channel_id.get();
         let logical_channel = thread.map_or(channel, ThreadTurnRuntime::parent_id);
