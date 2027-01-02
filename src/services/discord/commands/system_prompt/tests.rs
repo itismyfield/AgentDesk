@@ -171,10 +171,8 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
     );
     #[cfg(unix)]
     {
+        use crate::commands::cancel_backstop_tests::{ActionTransport, invoke_real_slash_action};
         use crate::domain::ids::{ChannelId, UserId};
-        use crate::services::chat::actions::cancel_backstop_tests::{
-            ActionTransport, invoke_real_slash_action,
-        };
         use crate::services::chat::terminal::relay_e2e::discord_mock;
         let agy = provider_session_prompts::SessionPrompt {
             provider: "antigravity".into(),

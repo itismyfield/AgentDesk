@@ -412,7 +412,7 @@ pub mod settings {
         })
     }
 
-    pub(in crate::services::chat) async fn save_auto_model_mode(
+    pub async fn save_auto_model_mode(
         data: &crate::services::chat::Data,
         channel: ChannelId,
         user: UserId,

@@ -8,7 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
-pub(crate) const UNCONFIRMED_NOTICE: &str = "보낸 글이 전달됐는지 확인하지 못했어요.";
+pub const UNCONFIRMED_NOTICE: &str = "보낸 글이 전달됐는지 확인하지 못했어요.";
 pub(crate) const NO_AUTO_RESEND: &str =
     "이미 시작한 일이 두 번 실행될 수 있어 자동으로 다시 보내지 않아요.";
 pub const HOST_CHANGE: &str = "대화를 시작한 컴퓨터와 지금 설정이 달라요. 관리자에게 이전 컴퓨터에서 대화를 끝낸 뒤 설정을 확인하고 다시 시작해 달라고 알려 주세요. 종료가 확인될 때까지 연결을 유지해 주세요.";

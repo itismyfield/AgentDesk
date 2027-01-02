@@ -396,12 +396,19 @@ async fn actual_slash_clear_and_restarted_runtime_produce_fresh_launch_argv_pg()
     let shared = shared_for(&rig);
     let name = rig.channel.to_string();
     map_channel(&shared, channel, &name).await;
-    crate::services::chat::actions::cancel_backstop_tests::slash_clear_for_test(
-        shared.clone(),
-        ProviderKind::Claude,
-        channel,
-    )
-    .await;
+    let data = crate::services::chat::Data {
+        shared: shared.clone(),
+        token: String::new(),
+        provider: ProviderKind::Claude,
+    };
+    let http = std::sync::Arc::new(poise::serenity_prelude::Http::new(""));
+    let io = crate::services::chat::outbound::channel::turn_io(&http);
+    let cleared = crate::services::chat::actions::ClearCommand::Slash(60163003)
+        .clear_all(&io, &data, channel, 42.into(), false)
+        .await
+        .unwrap();
+    assert!(cleared.reply().contains("초기화"));
+    drop(data);
     assert!(shared.core.lock().await.sessions[&channel].cleared);
     drop(shared);
     dedupe::binding_events::forget_channel_for_tests(rig.channel);

@@ -11,10 +11,11 @@ use crate::services::chat::queue::mailbox_enqueue_observed_intervention as obser
 use crate::services::chat::shared_state::catch_up_retry::CatchUpRetryState;
 use crate::services::chat::{self, MailboxEnqueueOutcome, SharedData};
 use crate::services::turn_orchestrator::{ClaimObservation, EnqueueRefusalReason};
+#[cfg(test)]
 #[path = "frontier_sweep_tests/dispatch_retirement_tests.rs"]
 mod dispatch_retirement_tests;
 #[path = "frontier_sweep_tests/scanner_progress_tests.rs"]
-mod scanner_progress_tests;
+pub mod scanner_progress_tests;
 
 #[derive(Clone, Copy)]
 enum Hook {
@@ -660,6 +661,7 @@ async fn imessage_waits_only_for_its_own_history_and_is_admitted_once_pg() {
     db.drop().await;
 }
 
+#[cfg(test)]
 #[path = "frontier_sweep_tests/exhausted_recovery_tests"]
 pub(super) mod exhausted_recovery_tests {
     use super::super::super::clock::CatchUpClock;
