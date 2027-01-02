@@ -316,6 +316,7 @@ pub struct LedgerState {
     latest: Latest,
     excluded: Exclusions,
     settled_replay: HashMap<SourceId, Box<settlement::SettledReplayProof>>,
+    since_replay: Option<(SourceId, HashSet<UnitKey>)>,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
     resolved: HashMap<SourceId, (u64, Option<Box<BoundaryEvidence>>)>,
     violation: Option<String>,
@@ -376,7 +377,27 @@ impl LedgerState {
                     return;
                 }
             }
+            self.since_replay = Some((source.clone(), HashSet::new()));
             self.settled_replay.insert(source, proof);
+        }
+    }
+
+    pub(in crate::services::tui_o::store) fn in_replay_prefix(
+        &self,
+        source: &SourceId,
+        proof: &settlement::SettledReplayProof,
+        key: &UnitKey,
+    ) -> bool {
+        let logged = (self.settled_replay(source)).is_some_and(|last| std::ptr::eq(last, proof));
+        let later = (self.since_replay.as_ref())
+            .is_some_and(|(of, keys)| logged && of == source && keys.contains(key));
+        !later && (self.excluded(key).is_some() || self.latest_piece(key, 0).is_some())
+    }
+
+    fn note_unit(&mut self, key: &UnitKey) {
+        let known = self.excluded(key).is_some() || self.latest_piece(key, 0).is_some();
+        if !known && let Some((_, keys)) = &mut self.since_replay {
+            keys.insert(key.clone());
         }
     }
 
@@ -721,6 +742,7 @@ impl LedgerState {
                 reply_to,
             } => {
                 self.tool_cards.settle_membership(&unit_key);
+                self.note_unit(&unit_key);
                 if serial != self.next_serial || self.open_serial.is_some() {
                     self.violate(format!("prepared serial {serial} out of order"));
                 } else if anchor_id != self.anchor {
@@ -823,6 +845,7 @@ impl LedgerState {
                     self.tool_cards.settle_membership(&unit_key);
                     tool_cards::excluded(self, &unit_key);
                 }
+                self.note_unit(&unit_key);
                 self.record_exclusion(
                     unit_key,
                     exclusion_reason::ExclusionReason::from_owned(reason),

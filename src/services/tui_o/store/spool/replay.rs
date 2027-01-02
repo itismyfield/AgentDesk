@@ -1,4 +1,4 @@
-use crate::services::tui_o::shadow::capture::stat;
+use crate::services::tui_o::shadow::{UnitKey, capture::stat};
 use std::io::{Seek, SeekFrom};
 use std::ops::Range;
 
@@ -544,7 +544,7 @@ impl ChannelStore {
         &mut self,
         source: &SourceId,
         scope: ReplayScope,
-        mut allow_tail: impl FnMut(&SpoolFrame, u32, &LedgerState) -> bool,
+        mut allow_tail: impl FnMut(&SpoolFrame, u32, &dyn Fn(&UnitKey) -> bool) -> bool,
         mut visit: impl FnMut(SpoolFrame, u32, &LedgerState, bool),
     ) -> Result<bool, StoreError> {
         let replay = self.mutate(|store| {
@@ -561,6 +561,7 @@ impl ChannelStore {
             {
                 return Ok(None);
             }
+            let in_prefix = |key: &_| store.ledger.in_replay_prefix(source, proof, key);
             for segment in spool
                 .segments
                 .iter()
@@ -569,7 +570,7 @@ impl ChannelStore {
                 let mut independent = true;
                 segment.replay_tail(proof, |frame| {
                     if independent && frame.end() <= spool.cursor.captured_through {
-                        independent = allow_tail(&frame, segment.identity_version, &store.ledger);
+                        independent = allow_tail(&frame, segment.identity_version, &in_prefix);
                     }
                 })?;
                 if !independent {

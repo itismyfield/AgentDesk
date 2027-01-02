@@ -775,7 +775,7 @@ impl UnitDeriver {
         (channel_id, provider): (u64, ShadowProvider),
         record: &CapturedRecord,
         version: u32,
-        ledger: &crate::services::tui_o::store::ledger::LedgerState,
+        in_prefix: &dyn Fn(&UnitKey) -> bool,
     ) -> bool {
         let Ok(value) = serde_json::from_slice(&record.line) else {
             return false;
@@ -794,7 +794,7 @@ impl UnitDeriver {
                     native_key,
                     kind,
                 };
-                ledger.excluded(&key).is_none() && ledger.latest_piece(&key, 0).is_none()
+                !in_prefix(&key)
             })
     }
 
