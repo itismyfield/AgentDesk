@@ -2260,7 +2260,7 @@ mod joined_turn {
             target,
             session,
             input,
-            is_text_command,
+            (is_text_command, crate::services::chat::messenger::post_url),
         )
         .await
         .unwrap();

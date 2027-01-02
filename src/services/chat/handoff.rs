@@ -661,7 +661,7 @@ fn sent_response(sent: ManualSend) -> Result<Value, AgentHandoffError> {
         ManualSend::BotUnavailable(..) => {
             return Err(AgentHandoffError::command_bot_not_configured());
         }
-        ManualSend::DiscordFailed(status, detail) => {
+        ManualSend::SendFailed(status, detail) => {
             let (status, detail) = (parse_health_status_code(status), detail.trim());
             return Err(if status == StatusCode::CONFLICT {
                 AgentHandoffError::upstream(status, json!({"ok": false, "error": detail}))
@@ -761,8 +761,7 @@ mod tests {
     fn discord_failure_maps_to_bad_gateway_with_status_when_available() {
         let detail = r#"HTTP 403 {"message":"Missing Permissions"}"#;
         for status in ["422 Unprocessable Entity", "500 Internal Server Error"] {
-            let error =
-                sent_response(ManualSend::DiscordFailed(status, detail.into())).unwrap_err();
+            let error = sent_response(ManualSend::SendFailed(status, detail.into())).unwrap_err();
             assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
             assert_eq!(
                 error.body(),
@@ -771,7 +770,7 @@ mod tests {
             assert_eq!(error.one_line(), "Discord send failed: HTTP 403");
         }
         let reason = "delivery ID already bound to another plan";
-        let conflict = ManualSend::DiscordFailed("409 Conflict", reason.into());
+        let conflict = ManualSend::SendFailed("409 Conflict", reason.into());
         let error = sent_response(conflict).unwrap_err();
         assert_eq!(error.status(), StatusCode::CONFLICT);
         assert_eq!(error.body(), json!({"ok":false,"error":reason}));
