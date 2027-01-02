@@ -2180,6 +2180,11 @@ fn agy_answer_after_restart_reaches_discord_once_pg() {
     restarted_turns(Restart::AgyQuestion);
 }
 
+#[test]
+fn agy_acp_answered_steered_input_skips_resend_on_later_stop_pg() {
+    restarted_turns(Restart::AgyAnsweredThenStop);
+}
+
 use joined_turn::screen_turn_takes_people;
 pub(crate) use joined_turn::{Busy, send_people, switch_ai, wait_behind};
 
@@ -2646,6 +2651,7 @@ enum Restart {
     Synthetic,
     Stop(Dialect, Generation, bool, bool, bool),
     CancelledFirst(Generation),
+    AgyAnsweredThenStop,
     Join(Dialect, Busy),
     Sweep,
     Adopt,
@@ -2749,12 +2755,14 @@ fn restarted_turns(restart: Restart) {
         );
         let woken = matches!(restart, Restart::Woken);
         let synthetic = matches!(restart, Restart::Synthetic);
+        let answered_then_stop = matches!(restart, Restart::AgyAnsweredThenStop);
         let stop = match restart {
             Restart::Synthetic => Some((Generation::Quiet, true, false)),
             Restart::Stop(_, generation, replace, leaving, _) => {
                 Some((generation, replace, leaving))
             }
             Restart::CancelledFirst(generation) => Some((generation, true, false)),
+            Restart::AgyAnsweredThenStop => Some((Generation::Partial, false, false)),
             _ => None,
         };
         let cancelled_first = matches!(restart, Restart::CancelledFirst(_));
@@ -2773,7 +2781,8 @@ fn restarted_turns(restart: Restart) {
                 + 2 * u64::from(replace)
                 + 16 * u64::from(leaving || cancelled_first)
                 + 32 * dialect as u64
-                + 128 * u64::from(errored);
+                + 128 * u64::from(errored)
+                + 256 * u64::from(answered_then_stop);
             stream.relay.key.id = NonZeroU64::new(if synthetic {
                 9_100_000_000_000_009_001
             } else {
@@ -3143,6 +3152,23 @@ fn restarted_turns(restart: Restart) {
                 assert!(queued.unwrap().enqueued);
                 (message, None)
             };
+            let second = if answered_then_stop {
+                let second_id = routine + 1;
+                let second_body = "second followup";
+                let second_person = soft_input(
+                    second_id.into(),
+                    7.into(),
+                    second_body.into(),
+                    None,
+                    Some("discord"),
+                    None,
+                );
+                let queued = enqueue(&shared, &shared.provider, target, &second_person).await;
+                assert!(queued.unwrap().enqueued);
+                Some((second_id, second_body))
+            } else {
+                None
+            };
             let drop_routine = async |shared: &Arc<crate::services::chat::SharedData>| {
                 let cancelled = mailbox_cancel_queued_primary_message(
                     shared,
@@ -3216,6 +3242,18 @@ fn restarted_turns(restart: Restart) {
                         .reply(steer["id"].clone(), json!({"outcome":"injected"}))
                         .await;
                 }
+                let steer2 = if let Some((_, second_body)) = second {
+                    let frame = tokio::select! {
+                        biased;
+                        frame = agent.frame() => frame,
+                        (early, _) = &mut offer => panic!("second person was not steered: {early}"),
+                    };
+                    assert_eq!(frame["method"], "session/prompt");
+                    assert!(frame.to_string().contains(second_body), "{frame}");
+                    Some(frame)
+                } else {
+                    None
+                };
                 let (joined, held) = offer.await;
                 assert!(joined);
                 let mut waiting = vec![(routine, "routine".to_owned())];
@@ -3225,47 +3263,60 @@ fn restarted_turns(restart: Restart) {
                 assert_eq!(queue(&shared.mailbox(target)).await, waiting);
                 drop_routine(&shared).await;
                 agent.update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"})).await;
-                match generation {
-                    Generation::Quiet => (),
-                    Generation::Tool => {
-                        call["toolCallId"] = json!("new");
-                        agent.update(call).await;
-                    }
-                    Generation::Partial => agent.say("partial answer").await,
-                }
-                let cancelled = json!({"stopReason":"cancelled"});
-                if cancelled_first {
-                    agent.reply(steer["id"].clone(), cancelled.clone()).await;
-                    let source = (stream.relay.launch.dir(), stream.relay.launch.header(), key);
-                    let recorded = steering_outcome(source, message, Duration::from_secs(10)).await;
-                    assert!(!matches!(
-                        recorded.unwrap(),
-                        Steered::Silent | Steered::Absent
-                    ));
-                }
-                token.publish_cancel("explicit_stop");
-                assert_eq!(agent.frame().await["method"], "session/cancel");
-                if dialect == Dialect::Codex {
-                    write_stopped_rollout(root, &stream.relay, &steer, generation);
-                }
-                let error = json!({"code":-32603,"message":"Internal error"});
-                if dialect != Dialect::Agy && errored {
-                    agent.refuse(prompt, error).await;
-                } else if dialect != Dialect::Agy || cancelled_first {
-                    agent.reply(prompt, cancelled).await;
-                } else if replace {
-                    if errored {
-                        agent.refuse(prompt, error).await;
-                    } else {
-                        agent.reply(prompt, cancelled.clone()).await;
-                    }
-                    agent.reply(steer["id"].clone(), cancelled).await;
+                if let Some(steer2) = steer2 {
+                    agent.end(prompt).await;
+                    agent.say("first joined answer").await;
+                    agent.end(steer["id"].as_u64().unwrap()).await;
+                    agent.say("partial answer").await;
+                    token.publish_cancel("explicit_stop");
+                    assert_eq!(agent.frame().await["method"], "session/cancel");
+                    agent
+                        .reply(steer2["id"].clone(), json!({"stopReason":"cancelled"}))
+                        .await;
                 } else {
-                    agent.reply(steer["id"].clone(), cancelled).await;
-                    if errored {
+                    match generation {
+                        Generation::Quiet => (),
+                        Generation::Tool => {
+                            call["toolCallId"] = json!("new");
+                            agent.update(call).await;
+                        }
+                        Generation::Partial => agent.say("partial answer").await,
+                    }
+                    let cancelled = json!({"stopReason":"cancelled"});
+                    if cancelled_first {
+                        agent.reply(steer["id"].clone(), cancelled.clone()).await;
+                        let source = (stream.relay.launch.dir(), stream.relay.launch.header(), key);
+                        let recorded =
+                            steering_outcome(source, message, Duration::from_secs(10)).await;
+                        assert!(!matches!(
+                            recorded.unwrap(),
+                            Steered::Silent | Steered::Absent
+                        ));
+                    }
+                    token.publish_cancel("explicit_stop");
+                    assert_eq!(agent.frame().await["method"], "session/cancel");
+                    if dialect == Dialect::Codex {
+                        write_stopped_rollout(root, &stream.relay, &steer, generation);
+                    }
+                    let error = json!({"code":-32603,"message":"Internal error"});
+                    if dialect != Dialect::Agy && errored {
                         agent.refuse(prompt, error).await;
+                    } else if dialect != Dialect::Agy || cancelled_first {
+                        agent.reply(prompt, cancelled).await;
+                    } else if replace {
+                        if errored {
+                            agent.refuse(prompt, error).await;
+                        } else {
+                            agent.reply(prompt, cancelled.clone()).await;
+                        }
+                        agent.reply(steer["id"].clone(), cancelled).await;
                     } else {
-                        agent.end(prompt).await;
+                        agent.reply(steer["id"].clone(), cancelled).await;
+                        if errored {
+                            agent.refuse(prompt, error).await;
+                        } else {
+                            agent.end(prompt).await;
+                        }
                     }
                 }
                 held
@@ -3334,12 +3385,16 @@ fn restarted_turns(restart: Restart) {
                 reconcile().await;
                 if crashed_before_removal {
                     drop_routine(&shared).await;
-                    let front = grant_stalled_for_tests(mailbox.clone(), channel).await;
-                    let front = front.unwrap();
-                    assert_eq!(front.1.message_id, message);
-                    (owner_input::drive(&shared, target).handoff)(front)
-                        .await
-                        .unwrap();
+                    for expected in std::iter::once(message).chain(second.map(|(id, _)| id)) {
+                        let Some(front) = grant_stalled_for_tests(mailbox.clone(), channel).await
+                        else {
+                            break;
+                        };
+                        assert_eq!(front.1.message_id, expected);
+                        (owner_input::drive(&shared, target).handoff)(front)
+                            .await
+                            .unwrap();
+                    }
                 }
                 if pass == 0 && returned {
                     assert_eq!(
@@ -3398,7 +3453,7 @@ fn restarted_turns(restart: Restart) {
                 assert_eq!(steered, usize::from(dialect != Dialect::Agy));
                 assert_eq!(
                     prompts.len() + steered,
-                    2 + usize::from(returned),
+                    2 + usize::from(returned) + usize::from(second.is_some()),
                     "{prompts:?}"
                 );
                 if returned {
@@ -3426,9 +3481,13 @@ fn restarted_turns(restart: Restart) {
                     .collect();
                 assert_eq!(notices.len(), usize::from(!returned), "{posts:?}");
                 if let Some(notice) = notices.first() {
+                    let (expected_message, expected_body) = second.unwrap_or((message, body));
                     let card: Value =
                         serde_json::from_str(notice.splitn(3, ' ').nth(2).unwrap()).unwrap();
-                    assert_eq!(card["message_reference"]["message_id"], message.to_string());
+                    assert_eq!(
+                        card["message_reference"]["message_id"],
+                        expected_message.to_string()
+                    );
                     let buttons = crate::services::chat::button_cards::fixtures::buttons(&card);
                     assert!(
                         buttons.iter().any(|(label, id, disabled)| {
@@ -3436,8 +3495,13 @@ fn restarted_turns(restart: Restart) {
                         }),
                         "{card}"
                     );
-                    assert!(notice.contains(body), "{notice}");
+                    assert!(notice.contains(expected_body), "{notice}");
                 }
+            }
+            if let Some((second_id, _)) = second {
+                assert!(recorded.output.answered_inputs.contains(&key.id.get()));
+                assert!(recorded.output.answered_inputs.contains(&message));
+                assert!(!recorded.output.answered_inputs.contains(&second_id));
             }
             gate.lost();
             return;
@@ -3639,6 +3703,7 @@ fn restarted_turns(restart: Restart) {
         Restart::AgyQuestion
             | Restart::Synthetic
             | Restart::CancelledFirst(_)
+            | Restart::AgyAnsweredThenStop
             | Restart::Join(Dialect::Agy, ..)
             | Restart::Stop(Dialect::Agy, ..)
     );
