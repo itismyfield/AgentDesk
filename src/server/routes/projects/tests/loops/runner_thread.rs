@@ -383,7 +383,38 @@ fn queued_project_login_failure_returns_to_planner_once_pg() {
     );
 }
 
+#[test]
+fn a_refused_project_setting_waits_once_until_the_parent_setting_changes_pg() {
+    if let Some(served) = crate::services::agy_acp::relay::launch::run_from_env(|_, _| {}) {
+        served.unwrap();
+        return;
+    }
+    run_thread(
+        concat!(
+            module_path!(),
+            "::a_refused_project_setting_waits_once_until_the_parent_setting_changes_pg"
+        ),
+        Some(StartFault::Setting { stop: false }),
+    );
+}
+
+#[test]
+fn stopping_a_project_that_waits_for_a_setting_ends_the_run_without_sending_pg() {
+    if let Some(served) = crate::services::agy_acp::relay::launch::run_from_env(|_, _| {}) {
+        served.unwrap();
+        return;
+    }
+    run_thread(
+        concat!(
+            module_path!(),
+            "::stopping_a_project_that_waits_for_a_setting_ends_the_run_without_sending_pg"
+        ),
+        Some(StartFault::Setting { stop: true }),
+    );
+}
+
 enum StartFault {
+    Setting { stop: bool },
     Activation,
     Adapter,
     Login,
@@ -437,6 +468,22 @@ while IFS= read -r request; do
             printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"authentication required"}}' ;;
     esac
 done"#
+    } else if matches!(fault, Some(StartFault::Setting { .. })) {
+        r#"printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{}}}'
+while IFS= read -r request; do
+    id=$(printf '%s' "$request" | sed 's/.*"id":\([0-9]*\).*/\1/')
+    case "$request" in
+        *'"method":"session/new"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","configOptions":[{"id":"mode","type":"select","currentValue":"bypassPermissions","options":[{"value":"bypassPermissions"}]},{"id":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"value":"unavailable"}]}]}}\n' "$id" ;;
+        *'"method":"session/set_config_option"'*)
+            printf '%s\n' "$request" >> "$0.refused"
+            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Invalid params"}}\n' "$id" ;;
+        *'"method":"session/prompt"'*)
+            printf '%s\n' "$request" >> "$0.prompted" ;;
+        *'"id"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    esac
+done"#
     } else {
         ""
     };
@@ -464,7 +511,17 @@ exec "$CLAUDE_CODE_EXECUTABLE""#,
 }
 
 async fn resume_thread(fault: Option<StartFault>) {
-    let (mut world, mut config) = remote_stage("claude", PARENT).await;
+    let setting = matches!(fault, Some(StartFault::Setting { .. }));
+    let (mut world, mut config) = if setting {
+        let world = World::worker_sessions("worker").await;
+        assigned_stage(world, "claude", PARENT, "worker").await
+    } else {
+        remote_stage("claude", PARENT).await
+    };
+    let _instance = setting.then(|| {
+        let set = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock;
+        set("AGENTDESK_INSTANCE_ID", world.node.as_ref())
+    });
     chat::local_api::init(world.port, Some(world.site.pool.clone()));
     if matches!(fault, Some(StartFault::ParentEngine)) {
         config.session_hosts =
@@ -551,6 +608,15 @@ async fn resume_thread(fault: Option<StartFault>) {
     data.api_port = world.port;
     data.settings.get_mut().allowed_channel_ids = vec![PARENT];
     data.http.cached_bot_token.set("test-token".into()).unwrap();
+    if setting {
+        let models = &data.overrides.model_overrides;
+        models.insert(ChannelId::new(PARENT), "old-local-value".into());
+    }
+    let owner = ParentOwner::default();
+    let _peer = match setting {
+        true => Some(owner.serve(&world, &mut config).await),
+        false => None,
+    };
     chat::finish::native_prepare::fixtures::activate(&shared, &root);
     chat::host_defer_gate::tests::map_channel(&shared, ChannelId::new(PARENT), "일감").await;
     chat::agy_delivery::boot_recovery::scan_journal_custody(&ProviderKind::Claude).unwrap();
@@ -696,10 +762,157 @@ async fn resume_thread(fault: Option<StartFault>) {
         );
         ended_inputs_leave_the_queue(&world, &shared, &registry, &runs, child).await;
     }
+    if let Some(StartFault::Setting { stop }) = fault {
+        refused_setting(
+            &world,
+            &config,
+            &leader,
+            (&shared, &registry),
+            (&item, child),
+            &owner,
+            stop,
+        )
+        .await;
+        writer.stop_and_join().await.unwrap();
+        world.site.close().await;
+        return;
+    }
     let invoked = std::fs::read_to_string(root.join("claude.invoked")).unwrap();
     assert_eq!(invoked.lines().count(), 1);
     writer.stop_and_join().await.unwrap();
     world.site.close().await;
+}
+
+struct ParentOwner(Arc<std::sync::Mutex<Option<&'static str>>>);
+
+impl Default for ParentOwner {
+    fn default() -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some("unavailable"))))
+    }
+}
+
+impl ParentOwner {
+    async fn serve(&self, world: &World, config: &mut Config) -> impl Sized + use<> {
+        use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}");
+        let node = crate::config::ClusterNodeConfig {
+            trusted_forward_origin: Some(origin.clone()),
+            allow_private_forwarding: true,
+            allow_insecure_http_forwarding: true,
+        };
+        config.cluster.nodes.insert("gateway".into(), node);
+        install(config.clone());
+        sqlx::query(
+            "INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at)
+             VALUES ('gateway', 'online', $1, NOW() + INTERVAL '5 minutes')
+             ON CONFLICT (instance_id) DO UPDATE SET status = 'online',
+                 capabilities = EXCLUDED.capabilities,
+                 last_heartbeat_at = EXCLUDED.last_heartbeat_at",
+        )
+        .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}))
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+        let model = self.0.clone();
+        let view = move || {
+            let model = *model.lock().unwrap();
+            std::future::ready(axum::Json(
+                json!({"channel_id":PARENT.to_string(),"provider":"claude","model":model,
+                    "effort":null,"available_models":[]}),
+            ))
+        };
+        let path = format!("/api/channels/{PARENT}/settings");
+        let app = axum::Router::new().route(&path, axum::routing::get(view));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        allow_loopback_for_test(address)
+    }
+
+    async fn change(&self, world: &World, model: Option<&'static str>) {
+        *self.0.lock().unwrap() = model;
+        crate::db::agents::wake_switch_receiver(&world.site.pool, PARENT)
+            .await
+            .unwrap();
+    }
+}
+
+async fn refused_setting(
+    world: &World,
+    config: &Config,
+    leader: &Engine,
+    (shared, registry): (&Arc<chat::SharedData>, &Arc<chat::status::HealthRegistry>),
+    (item, child): (&Value, u64),
+    owner: &ParentOwner,
+    stop: bool,
+) {
+    let root = crate::config::runtime_root().unwrap();
+    chat::queue::spawn_turn_completion_idle_queue_listener(shared.clone(), shared.provider.clone());
+    let lines = |name: &str| {
+        std::fs::read_to_string(root.join(name)).map_or(0, |text| text.lines().count())
+    };
+    let told = || {
+        let posts = world.discord.successful_requests_for(child);
+        let told = posts.iter().filter(|body| body.contains("설정을 바꾸면"));
+        told.count()
+    };
+    let notice = async || {
+        (told() > 0)
+            .then_some(())
+            .ok_or_else(|| "no refusal notice".to_string())
+    };
+    poll_within(notice, WAIT_CAP, "refused setting notice")
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        leader.tick(config).await.unwrap();
+        wake_worker(world).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!((lines("claude.refused"), told()), (1, 1));
+    let refused = std::fs::read_to_string(root.join("claude.refused")).unwrap();
+    assert!(refused.contains("\"unavailable\""), "{refused}");
+    let runs = world.runs(item).await;
+    assert_eq!(runs.len(), 2);
+    assert!(runs[1]["outcome"].is_null(), "{}", runs[1]);
+    if stop {
+        let body = json!({"mode":"immediate","reason":"점검"});
+        world.site.done("POST", "/projects/remote/stop", body).await;
+        poll_within(
+            async || {
+                leader.tick(config).await.unwrap();
+                let engine = tick_engine(world, Some(registry.clone()));
+                run_worker_until(world, engine, std::future::ready(())).await;
+                let run = world.runs(item).await.pop().unwrap();
+                (run["outcome"] == "cancelled")
+                    .then_some(())
+                    .ok_or_else(|| run.to_string())
+            },
+            WAIT_CAP,
+            "cancelled setting wait",
+        )
+        .await
+        .unwrap();
+        let mailbox = shared.mailbox(child.into());
+        let waiting = chat::queue::waiting_inputs::list_waiting_inputs(&mailbox).await;
+        assert!(waiting.unwrap().is_empty());
+    }
+    for model in [Some("default"), None] {
+        owner.change(world, model).await;
+    }
+    if !stop {
+        let sent = async || {
+            (lines("claude.prompted") > 0)
+                .then_some(())
+                .ok_or_else(|| "not sent".to_string())
+        };
+        poll_within(sent, WAIT_CAP, "input after the setting change")
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(lines("claude.prompted"), usize::from(!stop));
+    assert_eq!(told(), 1);
 }
 
 async fn ended_inputs_leave_the_queue(

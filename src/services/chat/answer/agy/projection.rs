@@ -242,12 +242,12 @@ impl Projection for AgyProjection {
         }
     }
 
-    async fn wait_for_login(&self, lease: TurnLease) -> Result<Option<bool>, String> {
+    async fn wait_for_login(&self, lease: TurnLease, until: u64) -> Result<Option<bool>, String> {
         self.0
             .mailbox(lease.key.destination.into())
             .v2_request(move |slot| {
                 slot.as_mut()
-                    .map_or(Ok(None), |queue| queue.wait_for_login(lease.key.id.get()))
+                    .map_or(Ok(None), |q| q.wait_for_login(lease.key.id.get(), until))
             })
             .await
     }
