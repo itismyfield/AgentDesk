@@ -737,6 +737,7 @@ async fn new_input_routes_and_historical_home_stamps_stay_held_pg() -> Result<()
             node_override_instance_id: Some("worker-1"),
             has_nonportable_uploads: false,
             attachment_refs: &[],
+            attempt_no: 1,
         };
         let decision = try_route_intake(&pool, &ctx).await;
         let id = match decision {
@@ -973,4 +974,267 @@ async fn an_exhausted_forward_asks_for_one_resend_and_never_retries_pg() {
     assert_eq!(retried, ["7651011"], "a resend request ends the retries");
     pool.close().await;
     pg_db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_handed_over_message_gets_the_next_attempt_on_another_computer_pg()
+-> Result<(), sqlx::Error> {
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        OwnerIdentity, custody, snapshot,
+    };
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis, IntakeRoutingMode,
+        try_route_intake,
+    };
+
+    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _live = crate::config_live_reload::test_live_guard(lock);
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        root.path(),
+    );
+    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CONFIG",
+        &root.path().join("missing-config"),
+    );
+    let mut config = crate::config::Config::default();
+    config.data.dir = root.path().join("data");
+    crate::config_live_reload::install(config);
+
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    seed_default_test_agent(&pool).await;
+    let ch1 = "1512551501";
+    let msg1 = "1512551502";
+    sqlx::query("UPDATE agents SET discord_channel_id = $1 WHERE id = 'agent-x'")
+        .bind(ch1)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, status, role, effective_role, labels, capabilities, last_heartbeat_at, started_at, updated_at)
+         VALUES ('node-c', 'online', 'worker', 'worker', '[]'::JSONB, $1, NOW(), NOW(), NOW())",
+    )
+    .bind(json!({"intake_worker":{"enabled":true,"providers":["claude","codex"]}}))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
+         VALUES ('node-c-codex', 'codex', $1, 'node-c', 'idle', NOW())",
+    )
+    .bind(ch1)
+    .execute(&pool)
+    .await?;
+
+    let mut first = payload(ch1, msg1);
+    first.forwarded_by_instance_id = "node-a".into();
+    first.target_instance_id = "node-b".into();
+    first.provider = "claude".into();
+    first.required_labels = json!([]);
+    let row1 = insert_pending(&pool, &first, 1, None).await?;
+
+    assert_eq!(
+        handed_over_attempt(&pool, ch1, msg1, "codex", "node-b").await?,
+        Some(HandoverAttempt {
+            attempt_no: 2,
+            open: true,
+        })
+    );
+    assert_eq!(
+        handed_over_attempt(&pool, ch1, msg1, "claude", "node-b").await?,
+        None
+    );
+    assert_eq!(
+        handed_over_attempt(&pool, ch1, msg1, "codex", "node-a").await?,
+        None
+    );
+
+    let claimed = claim_pending_for_target(&pool, "node-b", "claude", "node-b:claude")
+        .await?
+        .expect("first row claimed on node-b");
+    assert_eq!(claimed.id, row1);
+    assert!(mark_accepted(&pool, row1, "node-b:claude").await?);
+    assert!(mark_spawned(&pool, row1, "node-b:claude").await?);
+    assert!(mark_done(&pool, row1, "node-b:claude").await?);
+
+    let handover = handed_over_attempt(&pool, ch1, msg1, "codex", "node-b")
+        .await?
+        .expect("closed handover attempt");
+    assert_eq!(
+        handover,
+        HandoverAttempt {
+            attempt_no: 2,
+            open: false,
+        }
+    );
+
+    let make_ctx = |provider: &'static str, attempt_no: i32| IntakeRouterContext {
+        mode: IntakeRoutingMode::Enforce,
+        leader_instance_id: "node-b",
+        provider,
+        channel_id: ch1,
+        policy_channel_id: ch1,
+        user_msg_id: msg1,
+        replay_source_message_ids: None,
+        verified_human: true,
+        request_owner_id: "100",
+        request_owner_name: Some("Tester"),
+        user_text: "hello world",
+        reply_context: None,
+        has_reply_boundary: false,
+        dm_hint: Some(false),
+        turn_kind: "foreground",
+        merge_consecutive: false,
+        reply_to_user_message: false,
+        defer_watcher_resume: false,
+        wait_for_completion: false,
+        preserve_on_cancel: false,
+        node_override_instance_id: None,
+        has_nonportable_uploads: false,
+        attachment_refs: &[],
+        attempt_no,
+    };
+
+    assert!(matches!(
+        try_route_intake(&pool, &make_ctx("codex", 1)).await,
+        IntakeRouterDecision::SkippedDuplicate { .. }
+    ));
+
+    let row2 = match try_route_intake(&pool, &make_ctx("codex", handover.attempt_no)).await {
+        IntakeRouterDecision::Forwarded {
+            target_instance_id,
+            outbox_id,
+            basis: IntakeRoutingBasis::LiveForeignOwner,
+        } if target_instance_id == "node-c" => outbox_id,
+        other => panic!("expected attempt 2 forward to node-c: {other:?}"),
+    };
+    let row2_meta: (String, String, i32) = sqlx::query_as(
+        "SELECT provider, target_instance_id, attempt_no FROM intake_outbox WHERE id = $1",
+    )
+    .bind(row2)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row2_meta, ("codex".into(), "node-c".into(), 2));
+    assert!(
+        claim_pending_for_target(&pool, "node-c", "claude", "node-c:claude")
+            .await?
+            .is_none()
+    );
+    let node_c = claim_pending_for_target(&pool, "node-c", "codex", "node-c:codex")
+        .await?
+        .expect("node-c codex worker claims attempt 2");
+    assert_eq!(node_c.id, row2);
+    assert!(mark_accepted(&pool, row2, "node-c:codex").await?);
+    assert!(mark_spawned(&pool, row2, "node-c:codex").await?);
+    assert!(mark_done(&pool, row2, "node-c:codex").await?);
+
+    assert_eq!(
+        handed_over_attempt(&pool, ch1, msg1, "codex", "node-b").await?,
+        None
+    );
+    for duplicate_provider in ["claude", "codex"] {
+        assert!(matches!(
+            try_route_intake(&pool, &make_ctx(duplicate_provider, 1)).await,
+            IntakeRouterDecision::SkippedDuplicate { .. }
+        ));
+    }
+    let total_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM intake_outbox
+          WHERE channel_id = $1 AND user_msg_id = $2 AND NOT replay_only",
+    )
+    .bind(ch1)
+    .bind(msg1)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(total_rows, 2);
+
+    pool.close().await;
+    fixture.drop().await;
+
+    let ch2 = "1512551601";
+    let msg2 = "1512551602";
+    let custody_fixture = snapshot::tests::Fixture::new(ch2).await;
+    let mut a_staged = payload(ch2, msg2);
+    a_staged.agent_id = "custody-agent".into();
+    a_staged.provider = "claude".into();
+    a_staged.forwarded_by_instance_id = "mac-c".into();
+    a_staged.target_instance_id = "mac-b".into();
+    a_staged.required_labels = json!([]);
+    let staged_row1 = custody::stage(
+        &custody_fixture.pool,
+        custody::StageRequest {
+            payload: &a_staged,
+            home_revision: 0,
+            wait_generation: None,
+            grace_seconds: 0,
+        },
+    )
+    .await?;
+    assert!(staged_row1 > 0);
+
+    let staged_handover = handed_over_attempt(&custody_fixture.pool, ch2, msg2, "codex", "mac-b")
+        .await?
+        .expect("receipted handover attempt");
+    assert_eq!(
+        staged_handover,
+        HandoverAttempt {
+            attempt_no: 2,
+            open: false,
+        }
+    );
+    assert_eq!(
+        handed_over_attempt(&custody_fixture.pool, ch2, msg2, "claude", "mac-b").await?,
+        None
+    );
+
+    let mut b_staged = payload(ch2, msg2);
+    b_staged.agent_id = "custody-agent".into();
+    b_staged.provider = "codex".into();
+    b_staged.forwarded_by_instance_id = "mac-b".into();
+    b_staged.target_instance_id = "mac-a".into();
+    b_staged.required_labels = json!([]);
+    let observed_b = custody_fixture
+        .observe(
+            &OwnerIdentity::new("codex", ch2),
+            &custody_fixture.context(),
+        )
+        .await;
+
+    let collision = custody::stage_with_plan(&custody_fixture.pool, &b_staged, &observed_b, 1)
+        .await
+        .expect_err("attempt 1 must collide with prior claude admission");
+    assert!(
+        collision
+            .to_string()
+            .contains("input already has another admission"),
+        "{collision}"
+    );
+
+    let (staged_row2, plan) = custody::stage_with_plan(
+        &custody_fixture.pool,
+        &b_staged,
+        &observed_b,
+        staged_handover.attempt_no,
+    )
+    .await?;
+    assert!(plan.is_some());
+    let staged_meta: (String, String, i32, Option<String>) = sqlx::query_as(
+        "SELECT provider, target_instance_id, attempt_no, routing_state
+           FROM intake_outbox WHERE id = $1",
+    )
+    .bind(staged_row2)
+    .fetch_one(&custody_fixture.pool)
+    .await?;
+    assert_eq!(
+        staged_meta,
+        ("codex".into(), "mac-a".into(), 2, Some("held".into()))
+    );
+    assert_eq!(
+        handed_over_attempt(&custody_fixture.pool, ch2, msg2, "codex", "mac-b").await?,
+        None
+    );
+
+    custody_fixture.pool.close().await;
+    custody_fixture.db.drop().await;
+    Ok(())
 }

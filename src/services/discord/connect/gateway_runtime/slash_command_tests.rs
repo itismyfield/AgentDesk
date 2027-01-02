@@ -3696,3 +3696,178 @@ fn auto_cross_provider_first_input_leaves_screen_pg() {
         });
     }
 }
+
+#[test]
+fn a_skill_typed_to_the_old_bot_runs_as_the_chosen_ai_pg() {
+    isolated(async {
+        use crate::commands::cancel_backstop_tests::slash_skill_for_test;
+        use crate::db::agents::{channel_ai, finish_switch, insert_agent_channels_for_tests};
+        use crate::domain::ids::UserId;
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+        let id = COMMAND_CHANNEL;
+        let channel = ChannelId::new(id);
+        let _routing = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "ADK_INTAKE_ROUTING_MODE",
+            "disabled".as_ref(),
+        );
+        let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        insert_agent_channels_for_tests(&pool, "commands", Some(&id.to_string()), None).await;
+        bind_command_channel(json!({"id": id.to_string()}));
+        let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+        config.discord.channel_ai_switch = vec!["commands".into()];
+        crate::config_live_reload::install(config);
+
+        let workspace = tempfile::tempdir().unwrap();
+        let workspace_path = workspace.path().display().to_string();
+        let registry = Arc::new(crate::new_registry());
+        let build_runtime = async |provider: ProviderKind, tag: &str| {
+            let mut shared =
+                crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            {
+                let data = Arc::get_mut(&mut shared).unwrap();
+                data.provider = provider.clone();
+                data.token_hash = tag.into();
+                data.health_registry = Arc::downgrade(&registry);
+            }
+            {
+                let mut settings = shared.settings.write().await;
+                settings.provider = provider.clone();
+                settings.owner_user_id = Some(1);
+                settings.allowed_channel_ids = vec![id];
+            }
+            shared
+                .http
+                .cached_bot_token
+                .set(format!("token-{tag}"))
+                .unwrap();
+            shared.core.lock().await.sessions.insert(
+                channel,
+                DiscordSession {
+                    session_id: None,
+                    memento_context_loaded: false,
+                    selector_generation: 0,
+                    memento_reflected: false,
+                    current_path: Some(workspace_path.clone()),
+                    history: Vec::new(),
+                    pending_uploads: Vec::new(),
+                    cleared: false,
+                    channel_id: Some(id),
+                    channel_name: None,
+                    category_name: None,
+                    last_active: tokio::time::Instant::now(),
+                    worktree: None,
+                    born_generation: 0,
+                },
+            );
+            registry
+                .register(provider.as_str().into(), shared.clone())
+                .await;
+            shared
+        };
+        let claude_shared = build_runtime(Claude, "skill-old-claude").await;
+        let codex_shared = build_runtime(Codex, "skill-chosen-codex").await;
+
+        channel_ai(&pool, id, id, &Claude, None).await.unwrap();
+        channel_ai(&pool, id, id, &Claude, Some(&Codex))
+            .await
+            .unwrap();
+        finish_switch(&pool, id, &Claude, &Codex).await.unwrap();
+
+        *codex_shared.skills_cache.write().await = vec![("custody-check".into(), String::new())];
+        let claude_data = Data {
+            shared: claude_shared.clone(),
+            token: "token-skill-old-claude".into(),
+            provider: Claude,
+        };
+        let mock_codex = discord_mock::DiscordMockState::new();
+        mock_codex.allow_guild_channel(id, "commands");
+        slash_skill_for_test(
+            &claude_data,
+            channel,
+            UserId::new(1),
+            mock_codex.clone(),
+            false,
+        )
+        .await;
+
+        let claude_after_first =
+            crate::services::chat::status::queue_texts(&claude_shared, id).await;
+        let codex_after_first = crate::services::chat::status::queue_texts(&codex_shared, id).await;
+        assert!(claude_after_first.is_empty(), "{claude_after_first:?}");
+        assert_eq!(codex_after_first.len(), 1);
+        assert!(
+            codex_after_first[0].starts_with("Use the local Codex skill `/custody-check` now."),
+            "{codex_after_first:?}"
+        );
+        let posts_first: Vec<String> = mock_codex
+            .channel_posts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, content)| content.clone())
+            .collect();
+        assert!(
+            posts_first
+                .iter()
+                .any(|content| content == "스킬 실행 요청 · `/custody-check`"),
+            "{posts_first:?}"
+        );
+
+        channel_ai(&pool, id, id, &Codex, Some(&Claude))
+            .await
+            .unwrap();
+        finish_switch(&pool, id, &Codex, &Claude).await.unwrap();
+
+        *claude_shared.skills_cache.write().await = vec![("custody-check".into(), String::new())];
+        let codex_data = Data {
+            shared: codex_shared.clone(),
+            token: "token-skill-chosen-codex".into(),
+            provider: Codex,
+        };
+        let mock_claude = discord_mock::DiscordMockState::new();
+        mock_claude.allow_guild_channel(id, "commands");
+        slash_skill_for_test(
+            &codex_data,
+            channel,
+            UserId::new(1),
+            mock_claude.clone(),
+            false,
+        )
+        .await;
+
+        let claude_after_second =
+            crate::services::chat::status::queue_texts(&claude_shared, id).await;
+        let codex_after_second =
+            crate::services::chat::status::queue_texts(&codex_shared, id).await;
+        assert_eq!(codex_after_second, codex_after_first);
+        assert_eq!(claude_after_second.len(), 1);
+        assert!(
+            claude_after_second[0].starts_with("Execute the skill `/custody-check` now.")
+                && claude_after_second[0]
+                    .contains("Use the Skill tool with skill=\"custody-check\"."),
+            "{claude_after_second:?}"
+        );
+        let posts_second: Vec<String> = mock_claude
+            .channel_posts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, content)| content.clone())
+            .collect();
+        assert!(
+            posts_second
+                .iter()
+                .any(|content| content == "스킬 실행 요청 · `/custody-check`"),
+            "{posts_second:?}"
+        );
+
+        claude_shared.mailboxes.remove_fixture_for_test(channel);
+        codex_shared.mailboxes.remove_fixture_for_test(channel);
+        set_owner_wake_for_tests(channel, previous);
+        pool.close().await;
+        db.drop().await;
+    });
+}

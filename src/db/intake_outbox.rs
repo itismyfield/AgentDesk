@@ -176,6 +176,41 @@ pub use worker_status::{
     return_claimed_to_pending, sweep_stale_pre_accept_claims,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandoverAttempt {
+    pub attempt_no: i32,
+    pub open: bool,
+}
+
+pub async fn handed_over_attempt(
+    pool: &PgPool,
+    channel_id: &str,
+    user_msg_id: &str,
+    provider: &str,
+    instance_id: &str,
+) -> Result<Option<HandoverAttempt>, sqlx::Error> {
+    let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
+    let row: Option<(String, String, i32, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT provider, target_instance_id, attempt_no, status IN ({open})
+           FROM intake_outbox
+          WHERE channel_id = $1 AND user_msg_id = $2 AND NOT replay_only
+          ORDER BY attempt_no DESC, id DESC
+          LIMIT 1"
+    )))
+    .bind(channel_id)
+    .bind(user_msg_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row
+        .filter(|(last_provider, target, _, _)| {
+            !last_provider.eq_ignore_ascii_case(provider) && target == instance_id
+        })
+        .map(|(_, _, attempt_no, open)| HandoverAttempt {
+            attempt_no: attempt_no + 1,
+            open,
+        }))
+}
+
 pub async fn holds_message(
     pool: &PgPool,
     provider: &str,

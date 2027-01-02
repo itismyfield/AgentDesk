@@ -302,7 +302,8 @@ pub(super) async fn switch(
         });
     }
     let payload = build_payload_for_insert(ctx, &target, &labels, &agent);
-    let (pending, first_plan) = custody::stage_with_plan(pool, &payload, &shared).await?;
+    let (pending, first_plan) =
+        custody::stage_with_plan(pool, &payload, &shared, ctx.attempt_no.max(1)).await?;
     let (head, planned) = match first_plan {
         Some(plan) => (pending, plan),
         None => match plan::replan_held(pool, id, &shared.context).await? {

@@ -48,6 +48,7 @@ pub(crate) async fn stage_with_plan(
     pool: &PgPool,
     payload: &InsertPendingPayload,
     observed: &super::snapshot::Shared,
+    attempt_no: i32,
 ) -> Result<(i64, Option<super::plan::Plan>), sqlx::Error> {
     let request = StageRequest {
         payload,
@@ -55,18 +56,19 @@ pub(crate) async fn stage_with_plan(
         wait_generation: observed.owner.as_ref().map(|o| o.generation),
         grace_seconds: 0,
     };
-    stage_inner(pool, request, Some(observed)).await
+    stage_inner(pool, request, Some(observed), attempt_no).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx::Error> {
-    Ok(stage_inner(pool, request, None).await?.0)
+    Ok(stage_inner(pool, request, None, 1).await?.0)
 }
 
 async fn stage_inner(
     pool: &PgPool,
     request: StageRequest<'_>,
     observed: Option<&super::snapshot::Shared>,
+    attempt_no: i32,
 ) -> Result<(i64, Option<super::plan::Plan>), sqlx::Error> {
     let p = request.payload;
     let id = OwnerIdentity::new(&p.provider, &p.channel_id);
@@ -130,8 +132,15 @@ async fn stage_inner(
         }
     }
     let key = format!("routing:{}", receipt.id);
-    let AdmissionOutcome::Inserted { outbox_id } =
-        insert_admission_savepoint(&mut tx, p, &p.target_instance_id, &key, 1, None).await?
+    let AdmissionOutcome::Inserted { outbox_id } = insert_admission_savepoint(
+        &mut tx,
+        p,
+        &p.target_instance_id,
+        &key,
+        attempt_no.max(1),
+        None,
+    )
+    .await?
     else {
         return Err(invalid("input already has another admission"));
     };

@@ -122,19 +122,26 @@ async fn run_skill_slash_command(
         _ => {}
     }
 
+    let channel_id = ids::channel_id(ctx.channel_id());
+    let selected = ctx
+        .data()
+        .selected_for_command(channel_id, user_id, user_name)
+        .await?;
+    let data = selected.as_ref().unwrap_or(ctx.data());
+
     let workspace = auto_restore_session(
-        &ctx.data().shared,
-        ids::channel_id(ctx.channel_id()),
+        &data.shared,
+        channel_id,
         &turn_io(&ctx.serenity_context().http),
     )
     .await;
 
     let skill_exists = {
-        let skills = ctx.data().shared.skills_cache.read().await;
+        let skills = data.shared.skills_cache.read().await;
         skills.iter().any(|(name, _)| name == &skill)
     };
 
-    let skill_prompt = match build_provider_skill_prompt(&ctx.data().provider, &skill, args_str) {
+    let skill_prompt = match build_provider_skill_prompt(&data.provider, &skill, args_str) {
         Ok(prompt) => prompt,
         Err(message) => {
             text_reply::say(ctx, message).await?;
@@ -142,8 +149,6 @@ async fn run_skill_slash_command(
         }
     };
 
-    let channel_id = ids::channel_id(ctx.channel_id());
-    let data = ctx.data();
     let request = if skill_exists {
         let has_session = data
             .shared
@@ -169,15 +174,15 @@ async fn run_skill_slash_command(
 
     ctx.defer_ephemeral().await?;
     let confirm_id = send_command_confirmation_message(&data.token, channel_id, request).await?;
-    dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await
+    dispatch_confirmed_skill(ctx, data, confirm_id, skill_prompt).await
 }
 
 async fn dispatch_confirmed_skill(
     ctx: Context<'_>,
+    data: &crate::services::chat::Data,
     confirm_id: MessageId,
     prompt: String,
 ) -> Result<(), Error> {
-    let data = ctx.data();
     let transport = command_transport(data, ctx.serenity_context());
     let deps = transport.intake_deps(&data.shared);
     let disposition = dispatch_skill_intake(
