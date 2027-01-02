@@ -8,7 +8,7 @@ mod diagnostics;
 pub use diagnostics::OutboxEnqueueError;
 pub mod forward_exhausted;
 pub mod recovery_refusal;
-pub use crate::db::message_outbox::routine_incident;
+pub use crate::db::message_outbox::{routine_incident, setup_notice::clear_setup_notice};
 mod session_notice;
 pub mod source_registry;
 

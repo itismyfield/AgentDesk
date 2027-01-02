@@ -7,7 +7,7 @@ use crate::services::agy_acp::lifecycle_tests::{alive, pid_file};
 use crate::services::agy_acp::relay::{
     Header, Prefix, Record,
     launch::{
-        RecordedRequest, Screen, prompt_on,
+        RecordedObserver, RecordedRequest, Screen, prompt_on,
         recorded_fixture::{Seen, TestRelay},
         recorded_state, serve,
     },
@@ -4279,6 +4279,88 @@ fn screen_prompt<'a>(
         fast: None,
         project: false,
     }
+}
+
+struct PermissionFirst<H> {
+    handed_off: Option<H>,
+    waiting: Arc<tokio::sync::Notify>,
+    completed: bool,
+}
+
+impl<H: FnOnce() + Send> RecordedObserver for PermissionFirst<H> {
+    fn on_handed_off(&mut self) {
+        if let Some(handed_off) = self.handed_off.take() {
+            handed_off();
+        }
+    }
+
+    fn heartbeat_interval(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    async fn heartbeat(&mut self) -> Result<(), String> {
+        self.waiting.notify_one();
+        Ok(())
+    }
+
+    async fn discard(&mut self, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+
+    async fn bind(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+        self.completed = prompt.completed();
+        Ok(())
+    }
+}
+
+pub(crate) async fn agy_screen_asks_permission_first(
+    handed_off: impl FnOnce() + Send,
+    while_waiting: impl Future<Output = ()>,
+) {
+    let rows = screen_rows("QZHC");
+    let root = tempfile::tempdir().unwrap();
+    let id = Uuid::new_v4().to_string();
+    let logs = root.path().join(format!(
+        ".gemini/antigravity-cli/brain/{id}/.system_generated/logs"
+    ));
+    std::fs::create_dir_all(&logs).unwrap();
+    let log = logs.join("transcript_full.jsonl");
+    std::fs::write(&log, "").unwrap();
+    let launch = screen_launch(root.path(), &id);
+    let gate = Arc::new(OwnershipGate::default());
+    let (host, _config, screen) =
+        screen_host(HostKind::HerdrCore, &gate, launch.header().execution_nonce);
+    host.world().sessions[0].ask("permission", "");
+    let transcript = rows.concat();
+    host.world().on_input = Some(Box::new(move |screen| {
+        std::fs::write(&log, &transcript).unwrap();
+        screen.report("done");
+    }));
+    let user = screen_request(rows[0]);
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let mut observer = PermissionFirst {
+        handed_off: Some(handed_off),
+        waiting: waiting.clone(),
+        completed: false,
+    };
+    let turn = prompt_on(
+        (&launch, Some(&screen)),
+        screen_prompt(&id, &user, None),
+        (&gate, gate.acquired()),
+        &mut observer,
+    );
+    let grant = async {
+        waiting.notified().await;
+        while_waiting.await;
+        host.world().sessions[0].report("idle");
+    };
+    let (ended, ()) = await_within(async { tokio::join!(turn, grant) }, WAIT_CAP).await;
+    ended.unwrap();
+    assert!(observer.completed);
 }
 
 #[tokio::test(start_paused = true)]

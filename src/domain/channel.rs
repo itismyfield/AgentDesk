@@ -35,8 +35,19 @@ pub struct ChannelMessage {
 pub struct MarkedMessage {
     pub channel: ChannelId,
     pub after: MessageId,
-    pub texts: &'static [&'static str],
-    pub footer: String,
+    pub mark: NoticeMark,
+}
+
+#[derive(Clone, Debug)]
+pub enum NoticeMark {
+    Footer {
+        texts: &'static [&'static str],
+        footer: String,
+    },
+    Setup {
+        fragment: String,
+        id: Option<MessageId>,
+    },
 }
 
 #[cfg(any(test, feature = "test-support"))]
