@@ -921,7 +921,7 @@ async fn device_cannot_send_to_a_channel_outside_the_agent_pg() {
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
 
     let rig = Rig::with_env_lock().await;
-    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     install_asker_config();
     let (app, _) = rig.servers(false);
     rig.start_bot();
@@ -968,6 +968,7 @@ async fn device_cannot_send_to_a_channel_outside_the_agent_pg() {
 
     drop(hosted);
     set_owner_wake_for_tests(ChannelId::new(CHANNEL), previous);
+    drop(live);
     rig.close().await;
 }
 
@@ -979,7 +980,7 @@ async fn device_message_author_is_the_signed_user_pg() {
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
 
     let rig = Rig::with_env_lock().await;
-    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     install_asker_config();
     let (app, _) = rig.servers(false);
     rig.start_bot();
@@ -1124,6 +1125,7 @@ async fn device_message_author_is_the_signed_user_pg() {
 
     drop(hosted);
     set_owner_wake_for_tests(ChannelId::new(CHANNEL), previous);
+    drop(live);
     rig.close().await;
 }
 
@@ -1357,19 +1359,22 @@ fn device_port_opens_talk_and_manage_stages_and_shares_decision_admission_pg() {
         .build()
         .unwrap();
     let rig = runtime.block_on(Rig::with_env_lock());
-    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     install_asker_config();
-    let _dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
+    let dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    runtime.block_on(check_device_stages(rig));
+    runtime.block_on(check_device_stages(&rig));
+    drop(dedupe);
+    drop(live);
+    runtime.block_on(rig.close());
 }
 
-async fn check_device_stages(rig: Rig) {
+async fn check_device_stages(rig: &Rig) {
     let (app, server) = rig.servers(false);
     rig.start_bot();
     let phone = Phone::new();
-    phone.connect(&rig, &app).await;
+    phone.connect(rig, &app).await;
     let owner_cookie = rig.login(&server).await;
 
     for access in ["talk", "manage"] {
@@ -1462,8 +1467,8 @@ async fn check_device_stages(rig: Rig) {
             (403, "device_route_not_allowed")
         );
     }
-    stop_older_channel(&rig, &phone).await;
-    talk_actions(&rig, &phone, &talk_port).await;
+    stop_older_channel(rig, &phone).await;
+    talk_actions(rig, &phone, &talk_port).await;
     let settings = phone.ask(&manage_port, "GET", &settings_path).await;
     assert_eq!(settings.status, 200, "{}", settings.body);
     assert_eq!(settings.body["provider"], "claude");
@@ -1647,5 +1652,4 @@ async fn check_device_stages(rig: Rig) {
             "revoked {method} {path}"
         );
     }
-    rig.close().await;
 }
