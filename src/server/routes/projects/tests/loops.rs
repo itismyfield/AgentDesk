@@ -451,15 +451,15 @@ else:
     assert_eq!(
         calls,
         [
-            "impl 상 --key bad-token",
-            "impl 상 --key chosen",
-            "impl 상 --key failed",
-            "impl 상 --key missing",
-            "impl 상 --key slow-a",
-            "impl 상 --key slow-b",
-            "impl 상 --key slow-c",
-            "impl 상 --key unfixed",
-            "impl 상 --key unknown"
+            "impl 중 --key bad-token",
+            "impl 중 --key chosen",
+            "impl 중 --key failed",
+            "impl 중 --key missing",
+            "impl 중 --key slow-a",
+            "impl 중 --key slow-b",
+            "impl 중 --key slow-c",
+            "impl 중 --key unfixed",
+            "impl 중 --key unknown"
         ]
     );
     world.site.close().await;

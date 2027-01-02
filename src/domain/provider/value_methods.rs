@@ -159,6 +159,12 @@ impl ProviderKind {
             .any(|entry| entry.id == id && !entry.supports_tui_hosting)
     }
 
+    pub fn supports_tui_hosting_canonical_id(id: &str) -> bool {
+        provider_catalog()
+            .iter()
+            .any(|entry| entry.id == id && entry.supports_tui_hosting)
+    }
+
     pub fn supports_tui_hosting(&self) -> bool {
         self.catalog_entry()
             .is_some_and(|entry| entry.supports_tui_hosting)

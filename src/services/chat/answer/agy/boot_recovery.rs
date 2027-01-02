@@ -26,7 +26,7 @@ pub fn scan_journal_custody(provider: &ProviderKind) -> Result<(), String> {
     {
         match crate::services::tui_o::store::agy_delivery::journal_channels(&root) {
             Ok(journals) => super::record_custody_scan(&root, journals),
-            Err(error) if *provider == ProviderKind::Antigravity => {
+            Err(error) if provider.stream_only() => {
                 return Err(format!("{error:?}"));
             }
             Err(error) => tracing::warn!(?error, "recorded journals could not be listed"),
@@ -66,7 +66,7 @@ async fn local_records(
     only: Option<u64>,
 ) -> Result<Vec<LocalRecord>, sqlx::Error> {
     type Row = (String, Value, Option<String>, Option<String>);
-    let screens = state == HostedState::Bound && *scope.provider == ProviderKind::Antigravity;
+    let screens = state == HostedState::Bound && scope.provider.stream_only();
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT channel_id, hosted_execution, raw_provider_session_id, active_turn_nonce::text
          FROM sessions WHERE provider=$1 AND identity_kind='discord_channel'
@@ -174,7 +174,7 @@ pub(super) async fn recovery_fence(
     if snapshot.receives(channel) {
         return fence(snapshot, provider, channel);
     }
-    if *provider != ProviderKind::Antigravity
+    if !provider.stream_only()
         && let Some(current) = fence(snapshot, provider, channel)
     {
         return Some(current);
@@ -253,7 +253,7 @@ where
     let Some(snapshot) = cutover::boot_snapshot() else {
         return settled;
     };
-    let streams = *provider != ProviderKind::Antigravity;
+    let streams = !provider.stream_only();
     if !streams && !snapshot.agy_acp_enabled() && snapshot.agy_channels().is_empty() {
         return settled;
     }
