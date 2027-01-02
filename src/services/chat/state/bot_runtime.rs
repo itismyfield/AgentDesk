@@ -69,6 +69,12 @@ pub struct Data {
     pub provider: ProviderKind,
 }
 
+impl Data {
+    pub fn checkpoint(&self, channel: ChannelId, message: MessageId) -> u64 {
+        advance_last_message_checkpoint(&self.shared, &self.provider, channel, message)
+    }
+}
+
 pub fn mark_reconcile_complete(shared: &SharedData) {
     let duration_ms = shared.restart.recovery_started_at.elapsed().as_millis();
     let duration_ms = duration_ms.min(u64::MAX as u128) as u64;

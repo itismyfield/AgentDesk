@@ -46,9 +46,16 @@ pub fn claude_login_fixture(quoted: bool) -> (tempfile::TempDir, PathBuf, PathBu
     (temp, root, home)
 }
 
+pub fn claude_profile(home: &Path, slot: u64) -> PathBuf {
+    slots::directory(home, "claude", slot).join("profile")
+}
+
 pub fn bind_claude_login(root: &Path, home: &Path) {
+    let data = claude_profile(home, 3);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
     let login = serde_json::json!({"mode":"default_active","account_slot":3,
-        "login_home":home,"config_dir":root.join("home/.adk/profiles/claude/test-claude"),"cli":home.join(".local/bin/claude")});
+        "login_home":home,"config_dir":data,"cli":home.join(".local/bin/claude")});
     for name in ["manifest.json", "receipt.json"] {
         let path = root.join(name);
         let mut value = read_json(&path).unwrap();
@@ -57,8 +64,7 @@ pub fn bind_claude_login(root: &Path, home: &Path) {
     }
     let path = root.join("config/org.yaml");
     let mut org = read_json(&path).unwrap();
-    org["provider_auth_profiles"]["test-claude"]["home"] =
-        serde_json::json!(root.join("home/.adk/profiles/claude/test-claude"));
+    org["provider_auth_profiles"]["test-claude"]["home"] = serde_json::json!(data);
     std::fs::write(path, org.to_string()).unwrap();
 }
 

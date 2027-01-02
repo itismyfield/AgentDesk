@@ -149,6 +149,17 @@ fn hosted_idle_scan_retires_a_session_with_background_rows_left_open_pg() {
 }
 
 #[test]
+fn hosted_idle_scan_keeps_a_session_with_a_schedule_pg() {
+    check_hosted_idle_scan(
+        concat!(
+            module_path!(),
+            "::hosted_idle_scan_keeps_a_session_with_a_schedule_pg"
+        ),
+        IdleScanCase::Scheduled,
+    );
+}
+
+#[test]
 fn native_idle_tick_skips_unsupported_before_budget_pg() {
     check_hosted_idle_scan(
         concat!(
@@ -278,6 +289,7 @@ enum IdleScanCase {
     LeftOpenBackgroundRow,
     Budget,
     RepeatedRefusal,
+    Scheduled,
 }
 
 pub(crate) fn scan_repeated_idle_refusal(name: &str) {
@@ -729,6 +741,36 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 }
                 IdleScanCase::External | IdleScanCase::Codex | IdleScanCase::LeftOpenBackgroundRow
                 | IdleScanCase::Budget => scan.set_hosted_port(Some(registry)),
+                IdleScanCase::Scheduled => {
+                    scan.set_hosted_port(Some(registry));
+                    let called = |tool: &str, input: Value, minutes: i64| {
+                        let at = chrono::Utc::now() - chrono::Duration::minutes(minutes);
+                        json!({"type":"assistant","sessionId":SID,"timestamp":at,"message":{"stop_reason":"tool_use",
+                            "content":[{"type":"tool_use","id":"schedule","name":tool,"input":input}]}})
+                    };
+                    let daily = || json!({"cron":"0 9 * * *","recurring":true});
+                    let write = |calls: &[Value]| {
+                        let calls: String = calls.iter().map(|call| format!("{call}\n")).collect();
+                        std::fs::write(&path, format!("{user}\n{calls}{end}\n")).unwrap();
+                        crate::services::claude_tui::activity::forget_for_tests(logical);
+                    };
+                    for call in [
+                        called("ScheduleWakeup", json!({"delaySeconds":3000}), 31),
+                        called("CronCreate", daily(), 31),
+                    ] {
+                        write(&[call]);
+                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                        assert_eq!(read_row().await.unwrap(), preserved());
+                    }
+                    append(&[user.clone(), end.clone()]);
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert_eq!(closes(), 0);
+                    write(&[
+                        called("CronCreate", daily(), 9 * 60),
+                        called("ScheduleWakeup", json!({"delaySeconds":60}), 120),
+                    ]);
+                }
                 IdleScanCase::RepeatedRefusal => {
                     scan.set_hosted_port(Some(registry));
                     let mut recent = user.clone();

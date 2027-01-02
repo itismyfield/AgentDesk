@@ -1,5 +1,5 @@
 use crate::config::test_instance::login_test_support::{
-    bind_claude_login, claude_login_fixture, review_fixture,
+    bind_claude_login, claude_login_fixture, claude_profile, review_fixture,
 };
 use crate::config::test_instance::*;
 use crate::config::test_instance::{
@@ -248,7 +248,7 @@ fn claude_login_contract_and_operating_golden() {
             );
             assert_eq!(
                 crate::services::claude_tui::hook_output_guard::configured_claude_projects_root(),
-                Some(root.join("home/.adk/profiles/claude/test-claude/projects"))
+                Some(claude_profile(&home, 3).join("projects"))
             );
             assert!(args.iter().any(|s| s == "--strict-mcp-config"));
             assert!(
@@ -259,7 +259,7 @@ fn claude_login_contract_and_operating_golden() {
             let catalog = crate::services::provider_auth_profile::queries::provider_auth_catalog();
             assert_eq!(
                 catalog.get("test-claude").and_then(|p| p.home.as_deref()),
-                root.join("home/.adk/profiles/claude/test-claude").to_str()
+                claude_profile(&home, 3).to_str()
             );
             let mut other = catalog["test-claude"].clone();
             other.home = Some(home.join(".claude").to_string_lossy().into_owned());
@@ -278,11 +278,31 @@ fn claude_login_contract_and_operating_golden() {
                 &std::collections::HashMap::new(),
             )
             .unwrap();
-            assert_eq!(
-                overlay.home,
-                Some(root.join("home/.adk/profiles/claude/test-claude"))
-            );
+            assert_eq!(overlay.home, Some(claude_profile(&home, 3)));
             assert_eq!(overlay.env["HOME"], home.to_string_lossy());
+            let profile = claude_profile(&home, 3);
+            let admit = |path: &Path| {
+                crate::services::provider_auth_profile::validate_managed_profile_home(
+                    &ProviderKind::Claude,
+                    "test-claude",
+                    path,
+                    crate::services::provider_auth_profile::ManagedHomeValidationMode::Existing,
+                )
+            };
+            assert_eq!(admit(&profile).unwrap(), profile);
+            for other in [
+                home.join(".claude"),
+                claude_profile(&home, 2),
+                root.join("home/.adk/profiles/claude/test-claude"),
+            ] {
+                assert!(admit(&other).is_err(), "{other:?}");
+            }
+            let moved = profile.with_extension("moved");
+            std::fs::rename(&profile, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &profile).unwrap();
+            assert!(admit(&profile).is_err());
+            std::fs::remove_file(&profile).unwrap();
+            std::fs::rename(&moved, &profile).unwrap();
             let shell =
                 crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay).unwrap();
             let out = Command::new("sh")
@@ -320,7 +340,7 @@ fn claude_login_contract_and_operating_golden() {
         };
         if enabled {
             crate::utils::secret_file::write_secret_file(
-                &root.join("home/.adk/profiles/claude/test-claude/settings.json"),
+                &claude_profile(&home, 3).join("settings.json"),
                 br#"{"skipDangerousModePermissionPrompt":true,"hooks":{"forbidden-user-hook":[]}}"#,
             )
             .unwrap();
@@ -341,7 +361,7 @@ fn claude_login_contract_and_operating_golden() {
         if enabled {
             assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
             assert!(!settings.to_string().contains("forbidden-user-hook"));
-            let path = root.join("home/.adk/profiles/claude/test-claude/settings.json");
+            let path = claude_profile(&home, 3).join("settings.json");
             let original = std::fs::read(&path).unwrap();
             for value in [
                 serde_json::json!(false),
@@ -677,7 +697,7 @@ fn review_builder_purposes_and_metadata_admission() {
                 builder.command_mut().env("CLAUDE_CONFIG_DIR", dir);
                 builder.into_command()
             };
-            assert!(agents(&root.join("home/.adk/profiles/claude/test-claude")).is_ok());
+            assert!(agents(&claude_profile(home, 3)).is_ok());
             assert!(agents(&home.join(".claude")).is_err());
             for (body, present) in [
                 ("#!/bin/sh\nexit 0\n", true),
@@ -769,7 +789,7 @@ fn linux_claude_slot_admits_tui_transcript_only_under_declared_slot() {
         let root = &instance.root;
         let home = root.ancestors().nth(4).unwrap();
         let slot = home.join(".adk/dev/claude-login/slot-2");
-        let data = root.join("home/.adk/profiles/claude/test-claude");
+        let data = claude_profile(home, 2);
         let overlay = environment::resolve_profile("claude", Some("test-claude"))
             .unwrap()
             .unwrap();
@@ -797,6 +817,10 @@ fn linux_claude_slot_admits_tui_transcript_only_under_declared_slot() {
         );
         let cli = home.join(".local/bin/claude");
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        assert!(environment::validate_path(&transcript).is_ok());
+        for outside in [data.join("settings.json"), slot.join(".credentials.json")] {
+            assert!(environment::validate_path(&outside).is_err());
+        }
         symlink(&cli, &transcript).unwrap();
         assert_eq!(
             claude_transcript_path(root, session_id, Some(&data)).unwrap_err(),
@@ -817,12 +841,18 @@ fn linux_claude_slot_admits_tui_transcript_only_under_declared_slot() {
     let credential = slot.join(".credentials.json");
     std::fs::write(&credential, "{}").unwrap();
     std::fs::set_permissions(credential, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let data = claude_profile(&home, 2);
+    std::fs::create_dir(&data).unwrap();
+    let path = root.join("config/org.yaml");
+    let mut org = read_json(&path).unwrap();
+    org["provider_auth_profiles"]["test-claude"]["home"] = serde_json::json!(data);
+    std::fs::write(path, org.to_string()).unwrap();
     for name in ["manifest.json", "receipt.json"] {
         let path = root.join(name);
         let mut value = read_json(&path).unwrap();
         value["claude_login"] = serde_json::json!({
             "mode": "test_slot", "account_slot": 2, "login_home": home,
-            "config_dir": root.join("home/.adk/profiles/claude/test-claude"), "cli": version,
+            "config_dir": data, "cli": version,
         });
         std::fs::write(path, value.to_string()).unwrap();
     }
@@ -1176,7 +1206,7 @@ fn keychain_tui_pre_exec_separates_login_home_and_data() {
             .output()
             .unwrap();
         assert!(out.status.success());
-        let data = root.join("home/.adk/profiles/claude/test-claude");
+        let data = claude_profile(home, 3);
         assert_eq!(
             std::fs::read_to_string(output).unwrap(),
             format!("{}\n{}\n", home.display(), data.display())
@@ -1199,7 +1229,7 @@ fn keychain_hosted_overlay_is_scoped_and_global_data_is_refused() {
         return;
     }
     keychain_case(name, |root, home| {
-        let data = root.join("home/.adk/profiles/claude/test-claude");
+        let data = claude_profile(home, 3);
         let overlay = environment::resolve_profile("claude", Some("test-claude"))
             .unwrap()
             .unwrap();

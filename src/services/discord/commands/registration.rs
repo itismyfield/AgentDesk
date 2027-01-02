@@ -8,7 +8,7 @@ pub fn slash_commands() -> Vec<poise::Command<Data, Error>> {
         super::diagnostics::cmd_status(),
         super::text_commands::cmd_clear(),
         super::text_commands::cmd_stop(),
-        super::control::cancel_queued::cmd_cancel_queued(),
+        super::cancel_queued::cmd_cancel_queued(),
         super::skill::cmd_skill(),
         super::model_picker::cmd_model(),
         super::node::cmd_node(),

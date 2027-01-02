@@ -174,6 +174,23 @@ async fn thread_worktree_fallback_notifies_once_pg() -> anyhow::Result<()> {
             "{writes:?}"
         );
     }
+    let plain = root.path().join("plain").display().to_string();
+    std::fs::create_dir(&plain)?;
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.agents = serde_json::from_value(
+        serde_json::json!([{"id":"thread","name":"Thread","provider":"claude",
+            "channels":{"claude":{"id":"1255100","workspace":plain}}}]),
+    )?;
+    crate::config_live_reload::install(config);
+    let mock = MockDiscord::channel(1255107).await;
+    let _rest = crate::services::chat::state::test_rest::install(mock.http.clone());
+    switch(&pool, 1255107, &Claude, &Codex, &plain, &local, "idle").await?;
+    for _ in 0..2 {
+        assert_eq!(start(&pool, 1255107, &Codex, &plain).await?.path, plain);
+    }
+    assert!(
+        !(mock.requests_for(1255107).iter()).any(|r| r.contains("새 작업 폴더에서 시작합니다."))
+    );
     pool.close().await;
     db.drop().await;
     Ok(())

@@ -110,8 +110,9 @@ struct Answer {
 pub(in crate::server::routes) async fn press(
     State(mobile): State<Mobile>,
     Path(card): Path<String>,
-    phone: Result<Phone<PRESS_BODY_LIMIT>, Response>,
+    request: Request,
 ) -> AppResult<Response> {
+    let phone = Phone::admitted(&mobile, request, PRESS_BODY_LIMIT).await;
     if !mobile.config.cards {
         return Err(refusal(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -120,7 +121,11 @@ pub(in crate::server::routes) async fn press(
             "answering cards from the app is turned off",
         ));
     }
-    let phone = match phone {
+    let renewed = match phone {
+        Ok(phone) => phone.renewed().await,
+        Err(refused) => Err(refused),
+    };
+    let phone = match renewed {
         Ok(phone) => phone,
         Err(refused) => return Ok(refused),
     };

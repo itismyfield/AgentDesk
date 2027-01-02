@@ -7,6 +7,8 @@ use crate::services::chat::a2ui::OPENUI;
 use crate::services::chat::cards::receipt::{ResendAttachments, app, recover};
 #[cfg(unix)]
 use crate::services::chat::shared_state::ClaudeTurn;
+#[cfg(unix)]
+use crate::services::chat::test_fixtures::GatewayEvent;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 use axum::{
@@ -2213,33 +2215,31 @@ async fn a2ui_chart_png_multipart_publication() {
 }
 
 #[cfg(unix)]
-#[test]
-fn a2ui_modal_submit_routes_through_intake_gate() {
+pub fn a2ui_modal_submit_routes_through_intake_gate(handle: GatewayEvent) {
     crate::config::snapshot_reader_support::isolated(|| {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(modal_roundtrip(false));
+            .block_on(modal_roundtrip(false, handle));
     });
 }
 
 #[cfg(unix)]
-#[test]
-fn a2ui_modal_select_is_picked_on_card_and_submitted_with_form() {
+pub fn a2ui_modal_select_is_picked_on_card_and_submitted_with_form(handle: GatewayEvent) {
     crate::config::snapshot_reader_support::isolated(|| {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(modal_roundtrip(true));
+            .block_on(modal_roundtrip(true, handle));
     });
 }
 
 #[cfg(unix)]
-async fn modal_roundtrip(select: bool) {
+async fn modal_roundtrip(select: bool, handle: GatewayEvent) {
     use crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage;
-    use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
     use poise::serenity_prelude::{FullEvent, Interaction};
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(
@@ -2299,9 +2299,7 @@ async fn modal_roundtrip(select: bool) {
     };
     let _rest = crate::services::chat::state::test_rest::install(f.http.clone());
     let edits_before = f.mock.lock().unwrap().edits.len();
-    Box::pin(input::handle_event(&ctx, &event, &data))
-        .await
-        .unwrap();
+    handle(&ctx, &event, &data).await.unwrap();
     let callback = f.mock.lock().unwrap().callbacks[0].clone();
     assert_eq!(callback["type"], 9);
     assert_eq!(callback["data"]["components"][0]["type"], 1);
@@ -2329,25 +2327,19 @@ async fn modal_roundtrip(select: bool) {
         }
     };
     super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
-        Box::pin(input::handle_event(&ctx, &submission(10, 9002, "1"), &data))
+        handle(&ctx, &submission(10, 9002, "1"), &data)
             .await
             .unwrap();
         assert!(f.mock.lock().unwrap().inputs.is_empty());
         for (id, bad) in [(9005, "1,2"), (9006, "")] {
-            Box::pin(input::handle_event(&ctx, &submission(9, id, bad), &data))
-                .await
-                .unwrap();
+            handle(&ctx, &submission(9, id, bad), &data).await.unwrap();
             assert!(f.mock.lock().unwrap().inputs.is_empty());
         }
         let (a, b) = (
             submission(9, 9003, "-1,245.25"),
             submission(9, 9004, "-1,245.25"),
         );
-        tokio::try_join!(
-            Box::pin(input::handle_event(&ctx, &a, &data)),
-            Box::pin(input::handle_event(&ctx, &b, &data))
-        )
-        .unwrap();
+        tokio::try_join!(handle(&ctx, &a, &data), handle(&ctx, &b, &data)).unwrap();
     })
     .await;
     {
@@ -2385,16 +2377,18 @@ fn on_desk(
 }
 
 #[cfg(unix)]
-#[test]
-fn only_authorized_discord_humans_can_pick_pg() {
+pub fn only_authorized_discord_humans_can_pick_pg(handle: GatewayEvent) {
     crate::config::snapshot_reader_support::isolated(|| {
-        crate::test_support::wait::join_within(std::thread::spawn(check_discord_pick), WAIT_CAP);
+        crate::test_support::wait::join_within(
+            std::thread::spawn(move || check_discord_pick(handle)),
+            WAIT_CAP,
+        );
     });
 }
 
 #[cfg(unix)]
-fn check_discord_pick() {
-    use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
+fn check_discord_pick(handle: GatewayEvent) {
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
     use crate::services::session_host::HostKind;
     use poise::serenity_prelude::{FullEvent, Interaction};
     with_registered_desk(HostKind::HerdrCore, 86_030_061, async |desk| {
@@ -2436,9 +2430,7 @@ fn check_discord_pick() {
             new_message.author.bot = true;
             new_message.content = "허용".into();
             let event = FullEvent::Message { new_message };
-            Box::pin(input::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            handle(&ctx, &event, &data).await.unwrap();
             assert!(!hook.is_finished() && desk.keys().is_empty());
             assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
             assert!(desk.core.world().sessions[0].typed.is_empty());
@@ -2463,9 +2455,7 @@ fn check_discord_pick() {
             let event = FullEvent::InteractionCreate {
                 interaction: Interaction::Component(button),
             };
-            Box::pin(input::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            handle(&ctx, &event, &data).await.unwrap();
             if !accepted {
                 assert!(!hook.is_finished() && desk.keys().is_empty());
                 assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
@@ -6113,9 +6103,8 @@ async fn retire_question(desk: &Desk<'_>) {
 }
 
 #[cfg(unix)]
-#[test]
-fn an_archived_choice_waits_for_its_thread_to_reopen_pg() {
-    use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
+pub fn an_archived_choice_waits_for_its_thread_to_reopen_pg(handle: GatewayEvent) {
+    use crate::services::chat::terminal::relay_e2e::discord_mock;
     use crate::services::session_host::HostKind;
     use poise::serenity_prelude::FullEvent;
 
@@ -6140,9 +6129,7 @@ fn an_archived_choice_waits_for_its_thread_to_reopen_pg() {
                 "type":11,"name":"desk","thread_metadata":{"archived":false,"auto_archive_duration":60}
             })).unwrap();
             let event = FullEvent::ThreadUpdate { old: None, new };
-            Box::pin(input::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            handle(&ctx, &event, &data).await.unwrap();
             let card = desk.shown(1).await;
             let checked = Arc::new(Notify::new());
             desk.discord.lock().unwrap().archive_after_read = Some(checked.clone());
@@ -6154,9 +6141,7 @@ fn an_archived_choice_waits_for_its_thread_to_reopen_pg() {
                 discord.archive_after_read = None;
                 discord.archived = false;
             }
-            Box::pin(input::handle_event(&ctx, &event, &data))
-                .await
-                .unwrap();
+            handle(&ctx, &event, &data).await.unwrap();
             await_within(desk.keyed.notified(), WAIT_CAP).await;
             desk.closed_with(1, "거절").await;
             assert_eq!(desk.keys(), ["esc"]);
@@ -6305,7 +6290,7 @@ async fn attached_answer(
     provider: &ProviderKind,
     text: &str,
     decide: impl AsyncFn(&Value) -> Result<Value, String>,
-) -> Option<(Vec<auto::Choice>, Option<String>)> {
+) -> Option<(Vec<auto::Choice>, String)> {
     let decision = match auto::excluded(text) {
         Some(skip) => skip,
         None => auto::classify(agent, text, decide).await,
@@ -6334,10 +6319,15 @@ async fn answer_labels(
     text: &str,
     decide: impl AsyncFn(&Value) -> Result<Value, String>,
 ) -> Vec<String> {
-    let (answers, _) = attached_answer(agent, &ProviderKind::Claude, text, decide)
+    let (answers, question) = attached_answer(agent, &ProviderKind::Claude, text, decide)
         .await
         .unwrap_or_else(|| panic!("{text}"));
-    let shown = auto::snapshot(&answers, chrono::Utc::now());
+    assert!(text.lines().any(|line| line.trim() == question), "{text}");
+    shown_lines(&answers, &question).split_off(1)
+}
+
+fn shown_lines(answers: &[auto::Choice], question: &str) -> Vec<String> {
+    let shown = auto::snapshot(answers, Some(question), chrono::Utc::now());
     shown["createSurface"]["components"]
         .as_array()
         .unwrap()
@@ -6395,8 +6385,8 @@ async fn answer_buttons_60() {
         if expected == "생략" {
             assert_eq!(buttons, None, "{text}");
             skipped += 1;
-        } else if let Some((answers, _)) = buttons {
-            let snapshot = auto::snapshot(&answers, chrono::Utc::now());
+        } else if let Some((answers, question)) = buttons {
+            let snapshot = auto::snapshot(&answers, Some(&question), chrono::Utc::now());
             let answers: Vec<_> = answers.into_iter().map(|(_, text)| text).collect();
             if expected == "예아니오" {
                 assert_eq!(answers, ["네", "아니요"]);
@@ -6830,10 +6820,7 @@ async fn a_self_answer_does_not_hide_the_pending_choice() {
     })
     .await;
     let (_, question) = got.unwrap();
-    assert_eq!(
-        question.as_deref(),
-        Some("진행하라고 하시면 시작하겠습니다.")
-    );
+    assert_eq!(question, "진행하라고 하시면 시작하겠습니다.");
 }
 
 #[tokio::test]
@@ -6905,8 +6892,189 @@ async fn instructions_after_a_question_are_not_the_request() {
         })
         .await;
         let (_, question) = got.unwrap();
-        assert_eq!(question.as_deref(), Some("지금 배포할까요?"), "{note}");
+        assert_eq!(question, "지금 배포할까요?", "{note}");
     }
+    for (asked, note) in [
+        (
+            "원하는 시간을 알려 주세요.",
+            "일정을 미리 공유해 줘서 고마워요.",
+        ),
+        (
+            "원하는 시간을 골라 줘요.",
+            "일정을 미리 공유해 줘서 고마워요.",
+        ),
+        (
+            "첫 화면 시간을 골라 주세요.",
+            "다른 의견 있으시면 말씀해 주세요.",
+        ),
+        (
+            "첫 화면 시간을 골라 주세요.",
+            "참고로 1번 탭을 여시면 변경 이력을 볼 수 있습니다.",
+        ),
+    ] {
+        let text = format!("1. 오전\n2. 오후\n{asked}\n{note}");
+        let got = attached_answer("ch-pd", &ProviderKind::Claude, &text, async |body| {
+            verdict(body, "목록", &["오전", "오후"])
+        });
+        let (_, question) = got.await.unwrap();
+        assert_eq!(question, asked, "{note}");
+    }
+    let yes_no = ["네", "아니요"];
+    for (text, label) in [
+        (
+            "회의는 3시, 자료는 2시까지 준비해요. 그 시간이 곤란하시면 말씀해 주세요.",
+            "없음",
+        ),
+        (
+            "표지는 파란색으로 바꿨어요. 바꾸고 싶은 점이 있으면 말씀해 주세요. 없으면 이 모양으로 만들게요.",
+            "없음",
+        ),
+        (
+            "검사 둘이 끝났습니다. 팀장이 정할 것 하나: 마감 시각을 보일지입니다. 시각은 빼는 쪽을 추천합니다.",
+            "예아니오",
+        ),
+        (
+            "팀장이 정할 것: 세 조각으로 나누는 안을 추천해요. 답이 없으면 두 시에 첫 조각을 시작합니다.",
+            "예아니오",
+        ),
+        (
+            "남은 기준은 하나입니다. 기준 문장을 바꿔 닫자고 팀장에게 추천했습니다.",
+            "예아니오",
+        ),
+        (
+            "1. 접수를 고쳤습니다. 2. 화면을 고쳤습니다. 나머지는 팀장이 정합니다.",
+            "예아니오",
+        ),
+        (
+            "1. 접수를 고쳤습니다.\n2. 화면을 고쳤습니다.\n나머지는 팀장이 정합니다.",
+            "예아니오",
+        ),
+        ("1. 접수 고치기\n2. 화면 고치기", "예아니오"),
+        (
+            "혹시 방금 태블릿에서 앱을 여셨나요? 계속 쓰실 거면 말씀해 주세요. 확인을 멈춰 두겠습니다.",
+            "없음",
+        ),
+    ] {
+        let got = classify_answer("ch-pd", &ProviderKind::Claude, text, async |body| {
+            verdict(body, label, &[])
+        });
+        assert_eq!(got.await, None, "{text}");
+    }
+    for (text, label, offered, heading) in [
+        (
+            "카드와 글자가 어긋난 곳이 여섯 곳입니다. 여섯 곳을 고칠까요? 답이 없으면 그대로 둡니다.",
+            "예아니오",
+            yes_no,
+            "여섯 곳을 고칠까요?",
+        ),
+        (
+            "위 네 가지를 진행할까요? 1번부터 만드는 것을 추천합니다.",
+            "예아니오",
+            yes_no,
+            "위 네 가지를 진행할까요? 1번부터 만드는 것을 추천합니다.",
+        ),
+        (
+            "진행할지 정해 주시면 1번부터 하겠습니다. 답이 없으면 아무것도 바꾸지 않습니다.",
+            "예아니오",
+            yes_no,
+            "진행할지 정해 주시면 1번부터 하겠습니다",
+        ),
+        (
+            "둘 중 하나를 정해 주세요. 1. 지난 판정을 지우기(추천) 2. 새로 올리기",
+            "목록",
+            ["지난 판정을 지우기(추천)", "새로 올리기"],
+            "둘 중 하나를 정해 주세요",
+        ),
+        (
+            "첫 화면 색을 이대로 둘지 정해 주세요.",
+            "예아니오",
+            yes_no,
+            "첫 화면 색을 이대로 둘지 정해 주세요.",
+        ),
+        (
+            "**[설계 글](https://example.com/plan)** 의 `Vec<T>` 를 **배열**로 바꿀까요?",
+            "예아니오",
+            yes_no,
+            "설계 글 의 Vec<T> 를 배열로 바꿀까요?",
+        ),
+        (
+            "작은 화면과 태블릿과 큰 화면에서 모두 같은 크기로 보이도록 머리글과 본문의 간격을 지금보다 조금 더 넓힐까요?",
+            "예아니오",
+            yes_no,
+            "작은 화면과 태블릿과 큰 화면에서 모두 같은 크기로 보이도록 머리글과 …",
+        ),
+        (
+            "문제가 있으면 `가나 b` 확인해 주세요. 검색 주소는 `나 b` 확인해 주세요. 나머지는 이미 모두 마쳤습니다.",
+            "예아니오",
+            yes_no,
+            "검색 주소는 나 b 확인해 주세요",
+        ),
+        (
+            "저장할 곳을 골라 주세요. 1. 메모리: 빠름 2. **디스크: 오래 남음.** 메모리를 추천합니다.",
+            "목록",
+            ["메모리: 빠름", "디스크: 오래 남음."],
+            "저장할 곳을 골라 주세요",
+        ),
+    ] {
+        let got = attached_answer("ch-pd", &ProviderKind::Claude, text, async |body| {
+            verdict(body, label, &offered)
+        });
+        let (answers, question) = got.await.unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(question, text);
+        let shown = shown_lines(&answers, &question);
+        assert_eq!(shown, [heading, offered[0], offered[1]], "{text}");
+    }
+}
+
+#[tokio::test]
+async fn thanks_after_time_choice_is_not_the_question() {
+    let s = "1. 오전\n2. 오후\n원하는 시간을 알려 주세요.\n일정을 미리 공유해 줘서 고마워요.";
+    let (_, q) = attached_answer("ch-pd", &ProviderKind::Claude, s, async |b| {
+        verdict(b, "목록", &["오전", "오후"])
+    })
+    .await
+    .unwrap();
+    assert_eq!(q, "원하는 시간을 알려 주세요.");
+}
+
+#[tokio::test]
+async fn approval_for_a_scheduled_action_keeps_yes_no() {
+    let s = "세 시가 되면 배포해도 될지 알려 주세요.";
+    let got = classify_answer("ch-pd", &ProviderKind::Claude, s, async |b| {
+        verdict(b, "예아니오", &[])
+    })
+    .await;
+    assert_eq!(got.unwrap_or_default(), ["네", "아니요"]);
+}
+
+#[tokio::test]
+async fn query_string_is_part_of_the_heading() {
+    let s = "검색 주소를 `/find?q=봄`으로 바꿀까요? 답이 없으면 기존 설정을 그대로 유지하겠습니다.";
+    let (a, q) = attached_answer("ch-pd", &ProviderKind::Claude, s, async |b| {
+        verdict(b, "예아니오", &[])
+    })
+    .await
+    .unwrap();
+    assert_eq!(q, s);
+    assert_eq!(
+        shown_lines(&a, &q)[0],
+        "검색 주소를 /find?q=봄으로 바꿀까요?"
+    );
+}
+
+#[tokio::test]
+async fn inline_pick_does_not_send_the_recommendation() {
+    let s = "시간을 골라 주세요. 1. 오전 2. 오후. 오전을 추천합니다.";
+    let got = classify_answer("ch-pd", &ProviderKind::Claude, s, async |b| {
+        let a = if b["options"][0][0] == "1" {
+            "1"
+        } else {
+            "목록"
+        };
+        Ok(json!({"answer":a,"probabilities":{(a):0.9}}))
+    })
+    .await;
+    assert_eq!(got.unwrap(), ["오전", "오후"]);
 }
 
 fn answer_scope(
@@ -7056,6 +7224,7 @@ async fn answer_fixture() -> Fixture {
     let token = answer_token(8);
     let card = auto::snapshot(
         &["네", "아니요"].map(|s| (s.to_owned(), s.to_owned())),
+        None,
         chrono::Utc::now() - chrono::Duration::minutes(1),
     );
     cards::publish(&pool, &token, (42, Some(41), 8), ("relay", "claude"), card)
@@ -7265,12 +7434,13 @@ fn answer_delivery_smoke() {
                     let id=(((start.timestamp_millis()-1420070400000) as u64)<<22)+index;
                     let mut original=message();
                     original["id"]=json!(id.to_string());
-                    original["content"]=json!("이 순서가 맞나요?");
+                    let question="[순서표](https://example.com/order)대로 **이 순서**가 맞나요?";
+                    original["content"]=json!(question);
                     f.mock.lock().unwrap().originals.push(original);
-                    let text=format!("{}\n이 순서가 맞나요?\n> 지난 문의는 해결됐나요?", "가".repeat(2100));
+                    let text=format!("{}\n{question}\n> 지난 문의는 해결됐나요?", "가".repeat(2100));
                     let port=GatewayPort::new(f.http.clone(),99).with_owner_scope(answer_scope(&f.pool,provider));
                     if index == 0 {
-                        let mut pending=auto::snapshot(&[], start);
+                        let mut pending=auto::snapshot(&[], None, start);
                         pending["createSurface"]["dataModel"]["observer"]=json!("prior-process");
                         assert!(cards::publish(&f.pool,&answer_token(id),(42,Some(41),id),("relay",provider),pending).await.unwrap());
                     }
@@ -7296,17 +7466,28 @@ fn answer_delivery_smoke() {
                         sqlx::query("UPDATE discord_chat_cards SET created_at=created_at-interval '2 days' WHERE card_token=$1")
                             .bind(&f.token).execute(&f.pool).await.unwrap();
                     }
+                    let button = |label: &str, at: &str, disabled: bool| {
+                        let mut button = json!({"type":2,"style":2,"label":label,"custom_id":format!("a2c:{}:1:{at}", f.token)});
+                        if disabled { button["disabled"] = json!(true); }
+                        button
+                    };
+                    assert_eq!(f.mock.lock().unwrap().edits.last().unwrap()["components"], json!([
+                        {"type":1,"components":[button("순서표대로 이 순서가 맞나요?", "line0", true)]},
+                        {"type":1,"components":[button("네", "0", false), button("아니요", "1", false)]}
+                    ]));
                     let mut click=f.click(1,0);
                     click.message.id=poise::serenity_prelude::MessageId::new(id);
                     assert!(accept(&f.pool,&click,provider,None,|parent,agent|parent==41 && agent=="relay").await.unwrap().is_some());
                     f.recover().await.unwrap();
+                    let card = crate::db::chat_cards::app::read(&f.pool, &[&f.token]).await.unwrap().pop().unwrap();
                     let m=f.mock.lock().unwrap();
                     assert_eq!(m.inputs.len(),index as usize+1);
                     let sent = m.inputs.last().unwrap()["text"].as_str().unwrap();
                     if index == 0 {
-                        assert_eq!(sent, "네");
+                        assert_eq!(sent, format!("{question} → 네"));
+                        assert_eq!(card.answer.as_deref(), Some(sent));
                     } else {
-                        assert!(sent.ends_with("대한 답이에요.\n> 이 순서가 맞나요?\n\n네"), "{sent}");
+                        assert!(sent.ends_with(&format!("대한 답이에요.\n\n{question} → 네")), "{sent}");
                     }
                     assert!(m.edits.iter().all(|e|e.get("content").is_none()));
                     assert_eq!(m.edits.last().unwrap()["components"],json!([]));

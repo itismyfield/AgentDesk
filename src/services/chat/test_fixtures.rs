@@ -6,6 +6,13 @@ use super::{ProviderKind, queue_dispatch, serenity};
 use crate::services::chat::outbound::bot_http;
 
 #[cfg(unix)]
+pub type GatewayEvent = for<'a> fn(
+    &'a serenity::Context,
+    &'a serenity::FullEvent,
+    &'a super::Data,
+) -> futures::future::BoxFuture<'a, Result<(), super::Error>>;
+
+#[cfg(unix)]
 pub fn input_mailbox_for_test(
     shared: &SharedData,
     channel: u64,
@@ -420,11 +427,3 @@ impl HostedReadyChannel {
         }
     }
 }
-
-#[cfg(unix)]
-pub use super::actions::config::{
-    ModelPickerAction, build_model_picker_components_from_snapshot, model_picker_auto_mode,
-    parse_model_picker_custom_id,
-};
-#[cfg(unix)]
-pub use super::model_picker_interaction::persist_model_picker_notice;

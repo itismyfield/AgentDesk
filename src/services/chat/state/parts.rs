@@ -120,6 +120,19 @@ pub struct RoutineOwner {
 pub type NoticeSender =
     Box<dyn Fn(ChannelId, String) -> PortFuture<'static, Result<MessageId, String>> + Send + Sync>;
 
+pub struct ReceivedMessage<'a> {
+    pub turn: TurnMessage<'a>,
+    pub text: std::borrow::Cow<'a, str>,
+    pub attachments: Vec<AttachmentDescriptor>,
+}
+
+pub struct OriginalInput {
+    pub author: UserId,
+    pub text: String,
+    pub attachments: Vec<AttachmentDescriptor>,
+    pub quote: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentDescriptor {
     pub filename: String,
@@ -171,6 +184,7 @@ impl RuntimeHttpCache {
 use crate::domain::provider::{Feature, ProviderDescriptor, ProviderInput, ProviderKind};
 
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
+use super::turn_admission::TurnMessage;
 use super::{ModelPickerPendingState, SharedData};
 
 #[cfg(unix)]
@@ -205,7 +219,7 @@ pub struct HistoryFloor {
     pub(in crate::services::chat) bot: u64,
 }
 
-type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
+pub type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
 type OpenThreadPort = for<'a> fn(
     &'a RuntimeHttpCache,
     ChannelId,
@@ -231,6 +245,8 @@ pub struct RuntimePorts {
     pub prepare_owner: fn(&SharedData) -> PortFuture<'_, bool>,
     pub steer_waiting: fn(&Arc<SharedData>, ChannelId) -> PortFuture<'_, bool>,
     pub prepare_attachments: PrepareAttachmentsPort,
+    pub queue_reaction_failed:
+        for<'a> fn(ChannelId, &'a Arc<SharedData>, MessageId) -> PortFuture<'a, bool>,
     pub routine_owner: fn(&RuntimeHttpCache) -> Option<RoutineOwner>,
     #[cfg(unix)]
     pub start_observing: fn(),
@@ -256,6 +272,7 @@ pub struct Messenger {
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
     pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
     pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
+    pub original: BotPort<(ChannelId, MessageId), Result<OriginalInput, &'static str>>,
     pub user_name: BotPort<UserId, Option<String>>,
     pub safety_refused: fn(&RuntimeHttpCache, u64, &str),
     pub archive_threads: fn(&RuntimeHttpCache, ChannelId),

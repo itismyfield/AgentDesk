@@ -284,7 +284,7 @@ impl Rig {
                 crate::config_live_reload::install(config);
             }
         }
-        let mut commands = actions::registration::slash_commands();
+        let mut commands = crate::commands::registration::slash_commands();
         commands.extend(self.extra.map(|command| command()));
         let options = run_bot_framework_options(commands);
         let registered = options.commands.iter().find(|c| c.name == name).unwrap();
@@ -997,11 +997,9 @@ fn restricted_bot_is_silent_for_components_and_modals_outside_its_channels() {
             data.shared.settings.write().await.allowed_channel_ids = vec![channel];
             for event in &events {
                 rig.replies.lock().unwrap().clear();
-                Box::pin(crate::services::chat::input::handle_event(
-                    &rig.ctx, event, &data,
-                ))
-                .await
-                .unwrap();
+                Box::pin(crate::receive::handle_event(&rig.ctx, event, &data))
+                    .await
+                    .unwrap();
                 assert_eq!(rig.replies.lock().unwrap().len(), answered);
             }
         }
@@ -1464,7 +1462,7 @@ async fn agy_launch_after_effort_low(data: &Data, channel: ChannelId) -> [Option
 #[test]
 fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
     use crate::services::chat::actions::channel_model_and_effort;
-    use crate::services::chat::test_fixtures::persist_model_picker_notice;
+    use crate::services::chat::actions::model_options::persist_model_picker_notice;
 
     effort_fixture(async {
         let data = data(ProviderKind::Antigravity);
@@ -1785,6 +1783,18 @@ fn message_menus_register_once_and_only_an_allowed_press_is_accepted_once_pg() {
                 COMMAND_CHANNEL.to_string()
             );
             assert_eq!(scheduled[0]["provider"], "claude");
+
+            rig.replies.lock().unwrap().clear();
+            let mut cut_off = rig.command_bot(&data).await;
+            cut_off.pool = None;
+            let opened_elsewhere = json!({
+                "custom_id": "agentdesk:message-menu:gone:1:when",
+                "component_type": 3, "values": ["30m"]
+            });
+            Box::pin(cut_off.receive(&rig.ctx, &event(3, opened_elsewhere))).await;
+            let replies = std::mem::take(&mut *rig.replies.lock().unwrap());
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            assert_eq!(replies[0]["data"]["content"], super::message_menu::PRESS_AGAIN);
 
             let mut config = (*crate::config::snapshot().unwrap()).clone();
             config.discord.owner_id = Some(42);
@@ -3395,14 +3405,14 @@ fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
 #[test]
 fn data_choose_before_first_message_inherits_parent_pg() {
     isolated(async {
+        use crate::commands::config::{
+            ModelPickerAction, build_model_picker_components_from_snapshot, model_picker_auto_mode,
+            parse_model_picker_custom_id,
+        };
         use crate::db::agents::{channel_selection, finish_switch};
         use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
         use crate::services::channel_roles::config_projection::remember_thread_parent;
         use crate::services::chat::models::launch::effective_model_snapshot;
-        use crate::services::chat::test_fixtures::{
-            ModelPickerAction, build_model_picker_components_from_snapshot, model_picker_auto_mode,
-            parse_model_picker_custom_id,
-        };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (data, _registry) = receiver_with_codex(&pool).await;

@@ -277,7 +277,7 @@ fn tmux_clear_binds_a_late_rollout_without_another_hook() {
     );
     assert!(matches!(h.events().pop().unwrap().new,
         BindingTarget::Resolved { pending_seq, source }
-        if pending_seq == pending.seq && source.path == h.path));
+        if pending_seq == pending.seq && source.path == h.path.canonicalize().unwrap()));
     assert_eq!(clear_at(), Some(pending.evidence.received_at));
 }
 
