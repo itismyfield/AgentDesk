@@ -1,0 +1,1 @@
+adk-chat src/services/chat/terminal/local_model_queue_wake_e2e_tests.rs services::chat::terminal::local_model_queue_wake_e2e::local_model_observation_wakes_idle_durable_queue_through_production_workers_pg agentdesk src/services/chat/mod.rs services::chat::terminal::local_model_queue_wake_e2e::local_model_observation_wakes_idle_durable_queue_through_production_workers_pg

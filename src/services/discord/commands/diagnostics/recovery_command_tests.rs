@@ -1,6 +1,8 @@
 use super::*;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
+#[cfg(unix)]
+use crate::receive::handle_command_panel;
 use crate::services::chat::DiscordSession;
 
 const SESSION_ID: &str = "세션 번호(session_id)";
@@ -139,9 +141,9 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
 #[tokio::test]
 async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     use crate::services::chat::Data;
-    use crate::services::chat::admin_host_guard::tests::Recorder;
     use crate::services::chat::host_defer_gate::tests::{map_channel, postgres};
     use crate::services::chat::host_teardown_fixture_test_host::shared_on;
+    use crate::services::chat::test_fixtures::recorder::Recorder;
 
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
@@ -184,13 +186,13 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
 
 #[cfg(unix)]
 async fn deferred_report(
-    api: &crate::services::chat::admin_host_guard::tests::Recorder,
+    api: &crate::services::chat::test_fixtures::recorder::Recorder,
     data: &crate::services::chat::Data,
     channel: ChannelId,
     name: &str,
 ) -> String {
+    use crate::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
     use crate::domain::ids::UserId;
-    use crate::services::chat::actions::cancel_backstop_tests::invoke_real_slash_action_with_options;
     use crate::services::chat::terminal::relay_e2e::discord_mock;
     use serde_json::{Value, json};
 
@@ -260,7 +262,7 @@ async fn deferred_report(
                 "entitlements":[],"attachment_size_limit":10485760,"user":actor
             }))
             .unwrap();
-            crate::services::chat::input::handle_command_panel(&ctx, &click, data, "status")
+            handle_command_panel(&ctx, &click, data, "status")
                 .await
                 .unwrap();
             let calls = api.take();
@@ -309,7 +311,7 @@ async fn deferred_report(
 #[tokio::test]
 async fn thread_node_reports_execution_and_keeps_the_same_text_when_cards_fail() {
     use crate::services::chat::discord_fixture::make_shared_data_for_tests;
-    use crate::services::chat::{Data, admin_host_guard::tests::Recorder};
+    use crate::services::chat::{Data, test_fixtures::recorder::Recorder};
     let data = Data {
         shared: make_shared_data_for_tests(),
         token: "test".into(),

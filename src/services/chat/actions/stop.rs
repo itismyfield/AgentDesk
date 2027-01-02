@@ -30,11 +30,10 @@ const STOPPED_BEFORE_START: &str = "시작하기 전에 멈췄어요.";
 const SUBAGENT_CARDS_CLOSED: &str = "하위 작업 응답 카드를 닫았어요. 중지 키는 보내지 않았어요. 계속 기다리면 터미널을 확인해 주세요.";
 pub const TEXT_STOP: &str = "!stop";
 
-pub(super) const OFFLINE: &str =
-    "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요.";
-pub(super) const UPGRADE: &str = "담당 컴퓨터에서 AgentDesk를 업데이트한 뒤 다시 시도해 주세요.";
+pub const OFFLINE: &str = "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요.";
+pub const UPGRADE: &str = "담당 컴퓨터에서 AgentDesk를 업데이트한 뒤 다시 시도해 주세요.";
 
-pub(super) async fn discord_stop(
+pub async fn discord_stop(
     data: &Data,
     channel: ChannelId,
     actor: UserId,
@@ -367,7 +366,7 @@ fn holder_reply(answer: &serde_json::Value) -> String {
     fixed.to_owned()
 }
 
-pub(super) async fn reply_to_text_stop(
+async fn reply_to_text_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -384,6 +383,26 @@ pub(super) async fn reply_to_text_stop(
         }
     };
     let _ = futures::future::join(reply, finish).await;
+}
+
+pub async fn text_stop<F: Future>(
+    data: &Data,
+    channel: ChannelId,
+    actor: UserId,
+    event: u64,
+    send: impl FnOnce(String) -> F,
+) {
+    let (shared, provider) = (&data.shared, &data.provider);
+    let local = stop::begin_user_stop(shared, provider, channel, TEXT_STOP, actor.get()).await;
+    let (reply, local) = if matches!(local, CommandStop::NoActiveTurn | CommandStop::HostRefused)
+        && shared.pg_pool.is_some()
+    {
+        let (reply, _) = discord_stop(data, channel, actor, event, Some(local)).await;
+        (reply, None)
+    } else {
+        (command_text(&local), Some(local))
+    };
+    reply_to_text_stop(shared, provider, channel, local, send(reply)).await;
 }
 
 async fn finish_native_stop(
@@ -431,14 +450,18 @@ mod tests {
     use super::*;
     use crate::domain::ids::{MessageId, UserId};
     use crate::services::chat::finish::test_support::{end_process, register_running_process};
-    use crate::services::chat::{
-        self,
-        actions::cancel_backstop_tests::{ActionTransport, invoke_real_stop_action},
-        terminal::relay_e2e::discord_mock::DiscordMockState,
-    };
+    use crate::services::chat::{self, terminal::relay_e2e::discord_mock};
     use crate::services::cluster::intake_router_hook::owner_record;
     use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
     use std::time::Duration;
+
+    async fn stop_once(data: &chat::Data, channel: ChannelId, user: UserId) -> String {
+        let (answer, local) = discord_stop(data, channel, user, 60163003, None).await;
+        if let Some(reply) = local {
+            reply.finish(&data.shared, &data.provider, channel).await;
+        }
+        answer
+    }
 
     #[test]
     fn forwarding_preserves_unconfirmed_and_duplicate_stop_notices() {
@@ -540,7 +563,7 @@ mod tests {
             token: "test-token".into(),
             provider: ProviderKind::Claude,
         };
-        let api = ActionTransport::new(DiscordMockState::new()).await;
+        let mut answers = Vec::new();
         for (channel, owner) in [
             (7_912_411_u64, "offline"),
             (7_912_412, "other"),
@@ -552,20 +575,8 @@ mod tests {
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
-            assert!(
-                invoke_real_stop_action(
-                    &api.ctx,
-                    &data,
-                    ChannelId::new(channel),
-                    100.into(),
-                    false
-                )
-                .await
-                .unwrap()
-            );
+            answers.push(stop_once(&data, ChannelId::new(channel), 100.into()).await);
         }
-        let answers = api.followup_contents();
-        assert_eq!(answers.len(), 3);
         assert!(answers[0].contains("꺼져"), "{answers:?}");
         assert!(answers[1].contains("업데이트"), "{answers:?}");
         assert_eq!(answers[2], "중지할 활성 턴이 없어요.");
@@ -602,8 +613,10 @@ mod tests {
             provider: ProviderKind::Claude,
             token: "test-token".into(),
         };
-        let api = ActionTransport::new(DiscordMockState::new()).await;
-        let _rest = chat::rest_for_test(api.ctx.http.clone());
+        let mock = discord_mock::DiscordMockState::new();
+        let (proxy, gateway, _server) = discord_mock::start(mock).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        let _rest = chat::rest_for_test(ctx.http.clone());
         let registry = chat::outbound::registry::new_registry();
         let worker =
             chat::status::register_inject_runtime(&registry, &[channel.get()], Some(pool.clone()))
@@ -667,7 +680,7 @@ mod tests {
         let previous = wake::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
         let _listener = await_within(pg_wakeup::listening_for_tests(&pool), WAIT_CAP).await;
         let mut posted = pg_wakeup::subscribe(&pool, Topic::ChannelControl);
-        let slash = || invoke_real_stop_action(&api.ctx, &data, channel, user, false);
+        let slash = || stop_once(&data, channel, user);
         let mut action = std::pin::pin!(slash());
         let result = tokio::select! {
             result = &mut action => result,
@@ -677,15 +690,13 @@ mod tests {
                 action.await
             }
         };
-        assert!(result.unwrap());
-        assert_eq!(api.followup_contents(), [STOPPING_RESPONSE]);
+        assert_eq!(result, STOPPING_RESPONSE);
         assert!(token.cancelled.load(Ordering::Acquire));
         kickoff.requests_processed(1, Duration::from_secs(5)).await;
         let next = Arc::new(CancelToken::new());
         assert!(mailbox.try_start_turn(next.clone(), user, 73.into()).await);
-        assert!(slash().await.unwrap());
+        assert_eq!(slash().await, STOPPING_RESPONSE);
         wake::set_owner_wake_for_tests(channel, previous);
-        assert_eq!(api.followup_contents(), [STOPPING_RESPONSE; 2]);
         assert!(!next.cancelled.load(Ordering::Acquire));
         assert!(!other.cancelled.load(Ordering::Acquire));
         assert_eq!(

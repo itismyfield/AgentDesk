@@ -74,7 +74,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
 
 #[doc = "사용할 수 있는 명령을 하는 일별로 살펴봅니다"]
 #[poise::command(slash_command, rename = "help")]
-pub(in crate::services::chat) async fn cmd_help(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_help(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
     let text = guide(&ctx.data().provider, &ctx.framework().options().commands);
     reply(ctx, &text, None, vec![]).await.map(drop)

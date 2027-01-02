@@ -1,13 +1,14 @@
 use std::time::Duration;
 
-use super::RelayE2eHarness;
 use super::discord_mock::BOT_ID;
 use super::stop_command_catch_up_e2e::{
     assert_no_unhandled, queued_ids, recent_snowflake_base, stop_the_turn_with,
 };
+use super::{GatewayEvent, RelayE2eHarness};
 use crate::services::chat::catch_up::consumed_commands::test_gate::{self, Stage};
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_command_consumed_after_classification_is_refused_at_the_commit() {
+pub async fn a_command_consumed_after_classification_is_refused_at_the_commit(
+    receive: GatewayEvent,
+) {
     let mention = format!("<@{BOT_ID}> ");
     let nick_mention = format!("<@!{BOT_ID}> ");
     for prefix in ["", mention.as_str(), nick_mention.as_str()] {
@@ -47,7 +48,7 @@ async fn a_command_consumed_after_classification_is_refused_at_the_commit() {
                 "{case}: the sweep must classify the stop as recoverable"
             );
             eprintln!("BeforeLock(stop) reached: {case}");
-            stop_the_turn_with(&harness, &token, stop, &stop_text).await;
+            stop_the_turn_with(&harness, &token, stop, &stop_text, receive).await;
             release.notify_one();
             sweep.await.expect("the sweep finishes");
 

@@ -7,6 +7,7 @@ use crate::services::chat::cards::receipt::{
     self, At, By, CONTINUE, MISSING_FILES, NOTICE, Opened, Receipt, ResendAttachments, binding,
     bound, bound_agent, continuation_token, menu_token, publish_button, resend_model,
 };
+use crate::services::chat::input::start::attachments::AttachmentDescriptor;
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::questions::Input;
@@ -26,7 +27,7 @@ use super::{
     formatting::text_reply,
     http::{RESEND_ID, dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
     pg_wakeup, session_runtime,
-    shared_state::{PortFuture, RuntimeHttpCache},
+    shared_state::{OriginalInput, PortFuture, RuntimeHttpCache},
     status::HealthRegistry,
 };
 use crate::services::channel_roles::config_projection::find_channel_binding;
@@ -38,9 +39,9 @@ pub(super) mod auto;
 pub mod fixtures;
 #[path = "button_cards/owned_messages.rs"]
 mod owned_messages;
-#[cfg(test)]
+#[cfg(any(test, all(unix, feature = "test-support")))]
 #[path = "button_cards/tests.rs"]
-mod tests;
+pub mod tests;
 
 pub async fn delete_owned_message(
     registry: &HealthRegistry,
@@ -265,9 +266,12 @@ impl SharedData {
             }
             Some(ResendInput::Text(text)) => Some(resend_model(text, Vec::new())),
             Some(ResendInput::Discord) if reference.is_some() => {
-                if let Ok(original) = super::http::human_original(&http, channel, message).await
-                    && let Ok((preview, model)) =
-                        original_input(&http, channel, &original, None).await
+                let (read, at) = (
+                    self.messenger(channel).original,
+                    (channel, MessageId::new(message)),
+                );
+                if let Ok(original) = read(&self.http, at).await
+                    && let Ok((preview, model)) = original_input(at, original, None).await
                 {
                     excerpt = preview;
                     Some(model)
@@ -428,24 +432,20 @@ async fn publish_card(
 struct Refusal(&'static str);
 
 async fn original_input(
-    http: &Http,
-    channel: ChannelId,
-    original: &poise::serenity_prelude::Message,
+    at: (ChannelId, MessageId),
+    original: OriginalInput,
     on_press: Option<&Data>,
 ) -> Result<(String, Value), Refusal> {
     use super::input::dispatch::attachment::prepare_catch_up_uploads;
     use super::input::input_payload::render_input_chunks;
-    use super::input::receive::{build_reply_context, forwarded_message};
-    let forwarded = forwarded_message(original);
-    let original = forwarded.as_deref().unwrap_or(original);
-    if original.attachments.is_empty() && original.content.trim().is_empty() {
+    if original.attachments.is_empty() && original.text.trim().is_empty() {
         return Err(Refusal(super::http::MISSING_ORIGINAL));
     }
-    let mut excerpt = crate::services::chat::queue::retained_notice::excerpt(&original.content);
+    let mut excerpt = crate::services::chat::queue::retained_notice::excerpt(&original.text);
     let uploads = if original.attachments.is_empty() {
         Vec::new()
     } else if let Some(data) = on_press {
-        prepare_catch_up_uploads(&data.shared, &data.provider, original)
+        prepare_catch_up_uploads(&data.shared, &data.provider, at, &original.attachments)
             .await
             .map_err(|_| Refusal(MISSING_FILES))?
     } else {
@@ -454,18 +454,18 @@ async fn original_input(
         }
         return Ok((excerpt, json!({})));
     };
-    let context = build_reply_context(http, channel, original).await;
-    let prompt = render_input_chunks(&[], context, original.content.clone());
+    let prompt = render_input_chunks(&[], original.quote, original.text);
     Ok((excerpt, resend_model(prompt, uploads)))
 }
 
 pub async fn stored_files(
     data: &Data,
-    message: &poise::serenity_prelude::Message,
+    at: (ChannelId, MessageId),
+    files: &[AttachmentDescriptor],
     prompt: String,
 ) -> Result<ResendAttachments, &'static str> {
     use super::input::dispatch::attachment::prepare_catch_up_uploads;
-    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, message)
+    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, at, files)
         .await
         .map_err(|_| MISSING_FILES)?;
     Ok(ResendAttachments::new(uploads, prompt))
@@ -473,17 +473,17 @@ pub async fn stored_files(
 
 pub async fn stored_prompt(
     data: &Data,
-    channel: ChannelId,
-    message: &poise::serenity_prelude::Message,
+    at: (ChannelId, MessageId),
+    files: &[AttachmentDescriptor],
     prompt: String,
 ) -> Result<String, &'static str> {
-    if message.attachments.is_empty() {
+    if files.is_empty() {
         return Ok(prompt);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or(MISSING_FILES)?;
-    stored_files(data, message, prompt)
+    stored_files(data, at, files, prompt)
         .await?
-        .prepare(pool, channel)
+        .prepare(pool, at.0)
         .await
         .ok_or(MISSING_FILES)
 }
@@ -494,11 +494,11 @@ const SENDS_LATER: &str =
 pub async fn resend_pressed(
     data: &Data,
     press: u64,
-    message: &poise::serenity_prelude::Message,
-    user: u64,
+    at: (ChannelId, MessageId),
+    original: OriginalInput,
     parent: Option<ChannelId>,
 ) -> String {
-    match Box::pin(resend_press(data, press, message, user, parent)).await {
+    match Box::pin(resend_press(data, press, at, original, parent)).await {
         Ok(answer) => answer,
         Err(error) => match error.downcast_ref::<Refusal>() {
             Some(reason) => reason.0.into(),
@@ -513,19 +513,18 @@ pub async fn resend_pressed(
 async fn resend_press(
     data: &Data,
     press: u64,
-    message: &poise::serenity_prelude::Message,
-    user: u64,
+    (channel, message): (ChannelId, MessageId),
+    original: OriginalInput,
     parent: Option<ChannelId>,
 ) -> Result<String, Error> {
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let http = bot_http::bot(&data.shared.http).ok_or("missing Discord client")?;
-    let channel = ids::channel_id(message.channel_id);
     let closed = || "다시 보내지 못했어요. 이 채널은 지금 글을 받지 않아요.".to_owned();
     let Some(agent) = bound_agent(parent.unwrap_or(channel)) else {
         return Ok(closed());
     };
-    let (_, mut model) = Box::pin(original_input(&http, channel, message, Some(data))).await?;
-    model["source"] = json!(message.id.to_string());
+    let user = original.author.get();
+    let (_, mut model) = Box::pin(original_input((channel, message), original, Some(data))).await?;
+    model["source"] = json!(message.to_string());
     let token = menu_token(press);
     let provider = data.provider.as_str();
     let place = (channel.get(), parent.map(ChannelId::get), press);
@@ -622,14 +621,16 @@ async fn open_resend(
         if !crate::domain::human_input::is_real_discord_message_id_value(message) {
             return Ok(false);
         }
-        let (http, data) = source.ok_or("missing Discord client")?;
-        let original = super::http::human_original(http, channel, message)
-            .await
-            .map_err(Refusal)?;
-        if !allowed(data, &original.author).await {
+        let (_, data) = source.ok_or("missing Discord client")?;
+        let at = (channel, MessageId::new(message));
+        let read = data.shared.messenger(channel).original;
+        let original = read(&data.shared.http, at).await.map_err(Refusal)?;
+        let settings = data.shared.settings.read().await;
+        if !settings.allows_human_input(original.author.get()) {
             return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL).into());
         }
-        let (_, model) = original_input(http, channel, &original, Some(data)).await?;
+        drop(settings);
+        let (_, model) = original_input(at, original, Some(data)).await?;
         card.surface
             .apply(&json!({"version":"1.0","updateDataModel":{
             "surfaceId":card.surface.id(),"value":model}}))?;
@@ -899,11 +900,7 @@ async fn submit(m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
     }
 }
 
-pub(super) async fn modal_submit(
-    ctx: &Context,
-    m: &ModalInteraction,
-    data: &Data,
-) -> Result<(), Error> {
+pub async fn modal_submit(ctx: &Context, m: &ModalInteraction, data: &Data) -> Result<(), Error> {
     if !m.data.custom_id.starts_with("a2m:") {
         return Ok(());
     }
@@ -944,7 +941,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     data.shared.deliver_card_answer(pool, &token).await
 }
 
-pub(super) async fn component(
+pub async fn component(
     ctx: &Context,
     i: &ComponentInteraction,
     data: &Data,

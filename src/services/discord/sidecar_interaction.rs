@@ -33,7 +33,7 @@ struct SidecarPending {
 static SIDECAR_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, SidecarPending>> =
     LazyLock::new(dashmap::DashMap::new);
 
-pub(in crate::services::chat) fn remember_sidecar_pending(
+pub fn remember_sidecar_pending(
     message_id: serenity::MessageId,
     ctx: super::formatting::Context<'_>,
     mac: Option<String>,
@@ -101,7 +101,7 @@ fn local_mac<'a>(
         .map(|(id, _)| id.as_str())
 }
 
-pub(in crate::services::chat) fn sidecar_local_mac() -> Option<&'static str> {
+pub fn sidecar_local_mac() -> Option<&'static str> {
     local_mac(
         &SIDECAR_MACS,
         crate::services::cluster::node_registry::SELF_INSTANCE_ID
@@ -233,7 +233,7 @@ async fn sidecar_output(mut command: Command, timeout: Duration) -> io::Result<O
     }
 }
 
-pub(in crate::services::chat) async fn list_sidecar_devices_on(mac: &str) -> Vec<String> {
+pub async fn list_sidecar_devices_on(mac: &str) -> Vec<String> {
     let Some((mut cmd, transport)) =
         sidecar_launcher(mac, &["devices"], "~/bin/SidecarLauncher devices")
     else {
@@ -275,7 +275,7 @@ fn select_option(
     }
 }
 
-pub(in crate::services::chat) fn build_sidecar_components(
+pub fn build_sidecar_components(
     devices: &[String],
     selected_mac: Option<&str>,
     selected_device: Option<&str>,
@@ -417,7 +417,7 @@ async fn wait_for_sidecar_action<F: Future<Output = io::Result<Output>>>(
     }
 }
 
-pub(super) async fn handle_sidecar_interaction(
+pub async fn handle_sidecar_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
     data: &Data,
