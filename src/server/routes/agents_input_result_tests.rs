@@ -966,7 +966,7 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
     };
     use crate::services::cluster::intake_router_hook::owner_record::*;
     use crate::services::routines::discord_port::{
-        RoutineBotHttpPort, RoutineInputClaim, RoutineTurnStartRequest,
+        RoutineBotHttpPort, RoutineInputClaim, RoutineTurnStartRequest, RoutineTurnStartStatus,
     };
     use crate::services::routines::store::{INPUT_LOCK, RoutineStore};
     use crate::services::session_host::thread_host::{self, Mode};
@@ -978,7 +978,7 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
     let (channel, taken, other, parent) = (7_340_841, 7_340_842, 7_340_843, 7_340_844);
     let thread = 7_340_844_000_000_001u64;
     let _ready = HostedReadyChannel::claude_many(&[channel, taken]);
-    for id in [channel, taken] {
+    for id in [channel, taken, parent, thread] {
         thread_host::saved_mode_for_test(id, Some(Mode::Tui));
     }
     let _core = crate::config::session_hosts::force_for_test(
@@ -1002,9 +1002,6 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
     }))
     .unwrap();
     let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-    for id in [parent, thread] {
-        thread_host::saved_mode_for_test(id, Some(Mode::Stream));
-    }
     let discord = MockDiscord::start_with(Arc::new(move |method, path| {
         let id = path.strip_prefix("/api/v10/channels/")?;
         let (kind, above) = if id == thread.to_string() {
@@ -1044,11 +1041,15 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
     registry
         .register_worker("claude".into(), shared.clone())
         .await;
+    let _busy = [
+        claim_kinded(&shared, channel, ActiveTurnKind::UserOrAgent).await,
+        claim_kinded(&shared, taken, ActiveTurnKind::UserOrAgent).await,
+        claim_kinded(&shared, thread, ActiveTurnKind::UserOrAgent).await,
+    ];
     let attempt = async |room: u64, channel: u64, live: bool| {
         if room == channel {
             map_channel(&shared, ChannelId::new(channel), "ask-cc").await;
         }
-        let _busy = claim_kinded(&shared, channel, ActiveTurnKind::UserOrAgent).await;
         let target = registry
             .input_target("claude", room, room != channel)
             .await
@@ -1081,9 +1082,11 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
     };
     start(channel, channel).await.unwrap();
     assert_eq!(owners(channel).await, [("mac-b".into(), "active".into())]);
-    assert!(attempt(parent, thread, false).await.is_err());
+    let error = attempt(parent, thread, false).await.unwrap_err();
+    assert_eq!(error, "input claim is no longer live");
     assert!(owners(thread).await.is_empty());
-    start(parent, thread).await.unwrap();
+    let status = start(parent, thread).await.unwrap();
+    assert_eq!(status, RoutineTurnStartStatus::Accepted);
     assert_eq!(owners(thread).await, [("mac-b".into(), "active".into())]);
     let executor = || {
         let view = cutover::boot_snapshot()
@@ -1150,7 +1153,6 @@ async fn routine_takes_custody_on_the_computer_that_runs_it_pg() {
             .unwrap();
         };
         map_channel(&shared, ChannelId::new(taken), "ask-cc").await;
-        let _busy_taken = claim_kinded(&shared, taken, ActiveTurnKind::UserOrAgent).await;
         let taken_target = registry.input_target("claude", taken, false).await.unwrap();
         let taken_request = |routine_id: &str, run_id: &str| RoutineTurnStartRequest {
             admission: RoutineInputClaim::routine(routine_store.clone(), run_id.to_owned()),
