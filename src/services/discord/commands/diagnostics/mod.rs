@@ -4,16 +4,18 @@ use crate::services::chat::ids;
 
 #[cfg(test)]
 mod report_tests {
-    pub(in crate::services::chat) use crate::services::chat::actions::reports::*;
+    pub(crate) use crate::services::chat::actions::reports::*;
     #[cfg(test)]
-    use crate::services::chat::{ChannelId, Intervention, ProviderKind, runtime_store};
+    use crate::services::chat::{Intervention, runtime_store};
+    #[cfg(test)]
+    use crate::{ChannelId, ProviderKind};
     #[cfg(test)]
     use std::fs;
     #[cfg(test)]
     mod queue_report_tests {
         use super::*;
+        use crate::commands::cancel_queued::parse_queued_message_id;
         use crate::domain::ids::{MessageId, UserId};
-        use crate::services::chat::actions::control::cancel_queued::parse_queued_message_id;
         use crate::services::chat::status::test_support::queued_at_generation;
         use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
@@ -161,7 +163,7 @@ use crate::services::chat::actions::reports::{
 
 #[doc = "서버 전체 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "health")]
-pub(in crate::services::chat) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
+pub(crate) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/health");
 
     run_health(ctx).await
@@ -175,7 +177,7 @@ pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
 
 #[doc = "이 채널의 실행 컴퓨터와 현재 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "status")]
-pub(in crate::services::chat) async fn cmd_status(
+pub(crate) async fn cmd_status(
     ctx: Context<'_>,
     #[description = "볼 수 있는 채널 전체 보기"] all: Option<bool>,
 ) -> Result<(), Error> {
@@ -224,7 +226,7 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
 
 #[doc = "처리를 기다리는 글을 확인합니다"]
 #[poise::command(slash_command, rename = "queue")]
-pub(in crate::services::chat) async fn cmd_queue(
+pub(crate) async fn cmd_queue(
     ctx: Context<'_>,
     #[description = "모든 채널 보기"] all: Option<bool>,
 ) -> Result<(), Error> {

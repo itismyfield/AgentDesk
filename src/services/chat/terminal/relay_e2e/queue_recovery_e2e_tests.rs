@@ -1,16 +1,14 @@
-use super::RelayE2eHarness;
 use super::stop_command_catch_up_e2e::{queued_ids, recent_snowflake_base};
+use super::{GatewayEvent, RelayE2eHarness};
 
 const QUEUED_TEXT: &str = "queued question [queued-input]";
 const FRESH_TEXT: &str = "fresh question [fresh-input]";
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_queued_message_holds_the_checkpoint_while_it_waits() {
-    let name = concat!(
-        module_path!(),
-        "::a_queued_message_holds_the_checkpoint_while_it_waits"
-    );
-    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(name) {
+pub async fn a_queued_message_holds_the_checkpoint_while_it_waits(
+    receive: GatewayEvent,
+    test_name: &str,
+) {
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(test_name) {
         return;
     }
     let harness = RelayE2eHarness::start().await;
@@ -32,7 +30,7 @@ async fn a_queued_message_holds_the_checkpoint_while_it_waits() {
 
     harness.hold_turn(base | 500).await;
     harness
-        .deliver_user_message(queued, QUEUED_TEXT)
+        .deliver_user_message(queued, QUEUED_TEXT, receive)
         .await
         .expect("intake queues behind the active turn");
     assert_eq!(queued_ids(&harness).await, vec![queued]);

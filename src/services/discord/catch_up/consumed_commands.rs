@@ -45,11 +45,7 @@ fn load(path: &Path) -> Vec<u64> {
     })
 }
 
-pub(in crate::services::chat) async fn record(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    message_id: MessageId,
-) {
+pub async fn record(provider: &ProviderKind, channel_id: ChannelId, message_id: MessageId) {
     let Some(path) = record_path(provider, channel_id) else {
         return;
     };

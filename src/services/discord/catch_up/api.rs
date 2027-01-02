@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 use crate::services::chat::ids;
+use crate::services::chat::shared_state::ReceivedMessage;
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
@@ -87,7 +88,24 @@ impl From<String> for FetchError {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct MessageReader {
+    pub receive: fn(&serenity::Message) -> ReceivedMessage<'_>,
+    pub reply_context: for<'a> fn(
+        &'a serenity::Http,
+        ChannelId,
+        &'a serenity::Message,
+    ) -> BoxFuture<'a, Option<String>>,
+}
+
 pub(super) trait CatchUpDiscordApi: Sync {
+    #[cfg(any(test, feature = "test-support"))]
+    fn reader(&self) -> MessageReader {
+        crate::services::chat::messenger::READER
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn reader(&self) -> MessageReader;
+
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         None
     }
@@ -198,9 +216,14 @@ pub(super) trait CatchUpDiscordApi: Sync {
 
 pub(super) struct SerenityCatchUpDiscordApi<'a> {
     pub(super) http: &'a Arc<serenity::Http>,
+    pub(super) reader: MessageReader,
 }
 
 impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
+    fn reader(&self) -> MessageReader {
+        self.reader
+    }
+
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         Some(self.http)
     }

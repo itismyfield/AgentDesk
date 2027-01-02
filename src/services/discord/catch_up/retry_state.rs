@@ -400,6 +400,7 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
     shared: &SharedData,
     prior: Option<CatchUpRetryState>,
     message: &poise::serenity_prelude::Message,
+    text: &str,
 ) -> Option<crate::db::relay_dead_letter::TooOldRecordOutcome> {
     let prior = prior?;
     let claimed = || {
@@ -416,7 +417,7 @@ pub(super) async fn record_exhausted_hold_expiry<A: super::api::CatchUpDiscordAp
         channel_id: message.channel_id.to_string(),
         author_id: Some(message.author.id.get().to_string()),
         message_id: Some(message.id.to_string()),
-        content: message.content.trim().to_string(),
+        content: text.trim().to_string(),
         reason: "exhausted catch-up hold expired at 24h TTL".to_string(),
     };
     #[cfg(any(test, feature = "test-support"))]

@@ -10,7 +10,7 @@ use crate::services::tui_o::store::tool_card_switch::{
 };
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
-pub(in crate::services::chat) enum ToolCallAction {
+pub(crate) enum ToolCallAction {
     #[name = "detail"]
     Detail,
     #[name = "minimal"]
@@ -22,7 +22,7 @@ pub(in crate::services::chat) enum ToolCallAction {
 }
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
-pub(in crate::services::chat) enum ThinkingAction {
+pub(crate) enum ThinkingAction {
     #[name = "on"]
     On,
     #[name = "off"]
@@ -168,7 +168,7 @@ fn response(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Strin
 
 #[doc = "/tool-call detail|minimal|off|status — 도구 카드 수준 설정·조회. minimal은 REPL 내부 줄을 숨기고 같은 묶음 안의 개수만 표시합니다"]
 #[poise::command(slash_command, rename = "tool-call")]
-pub(in crate::services::chat) async fn cmd_tool_call(
+pub(crate) async fn cmd_tool_call(
     ctx: Context<'_>,
     #[description = "상세(detail), 간단히(minimal), 숨기기(off), 설정 확인(status)"]
     action: ToolCallAction,
@@ -183,7 +183,7 @@ pub(in crate::services::chat) async fn cmd_tool_call(
 }
 
 #[poise::command(slash_command, rename = "thinking")]
-pub(in crate::services::chat) async fn cmd_thinking(
+pub(crate) async fn cmd_thinking(
     ctx: Context<'_>,
     #[description = "표시(on), 숨기기(off), 설정 확인(status)"] action: ThinkingAction,
 ) -> Result<(), Error> {
