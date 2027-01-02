@@ -14,7 +14,7 @@ static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?ms)^\s*>>> .*|^\s*>[^\n]*|```.*?(?:```|\z)|~~~.*?(?:~~~|\z)|`[^`\n]*`").unwrap()
 });
 static REQUEST: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"시면|(?:해|알려|골라)\s*(?:주세요|주면|줘)").unwrap());
+    LazyLock::new(|| Regex::new(r"시면|(?:해|알려|골라)\s*(?:주세요|(?:주면|줘요?)\b)").unwrap());
 
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+번").unwrap());
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[①-⑳]|\d+").unwrap());
@@ -34,9 +34,7 @@ static REPORT: LazyLock<Regex> = LazyLock::new(|| {
 static REPLY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:주|라고\s*하|승인하|동의하|괜찮으)시면.*(?:겠|게요)|해\s*주세요").unwrap()
 });
-static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[으시르하다거되려나니]면,?\s.*?(말씀해|알려)?\s*주세요").unwrap()
-});
+static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"면,?\s.*주세요").unwrap());
 static BOLD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\*\*([^\s*](?:[^*]*[^\s*])?)\*\*").unwrap());
 
@@ -108,13 +106,18 @@ fn asking(line: &str) -> Option<&str> {
 
 fn heading(question: &str) -> String {
     let unbold = BOLD.replace_all(question, "$1");
-    let plain = Parser::new(&unbold).filter_map(|event| match event {
-        Event::Text(s) | Event::Code(s) | Event::Html(s) => Some(s.into_string()),
+    let parts = Parser::new(&unbold).filter_map(|event| match event {
+        Event::Code(s) => Some(("\0".repeat(s.len()), s.into_string())),
+        Event::Text(s) | Event::Html(s) => Some((s.to_string(), s.into_string())),
         _ => None,
     });
-    let plain = plain.collect::<String>();
+    let (masked, plain): (String, String) = parts.unzip();
     let long = |s: &str| s.chars().count() > 40;
-    let line = asking(&plain).filter(|_| long(&plain)).unwrap_or(&plain);
+    let asked = asking(&masked).filter(|_| long(&plain)).map(|s| {
+        let at = s.as_ptr() as usize - masked.as_ptr() as usize;
+        &plain[at..at + s.len()]
+    });
+    let line = asked.unwrap_or(&plain);
     match long(line) {
         true => line.chars().take(39).chain(['…']).collect(),
         false => line.to_owned(),
@@ -128,7 +131,7 @@ fn request(agent: &str, lines: &[&str]) -> Option<usize> {
     let found = if judged(agent) {
         lines
             .filter(|(_, s)| asks(s))
-            .min_by_key(|(_, s)| asking(s).map(urgency))
+            .min_by_key(|(_, s)| asking(s).map(|s| (urgency(s), urgency(s).0 && !ASK.is_match(s))))
     } else {
         lines.by_ref().take(2).find(|(_, s)| ASK.is_match(s))
     };
@@ -284,8 +287,13 @@ fn groups(masked: &str) -> Vec<Group<'_>> {
         found.push(titles);
     }
     for line in &lines {
-        let items = INLINE.split(line).skip(1);
-        found.push(items.map(|s| choice(s.trim())).collect());
+        let items = INLINE.split(line).skip(1).map(|s| {
+            let end = SENTENCE.find_iter(s).find(|m| !m.as_str().starts_with(':'));
+            let text = s[..end.map_or(s.len(), |m| m.end())].trim();
+            let whole = text.strip_suffix(['.', '!']);
+            choice(whole.filter(|s| !s.ends_with('.')).unwrap_or(text))
+        });
+        found.push(items.collect());
     }
     for table in lines.chunk_by(|a, b| a.starts_with('|') && b.starts_with('|')) {
         if let [head, _, body @ ..] = table
@@ -442,11 +450,6 @@ pub(super) async fn classify(
         None => ("rule_skip", "not_single", None),
     };
     let yes_no = || {
-        let sentence = asked.and_then(|at| asking(lines[at]));
-        let condition = sentence.and_then(|s| OPTIONAL.captures(s)?.get(1));
-        if condition.is_some() {
-            return ("rule_skip", "not_single", None);
-        }
         let items = ["네", "아니요"].map(|s| (s.to_owned(), s.to_owned()));
         attach("yes_no", items.into())
     };
@@ -513,7 +516,7 @@ pub(super) async fn classify(
         json!([
             [
                 "예아니오",
-                "이 글을 읽는 사용자가 정할 것이 글 전체에 하나뿐이고, 네라고 할 때와 아니요라고 할 때의 뜻이 저마다 하나로 정해진다. 할까요, 맞나요로 묻거나 진행할지 정해 달라, 확정하거나 승인해 주시면 진행하겠다는 말이다. 여러 일을 묶어 한꺼번에 진행할지 물어도 하나다. 번호 목록이 고를 후보가 아니라 이유, 할 일, 기준이어도, 뒤에 보고나 추천, 답이 없을 때 할 일이 이어져도 여기다"
+                "이 글을 읽는 사용자가 정할 것이 글 전체에 하나뿐이고, 네라고 할 때와 아니요라고 할 때의 뜻이 저마다 하나로 정해진다. 할까요, 맞나요로 묻거나 진행할지 정해 달라, 확정하거나 승인해 주시면 진행하겠다는 말이다. 여러 일을 묶어 한꺼번에 진행할지 물어도 하나다. 번호 목록이 고를 후보가 아니라 이유, 할 일, 기준이어도, 뒤에 보고나 추천, 답이 없을 때 할 일이 이어져도 여기다. '세 시가 되면 배포해도 될지 알려 주세요'처럼 할 일에 조건이 붙은 승인도 여기다"
             ],
             [
                 "목록",
@@ -525,7 +528,7 @@ pub(super) async fn classify(
             ],
             [
                 "없음",
-                "이 글을 읽는 사용자에게 지금 답을 구하는 물음이 없거나, 네와 아니요가 어느 쪽으로도 읽힌다. 스스로 묻고 답한 글, 다른 곳에서 기다리는 답이나 다른 사람이 정할 것을 알리는 보고, 묻지 않고 추천이나 남은 일만 적은 보고가 여기다. 곤란하시면, 다르면, 원하시면, 바꾸고 싶은 점이 있으면 말씀해 달라는 말과, 사실을 물은 뒤 그렇다면 말씀해 달라는 말도 여기다. 다른 선택지와 헷갈리면 여기다"
+                "이 글을 읽는 사용자에게 지금 답을 구하는 물음이 없거나, 네와 아니요가 어느 쪽으로도 읽힌다. 스스로 묻고 답한 글, 다른 곳에서 기다리는 답이나 다른 사람이 정할 것을 알리는 보고, 묻지 않고 추천이나 남은 일만 적은 보고가 여기다. '그 시간이 곤란하시면 말씀해 주세요'처럼 답할지에 조건이 붙어 곤란하시면, 다르면, 원하시면, 바꾸고 싶은 점이 있으면 말씀해 달라는 말과, 사실을 물은 뒤 그렇다면 말씀해 달라는 말도 여기다. 다른 선택지와 헷갈리면 여기다"
             ],
             [
                 "되돌리기 어려운 승인",

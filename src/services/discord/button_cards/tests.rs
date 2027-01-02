@@ -6825,15 +6825,40 @@ async fn instructions_after_a_question_are_not_the_request() {
         let (_, question) = got.unwrap();
         assert_eq!(question, "지금 배포할까요?", "{note}");
     }
+    for (asked, note) in [
+        (
+            "원하는 시간을 알려 주세요.",
+            "일정을 미리 공유해 줘서 고마워요.",
+        ),
+        (
+            "원하는 시간을 골라 줘요.",
+            "일정을 미리 공유해 줘서 고마워요.",
+        ),
+        (
+            "첫 화면 시간을 골라 주세요.",
+            "다른 의견 있으시면 말씀해 주세요.",
+        ),
+        (
+            "첫 화면 시간을 골라 주세요.",
+            "참고로 1번 탭을 여시면 변경 이력을 볼 수 있습니다.",
+        ),
+    ] {
+        let text = format!("1. 오전\n2. 오후\n{asked}\n{note}");
+        let got = attached_answer("ch-pd", &ProviderKind::Claude, &text, async |body| {
+            verdict(body, "목록", &["오전", "오후"])
+        });
+        let (_, question) = got.await.unwrap();
+        assert_eq!(question, asked, "{note}");
+    }
     let yes_no = ["네", "아니요"];
     for (text, label) in [
         (
             "회의는 3시, 자료는 2시까지 준비해요. 그 시간이 곤란하시면 말씀해 주세요.",
-            "예아니오",
+            "없음",
         ),
         (
             "표지는 파란색으로 바꿨어요. 바꾸고 싶은 점이 있으면 말씀해 주세요. 없으면 이 모양으로 만들게요.",
-            "예아니오",
+            "없음",
         ),
         (
             "검사 둘이 끝났습니다. 팀장이 정할 것 하나: 마감 시각을 보일지입니다. 시각은 빼는 쪽을 추천합니다.",
@@ -6909,6 +6934,18 @@ async fn instructions_after_a_question_are_not_the_request() {
             yes_no,
             "작은 화면과 태블릿과 큰 화면에서 모두 같은 크기로 보이도록 머리글과 …",
         ),
+        (
+            "문제가 있으면 `가나 b` 확인해 주세요. 검색 주소는 `나 b` 확인해 주세요. 나머지는 이미 모두 마쳤습니다.",
+            "예아니오",
+            yes_no,
+            "검색 주소는 나 b 확인해 주세요",
+        ),
+        (
+            "저장할 곳을 골라 주세요. 1. 메모리: 빠름 2. **디스크: 오래 남음.** 메모리를 추천합니다.",
+            "목록",
+            ["메모리: 빠름", "디스크: 오래 남음."],
+            "저장할 곳을 골라 주세요",
+        ),
     ] {
         let got = attached_answer("ch-pd", &ProviderKind::Claude, text, async |body| {
             verdict(body, label, &offered)
@@ -6918,6 +6955,57 @@ async fn instructions_after_a_question_are_not_the_request() {
         let shown = shown_lines(&answers, &question);
         assert_eq!(shown, [heading, offered[0], offered[1]], "{text}");
     }
+}
+
+#[tokio::test]
+async fn thanks_after_time_choice_is_not_the_question() {
+    let s = "1. 오전\n2. 오후\n원하는 시간을 알려 주세요.\n일정을 미리 공유해 줘서 고마워요.";
+    let (_, q) = attached_answer("ch-pd", &ProviderKind::Claude, s, async |b| {
+        verdict(b, "목록", &["오전", "오후"])
+    })
+    .await
+    .unwrap();
+    assert_eq!(q, "원하는 시간을 알려 주세요.");
+}
+
+#[tokio::test]
+async fn approval_for_a_scheduled_action_keeps_yes_no() {
+    let s = "세 시가 되면 배포해도 될지 알려 주세요.";
+    let got = classify_answer("ch-pd", &ProviderKind::Claude, s, async |b| {
+        verdict(b, "예아니오", &[])
+    })
+    .await;
+    assert_eq!(got.unwrap_or_default(), ["네", "아니요"]);
+}
+
+#[tokio::test]
+async fn query_string_is_part_of_the_heading() {
+    let s = "검색 주소를 `/find?q=봄`으로 바꿀까요? 답이 없으면 기존 설정을 그대로 유지하겠습니다.";
+    let (a, q) = attached_answer("ch-pd", &ProviderKind::Claude, s, async |b| {
+        verdict(b, "예아니오", &[])
+    })
+    .await
+    .unwrap();
+    assert_eq!(q, s);
+    assert_eq!(
+        shown_lines(&a, &q)[0],
+        "검색 주소를 /find?q=봄으로 바꿀까요?"
+    );
+}
+
+#[tokio::test]
+async fn inline_pick_does_not_send_the_recommendation() {
+    let s = "시간을 골라 주세요. 1. 오전 2. 오후. 오전을 추천합니다.";
+    let got = classify_answer("ch-pd", &ProviderKind::Claude, s, async |b| {
+        let a = if b["options"][0][0] == "1" {
+            "1"
+        } else {
+            "목록"
+        };
+        Ok(json!({"answer":a,"probabilities":{(a):0.9}}))
+    })
+    .await;
+    assert_eq!(got.unwrap(), ["오전", "오후"]);
 }
 
 fn answer_scope(
