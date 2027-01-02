@@ -370,7 +370,8 @@ impl Flow {
             assert!(!run.open() || open.insert((place, beside)), "I1 {trace:#?}");
             assert_eq!(beside, run.target_run_id.is_some(), "{trace:#?}");
             assert_eq!(run.open(), run.outcome.is_none(), "{trace:#?}");
-            let alive = run.open() || run.outcome == Some(Outcome::Passed);
+            let working = run.open() && !plan.cancel.contains(&run.id);
+            let alive = working || run.outcome == Some(Outcome::Passed);
             let kept = run.revoked_at.is_none() && (alive || run.accepted_by.is_some());
             if kept && matches!(run.kind, Kind::Work | Kind::Skip) {
                 assert!(results.insert((place, &run.input_digest)), "I2 {trace:#?}");
@@ -423,7 +424,8 @@ impl Flow {
         let since = before.iter().rposition(restarts).unwrap_or(0);
         let sent_back = before.iter().filter(|old| {
             let mut failures = old.failures.iter().flatten();
-            old.beside(run) && failures.any(|by| by.from.is_none())
+            let asked = old.ended(Outcome::Failed) || failures.any(|by| by.from.is_none());
+            old.beside(run) && asked
         });
         let restarts = sent_back.filter_map(|old| old.verdict.as_ref());
         let restarts = restarts.flat_map(|verdict| &verdict.restarts);
