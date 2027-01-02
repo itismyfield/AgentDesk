@@ -4600,6 +4600,80 @@ async fn stopping_a_second_screen_command_finishes_after_its_cancellation() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn screen_restart_keeps_background_wake_as_a_separate_turn() {
+    let rows = screen_rows("QZH8");
+    let user = screen_request(rows[0]);
+    let joined = screen_request(rows[4]);
+    let root = tempfile::tempdir().unwrap();
+    let conversation = Uuid::new_v4();
+    let id = conversation.to_string();
+    let logs = root
+        .path()
+        .join(format!("brain/{id}/.system_generated/logs"));
+    std::fs::create_dir_all(&logs).unwrap();
+    let path = logs.join("transcript_full.jsonl");
+    let nonce = Uuid::new_v4();
+    let header = Header::new(CHANNEL, nonce, "core".into());
+    let gate = Arc::new(OwnershipGate::default());
+    let (host, _config, screen) = screen_host(HostKind::HerdrCore, &gate, nonce);
+    host.world().sessions[0].report("idle");
+    let authority = (&*gate, gate.acquired());
+    let key = turn_lease(CHANNEL, CHANNEL + 1).key;
+    let replay = async |cut: usize| {
+        std::fs::write(&path, rows[..cut].concat()).unwrap();
+        let inputs = [11, 12]
+            .into_iter()
+            .zip(joined.lines().map(str::to_owned))
+            .collect();
+        let answer = await_within(
+            screen.recover(
+                (&header, key),
+                (root.path(), &id, &user, 1),
+                inputs,
+                vec![],
+                (authority, None),
+                &mut Seen(|_: &RecordedPrompt| {}),
+            ),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(answer.completed());
+        std::fs::write(&path, rows.concat()).unwrap();
+        let sent = answer.output.screen_inputs.iter().copied().collect();
+        let (_, later) = Screen::typed(
+            (path.clone(), 0),
+            (key.destination, nonce, conversation),
+            &sent,
+            (true, false, false),
+            async { Ok(u64::MAX) },
+        )
+        .await
+        .unwrap();
+        let replies = later
+            .into_iter()
+            .map(|p| (p.followup, p.completed(), p.output.body))
+            .collect::<Vec<_>>();
+        (
+            answer.terminal,
+            answer.output.body,
+            answer.output.answered_inputs,
+            answer.screen_pending,
+            replies,
+        )
+    };
+    let before_wake = replay(6).await;
+    assert!(before_wake.1.contains("QZH8B OK\nQZH8A OK"));
+    assert_eq!(before_wake.2, [11, 12].into_iter().collect());
+    assert_eq!(before_wake.3, Some(vec![]));
+    assert_eq!(before_wake.4, [(true, true, "QZH8END".to_owned())]);
+    for cut in 7..=rows.len() {
+        assert_eq!(replay(cut).await, before_wake, "QZH8 restart at row {cut}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn recovered_screen_accounts_for_recorded_commands_and_paired_inputs() {
     let mut unfinished = Vec::new();
     for (case, reply) in [
