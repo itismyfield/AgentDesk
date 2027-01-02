@@ -56,6 +56,7 @@ python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex 
 ```
 
 - **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
+- **Antigravity 공식 ACP 합류 중 중단 확인**: Antigravity 공식 통신 방식(ACP) 채널에서 진행 중인 턴에 두 글을 차례로 합류시키고 앞 글의 답이 끝난 뒤 뒤 글에 답하는 중 멈춘다. 앞 글의 답이 그대로 남고 재시작·복구 뒤에도 중복 전송되지 않으며, 미완료 안내는 중단된 뒤 글에만 나가는지 확인한다.
 - **자주 틀리는 점**: `prepare`에 `--codex-login --codex-slot 1`을 빠뜨리면 Codex 드라이버가 전송 전에 `UNEVALUABLE(codex_login)`으로 거절한다. 기본값이 공식 통신 방식(ACP)이라 `prepare`에 `--acp-agents`를 빼고 실행하면 `BeforeKey(AcpSetup)`에서 입력이 멈춘다. 화면 방식을 시험할 때는 먼저 해당 채널에 `!tuimode on`을 보내 전환해야 한다. Claude 경로까지 같이 돌릴 때는 `prepare`에 `--acp-agents`와 유효한 `--claude-login` 슬롯을 함께 넘긴다. macOS에서 `~/.adk/release/` 하위 작업 나무나 `/tmp` 심볼릭 링크 경로를 넘기면 `prepare`가 거절한다.
 
 ### 2. `session-switch` — Discord AI 전환·세션 제어 (`/switch`·`/clear`·`!tuimode`·`!terminal`)
@@ -177,6 +178,7 @@ PY
 
 - **볼 것**: API 응답이 `ok: true`, `fallback: false`이고 `message_ids`가 돌아오는지, Discord 메시지에 Components V2 플래그(`flags`에 `32768` 포함)와 컨테이너(`type: 17`)·텍스트(`type: 10`)·버튼(`type: 2`, `custom_id: a2c:...`)이 들어 있는지 확인한다.
 - **CopyButton 확인**: 위 카드에 복사 단추(`type: 2`, `custom_id: a2y:...`)도 함께 나타난다. 시험 채널에서 복사 단추를 두 번 누르면 각각 누른 사람에게만 `echo hello`가 그대로 보이고, 카드가 닫히거나 에이전트 턴이 시작되지 않아야 한다. 24시간이 지난 단추는 거절하는지 별도로 확인한다. 긴 글은 정확히 2,000 UTF-16 단위 이하씩 최대 다섯 메시지, 그보다 길면 `copy.txt`로 돌려주는지 확인한다.
+- **합류 글 중단 시 «다시 보내기» 카드 확인**: Antigravity 공식 ACP에서 두 글이 합류한 뒤 앞 글은 완료되고 뒤 글은 중단됐을 때, 이미 완료된 앞 글에는 «이 글에 대한 답을 마치지 못했어요»(«다시 보내기») 카드가 뜨지 않고 중단된 뒤 글에만 해당 글을 인용한 카드 한 건과 활성 «다시 보내기» 버튼이 표시되는지 확인한다.
 - **자주 틀리는 점**: 컴포넌트 수가 40개를 넘거나 접힌 본문을 합쳐 UTF-16 4,000자를 넘기면 `fallback: true`가 되어 버튼 없는 일반 글로 내려간다. `accentColor`를 문자열(`"#5865F2"`)로 적으면 거부되므로 정수(`5793266`)로 넘겨야 한다.
 
 ### 6. `routines-schedule` — 루틴·예약 카드 (`/routines`·Discord 예약)
