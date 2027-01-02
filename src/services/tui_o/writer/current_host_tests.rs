@@ -230,8 +230,15 @@ async fn rebound_current_source_lost_without_absence_stays_halted() {
     drop(sources);
     assert_eq!(view.h.channel().binding_checkpoint().unwrap(), Some(3));
     std::fs::remove_file(&view.ids[0].path).unwrap();
-    let (sources, result) = view.resume(false);
-    assert!(result.is_err(), "the lost current source must stay visible");
+    let (mut sources, result) = view.resume(false);
+    result.unwrap();
+    assert!(view.h.channel().cursor(&view.ids[0]).unwrap().retired);
+    std::fs::write(&view.ids[0].path, b"{}\n").unwrap();
+    let result = sources.tend(&mut view.h.writer());
+    assert!(
+        result.is_err(),
+        "another file at the lost path must stay visible"
+    );
     assert!(!sources.is_parked(&view.ids[0]));
 }
 

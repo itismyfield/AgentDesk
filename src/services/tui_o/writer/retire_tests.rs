@@ -317,6 +317,47 @@ async fn cleanup_retirement_keeps_health_and_notifications_clear_but_missing_und
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_running_claude_writer_keeps_a_replaced_source_that_vanishes_and_returns() {
+    use super::super::super::rotation::Sources;
+
+    for behind in [false, true] {
+        let (harness, path, old, bindings) = started(&row("m0", "before"));
+        let (_, new) = transcript(&path, "next.jsonl", "s2", b"");
+        let mut writer = harness.writer();
+        let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+        let mut owed = VecDeque::new();
+        sources
+            .resume(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        bindings.commit(hop_at(2, "tmux", Some(&old), &new, BindingCause::Clear, ""));
+        sources.follow(&mut writer).unwrap();
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        owed.clear();
+        if behind {
+            bindings.commit(resumed(3, "tmux", &new));
+        }
+        let saved = path.with_extension("saved");
+        std::fs::rename(&path, &saved).unwrap();
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        assert_eq!(sources.is_parked(&old), behind);
+        assert_eq!(writer.store().cursor(&old).unwrap().retired, !behind);
+        std::fs::rename(&saved, &path).unwrap();
+        append(&path, &row("m1", "after return"));
+        sources.tend(&mut writer).unwrap();
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        assert_eq!(owed.is_empty(), behind);
+        assert!(!writer.store().cursor(&old).unwrap().retired);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn readers_s1a_hourly_witness_survives_missing_restart_after_25h() {
     reader_cleanup_25h(true).await;
 }

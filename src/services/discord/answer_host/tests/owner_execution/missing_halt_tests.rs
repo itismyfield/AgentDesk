@@ -9,7 +9,7 @@ use crate::services::tui_o::cutover::test_override::isolated_binding_case as iso
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
-use crate::test_support::wait::{WAIT_CAP, await_within, join_within, recv_within};
+use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
@@ -661,7 +661,12 @@ async fn scenario(wake: Wake) {
                 .retired
         );
         std::fs::remove_file(&source.path).unwrap();
-        until(|| log.count("writer actor stopped") == 1).await;
+        until(|| {
+            let cursors = store.peek_cursors(channel).unwrap();
+            cursors.iter().any(|c| c.source == source && c.retired)
+        })
+        .await;
+        assert_eq!(log.count("writer actor stopped"), 0);
         accepts(channel).await;
         write_claude_reply(&path, &native, reply);
         until(|| {
@@ -695,21 +700,7 @@ async fn scenario(wake: Wake) {
     if wake == Wake::ClaudeDormant {
         accepts(channel).await;
         assert!(!retained_bytes(root.path(), channel, &source).is_empty());
-        let (arm, armed) = tokio::sync::oneshot::channel();
-        *log.1.lock().unwrap() = Some(Box::new(move || {
-            let barrier = crate::services::chat::queue_dispatch::kickoff::install_owner_race_pause(
-                ChannelId::new(channel),
-                "activity_before_final_publication",
-            );
-            assert!(arm.send(barrier).is_ok());
-        }));
         std::fs::rename(&source.path, &saved).unwrap();
-        let admission = enable_launch();
-        let (entered, resume) = await_within(armed, WAIT_CAP).await.unwrap();
-        await_within(entered.notified(), WAIT_CAP).await;
-        expect_missing_route(channel, false).await;
-        resume.notify_one();
-        drop(admission);
     }
     if dormant {
         if fresh_allowed {
@@ -732,6 +723,9 @@ async fn scenario(wake: Wake) {
                 .contains(&format!("tui_o:halted:{channel}")),
             !fresh_allowed
         );
+        if wake == Wake::ClaudeDormant {
+            assert_eq!(log.count("writer actor stopped"), 0);
+        }
         assert_eq!(log.count("RetryCapReached"), 0);
         assert_eq!(
             host::process_readiness().hosted_by(channel),
@@ -1497,5 +1491,280 @@ async fn each_halt_reason_restarts_once_before_its_repeat_isolates_pg() {
         "::each_halt_reason_restarts_once_before_its_repeat_isolates_pg"
     )) {
         scenario(Wake::AlternatingReasons).await;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Vanish {
+    Replaced,
+    Current,
+    Stopped,
+    Unread,
+    Recreated,
+}
+
+async fn live_claude_loses(vanish: Vanish, thread: bool) {
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _binding = activity::tests::BindingRoot::enter(root.path());
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let _namespace = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "TMUX_TMPDIR",
+        &root.path().canonicalize().unwrap(),
+    );
+    let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
+    let parent = 78_780_101;
+    let channel = if thread { 787_801_010_000_001 } else { parent };
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(parent, "mac-a")]);
+    crate::config_live_reload::install(super::super::thread_child_tests::config(parent));
+    let pane = ProviderKind::Claude.build_tmux_session_name(&format!("live-missing-{channel}"));
+    let kept = root.path().join("source-kept");
+    let (store, era, source) =
+        missing_store_with(root.path(), channel, thread.then_some(parent), |path| {
+            std::fs::hard_link(path, &kept).unwrap()
+        });
+    std::fs::rename(&kept, &source.path).unwrap();
+    let first = binding_event(
+        channel,
+        &pane,
+        1,
+        None,
+        p5::BindingTarget::Source(source.clone()),
+    );
+    append_event(root.path(), &first, true);
+    let mut applied = store.open_channel(&era, channel).unwrap().unwrap();
+    applied.set_binding_checkpoint(1).unwrap();
+    drop(applied);
+    super::super::thread_child_tests::install(parent);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
+    let _present =
+        super::super::super::super::fence_tests::force_producer_non_absent_for_tests(channel);
+    let discord = Discord::new().await;
+    let log = Log::default();
+    let _tracing = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(log.clone())
+            .finish(),
+    );
+    let gate = crate::services::tui_o::ownership::gate("claude");
+    gate.acquired();
+    let start = || {
+        let mut handles = host::start_managed(
+            ShadowProvider::Claude,
+            true,
+            cutover::boot_ownership(),
+            || {
+                parts_with_rest(
+                    &shared,
+                    &ProviderKind::Claude,
+                    None,
+                    Some(discord.http.clone()),
+                )
+            },
+        );
+        let at = handles
+            .iter()
+            .position(|handle| handle.channel() == channel)
+            .unwrap();
+        handles.swap(0, at);
+        handles
+    };
+    let say = |source: &SourceId, text: &str| {
+        let mut transcript = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&source.path)
+            .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let row = json!({"type":"assistant","uuid":id,"sessionId":source.session_id,
+            "apiBlockIndex":0,"message":{"id":id,"role":"assistant",
+            "content":[{"type":"text","text":text}]}});
+        writeln!(transcript, "{row}").unwrap();
+    };
+    let shown = |text: &str| {
+        let posts = discord.posts.lock().unwrap();
+        posts.iter().filter(|post| post["content"] == text).count()
+    };
+    let switch = |text: &str| {
+        let (native, path, _) = prepare_claude_start(root.path(), channel, &pane);
+        std::fs::write(&path, b"").unwrap();
+        let next =
+            crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path).unwrap();
+        say(&next, text);
+        let hook = p5::HookSignal::from_payload_for_test(
+            "session_start",
+            &json!({"transcript_path":path}),
+        );
+        let proposal = p5::Proposal {
+            channel_id: channel,
+            provider: "claude",
+            tmux_session: &pane,
+            session_id: Some(&native),
+            path: path.to_str().unwrap(),
+            replaced: None,
+            cause: p5::CauseSource::Hook(p5::BindingCause::Startup),
+            hook: Some(&hook),
+        };
+        crate::services::session_host::with_tmux_source_authority(&pane, |_| {
+            assert_eq!(
+                p5::record_verified(&proposal, &next).unwrap(),
+                p5::Committed::Appended
+            );
+        });
+        next
+    };
+    let halted = || {
+        crate::services::tui_o::alarm::health_reasons().contains(&format!("tui_o:halted:{channel}"))
+    };
+    let polls = || tokio::time::sleep(Duration::from_millis(3200));
+    let mut handles = start();
+    accepts(channel).await;
+    say(&source, "before");
+    until(|| shown("before") == 1).await;
+    match vanish {
+        Vanish::Replaced => {
+            let second = switch("second");
+            until(|| shown("second") == 1).await;
+            let third = switch("third");
+            until(|| shown("third") == 1).await;
+            std::fs::remove_file(&source.path).unwrap();
+            std::fs::remove_file(&second.path).unwrap();
+            polls().await;
+            say(&third, "next");
+        }
+        Vanish::Current => {
+            std::fs::rename(&source.path, &kept).unwrap();
+            polls().await;
+            assert!(host::channel_accepts(channel));
+            std::fs::rename(&kept, &source.path).unwrap();
+            say(&source, "returned");
+            until(|| shown("returned") == 1).await;
+            std::fs::remove_file(&source.path).unwrap();
+            polls().await;
+            switch("next");
+        }
+        Vanish::Stopped => {
+            handles.remove(0).stop_and_join().await.unwrap();
+            std::fs::remove_file(&source.path).unwrap();
+            drop(handles);
+            until(|| !host::process_readiness().is_hosted(channel)).await;
+            handles = start();
+            accepts(channel).await;
+            switch("next");
+        }
+        Vanish::Recreated => {
+            std::fs::rename(&source.path, &kept).unwrap();
+            polls().await;
+            assert!(host::channel_accepts(channel) && !halted());
+            say(&source, "recreated");
+            until(|| halted() && !host::channel_accepts(channel)).await;
+            assert_eq!((shown("before"), shown("recreated")), (1, 0));
+        }
+        Vanish::Unread => {
+            say(&source, "unread");
+            std::fs::remove_file(&source.path).unwrap();
+            until(|| log.count("writer actor stopped") == 1).await;
+            polls().await;
+            assert!(halted() && !host::channel_accepts(channel));
+            assert!(handles[0].live());
+            assert_eq!(log.count("writer actor stopped"), 1);
+            assert_eq!((shown("before"), shown("unread")), (1, 0));
+        }
+    }
+    if !matches!(vanish, Vanish::Unread | Vanish::Recreated) {
+        until(|| shown("next") == 1).await;
+        assert!(host::channel_accepts(channel) && !halted());
+        assert_eq!(log.count("writer actor stopped"), 0);
+        handles.remove(0).stop_and_join().await.unwrap();
+        drop(handles);
+        until(|| !host::process_readiness().is_hosted(parent)).await;
+        handles = start();
+        accepts(channel).await;
+        polls().await;
+        let posts = discord.posts.lock().unwrap().clone();
+        let texts: std::collections::BTreeSet<_> = posts
+            .iter()
+            .map(|post| post["content"].to_string())
+            .collect();
+        assert_eq!(texts.len(), posts.len(), "{posts:?}");
+        assert_eq!(shown("before"), 1);
+    }
+    handles.remove(0).stop_and_join().await.unwrap();
+    gate.lost();
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_claude_keeps_posting_after_replaced_sources_vanish_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::live_claude_keeps_posting_after_replaced_sources_vanish_pg"
+    )) {
+        live_claude_loses(Vanish::Replaced, false).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_claude_thread_keeps_posting_after_replaced_sources_vanish_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::live_claude_thread_keeps_posting_after_replaced_sources_vanish_pg"
+    )) {
+        live_claude_loses(Vanish::Replaced, true).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_claude_continues_when_its_current_source_vanishes_and_returns_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::live_claude_continues_when_its_current_source_vanishes_and_returns_pg"
+    )) {
+        live_claude_loses(Vanish::Current, false).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_claude_thread_continues_when_its_current_source_vanishes_and_returns_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::live_claude_thread_continues_when_its_current_source_vanishes_and_returns_pg"
+    )) {
+        live_claude_loses(Vanish::Current, true).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_claude_resumes_when_its_source_vanished_while_stopped_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::live_claude_resumes_when_its_source_vanished_while_stopped_pg"
+    )) {
+        live_claude_loses(Vanish::Stopped, false).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_claude_holds_when_the_vanished_source_has_unread_answers_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::live_claude_holds_when_the_vanished_source_has_unread_answers_pg"
+    )) {
+        live_claude_loses(Vanish::Unread, false).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_claude_holds_when_its_vanished_source_is_recreated_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::live_claude_holds_when_its_vanished_source_is_recreated_pg"
+    )) {
+        live_claude_loses(Vanish::Recreated, false).await;
     }
 }

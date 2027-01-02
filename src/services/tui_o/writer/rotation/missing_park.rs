@@ -246,9 +246,9 @@ impl<B: BindingEvents> Sources<B> {
             return false;
         };
         let superseded = self.current.historical(&reader.source);
-        if cursor.retired
+        if !at_eof(reader, cursor)
+            || (self.provider == ShadowProvider::Codex && !missing_reader(reader))
             || (!superseded && self.archived_source(&reader.source))
-            || reader.drain_to.is_some()
             || !(superseded || self.producer_absent)
             || (!superseded && unsealed)
             || !matches!(
@@ -265,7 +265,8 @@ impl<B: BindingEvents> Sources<B> {
             entry.insert(None);
             self.dirty = true;
         }
-        self.readers[index].parked = true;
+        let reader = &mut self.readers[index];
+        (reader.capture, reader.dormant, reader.parked) = (None, None, true);
         true
     }
 

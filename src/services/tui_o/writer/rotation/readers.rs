@@ -186,6 +186,7 @@ impl<B: BindingEvents> Sources<B> {
                     if (self.reader_config.is_some()
                         || self.producer_absent
                         || self.current.historical(&cursor.source)
+                        || self.claude_caught_up()
                         || archive_eof::candidate(self.provider, &cursor.source))
                         && error.kind() == std::io::ErrorKind::NotFound
                         && add_elapsed(&mut replay.costs.source_open_verify, missing_now) =>
@@ -293,21 +294,9 @@ impl<B: BindingEvents> Sources<B> {
         let observed = self.reader_config.is_some();
         for index in 0..self.readers.len() {
             if missing_reader(&self.readers[index]) {
-                let failure = if observed {
-                    self.cleanup_missing(writer, index, wall_now).err()
-                } else {
-                    Some(WriterAlarm::HaltedMissingSource {
-                        source: self.readers[index].source.clone(),
-                        detail: "source reopen: missing source still has a capture obligation"
-                            .into(),
-                    })
-                };
-                if let Some(alarm) = failure
-                    && (writer.store().io_failure().is_some()
-                        || !self.park_missing(writer, index, deriver.has_unsealed()))
-                {
-                    return Err(alarm);
-                }
+                let source = &self.readers[index].source;
+                let read = self.producer_absent || deriver.restart_projection().ready(source, None);
+                self.settle_missing(writer, index, wall_now, !read || deriver.has_unsealed())?;
                 continue;
             }
             if !observed {
@@ -401,7 +390,10 @@ impl<B: BindingEvents> Sources<B> {
                 continue;
             }
             if let Some(watch) = reader.retired_watch {
-                if self.readers[index].watch_growth(watch, writer.store(), now) {
+                let live = self.claude_caught_up()
+                    && !self.producer_absent
+                    && !self.current.historical(&reader.source);
+                if self.readers[index].watch_growth((watch, live), writer.store(), now) {
                     let source = self.readers[index].source.clone();
                     if self.unretire(writer, &source)? {
                         transition::regrowth_alarm(writer, source);
@@ -422,7 +414,7 @@ impl<B: BindingEvents> Sources<B> {
                 match Fingerprint::path(&reader.source) {
                     Ok(fp) => fp,
                     Err((SourceAnomalyKind::Missing, _)) => {
-                        self.cleanup_missing(writer, index, wall_now)?;
+                        self.settle_missing(writer, index, wall_now, true)?;
                         continue;
                     }
                     Err((kind, detail)) => return Err(halt(format!("source {kind:?}: {detail}"))),
@@ -660,46 +652,77 @@ impl<B: BindingEvents> Sources<B> {
             && crate::services::codex_tui::rollout_index::archived_rollout(&source.path)
     }
 
-    pub(super) fn retire_archived<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    fn claude_caught_up(&self) -> bool {
+        self.provider == ShadowProvider::Claude
+            && matches!(self.current, Current::Known(_))
+            && self.retention_caught_up()
+    }
+
+    pub(super) fn settle_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         index: usize,
+        now: SystemTime,
+        unsealed: bool,
+    ) -> Result<(), WriterAlarm> {
+        if !missing_reader(&self.readers[index]) && self.retire_missing(writer, index, unsealed)? {
+            return Ok(());
+        }
+        let failure = if self.reader_config.is_some() {
+            self.cleanup_missing(writer, index, now).err()
+        } else {
+            Some(WriterAlarm::HaltedMissingSource {
+                source: self.readers[index].source.clone(),
+                detail: "missing source still has a capture obligation".into(),
+            })
+        };
+        if let Some(alarm) = failure
+            && (writer.store().io_failure().is_some()
+                || !(self.park_missing(writer, index, unsealed)
+                    || self.retire_missing(writer, index, unsealed)?))
+        {
+            return Err(alarm);
+        }
+        Ok(())
+    }
+
+    fn retire_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+        index: usize,
+        unsealed: bool,
     ) -> Result<bool, WriterAlarm> {
         let reader = &self.readers[index];
-        let cursor = writer
-            .store()
-            .cursor(&reader.source)
-            .cloned()
-            .ok_or_else(|| halt("archive cursor missing"))?;
-        if !self.archived_source(&reader.source) || !drained(reader, &cursor) {
-            return Ok(false);
-        }
-        let Some(capture) = &reader.capture else {
+        let store = writer.store();
+        let Some(cursor) = store.cursor(&reader.source).cloned() else {
             return Ok(false);
         };
-        let Ok(fp) = capture.verify_eof(cursor.captured_through, &cursor.prefix_hash) else {
-            return Ok(false);
+        let settled = if self.provider == ShadowProvider::Claude {
+            self.claude_caught_up()
+                && (!unsealed || self.current.historical(&reader.source))
+                && store.ledger().unresolved().is_none()
+                && !self.needs_file(store, &reader.source)
+        } else {
+            !unsealed && reader.capture.is_some() && self.archived_source(&reader.source)
         };
-        if fp.modified > SystemTime::now() || !renumbered::source_missing(&reader.source) {
+        if !settled || !at_eof(reader, &cursor) || !renumbered::source_missing(&reader.source) {
             return Ok(false);
         }
         writer
             .store()
             .set_retired(&reader.source, true)
-            .map_err(halted("archive retire"))?;
+            .map_err(halted("missing retire"))?;
         tracing::info!(channel = self.channel, source = %reader.source.path.display(),
-            offset = cursor.captured_through, modified = ?fp.modified,
-            "[tui_o] retired archived source at verified EOF");
-        let watch = if self.reader_config.is_some() {
-            RetiredWatch::Path
-        } else {
-            RetiredWatch::Expired
+            offset = cursor.captured_through, "[tui_o] retired missing source at verified EOF");
+        let watch = match self.reader_config {
+            None if self.provider == ShadowProvider::Codex => RetiredWatch::Expired,
+            _ => RetiredWatch::Path,
         };
         self.readers[index].retire(watch);
         Ok(true)
     }
 
-    pub(super) fn cleanup_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    fn cleanup_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         index: usize,
@@ -875,6 +898,15 @@ fn drained(reader: &Reader, cursor: &Cursor) -> bool {
             .is_none_or(|c| c.captured_through() == cursor.captured_through)
 }
 
+fn at_eof(reader: &Reader, cursor: &Cursor) -> bool {
+    drained(reader, cursor)
+        && reader.capture.as_ref().is_none_or(|capture| {
+            capture
+                .verify_eof(cursor.captured_through, &cursor.prefix_hash)
+                .is_ok_and(|fp| fp.modified <= SystemTime::now())
+        })
+}
+
 fn missing_reader(reader: &Reader) -> bool {
-    reader.capture.is_none() && reader.retired_watch.is_none()
+    reader.capture.is_none() && reader.retired_watch.is_none() && reader.dormant.is_none()
 }
