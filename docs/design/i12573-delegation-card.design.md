@@ -125,7 +125,7 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 |N23|외부 에이전트 회신·실패·만료|카드|글·카드|S/remote_agent_mailbox/store.rs:239,270,275,280 · O:31–33|상대가 보낸 답은 원문을 보존한다. 실패와 만료는 카드로 보낸다|
 |N24|재개 실패 후 새 대화·보관한 인계|알림봇에 남김|카드·글|S/claude/fresh_notice.rs:17,74 · O:34 · R/routes/agents_turn_target/rotation.rs:85,127|이전 대화를 잇지 못하거나 세션 전환이 밀린 상태라 담당 봇에 기댈 수 없어 알림봇으로 알린다. 보관한 인계의 값은 복사할 수 있도록 글로 둔다|
 |N25|출력 실패·중단|알림봇에 남김|카드·글|S/tui_o/alarm.rs:457 · O:35–41,74 · R/outbox_actionable_delivery/session_notice.rs:64–136|답이 올라가지 않거나 출력이 중단된 안내는 담당 에이전트 봇이 멈췄을 때도 전달돼야 한다. 운영자에게 보내는 사건 번호와 진단 기록은 검색·복사를 위해 글로 둔다|
-|N26|로그인 필요·사람의 답·담당이 풀지 못한 막힘|카드|카드|S/project_engine/planner.rs:1122 · S/project_engine/tell.rs:56,110 · G/delegation_card.rs:257,356|담당 에이전트 봇이 할 일, 일감 제목, 프로젝트 이름과 단추를 보낸다. 담당 봇이 꺼졌거나 권한이 없으면 알림봇이 한 번 보낸다. Discord가 카드를 거절한 때만 글로 한 번 보낸다|
+|N26|로그인 필요·사람의 답·담당이 풀지 못한 막힘|카드|카드|S/project_engine/planner.rs:1157 · S/project_engine/tell.rs:56,110 · G/delegation_card.rs:257,356|담당 에이전트 봇이 할 일, 일감 제목, 프로젝트 이름과 단추를 보낸다. 담당 봇이 꺼졌거나 권한이 없으면 알림봇이 한 번 보낸다. Discord가 카드를 거절한 때만 글로 한 번 보낸다|
 |N27|프로젝트 문제·확인 요청|카드|카드|S/project_engine/triage.rs:64–72 · S/project_engine/decision.rs:63,348 · D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|결정 포럼의 카드에 모으고 별도 공지를 반복하지 않는다|
 |N28|결정 미응답·의견·파일 제외·결과·장기 지연|카드|글·카드|G/decisions/followup.rs:164,185,238,414,447|스레드의 호출과 응답 번호를 보존한다. 하루를 넘긴 지연은 번호 없이 N26과 같은 카드로 알리고 ‘결정 보기’ 단추를 붙인다|
 |N29|루틴의 멈춤·실패·연속 실패|카드|카드|S/routines/discord_log.rs:94,109 · S/routines/discord_log/presentation.rs:68 · S/routines/discord_log/failure_alert.rs:39 · O:62–72|담당 에이전트 봇이 카드로 보낸다. 시작·재개·분리와 직접 누른 멈춤은 N36처럼 없애 명령 응답으로만 알린다|
