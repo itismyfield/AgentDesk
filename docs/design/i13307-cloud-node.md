@@ -197,4 +197,10 @@ workspaces:
 
 사람이 정할 것은 셋이다: 처음 허락할 저장소, `seats` 수, 끝난 `claude/adk-...` 가지를 지울 때. 가지는 정하기 전까지 지우지 않는다.
 
+## ⑧ 맥북 전용 Codex 클라우드 어댑터
+
+⑦에서 미정이던 결과 수신은 `codex_cloud.py`가 맡는다. 맥북에서 `codex exec --cloud --json`으로 연 클라우드 세션에서는 커밋, `git push`, PR 생성을 금지한다.
+세션은 마지막 답의 `ADK_CLOUD_DIFF_BEGIN`과 `ADK_CLOUD_DIFF_END` 사이에 실행 번호(`run`), 기준 커밋(`base`), 원본 diff의 `sha256`, Base64로 인코딩한 `diff`를 순서대로 적는다.
+어댑터는 실행 번호와 기준 커밋이 맞고 디코딩한 diff가 비어 있지 않으며 해시가 일치하면 `diff`와 `report`를 서버에 넘긴다.
+
 Refs #13307
