@@ -1,7 +1,7 @@
 use sqlx::postgres::{PgQueryResult, PgRow};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 
-use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::outbound::outbox::{CardNotice, OutboxMessage};
 use routine_incident::Lease;
 
 macro_rules! leased_update {
@@ -91,17 +91,35 @@ pub(crate) async fn insert_unless_duplicate(
         .await
 }
 
-pub async fn send_once(pool: &PgPool, message: OutboxMessage<'_>, key: &str) -> sqlx::Result<()> {
+pub async fn send_once(
+    connection: &mut PgConnection,
+    message: OutboxMessage<'_>,
+    key: &str,
+    card: &CardNotice,
+) -> sqlx::Result<()> {
+    let card = serde_json::to_value(card).map_err(|error| sqlx::Error::Encode(error.into()))?;
     let row = NewRow {
         message,
         dedupe_key: Some(key),
         dedupe_ttl_secs: 0,
-        session_notice: None,
+        session_notice: Some(card),
         output_origin: None,
         producer_turn_nonce: None,
     };
-    insert_unless_duplicate(&mut *pool.acquire().await?, row).await?;
+    insert_unless_duplicate(connection, row).await?;
     Ok(())
+}
+
+pub async fn keep_card_post(
+    pool: &PgPool,
+    lease: Lease<'_>,
+    card: &serde_json::Value,
+) -> sqlx::Result<bool> {
+    let kept = leased_update!(lease, "session_notice = $4", " AND status = 'processing'")
+        .bind(card)
+        .execute(pool)
+        .await?;
+    Ok(kept.rows_affected() == 1)
 }
 
 pub async fn release_dedupe_keys(pool: &PgPool, keys: &[String]) -> sqlx::Result<()> {

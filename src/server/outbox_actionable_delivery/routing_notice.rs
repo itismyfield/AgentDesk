@@ -35,7 +35,6 @@ pub(super) fn notice(row: &PendingMessageOutboxRow) -> Option<(String, &str)> {
                 _ => "답변 게시 중단",
             }
         }
-        ("system", "project_done") => "프로젝트 완료",
         ("routine-runtime", "routine_paused" | "routine_paused_stale") => {
             return Some((routine("예약 작업 멈춤"), body));
         }

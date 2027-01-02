@@ -8,21 +8,22 @@ use futures::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::tell::page;
 use super::tool::{Runner, pause_restricted};
 use super::triage::Held;
 use super::{ACTOR, Engine, agent, cancel, decision, end, work};
 use crate::config::{Config, WorkspaceConfig};
+use crate::db::message_outbox::send_once;
 use crate::db::projects::events::record;
 use crate::db::projects::runs::{self, Open, Seat};
 use crate::db::projects::{self, Control, Project, evals};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::outbound::outbox::{CardNotice, OutboxMessage};
 use crate::domain::pipeline::{
     Candidate, Executor, ItemStatus, Kind, Outcome, PickOrder, PickRequest, Picked, Priority, Run,
     Stage, State, StopMode, WaitReason as W,
 };
 use crate::services::cluster::{machine_resources::strained, node_registry::list_worker_nodes};
-use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::org_schema::{project_account, project_accounts_enabled};
 use crate::services::provider_usage::{policy, snapshots::refresh_provider_pressure_from_db};
 use crate::services::routines::provider_choice::ProviderRouteError;
@@ -862,20 +863,21 @@ impl Engine {
         let owner = decision::asker(config, &project);
         let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
         record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;
-        let name = &project.name;
         let session = format!("project:{id}:done:{seq}");
-        let title = super::work::shown_title(&title);
+        let card = CardNotice {
+            project: Some(project.name.clone()),
+            links: page(config, id, None).into_iter().collect(),
+            ..CardNotice::new("project_done", super::work::shown_title(&title))
+        };
         let message = OutboxMessage {
             target: &format!("channel:{channel}"),
-            content: &format!(
-                "{name} 프로젝트의 마지막 일감 ‘{title}’까지 마쳤어요. 따로 하실 일은 없어요."
-            ),
+            content: &card.plain(),
             bot: UtilityBotRole::Notify.alias(),
             source: "system",
             reason_code: Some("project_done"),
             session_key: Some(&session),
         };
-        enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(&mut tx, message).await?;
+        send_once(&mut tx, message, &session, &card).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1013,14 +1015,19 @@ impl Engine {
             let active = open.case.runs.iter().filter(|run| run.open());
             room.add(config, open, active.cloned());
         }
-        if let Err(error) = self.login_notices(&room, opened).await {
+        if let Err(error) = self.login_notices(config, &room, opened).await {
             tracing::warn!(%error, "project login recovery not saved");
         }
         room.cap(opened);
         Ok(room)
     }
 
-    async fn login_notices(&self, room: &Room, opened: &[Open]) -> sqlx::Result<()> {
+    async fn login_notices(
+        &self,
+        config: &Config,
+        room: &Room,
+        opened: &[Open],
+    ) -> sqlx::Result<()> {
         let mut logins = BTreeMap::new();
         for open in opened
             .iter()
@@ -1071,7 +1078,7 @@ impl Engine {
         for ((id, provider), (project, candidate, latest)) in logins {
             let key = format!("project:{id}:login:{provider}");
             if let Some(by) = candidate.or(latest.and_then(|(_, failed)| failed)) {
-                if let Err(error) = self.tell_login(project, by, &key).await {
+                if let Err(error) = self.tell_login(config, project, by, &key).await {
                     tracing::warn!(%error, "project login notice failed");
                 }
             } else {
@@ -1081,13 +1088,23 @@ impl Engine {
         crate::db::message_outbox::release_dedupe_keys(&self.pool, &recovered).await
     }
 
-    async fn tell_login(&self, project: &Project, by: &Candidate, key: &str) -> Result<()> {
+    async fn tell_login(
+        &self,
+        config: &Config,
+        project: &Project,
+        by: &Candidate,
+        key: &str,
+    ) -> Result<()> {
         let (agent, provider) = by.subject();
         let (_, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
-        let name = &project.name;
-        let guide = W::ProviderLogin.label();
-        let content = format!("{name} 프로젝트에서 {provider}에 {guide}");
-        self.tell(channel, &content, "project_login", key).await
+        let guide = W::ProviderLogin.label().split_once('\n');
+        let card = CardNotice {
+            reason: guide.map(|(_, guide)| guide.into()),
+            project: Some(project.name.clone()),
+            links: page(config, &project.id, None).into_iter().collect(),
+            ..CardNotice::new("project_login", format!("{provider} 계정"))
+        };
+        self.tell(channel, &card, "project_login", key).await
     }
 
     async fn tend(

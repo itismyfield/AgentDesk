@@ -186,6 +186,9 @@ pub(super) fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
+    if status == crate::services::chat::delegation_card::UNCONFIRMED {
+        return super::MessageOutboxFailureAction::Hold;
+    }
     if status.starts_with("403 ")
         || status.starts_with("404 ")
         || status.starts_with("422 ")

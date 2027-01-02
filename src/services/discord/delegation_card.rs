@@ -11,10 +11,12 @@ use super::{
     http,
     outbound::{manual_delivery::folded_item, send_gate},
 };
+use crate::db::message_outbox::{keep_card_post, routine_incident::Lease};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::message_split::{
     byte_index_at_discord_message_units as unit_end, discord_message_units as units,
 };
+use crate::domain::outbound::{alert_origin::mailbox_content, outbox::CardNotice};
 use crate::services::agents::delegation::{
     Actor, CARD_TEXT_LIMIT, Click, Delegation, DelegationControl, DelegationOrigin, RequestStage,
     card_status, click_reply, parse_click, recorded_request, request_stage, request_stage_label,
@@ -77,10 +79,7 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
                 parts.push(json!({"type":24,"items":[folded_item("감지 내용", json!({"type":10,"content":body}))]}));
             }
         }
-        let text = crate::domain::outbound::alert_origin::mailbox_content(
-            &text,
-            state["nonce"].as_str().unwrap_or_default(),
-        );
+        let text = mailbox_content(&text, state["nonce"].as_str().unwrap_or_default());
         return json!(super::status_panel_orphan_store::subagent_message(
             &text, color, parts
         ));
@@ -192,6 +191,174 @@ fn card(origin: Option<&DelegationOrigin>, worker: u64, state: &Value) -> Value 
     json!(super::status_panel_orphan_store::subagent_message(
         &text, color, parts
     ))
+}
+
+const NOTICE_UNITS: usize = 200;
+pub const UNCONFIRMED: &str = "202 Accepted";
+
+fn notice_text(text: &str) -> String {
+    let text = crate::utils::redact::redact_known_secrets(text);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = unit_end(&text, NOTICE_UNITS);
+    let mut shown = String::new();
+    for c in text[..end].chars() {
+        if matches!(
+            c,
+            '\\' | '*' | '_' | '~' | '`' | '|' | '[' | ']' | '<' | '>' | '#'
+        ) {
+            shown.push('\\');
+        }
+        shown.push(c);
+    }
+    if end < text.len() {
+        shown.push('…');
+    }
+    shown
+}
+
+fn notice_payload(notice: &CardNotice, guild: u64, key: &str, plain: bool) -> Value {
+    use sha2::{Digest, Sha256};
+    let nonce = hex::encode(Sha256::digest(format!("notice-card:{key}:{plain}")));
+    let (tone, status) = notice.headline();
+    let status = crate::utils::redact::redact_known_secrets(&status).replace('`', "'");
+    let mut text = format!("`{status}`\n**{}**", notice_text(&notice.title));
+    if let Some(reason) = &notice.reason {
+        text.push_str(&format!("\n{}", notice_text(reason)));
+    }
+    if let Some(project) = &notice.project {
+        text.push_str(&format!("\n-# {}", notice_text(project)));
+    }
+    let mut buttons = Vec::new();
+    for (label, place) in &notice.links {
+        let thread = place.strip_prefix("<#").and_then(|id| id.strip_suffix('>'));
+        let url = thread.map_or_else(
+            || place.clone(),
+            |id| format!("https://discord.com/channels/{guild}/{id}"),
+        );
+        if plain {
+            text.push_str(&format!("\n[{label}](<{url}>)"));
+        } else {
+            buttons.push(json!({"type":2,"style":5,"label":label,"url":url}));
+        }
+    }
+    let text = mailbox_content(&text, &nonce[..24]);
+    let mut payload = if plain {
+        json!({"content":text,"allowed_mentions":{"parse":[]}})
+    } else {
+        let row = (!buttons.is_empty()).then(|| json!({"type":1,"components":buttons}));
+        json!(super::status_panel_orphan_store::subagent_message(
+            &text, tone, row
+        ))
+    };
+    payload["nonce"] = json!(&nonce[..24]);
+    payload["enforce_nonce"] = json!(true);
+    payload
+}
+
+fn card_refused(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(error) if error.status_code()
+        .is_some_and(|status| matches!(status.as_u16(), 400 | 403 | 405 | 413 | 422)))
+}
+
+pub async fn send_notice(
+    http: &serenity::Http,
+    channel: ChannelId,
+    notice: &CardNotice,
+    guild: u64,
+    key: &str,
+) -> serenity::Result<serenity::Message> {
+    let payload = notice_payload(notice, guild, key, false);
+    match http::dispatch_channel_card(http, channel, &payload).await {
+        Err(error) if card_refused(&error) => {
+            let payload = notice_payload(notice, guild, key, true);
+            http::dispatch_channel_card(http, channel, &payload).await
+        }
+        sent => sent,
+    }
+}
+
+pub async fn deliver_notice(
+    registry: &HealthRegistry,
+    pool: &sqlx::PgPool,
+    lease: Lease<'_>,
+    (channel, bot, last_try): (ChannelId, &str, bool),
+    mut saved: Value,
+) -> Result<u64, (&'static str, String)> {
+    let posted = post_saved_notice(registry, pool, lease, (channel, bot), &mut saved).await;
+    posted.map_err(
+        |(status, error)| match last_try && !saved["started"].is_null() {
+            true => (UNCONFIRMED, error),
+            false => (status, error),
+        },
+    )
+}
+
+async fn post_saved_notice(
+    registry: &HealthRegistry,
+    pool: &sqlx::PgPool,
+    lease: Lease<'_>,
+    (channel, bot): (ChannelId, &str),
+    saved: &mut Value,
+) -> Result<u64, (&'static str, String)> {
+    use super::outbound::{bot_http, channel::timed_channel_read, manual_delivery::post_status};
+    use crate::services::chat::cards::{CardPostReconcile, content_hash, gateway::reconcile_post};
+    const LATER: &str = "503 Service Unavailable";
+    let refused = |error: serenity::Error| {
+        let error = http::classify_discord_post_error(error);
+        (post_status(&error, LATER), error.to_string())
+    };
+    let invalid = |error: serde_json::Error| (UNCONFIRMED, error.to_string());
+    let later = |error: sqlx::Error| (LATER, error.to_string());
+    let notice: CardNotice = serde_json::from_value(saved.clone()).map_err(invalid)?;
+    let clients = bot_http::clients(registry);
+    let http = clients.resolve_bot_http(bot).await?;
+    let found = timed_channel_read(&http, channel, "notice_card").await;
+    let Some(found) = found.map_err(refused)?.guild() else {
+        return Err(("403 Forbidden", "notice card needs a guild channel".into()));
+    };
+    loop {
+        let plain = saved["plain"] == true;
+        let payload = notice_payload(&notice, found.guild_id.get(), &lease.id.to_string(), plain);
+        let started = serde_json::from_value(saved["started"].clone()).map_err(invalid)?;
+        if let Some(started) = started {
+            let started: chrono::DateTime<chrono::Utc> = started;
+            let me = adk_runtime::services::discord_http::admitted(http.get_current_user()).await;
+            let me = Some(me.map_err(refused)?.id.get());
+            let card = &payload["components"][0]["components"][0]["content"];
+            let text = payload["content"].as_str().or(card.as_str());
+            let hash = content_hash(text.unwrap_or_default());
+            let since = started - chrono::Duration::minutes(1);
+            let nonce = payload["nonce"].as_str().unwrap_or_default();
+            match reconcile_post(&http, channel.get(), nonce, me, &[&hash], since).await {
+                CardPostReconcile::Found(id) => return Ok(id),
+                CardPostReconcile::Missing(_) => {}
+                CardPostReconcile::Transient(error) => return Err((LATER, error)),
+                CardPostReconcile::Ambiguous(error) | CardPostReconcile::Permanent(error) => {
+                    return Err((UNCONFIRMED, error));
+                }
+            }
+        }
+        super::discord_io::rate_limit_wait(&clients.api_timestamps, channel).await;
+        let mut next = saved.clone();
+        next["started"] = json!(chrono::Utc::now());
+        if !keep_card_post(pool, lease, &next).await.map_err(later)? {
+            return Err((LATER, "notice card lease changed".into()));
+        }
+        *saved = next;
+        let error = match http::dispatch_channel_card(&http, channel, &payload).await {
+            Ok(message) => return Ok(message.id.get()),
+            Err(error) => error,
+        };
+        if super::outbound::raw_output::certainly_unsent(&error) {
+            saved["started"] = Value::Null;
+            saved["plain"] = json!(plain || card_refused(&error));
+            keep_card_post(pool, lease, saved).await.map_err(later)?;
+            if !plain && card_refused(&error) {
+                continue;
+            }
+        }
+        return Err(refused(error));
+    }
 }
 
 pub async fn accept_card(
@@ -494,7 +661,9 @@ async fn routine_card_post(
                 CardPostReconcile::Transient(_) => {
                     return Err(anyhow::anyhow!("routine card reconciliation deferred"));
                 }
-                CardPostReconcile::Ambiguous(_) | CardPostReconcile::Permanent(_) => {
+                CardPostReconcile::Missing(_)
+                | CardPostReconcile::Ambiguous(_)
+                | CardPostReconcile::Permanent(_) => {
                     save_routine_card(pool, id, json!({"post":"unknown"})).await?;
                     return Ok(None);
                 }

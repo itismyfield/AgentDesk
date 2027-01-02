@@ -10,14 +10,18 @@ use super::trees::{
     SweepReport, child_directories, has_live_host_owner, infer_repo_root_from_worktree,
     run_blocking_filesystem,
 };
+use crate::db::message_outbox::send_once;
 use crate::db::projects::events::{Place, record};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::outbound::outbox::{CardNotice, OutboxMessage};
 use crate::services::git::worktree_cleanup::record_preserved;
 use crate::services::git::{KeptUntil, ManagedWorktreeCleanup, cleanup_managed_worktree};
-use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::project_engine::{
-    ACTOR, agent::parent_of, decision::asker, work::shown_title,
+    ACTOR,
+    agent::parent_of,
+    decision::asker,
+    tell::{page, place},
+    work::shown_title,
 };
 
 fn item_of(tree: &Path) -> Option<Uuid> {
@@ -147,8 +151,11 @@ async fn tell(pool: &PgPool, project: &str, uid: Uuid, why: &str) -> Result<()> 
     let config = crate::config::snapshot().context("live config")?;
     let mut tx = pool.begin().await?;
     let project = crate::db::projects::lock(&mut tx, project).await?;
-    let untold: Option<(String, i64)> = sqlx::query_as(
-        "SELECT i.title, e.seq FROM project_items i
+    let untold: Option<(String, i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT i.title, e.seq, i.id,
+                (SELECT '<#' || (n.evidence->>'thread_id') || '>' FROM stage_runs n WHERE n.item_uid = i.uid
+                    AND n.evidence->>'thread_id' IS NOT NULL ORDER BY n.reserved_at DESC, n.id LIMIT 1)
+         FROM project_items i
          CROSS JOIN LATERAL (SELECT COALESCE(MAX(seq) FILTER (WHERE kind = 'item_status'), 0) AS seq,
                                     COALESCE(MAX(seq) FILTER (WHERE kind = 'worktree_kept'), -1) AS told
                              FROM project_events WHERE item_uid = i.uid) e
@@ -157,7 +164,7 @@ async fn tell(pool: &PgPool, project: &str, uid: Uuid, why: &str) -> Result<()> 
     .bind(uid)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((title, seq)) = untold else {
+    let Some((title, seq, item, thread)) = untold else {
         return Ok(());
     };
     let (_, channel) = parent_of(pool, asker(&config, &project), None).await?;
@@ -166,18 +173,23 @@ async fn tell(pool: &PgPool, project: &str, uid: Uuid, why: &str) -> Result<()> 
         ..project.at()
     };
     record(&mut tx, at, "worktree_kept", ACTOR, json!({"why": why})).await?;
-    let (name, title) = (&project.name, shown_title(&title));
+    let page = page(&config, &project.id, Some(&item));
+    let card = CardNotice {
+        reason: Some(format!("{why}이 있어요")),
+        project: Some(project.name.clone()),
+        links: place(thread.as_deref(), page).into_iter().collect(),
+        ..CardNotice::new("worktree_kept", shown_title(&title))
+    };
+    let key = format!("project-item:{uid}:worktree-kept:{seq}");
     let message = OutboxMessage {
         target: &format!("channel:{channel}"),
-        content: &format!(
-            "{name} 프로젝트의 끝난 일감 ‘{title}’에 {why}이 있어 작업 폴더를 남겨 뒀어요."
-        ),
+        content: &card.plain(),
         bot: UtilityBotRole::Notify.alias(),
         source: "system",
         reason_code: Some("worktree_kept"),
-        session_key: Some(&format!("project-item:{uid}:worktree-kept:{seq}")),
+        session_key: Some(&key),
     };
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(&mut tx, message).await?;
+    send_once(&mut tx, message, &key, &card).await?;
     tx.commit().await?;
     Ok(())
 }

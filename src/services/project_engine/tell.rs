@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Error, Result};
 use chrono::DateTime;
 use serde_json::json;
+use sqlx::types::Json;
 
 use super::{ACTOR, Engine, IDLE_MINUTES, agent, decision, work};
 use crate::config::Config;
@@ -11,8 +12,11 @@ use crate::db::projects::events::record;
 use crate::db::projects::notices::{self, Notice, PRESTART_MINUTES};
 use crate::db::projects::{self, Project};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::outbox::OutboxMessage;
+use crate::domain::outbound::outbox::{CardNotice, OutboxMessage};
+use crate::domain::pipeline::Returned;
+use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::routines::discord_port::RoutineInputClaim;
+use crate::utils::loopback_url::is_loopback_host;
 
 const WAKE_LIMIT: Duration = Duration::from_secs(15);
 
@@ -28,62 +32,80 @@ fn removed(notice: &Notice) -> String {
     shown.collect::<Vec<_>>().join(", ")
 }
 
-fn line(project: &str, notice: &Notice) -> String {
-    let stage = notice.stage.as_deref().unwrap_or("진행");
-    let happened = match &*notice.what {
-        "merged" => "합쳐졌어요".to_owned(),
-        "retrying" => format!("{stage} 단계에서 실패해 다시 하고 있어요"),
-        "gave_up" | "stuck" => format!("{stage} 단계에서 실패해 멈췄어요"),
-        "person" => format!("{stage} 단계에서 사람의 답을 기다려요"),
-        "released" | "unordered" => {
-            let action = if notice.what == "released" {
-                "시작해요"
-            } else {
-                "남은 앞 일감을 기다려요"
-            };
-            format!(
-                "{action}. 담당이 순서에서 뺀 앞 일감은 {}예요",
-                removed(notice)
-            )
-        }
-        "stalled" => format!("{stage} 단계에서 {IDLE_MINUTES}분 넘게 움직이지 않아요"),
-        "prestart" => format!("{stage} 단계를 {PRESTART_MINUTES}분 넘게 시작하지 못했어요"),
-        "returned" => {
-            let round = notice.returned.as_ref().map_or(0, |by| by.0.round);
-            format!("되돌아와 {stage} 단계를 {round}번째로 시작했어요")
-        }
-        _ => format!("{stage} 단계에서 실패했어요"),
-    };
-    let title = work::shown_title(&notice.title);
-    let place = notice.place.as_deref().unwrap_or("프로젝트 화면");
-    let why = notice
-        .wait_reason
-        .as_ref()
-        .map_or_else(String::new, |reason| format!(" {}.", reason.0.label()));
-    let back = notice.returned.as_ref().map_or_else(String::new, |by| {
-        let reason = work::shown(&by.0.reason).unwrap_or_else(|| "이유 표시 생략".into());
-        format!(" 마지막으로 되돌아온 이유: ‘{reason}’.")
+pub(crate) fn page(config: &Config, project: &str, item: Option<&str>) -> Option<(String, String)> {
+    let base = resolve_worker_api_base_url(&config.cluster)?;
+    let mut url = reqwest::Url::parse(&base).ok()?;
+    let host = url.host_str()?;
+    if !config.cluster.runtime_profile.modules().dashboard
+        || is_loopback_host(host)
+        || !host.contains(['.', ':'])
+    {
+        return None;
+    }
+    url.set_path("/projects");
+    let item = item.map(|item| ("item", item));
+    url.query_pairs_mut()
+        .append_pair("id", project)
+        .extend_pairs(item);
+    let label = item.map_or("프로젝트 보기", |_| "일감 보기");
+    Some((label.into(), url.into()))
+}
+
+pub(crate) fn place(
+    thread: Option<&str>,
+    page: Option<(String, String)>,
+) -> Option<(String, String)> {
+    let thread = thread.map(|thread| ("작업 대화 보기".into(), thread.into()));
+    thread.or(page)
+}
+
+fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
+    let link = |label: &str, url: &Option<String>| Some((label.to_owned(), url.clone()?));
+    let decision = link("결정 보기", &notice.decision);
+    let place = decision.is_none().then(|| {
+        let page = page(config, &project.id, Some(&notice.item));
+        place(notice.thread.as_deref(), page)
     });
-    format!("{project} 프로젝트의 ‘{title}’ 일감이 {happened}.{why}{back} 볼 곳: {place}")
+    let links = [decision, link("PR 보기", &notice.pr), place.flatten()];
+    let removed = || format!("담당이 순서에서 뺀 앞 일감은 {}예요", removed(notice));
+    let returned = |by: &Json<Returned>| {
+        let reason = work::shown(&by.0.reason).unwrap_or_else(|| "이유 표시 생략".into());
+        format!("마지막으로 되돌아온 이유: {reason}")
+    };
+    CardNotice {
+        stage: notice.stage.clone(),
+        count: match &*notice.what {
+            "stalled" => Some(IDLE_MINUTES),
+            "prestart" => Some(PRESTART_MINUTES.into()),
+            _ => notice.returned.as_ref().map(|by| by.0.round as i64),
+        },
+        reason: (notice.removed.as_ref().map(|_| removed()))
+            .or_else(|| notice.wait_reason.as_ref().map(|by| by.0.label().into()))
+            .or_else(|| notice.returned.as_ref().map(returned)),
+        project: Some(project.name.clone()),
+        links: links.into_iter().flatten().collect(),
+        ..CardNotice::new(&notice.what, work::shown_title(&notice.title))
+    }
 }
 
 impl Engine {
     pub(super) async fn tell(
         &self,
         channel: u64,
-        content: &str,
+        card: &CardNotice,
         reason: &str,
         key: &str,
     ) -> Result<()> {
         let message = OutboxMessage {
             target: &format!("channel:{channel}"),
-            content,
+            content: &card.plain(),
             bot: UtilityBotRole::Notify.alias(),
             source: "system",
             reason_code: Some(reason),
             session_key: Some(key),
         };
-        crate::db::message_outbox::send_once(&self.pool, message, key).await?;
+        crate::db::message_outbox::send_once(&mut *self.pool.acquire().await?, message, key, card)
+            .await?;
         Ok(())
     }
 
@@ -102,8 +124,8 @@ impl Engine {
         let owner = decision::asker(config, project);
         let route = agent::parent_of(&self.pool, owner, None).await?;
         for notice in pending.iter().filter(|notice| notice.post) {
-            let text = line(&project.name, notice);
-            let told = self.tell(route.1, &text, "project_item", &notice.key);
+            let card = card(config, project, notice);
+            let told = self.tell(route.1, &card, "project_item", &notice.key);
             if let Err(error) = told.await {
                 tracing::warn!(key = %notice.key, %error, "project item not told");
             }
@@ -112,7 +134,7 @@ impl Engine {
             if self.bots.is_none() || !admit(&route.0) {
                 break;
             }
-            let text = line(&project.name, notice);
+            let text = card(config, project, notice).plain();
             let woken = self.wake_owner(project, owner, &route, notice, &text);
             let woken = tokio::time::timeout(WAKE_LIMIT, woken).await;
             if let Err(error) = woken.map_err(Error::from).flatten() {

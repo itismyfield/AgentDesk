@@ -1,4 +1,5 @@
 use crate::domain::ids::ChannelId;
+use crate::domain::outbound::outbox::CardNotice;
 use crate::services::chat::ids;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
@@ -439,14 +440,21 @@ async fn post(
             let turn_id = registry.remind(turn).await?;
             return Ok(serde_json::json!({"ok":true,"turn_id":turn_id}));
         }
-        let text = format!("{body}\n{}", footer(followup));
-        return crate::services::chat::http::send_channel_message_pinging_only(
+        let link = publication::post_url(&request.publication);
+        let card = CardNotice {
+            links: link
+                .map(|url| ("결정 보기".into(), url))
+                .into_iter()
+                .collect(),
+            ..CardNotice::new("decision_result", request.title.clone())
+        };
+        let guild = current.guild_id.get();
+        return crate::services::chat::delegation_card::send_notice(
             &ctx.http,
             logical,
-            &text,
-            None,
-            None,
-            Some("결론 대기"),
+            &card,
+            guild,
+            &followup.to_string(),
         )
         .await
         .map(receipt)

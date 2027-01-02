@@ -1,5 +1,7 @@
 use crate::domain::ids::ChannelId;
-use crate::domain::outbound::alert_origin;
+use crate::domain::outbound::{alert_origin, outbox::CARD_NOTICE_VERSION};
+use crate::server::outbox_worker::settle::last_try;
+use crate::services::chat::delegation_card::deliver_notice;
 use crate::services::message_outbox::is_non_turn_operational_alert;
 use sqlx::PgPool;
 
@@ -16,6 +18,12 @@ struct SessionNotice {
 
 fn unavailable(detail: impl Into<String>) -> ManualDeliveryAttempt {
     Err(("503 Service Unavailable", detail.into()))
+}
+
+fn channel(row: &PendingMessageOutboxRow) -> Option<ChannelId> {
+    let target = row.target.strip_prefix("channel:").unwrap_or(&row.target);
+    let id = target.parse().ok().filter(|id| *id != 0)?;
+    Some(ChannelId::new(id))
 }
 
 pub(super) async fn deliver(
@@ -35,6 +43,18 @@ pub(super) async fn deliver(
         Ok(None) => return Some(unavailable("claimed session notice row disappeared")),
         Err(error) => return Some(unavailable(format!("load session notice: {error}"))),
     };
+    if raw["version"] == CARD_NOTICE_VERSION {
+        let Some(channel) = channel(row) else {
+            return Some(unavailable("notice card requires a channel"));
+        };
+        let to = (channel, &*row.bot, last_try(row.retry_count));
+        let sent = deliver_notice(registry, pg_pool, row.lease(), to, raw);
+        let sent = adk_runtime::services::observability::ops_alerts::untracked(sent).await;
+        return Some(sent.map(|id| {
+            let body = serde_json::json!({"ok":true,"message_id":id.to_string()});
+            ("200 OK", body.to_string())
+        }));
+    }
     Some(deliver_marked(registry, pg_pool, row, raw).await)
 }
 
@@ -57,14 +77,8 @@ async fn deliver_marked(
     {
         return unavailable("session notice requires version 1 and one inline subtext line");
     }
-    let channel = match row
-        .target
-        .strip_prefix("channel:")
-        .unwrap_or(&row.target)
-        .parse::<u64>()
-    {
-        Ok(id) if id != 0 => ChannelId::new(id),
-        _ => return unavailable("session notice requires an explicit Discord channel id"),
+    let Some(channel) = channel(row) else {
+        return unavailable("session notice requires an explicit Discord channel id");
     };
     let provider = match crate::services::chat::session_notice_delivery::channel_provider(
         registry,
