@@ -126,6 +126,8 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "logging.rs": "Tracing span helpers that stamp dispatch, card, agent, and hook context onto logs.",
     "main.rs": "Binary entry point. Dispatches CLI commands or boots the server runtime.",
     "receipt.rs": "Receipt parsing and workspace attribution helpers.",
+    "redact.rs": "Shared secret detection and redaction for logs, prompts, and user-facing text.",
+    "redact/": "Header parsing, identity masking, card display ranges, and shared redaction tests.",
     "runtime_layout/": "Managed runtime layout, memory-path migration, shared prompt sync, and skill deployment.",
     "server/": "Axum server boot, routes, workers, background loops, and WebSocket broadcast.",
     "services/": "Core runtime services: provider runners, Discord bot, queueing, memory, and platform helpers.",

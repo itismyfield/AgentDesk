@@ -89,7 +89,7 @@ fn sensitive_message(text: &str) -> bool {
         ))
         .unwrap()
     });
-    crate::domain::tool_summary::contains_credentials(text)
+    adk_base::redact::redact_text_with_identity(text) != text
         || WEBHOOK.is_match(text)
         || PASSWORD_VALUE.is_match(text)
         || ASSIGNED_VALUE.is_match(text)
