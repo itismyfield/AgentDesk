@@ -126,6 +126,8 @@ EOF
 - **볼 것**: `/projects` 목록에 프로젝트 카드(`화면 확인 샘플`, `1개 중 0개 끝남`)가 보이고, `/projects?id=screen-check-demo`에서 제어 막대(`일감 추가`, `프로젝트 시작`), 보기 탭(`보드`, `목록`, `타임라인`, `파이프라인`), `시작 전 1` 열의 일감 카드가 가로 넘침 없이 보이는지 확인한다. 타임라인에서 밝은/어두운 테마의 막대 글자 대비·실패/지연 무늬와 범례, 키보드 초점·단계별 시간 읽기·현재 위치 목록을 데스크톱과 390px 폭에서 확인한다.
 - **자주 틀리는 점**: 상세 주소는 `/projects/<id>`가 아니라 `/projects?id=<id>`다. `/projects/<id>`로 들어가면 없는 경로로 판정되어 `/home`으로 돌아간다. `POST /api/projects`는 `X-Agent-Id` 헤더가 없으면 `403 actor_required`가 나고, `pipeline` 정의의 `outputs` 값은 `commit`·`file`·`data`만 허용한다.
 
+- **구현 반복 알림**은 시험 일감이 구현으로 돌아올 때 담당 채널에서 확인한다. `main과 충돌합니다`, `CI가 결과 없이`, `worktree branch`로 시작하는 사유는 제외한다. 두 번째 유효 반려부터 새 유효 반려마다 회차와 마지막 사유가 한 번씩 보이는지 확인한다.
+
 ### 4. `agents-console` — 에이전트 목록·대화·스킬 (`/agents`)
 
 - **진입 방법**: 대시보드 `http://127.0.0.1:<port>/agents`(단축키 `6`)와 하위 탭(`스킬`, `프롬프트·앵커`, `/agents/diagnosis`)으로 들어간다.
@@ -215,6 +217,8 @@ EOF
 
 - **볼 것**: `켜짐 1/1`, `실행 시간표`(24시간·7일·한국 시간), `반복 예약` 목록에 등록한 예약(`시험 화면 확인 예약`, `지정 시각`, `Test Claude`)과 `새 루틴`·필터(`전체`/`켜짐`/`일시정지`/`연결 해제`)가 보이는지 확인한다.
 - **자주 틀리는 점**: `GET /api/routines`에 일반 셸에서 `caller_channel_id`를 붙이면 `403 routine_turn_required`가 나온다(봇 예약 턴 밖 조회는 쿼리를 생략한다). 기본 프로필은 `routines.enabled: false`라 실제 실행까지 보려면 프로필 `features.routines: true`가 필요하다.
+
+- **빌드 감시**는 `agentdesk guide automation`에서 `builtin/watch-build` 안내를 확인한다. 시험 저장소의 `main`을 `failures_only: true`로 감시할 때 일반 취소는 조용하고, `CI required`가 실패한 취소는 실행 번호·커밋 앞 7자·취소된 작업 이름과 함께 한 번만 알려야 한다.
 
 ### 7. `decisions-forum` — 결정 포럼·결정 카드 (`/decisions`·Discord 결정)
 

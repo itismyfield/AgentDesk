@@ -5112,7 +5112,7 @@ async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
         .await;
     let repo = world.repository();
     world.add("code", "back", "제목").await;
-    let third = async |world: &World| {
+    let returns = async |world: &World| {
         let mut lines = item_lines(world).await;
         lines.retain(|line| line.contains("번째"));
         lines
@@ -5143,7 +5143,7 @@ async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
     }
     let turn = making(&mut world, &mut wakes).await;
     drop(server);
-    assert!(third(&world).await.is_empty(), "two stops are no returns");
+    assert!(returns(&world).await.is_empty(), "two stops are no returns");
     server = world.serve(SOON);
     build(&world, &turn, "초안 하나").await;
     if limit == 2 {
@@ -5172,7 +5172,7 @@ async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
         assert_eq!(found, told, "only starts reserved by this version are told");
     }
     before.rollback().await.unwrap();
-    let lines = third(&world).await;
+    let lines = returns(&world).await;
     assert_eq!(lines.len(), usize::from(limit > 2 && !wake), "{lines:?}");
     for line in &lines {
         for part in [" · 제목 · ", "구현", "3번째", "제목이 빠졌습니다"] {
@@ -5187,12 +5187,24 @@ async fn returned_work_is_told_at_its_third_start(wake: bool, limit: usize) {
         world.question("code", "back").await;
     }
     drop(server);
-    assert_eq!(third(&world).await, lines);
+    let messages = returns(&world).await;
+    let count = if limit > 2 { 2 } else { 1 };
+    assert_eq!(messages.len(), if wake { 0 } else { count }, "{messages:?}");
+    if !wake {
+        assert!(
+            messages
+                .iter()
+                .any(|line| line.contains("4번째") && line.contains("제목이 빠졌습니다"))
+        );
+    }
     while let Ok(turn) = world.try_turn() {
         wakes.push(turn);
     }
     wakes.retain(|turn| turn.prompt.contains("번째"));
-    assert_eq!(wakes.len(), usize::from(limit > 2 && wake));
+    assert_eq!(wakes.len(), if wake { count } else { 0 });
+    if wake {
+        assert!(wakes.iter().any(|turn| turn.prompt.contains("4번째")));
+    }
     for turn in &wakes {
         assert_eq!((turn.channel, turn.parent), (4242, 4242));
         assert!(turn.prompt.contains("제목이 빠졌습니다"));

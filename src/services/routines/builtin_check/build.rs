@@ -58,16 +58,11 @@ pub(super) struct Run {
     attempt: u64,
     status: String,
     conclusion: Option<String>,
-    #[serde(skip)]
-    ignored: bool,
+    number: u64,
+    head_sha: String,
 }
 
-async fn window(
-    repo: &str,
-    workflow: &str,
-    branch: Option<&str>,
-    failures_only: bool,
-) -> Result<Vec<Run>> {
+async fn window(repo: &str, workflow: &str, branch: Option<&str>) -> Result<Vec<Run>> {
     let mut cmd = Command::new("gh");
     cmd.args([
         "run",
@@ -77,7 +72,7 @@ async fn window(
         "--workflow",
         workflow,
         "--json",
-        "databaseId,attempt,status,conclusion",
+        "databaseId,attempt,status,conclusion,number,headSha",
         "--limit",
         "50",
     ]);
@@ -95,18 +90,87 @@ async fn window(
                     || r.conclusion.as_deref().is_some_and(|c| !c.is_empty()))),
         "invalid workflow window"
     );
-    for run in &mut runs {
-        run.ignored = failures_only
-            && !matches!(
-                run.conclusion.as_deref(),
-                Some("failure" | "timed_out" | "startup_failure")
-            );
-    }
     runs.sort_unstable_by_key(|r| (r.database_id, r.attempt));
     Ok(runs)
 }
 
-pub(super) fn progress(runs: &[Run], previous: Option<&Value>) -> Result<(Value, Option<usize>)> {
+#[derive(Deserialize)]
+struct Jobs {
+    jobs: Vec<Job>,
+}
+
+#[derive(Deserialize)]
+struct Job {
+    name: String,
+    conclusion: String,
+}
+
+impl Run {
+    async fn required_failure(&self, repo: &str) -> Result<Option<String>> {
+        let mut cmd = Command::new("gh");
+        cmd.args([
+            "run",
+            "view",
+            &self.database_id.to_string(),
+            "--repo",
+            repo,
+            "--attempt",
+            &self.attempt.to_string(),
+            "--json",
+            "jobs",
+            "--jq",
+            "{jobs: [.jobs[] | {name, conclusion}]}",
+        ]);
+        let output = checked_output(cmd, 64 * 1024, "gh run view failed").await?;
+        let Jobs { jobs } = serde_json::from_slice(&output)?;
+        if !jobs
+            .iter()
+            .any(|job| job.name == "CI required" && job.conclusion == "failure")
+        {
+            return Ok(None);
+        }
+        let names = jobs
+            .into_iter()
+            .filter(|job| job.conclusion == "cancelled")
+            .map(|job| job.name)
+            .collect::<Vec<_>>();
+        let mut detail = String::from(" · CI required failed");
+        if !names.is_empty() {
+            detail.push_str(" · cancelled: ");
+            detail.push_str(&names.join(", "));
+        }
+        Ok(Some(detail))
+    }
+
+    async fn detail(&self, repo: &str, failures_only: bool) -> Result<Option<String>> {
+        let conclusion = self.conclusion.as_deref().unwrap_or_default();
+        let mut detail = format!(
+            "Build {repo} run {} attempt {} completed: {conclusion}",
+            self.database_id, self.attempt
+        );
+        if failures_only {
+            let extra = match conclusion {
+                "failure" | "timed_out" | "startup_failure" => String::new(),
+                "cancelled" => {
+                    let Some(extra) = self.required_failure(repo).await? else {
+                        return Ok(None);
+                    };
+                    extra
+                }
+                _ => return Ok(None),
+            };
+            detail.push_str(&format!(" (#{} {:.7}){extra}", self.number, self.head_sha));
+        }
+        Ok(Some(detail))
+    }
+}
+
+pub(super) async fn progress(
+    runs: &[Run],
+    previous: Option<&Value>,
+    repo: &str,
+    failures_only: bool,
+) -> Result<(Value, Option<String>)> {
     let first = runs.first().map_or(0, |r| r.database_id);
     let (floor, seen) = match previous {
         Some(p) => (
@@ -120,20 +184,25 @@ pub(super) fn progress(runs: &[Run], previous: Option<&Value>) -> Result<(Value,
     };
     let mut kept = BTreeSet::new();
     let mut next = None;
-    for (i, r) in runs
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.database_id >= floor)
-    {
+    for r in runs.iter().filter(|r| r.database_id >= floor) {
         let key = format!("{}:{}", r.database_id, r.attempt);
-        if seen.contains(&key)
-            || (r.status == "completed" && (previous.is_none() || next.is_none() || r.ignored))
-        {
-            if previous.is_some() && !r.ignored && !seen.contains(&key) {
-                next = Some(i);
-            }
+        if seen.contains(&key) {
             kept.insert(key);
+            continue;
         }
+        if r.status != "completed" {
+            continue;
+        }
+        if previous.is_some() {
+            if next.is_some() {
+                continue;
+            }
+            match r.detail(repo, failures_only).await {
+                Ok(detail) => next = detail,
+                Err(_) => continue,
+            }
+        }
+        kept.insert(key);
     }
     Ok((json!({"floor":floor,"seen":kept}), next))
 }
@@ -146,8 +215,8 @@ pub(super) async fn baseline(input: &Value, once: bool) -> Result<Option<Value>>
             branch,
             failures_only,
         } => {
-            let runs = window(&repo, &workflow, branch.as_deref(), failures_only).await?;
-            let (p, _) = progress(&runs, None)?;
+            let runs = window(&repo, &workflow, branch.as_deref()).await?;
+            let (p, _) = progress(&runs, None, &repo, failures_only).await?;
             Ok(Some(json!({"workflow":p, "seq":0})))
         }
         Target::Run { .. } => Ok(None),
@@ -166,18 +235,9 @@ pub(super) async fn evaluate(
             branch,
             failures_only,
         } => {
-            let runs = window(&repo, &workflow, branch.as_deref(), failures_only).await?;
+            let runs = window(&repo, &workflow, branch.as_deref()).await?;
             let saved = &previous["workflow"];
-            let (p, next) = progress(&runs, Some(saved))?;
-            let detail = next.map(|i| {
-                let r = &runs[i];
-                format!(
-                    "Build {repo} run {} attempt {} completed: {}",
-                    r.database_id,
-                    r.attempt,
-                    r.conclusion.as_deref().unwrap_or_default()
-                )
-            });
+            let (p, detail) = progress(&runs, Some(saved), &repo, failures_only).await?;
             Ok((detail, (&p != saved).then(|| json!({"workflow":p}))))
         }
         Target::Run { repo, run_id } => {

@@ -78,8 +78,7 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
     let title = work::shown_title(&notice.title);
     let removed = || format!("담당이 순서에서 뺀 앞 일감은 {}예요", removed(notice));
     let shown = |why: &str| work::shown(why).unwrap_or_else(|| "이유 표시 생략".into());
-    let returned =
-        |by: &Json<Returned>| format!("마지막으로 되돌아온 이유: {}", shown(&by.0.reason));
+    let returned = |by: &Json<Returned>| format!("마지막 유효 반려 사유: {}", shown(&by.0.reason));
     let failure = |why: &str| format!("마지막 실패 이유: {}", shown(why));
     CardNotice {
         stage: notice.stage.clone(),

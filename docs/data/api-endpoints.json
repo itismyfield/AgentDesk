@@ -3692,7 +3692,7 @@
         "type": "string"
       },
       "check_input": {
-        "description": "Check condition, at most 2 KiB. watch-web takes {url, expect: {contains: text} | {status: code} | {changed: true}}; watch-build takes {repo, run_id} with one_shot, or {repo, workflow, branch?, failures_only?} to repeat; branch limits it to one head branch and failures_only: true reports only failure, timed_out and startup_failure, not cancelled or skipped runs; watch-mail takes {from_contains, subject_contains}. watch-web (including changed) and watch-mail repeat when one_shot is false or omitted, and end after the first alert when it is true. For watch-web, contains and changed accept bodies up to 2 MiB. A changing visitor count or timestamp alone can trigger a change alert.",
+        "description": "Check condition, at most 2 KiB. watch-web takes {url, expect: {contains: text} | {status: code} | {changed: true}}; watch-build takes {repo, run_id} with one_shot, or {repo, workflow, branch?, failures_only?} to repeat; branch limits it to one head branch and failures_only: true reports failure, timed_out and startup_failure. It reports cancelled runs only when the CI required job failed and never reports skipped runs; watch-mail takes {from_contains, subject_contains}. watch-web (including changed) and watch-mail repeat when one_shot is false or omitted, and end after the first alert when it is true. For watch-web, contains and changed accept bodies up to 2 MiB. A changing visitor count or timestamp alone can trigger a change alert.",
         "location": "body",
         "required": false,
         "type": "object"
