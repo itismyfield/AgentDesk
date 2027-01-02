@@ -1,0 +1,3 @@
+[
+  {"file": "src/services/chat/settings.rs","function": "config_path_for_write","signature": "fnconfig_path_for_write()->Option<PathBuf>","kind": "path-only","reason": "Path-only use for permission audit, writer target or process diagnostics; it never deserializes runtime settings.","tests": ["src/config/disk_write.rs::save_refuses_a_config_that_lost_a_secret_the_file_holds"],"apis": {"crate::config::resolved_config_path": 1},"sha256": "278566066187b17d5beb66bc9d0951b6fcd5d6a04b8a97a52250f860a72d4170"}
+]

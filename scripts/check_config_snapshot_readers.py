@@ -24,7 +24,7 @@ except ModuleNotFoundError:
     from ci import rust_test_sources
     from generate_inventory_docs import _module_file_declarations
 
-REGISTRY = 'scripts/config_snapshot_reader_exceptions.json'
+REGISTRY = 'scripts/config_snapshot_reader_exceptions.d'
 ANCHORS = ('src/lib.rs', 'src/config.rs', 'src/config/config_path.rs', 'src/config_live_reload.rs')
 NAMES = {'load', 'load_graceful', 'load_from_path', 'resolved_config_path', 'config_path_in',
          'load_config_file', 'load_runtime_config_file'}
@@ -535,11 +535,25 @@ def tracked_missing(root, files):
     return [f'{name}: tracked source missing from scan' for name in sorted(tracked - actual)]
 
 
+def load_registry(root):
+    directory = root / REGISTRY
+    entries = []
+    for path in sorted(directory.glob('*.json')):
+        try:
+            rows = json.loads(path.read_text(encoding='utf-8'))
+        except json.JSONDecodeError as error:
+            raise ValueError(f'{path}: {error}') from error
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f'{path}: function registry must be an array of objects')
+        entries.extend(rows)
+    if not entries:
+        raise ValueError(f'{directory}: function registry is empty')
+    return entries
+
+
 def check(root):
     root = root.resolve()
-    entries = json.loads((root / REGISTRY).read_text())
-    if not isinstance(entries, list) or any(not isinstance(row, dict) for row in entries):
-        raise ValueError('function registry must be an array of objects')
+    entries = load_registry(root)
     files, skipped = skip_pin.validated_scan_files(
         root, Path('src'), skip_pin.is_basename_test_file)
     errors = tracked_missing(root, files) + proof_errors(root, entries)

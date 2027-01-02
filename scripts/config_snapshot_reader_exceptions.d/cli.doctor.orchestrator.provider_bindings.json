@@ -1,0 +1,3 @@
+[
+  {"file": "src/cli/doctor/orchestrator/provider_bindings.rs","function": "check_credential_permissions","signature": "fncheck_credential_permissions(cfg:&config::Config)->Check","kind": "path-only","reason": "Path-only use for permission audit, writer target or process diagnostics; it never deserializes runtime settings.","tests": ["src/config/config_path/tests.rs::broken_canonical_file_is_an_error_not_a_legacy_fallback"],"apis": {"crate::config::config_path::config_path_in": 1},"sha256": "c56690cfab007cba00111b720fe796cb80304e3d960a4f2e80132feb2e09a962"}
+]
