@@ -497,3 +497,175 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
     db.drop().await;
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slash_command_first_turn_defers_unread_delta_and_arms_late_resume_fallback_pg()
+-> anyhow::Result<()> {
+    use crate::db::agents::{
+        channel_ai, channel_snapshot, finish_switch, resolve_channel_ai, update_channel, visible,
+    };
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
+    use crate::services::chat::{
+        actions::text_command_match::is_text_command,
+        prompt::ChannelRecentContextManifestInput as History, ready_gateway_for_test,
+        terminal::relay_e2e::discord_mock as mock,
+    };
+    use crate::services::tui_prompt_control::is_slash_command_input;
+
+    assert!(is_slash_command_input("/review src/a.rs"));
+    assert!(!is_slash_command_input("/tmp/file.log check"));
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = Claude;
+    data.settings.get_mut().provider = Claude;
+    let id = mock::CHANNEL_ID;
+    let channel = ChannelId::new(id);
+    let m1 = id + 10;
+    let state = mock::DiscordMockState::new();
+    let seed = |n, author: u64, body, reply_to: Option<u64>| {
+        let mut msg = mock::history_message_json(n, body, true);
+        msg["author"]["id"] = author.to_string().into();
+        if let Some(target) = reply_to {
+            msg["message_reference"] = serde_json::json!({
+                "type": 0,
+                "channel_id": id.to_string(),
+                "message_id": target.to_string(),
+            });
+        }
+        state.seed_history_message(msg);
+    };
+    seed(m1 + 1, mock::BOT_ID, "claude-prior-amber", Some(m1));
+    seed(m1 + 3, mock::BOT_ID + 1, "codex-delta-quartz", Some(m1 + 2));
+    let (proxy, gateway, server) = mock::start(state).await;
+    ready_gateway_for_test(&shared, mock::serenity_context(proxy, gateway).await);
+
+    resolve_channel_ai(&pool, id, id, &Claude, None, Some(m1)).await?;
+    History::unread(
+        Some(&pool),
+        "claude",
+        None,
+        channel,
+        Some("claude-live"),
+        (m1, &[]),
+        is_text_command,
+    )
+    .await?;
+    visible(&pool, id, "claude", &[m1], None).await?;
+    visible(&pool, id, "claude", &[m1 + 1], Some(mock::BOT_ID)).await?;
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
+         VALUES ($1, $2, 'prior-claude-q', 'prior-claude-a')",
+    )
+    .bind(format!("discord:{id}:{m1}"))
+    .bind(id.to_string())
+    .execute(&pool)
+    .await?;
+
+    channel_ai(&pool, id, id, &Claude, Some(&Codex)).await?;
+    finish_switch(&pool, id, &Claude, &Codex).await?;
+    visible(&pool, id, "codex", &[m1 + 2], None).await?;
+    visible(&pool, id, "codex", &[m1 + 3], Some(mock::BOT_ID + 1)).await?;
+    channel_ai(&pool, id, id, &Codex, Some(&Claude)).await?;
+    finish_switch(&pool, id, &Codex, &Claude).await?;
+    update_channel(&pool, id, |s| {
+        s["read"]["claude"]["from"] = serde_json::Value::Null
+    })
+    .await?;
+
+    let io = shared.turn_io(channel).unwrap();
+    let run_prepare = |msg: u64, text: &'static str| {
+        let shared = shared.clone();
+        let io = io.clone();
+        let path = root.path().display().to_string();
+        async move {
+            let mut session = Selection::settle(
+                (&io, &shared, &Claude),
+                (channel, None),
+                ThreadStart::default(),
+                (None, false, path),
+                "resumed",
+                None,
+            )
+            .await;
+            session.session_id = Some("claude-live".into());
+            let message = MessageId::new(msg);
+            let cancel = Arc::new(CancelToken::new());
+            let mut start = TurnStart {
+                io: &io,
+                cache: None,
+                shared: &shared,
+                token: "test-token",
+                provider: &Claude,
+                channel,
+                author: (UserId::new(7), "member"),
+                text,
+                role: None,
+                memory_scope: channel,
+                parent: None,
+                allowed_tools: vec![],
+                channel_input: ChannelInput::new(&shared, channel, Vec::new(), false),
+                session,
+                cancel: cancel.clone(),
+                owner: None,
+                recorded: None,
+                headless: false,
+                discord_human: false,
+                compact: false,
+                opening: false,
+            };
+            let turn = ExecutionContext::new(Claude, id, 7, msg, text.into());
+            let prompt = PromptContext {
+                trigger: None,
+                reply: None,
+                thread_starter: false,
+                profiles: PromptProfiles::for_intake(start.session.dispatch, message, true),
+            };
+            let prepared = match Box::pin(start.prepare(prompt, turn, None)).await {
+                Ok(prepared) => prepared,
+                Err(Unprepared::Rejected(reason)) => panic!("rejected: {reason}"),
+                Err(Unprepared::Retry(reason)) => panic!("retry: {reason}"),
+            };
+            (prepared, cancel)
+        }
+    };
+
+    let (slash_prepared, _) = run_prepare(m1 + 4, "/review").await;
+    assert!(!slash_prepared.prompt.contains("codex-delta-quartz"));
+    assert!(!slash_prepared.prompt.contains("[이전 대화 복원]"));
+    visible(&pool, id, "claude", &[m1 + 4], None).await?;
+    assert_eq!(
+        channel_snapshot(&pool, id).await?["read"]["claude"]["seen"],
+        m1
+    );
+
+    let (ordinary, cancel) = run_prepare(m1 + 5, "continue").await;
+    assert!(
+        ordinary.prompt.contains("codex-delta-quartz")
+            && !ordinary.prompt.contains("claude-prior-amber"),
+        "{}",
+        ordinary.prompt
+    );
+    let (fallback, _) = cancel
+        .fallback_instructions_with_pairs(
+            Claude,
+            Some(&ordinary.system),
+            id,
+            Some(("claude-live", None)),
+        )
+        .expect("late resume fallback armed on returning turn");
+    assert!(
+        fallback.contains("[직전 세션 session_id=claude-live]")
+            && fallback.contains("prior-claude-a"),
+        "{fallback}"
+    );
+
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}

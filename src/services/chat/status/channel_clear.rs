@@ -82,6 +82,11 @@ pub enum ChannelClearError {
     Runtime(String),
 }
 
+pub(super) enum ClearScope<'a> {
+    Single(Option<&'static str>),
+    All(&'a HealthRegistry),
+}
+
 impl HealthRegistry {
     pub async fn invalidate_selector(
         &self,
@@ -142,7 +147,7 @@ impl HealthRegistry {
         if bot.is_some_and(|token| token != shared.token_hash) {
             return Err(ChannelClearError::Runtime("owner".into()));
         }
-        if forwarded.is_none() && provider.is_none() && bot.is_none() {
+        let scope = if forwarded.is_none() && provider.is_none() && bot.is_none() {
             let active = match &shared.pg_pool {
                 Some(pool) => crate::db::agents::channel_selection(pool, channel_id.get())
                     .await
@@ -159,15 +164,11 @@ impl HealthRegistry {
             {
                 (io, shared) = selected;
             }
-            let clear = async {
-                let result = ClearCommand::Http { reason }
-                    .clear_all_http(&io, &shared, channel_id, actor, self)
-                    .await;
-                Self::finish_clear_outcome(&shared, channel_id, None, result).await
-            };
-            return Ok(at_clear_request(floor, clear).await);
-        }
-        let clear = Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded);
+            ClearScope::All(self)
+        } else {
+            ClearScope::Single(forwarded)
+        };
+        let clear = Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, scope);
         Ok(at_clear_request(floor, clear).await)
     }
 
@@ -307,21 +308,32 @@ impl HealthRegistry {
         channel_id: ChannelId,
         actor: &str,
         reason: String,
-        forwarded: Option<&'static str>,
+        scope: ClearScope<'_>,
     ) -> ChannelClearOutcome {
         let provider = &shared.provider;
-        let command = forwarded.map_or(ClearCommand::Http { reason }, ClearCommand::Forwarded);
-        let result = command.run(io, shared, provider, channel_id, actor).await;
-        Self::finish_clear_outcome(shared, channel_id, forwarded, result).await
-    }
-
-    async fn finish_clear_outcome(
-        shared: &std::sync::Arc<SharedData>,
-        channel_id: ChannelId,
-        forwarded: Option<&'static str>,
-        result: anyhow::Result<crate::services::chat::actions::control::ClearReport>,
-    ) -> ChannelClearOutcome {
-        let provider = &shared.provider;
+        let (forwarded, result) = match scope {
+            ClearScope::All(registry) => {
+                let data = Data {
+                    shared: shared.clone(),
+                    provider: provider.clone(),
+                    token: String::new(),
+                };
+                (
+                    None,
+                    ClearCommand::Http { reason }
+                        .clear_all_in(io, &data, channel_id, actor, registry)
+                        .await,
+                )
+            }
+            ClearScope::Single(forwarded) => {
+                let command =
+                    forwarded.map_or(ClearCommand::Http { reason }, ClearCommand::Forwarded);
+                (
+                    forwarded,
+                    command.run(io, shared, provider, channel_id, actor).await,
+                )
+            }
+        };
         let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
         {
             Ok(report) => {

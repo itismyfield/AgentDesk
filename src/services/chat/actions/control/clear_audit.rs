@@ -238,7 +238,8 @@ mod command {
             author_is_bot: bool,
         ) -> anyhow::Result<ClearReport> {
             self.clear_all_providers(
-                (io, &data.shared, &data.provider),
+                io,
+                data,
                 channel,
                 author.get(),
                 Some((author, author_is_bot)),
@@ -247,32 +248,28 @@ mod command {
             .await
         }
 
-        pub(in crate::services::chat) async fn clear_all_http(
+        pub(in crate::services::chat) async fn clear_all_in(
             self,
             io: &TurnIo,
-            shared: &Arc<SharedData>,
+            data: &crate::services::chat::Data,
             channel: ChannelId,
             actor: &str,
             registry: &crate::services::chat::status::HealthRegistry,
         ) -> anyhow::Result<ClearReport> {
-            self.clear_all_providers(
-                (io, shared, &shared.provider),
-                channel,
-                actor,
-                None,
-                Some(registry),
-            )
-            .await
+            self.clear_all_providers(io, data, channel, actor, None, Some(registry))
+                .await
         }
 
         async fn clear_all_providers(
             self,
-            (io, shared, provider): (&TurnIo, &Arc<SharedData>, &ProviderKind),
+            io: &TurnIo,
+            data: &crate::services::chat::Data,
             channel: ChannelId,
             actor: impl std::fmt::Display,
             discord_author: Option<(UserId, bool)>,
             registry: Option<&crate::services::chat::status::HealthRegistry>,
         ) -> anyhow::Result<ClearReport> {
+            let (shared, provider) = (&data.shared, &data.provider);
             let mut report =
                 Box::pin(self.clone().run(io, shared, provider, channel, &actor)).await?;
             if !report.confirmed() {

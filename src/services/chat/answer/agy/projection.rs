@@ -564,15 +564,17 @@ impl Projection for AgyProjection {
             let agent = live_agent(Some(pool), channel, name, key).await;
             notify(pool, channel, ("deleted", &turn, agent.as_deref())).await;
         }
-        crate::db::agents::visible(
-            pool,
-            channel,
-            provider,
-            &delivery.messages.iter().copied().collect::<Vec<_>>(),
-            None,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        let mut visible_ids: Vec<u64> = delivery.messages.iter().copied().collect();
+        if (self.0.provider != ProviderKind::Antigravity
+            || stopped
+            || outcome == crate::db::turns::TerminalOutcome::Completed)
+            && !crate::domain::human_input::is_real_discord_message_id_value(id)
+        {
+            visible_ids.push(id);
+        }
+        crate::db::agents::visible(pool, channel, provider, &visible_ids, None)
+            .await
+            .map_err(|e| e.to_string())?;
         if let Some(recorded) = recorded {
             recorded.show();
         }

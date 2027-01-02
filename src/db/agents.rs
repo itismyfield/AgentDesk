@@ -977,13 +977,21 @@ pub async fn finish_switch_with_background(
 pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u64>) -> Result<()> {
     update_channel(pool, id, |s| {
         for &m in ids {
-            if m <= s["floor"].as_u64().unwrap_or_default() {
+            let real = crate::domain::human_input::is_real_discord_message_id_value(m);
+            if real && m <= s["floor"].as_u64().unwrap_or_default() {
                 continue;
             }
             if let Some(bot) = bot {
+                if !real {
+                    continue;
+                }
                 s["bots"][p] = bot.into();
             } else {
-                s["consumed"] = m.max(s["consumed"].as_u64().unwrap_or_default()).into();
+                let prev_consumed = s["consumed"].as_u64().unwrap_or_default();
+                let caught_up = s["last_provider"].as_str() == Some(p);
+                if real {
+                    s["consumed"] = m.max(prev_consumed).into();
+                }
                 let r = &mut s["read"][p];
                 if r["pending"]["id"] == m {
                     r["seen"] = r["pending"]["high"].clone();
@@ -994,12 +1002,19 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
                         r["from"] = r["pending"]["from"].take();
                     }
                     r["pending"] = Value::Null;
-                } else if r["pending"].is_null()
+                } else if real
+                    && caught_up
+                    && r["pending"].is_null()
                     && r["from"].is_null()
-                    && r["seen"].as_u64().is_some_and(|seen| m > seen)
+                    && r["seen"]
+                        .as_u64()
+                        .is_some_and(|seen| m > seen && prev_consumed <= seen)
                 {
                     r["seen"] = m.into();
                 }
+            }
+            if !real {
+                continue;
             }
             if m >= s["last"].as_u64().unwrap_or_default() {
                 s["last"] = m.into();

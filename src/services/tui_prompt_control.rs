@@ -242,6 +242,10 @@ pub fn raw_slash_invocation_parts(value: &str) -> Option<(String, String)> {
     Some((name.to_string(), args.trim().to_string()))
 }
 
+pub fn is_slash_command_input(text: &str) -> bool {
+    raw_slash_invocation_parts(text).is_some_and(|(name, _)| !is_fs_path_token(&name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

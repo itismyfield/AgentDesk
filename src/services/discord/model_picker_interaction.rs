@@ -10,8 +10,6 @@ use poise::serenity_prelude as serenity;
 use crate::services::chat::models::is_default_picker_value;
 
 use super::actions::channel_settings::{SettingOutcome, save_failed};
-#[cfg(test)]
-use super::actions::model_options::persist_model_picker_notice;
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
 
@@ -297,6 +295,7 @@ pub async fn handle_model_picker_interaction(
 #[cfg(test)]
 #[path = "model_picker_interaction/truthful_tests"]
 mod truthful_tests {
+    use super::super::actions::model_options::persist_model_picker_notice;
     use super::*;
 
     #[cfg(unix)]
@@ -521,8 +520,11 @@ mod truthful_tests {
         assert!(!switched.contains("바뀐 설정은 없어요."), "{switched}");
         assert!(!switched.contains("이미 기본값이에요."), "{switched}");
         assert_eq!(
-            channel_selection(&pool, CHANNEL).await.unwrap(),
-            Some((Codex, Some(Claude)))
+            channel_selection(&pool, CHANNEL)
+                .await
+                .unwrap()
+                .map(|(next, _)| next),
+            Some(Codex)
         );
 
         finish_switch(&pool, CHANNEL, &Claude, &Codex)

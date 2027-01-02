@@ -1118,9 +1118,10 @@ impl TurnStart<'_> {
                     }),
                 None => false,
             };
-        let skip_history = self.compact || self.opening;
+        let slash_command = crate::services::tui_prompt_control::is_slash_command_input(self.text);
+        let skip_history = self.compact || self.opening || slash_command;
         let mut recent = if fixed {
-            if self.compact {
+            if self.compact || slash_command {
                 None
             } else {
                 crate::services::chat::prompt::load_bound_channel_recent_context(
@@ -1147,6 +1148,8 @@ impl TurnStart<'_> {
                     crate::services::chat::actions::text_command_match::is_text_command,
                 )
                 .await
+            } else if slash_command {
+                Ok((false, None))
             } else {
                 HistoryFloor::prepare_without_message(pool, channel.get())
                     .await
@@ -1170,6 +1173,23 @@ impl TurnStart<'_> {
                         !first && (codex_fallback || agy_resume.is_some()),
                     )
                     .await
+                }
+                Ok((false, Some(mut history))) if !skip_history && !reset && resume.is_some() => {
+                    if let Some(fallback) = load_channel_recent_context(
+                        pool,
+                        channel,
+                        resume,
+                        session.expired,
+                        false,
+                        false,
+                        session.dispatch,
+                        true,
+                    )
+                    .await
+                    {
+                        history.arm_launch_fallback(fallback);
+                    }
+                    Some(history)
                 }
                 Ok((_, history)) => history,
             }

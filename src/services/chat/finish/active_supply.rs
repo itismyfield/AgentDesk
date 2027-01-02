@@ -1015,12 +1015,16 @@ impl Port {
             }
             Err(error) => return Err(store_error(error)),
         }
-        let messages: Vec<_> = owner
+        let originals: Vec<_> = owner
             .settlement()
             .attempt(&id)
             .and_then(|entry| entry.attribution.as_ref())
             .into_iter()
             .flat_map(|attr| attr.originals())
+            .collect();
+        let messages: Vec<_> = originals
+            .iter()
+            .copied()
             .filter(|&m| crate::domain::human_input::is_real_discord_message_id_value(m))
             .collect();
         drop(owner);
@@ -1051,7 +1055,7 @@ impl Port {
                 pool,
                 self.channel,
                 self.shared.provider.as_str(),
-                &messages,
+                &originals,
                 None,
             )
             .await
