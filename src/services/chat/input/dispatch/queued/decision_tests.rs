@@ -350,10 +350,7 @@ async fn start_front_once(
     shared: &std::sync::Arc<crate::services::chat::SharedData>,
     http: &std::sync::Arc<serenity::Http>,
     channel: ChannelId,
-) -> (
-    Result<crate::services::cluster::intake_turn::IntakeExecution, Failure>,
-    Result<(), Failure>,
-) {
+) -> Result<crate::services::cluster::intake_turn::IntakeExecution, Failure> {
     use crate::services::chat::input::start::provider_dispatch::OwnerTurn;
     let items = queued_items(shared, channel).await;
     assert_eq!(items.len(), 1);
@@ -372,8 +369,10 @@ async fn start_front_once(
         "Tester".into(),
         owner,
     )
-    .await;
-    (outcome, settled.await.unwrap())
+    .await?;
+    settled.await.expect("the accepted front must settle")?;
+    assert!(queued_ids(shared, channel).await.is_empty());
+    Ok(outcome)
 }
 
 #[tokio::test]
@@ -475,12 +474,10 @@ async fn a_row_taken_after_the_switch_starts_once_on_the_new_ai_pg() {
         assert_eq!(outbox_status(&pool, row_id).await, "done");
         assert!(queued_ids(&shared_a, channel).await.is_empty());
         assert_eq!(queued_ids(&shared_b, channel).await, [msg_id]);
-        let (outcome, settled) = start_front_once(&shared_b, &http, channel).await;
         assert_eq!(
-            outcome,
+            start_front_once(&shared_b, &http, channel).await,
             Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
         );
-        assert_eq!(settled, Ok(()));
         assert_eq!(starts.try_recv().ok(), Some((channel_id, msg_id, true)));
         assert!(starts.try_recv().is_err());
 
@@ -689,9 +686,9 @@ async fn a_message_taken_before_the_switch_reaches_the_new_ais_third_computer_pg
     assert_eq!(queued_ids(&shared_b, channel).await, [MSG_ID]);
 
     let hub = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
-    let (held_outcome, _) = start_front_once(&shared_b, &http, channel).await;
+    let held_outcome = start_front_once(&shared_b, &http, channel).await;
     assert!(held_outcome.unwrap_err().proof().no_key());
-    assert!(shared_b.restart.queue_release_waits.contains_key(&channel));
+    assert!(starts.try_recv().is_err());
     assert_eq!(queued_ids(&shared_b, channel).await, [MSG_ID]);
 
     HANDOVER_WATCHING.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -703,13 +700,10 @@ async fn a_message_taken_before_the_switch_reaches_the_new_ais_third_computer_pg
     .await;
     HANDOVER_WATCHING.store(false, std::sync::atomic::Ordering::SeqCst);
 
-    let (forwarded_outcome, forwarded_settled) = start_front_once(&shared_b, &http, channel).await;
     assert_eq!(
-        forwarded_outcome,
+        start_front_once(&shared_b, &http, channel).await,
         Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
     );
-    assert_eq!(forwarded_settled, Ok(()));
-    assert!(queued_items(&shared_b, channel).await.is_empty());
     assert!(starts.try_recv().is_err());
 
     let (row2_provider, row2_target, row2_attempt, row2_status): (String, String, i32, String) =
@@ -763,12 +757,10 @@ async fn a_message_taken_before_the_switch_reaches_the_new_ais_third_computer_pg
         .unwrap(),
         TickOutcome::Processed
     );
-    let (c_outcome, c_settled) = start_front_once(&shared_c, &http, channel).await;
     assert_eq!(
-        c_outcome,
+        start_front_once(&shared_c, &http, channel).await,
         Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
     );
-    assert_eq!(c_settled, Ok(()));
     assert_eq!(starts.try_recv().ok(), Some((CHANNEL_ID, MSG_ID, true)));
     assert!(starts.try_recv().is_err());
 
@@ -884,24 +876,25 @@ async fn a_retry_after_the_switch_starts_once_on_the_new_ai_pg() {
     finish_switch(&pool, CHANNEL_ID, &Claude, &Codex)
         .await
         .unwrap();
+    let retry = sweep_failed_pre_accept_once(&pool, 5, 300, None)
+        .await
+        .unwrap();
     let FailedPreAcceptSweepOutcome::Retried {
         source_id,
         new_id: row2_id,
         attempt_no: 2,
-    } = sweep_failed_pre_accept_once(&pool, 5, 300, None)
-        .await
-        .unwrap()
+    } = retry
     else {
-        panic!("pre-accept failure must retry with attempt 2");
+        panic!("expected the second delivery after pre-accept failure, got {retry:?}");
     };
     assert_eq!(source_id, row1_id);
-    let retry_provider: String =
-        sqlx::query_scalar("SELECT provider FROM intake_outbox WHERE id = $1")
+    let retry_route: (String, i64) =
+        sqlx::query_as("SELECT provider, parent_outbox_id FROM intake_outbox WHERE id = $1")
             .bind(row2_id)
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(retry_provider, "claude");
+    assert_eq!(retry_route, ("claude".into(), row1_id));
 
     let shared_a = register_switch_bot(
         pool.clone(),
@@ -938,12 +931,10 @@ async fn a_retry_after_the_switch_starts_once_on_the_new_ai_pg() {
     assert_eq!(outbox_status(&pool, row2_id).await, "done");
     assert!(queued_ids(&shared_a, channel).await.is_empty());
     assert_eq!(queued_ids(&shared_b, channel).await, [MSG_ID]);
-    let (outcome, settled) = start_front_once(&shared_b, &http, channel).await;
     assert_eq!(
-        outcome,
+        start_front_once(&shared_b, &http, channel).await,
         Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
     );
-    assert_eq!(settled, Ok(()));
     assert_eq!(starts.try_recv().ok(), Some((CHANNEL_ID, MSG_ID, true)));
     assert!(starts.try_recv().is_err());
 

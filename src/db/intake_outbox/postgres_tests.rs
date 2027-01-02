@@ -1133,10 +1133,13 @@ async fn a_handed_over_message_gets_the_next_attempt_on_another_computer_pg()
         None
     );
     for duplicate_provider in ["claude", "codex"] {
-        assert!(matches!(
-            try_route_intake(&pool, &make_ctx(duplicate_provider, 1)).await,
-            IntakeRouterDecision::SkippedDuplicate { .. }
-        ));
+        for attempt in [1, 2] {
+            let decision = try_route_intake(&pool, &make_ctx(duplicate_provider, attempt)).await;
+            assert!(
+                matches!(decision, IntakeRouterDecision::SkippedDuplicate { .. }),
+                "{duplicate_provider} must skip duplicate attempt {attempt}, got {decision:?}"
+            );
+        }
     }
     let total_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM intake_outbox
@@ -1200,15 +1203,10 @@ async fn a_handed_over_message_gets_the_next_attempt_on_another_computer_pg()
         )
         .await;
 
-    let collision = custody::stage_with_plan(&custody_fixture.pool, &b_staged, &observed_b, 1)
-        .await
-        .expect_err("attempt 1 must collide with prior claude admission");
-    assert!(
-        collision
-            .to_string()
-            .contains("input already has another admission"),
-        "{collision}"
-    );
+    assert!(matches!(
+        custody::stage_with_plan(&custody_fixture.pool, &b_staged, &observed_b, 1).await,
+        Err(sqlx::Error::Protocol(_))
+    ));
 
     let (staged_row2, plan) = custody::stage_with_plan(
         &custody_fixture.pool,
@@ -1229,6 +1227,14 @@ async fn a_handed_over_message_gets_the_next_attempt_on_another_computer_pg()
         staged_meta,
         ("codex".into(), "mac-a".into(), 2, Some("held".into()))
     );
+    let (duplicate, _) = custody::stage_with_plan(
+        &custody_fixture.pool,
+        &b_staged,
+        &observed_b,
+        staged_handover.attempt_no,
+    )
+    .await?;
+    assert_eq!(duplicate, staged_row2);
     assert_eq!(
         handed_over_attempt(&custody_fixture.pool, ch2, msg2, "codex", "mac-b").await?,
         None
