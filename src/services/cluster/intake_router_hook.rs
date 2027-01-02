@@ -546,7 +546,7 @@ async fn route_to_instance(
 
     let mut payload = build_payload_for_insert(ctx, target, required_labels, agent_id);
     payload.execution_requirements = serde_json::json!(requirements);
-    let error = match insert_pending(pool, &payload, 1, None).await {
+    let error = match insert_pending(pool, &payload, ctx.attempt_no.max(1), None).await {
         Ok(outbox_id) => {
             return IntakeRouterDecision::Forwarded {
                 target_instance_id: target.to_string(),
@@ -637,6 +637,7 @@ pub mod pg_tests {
             node_override_instance_id: None,
             has_nonportable_uploads: false,
             attachment_refs: &[],
+            attempt_no: 1,
         }
     }
 

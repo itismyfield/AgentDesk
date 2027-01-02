@@ -1140,6 +1140,7 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
             parent: PARENT,
             name: "알림".into(),
             description: None,
+            task_detail: None,
             detection: None,
             started,
             scheduled_for: None,
@@ -1175,6 +1176,315 @@ async fn routine_card_recovers_old_and_new_posts_without_a_discord_nonce_pg() {
                 .starts_with("### ")
         );
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+fn task_fold(payload: &Value, detection: bool) -> Vec<String> {
+    let components = payload["components"][0]["components"].as_array().unwrap();
+    let folds: Vec<_> = components
+        .iter()
+        .filter(|part| part["type"] == 24)
+        .collect();
+    assert_eq!(folds.len(), 1, "{payload}");
+    let items = folds[0]["items"].as_array().unwrap();
+    assert_eq!(items.len(), if detection { 2 } else { 1 });
+    let labels = ["무엇을 하기로 했나요", "감지 내용"];
+    let mut texts = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        assert_eq!(item["label"], labels[index]);
+        assert_eq!(item["expanded"], false);
+        let parts = item["components"].as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["type"], 10);
+        let body = parts[0]["content"].as_str().unwrap();
+        assert!(!body.is_empty() && body.encode_utf16().count() <= 2400);
+        texts.push(body.to_owned());
+    }
+    assert!(
+        texts
+            .iter()
+            .map(|body| body.encode_utf16().count())
+            .sum::<usize>()
+            <= 3976
+    );
+    let header = components[0]["content"].as_str().unwrap();
+    assert!(
+        header.encode_utf16().count()
+            + texts
+                .iter()
+                .map(|body| body.encode_utf16().count())
+                .sum::<usize>()
+            <= 3976
+    );
+    texts
+}
+
+async fn complete_task_card(pool: &PgPool, mock: &MockDiscord, origin: &str) -> Value {
+    let saved: Value = sqlx::query_scalar(
+        "SELECT detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1",
+    )
+    .bind(origin)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(saved["post"], "posted");
+    let edits = || {
+        mock.requests_for(PARENT)
+            .into_iter()
+            .filter(|line| {
+                line.starts_with(&format!(
+                    "PATCH /api/v10/channels/{PARENT}/messages/900001 "
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    let edits_before = edits().len();
+    let registry = crate::services::chat::outbound::registry::new_registry();
+    let shared = crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(
+        Some(pool.clone()),
+    );
+    registry.register("claude".into(), shared).await;
+    let _rest = crate::services::chat::state::test_rest::install(mock.http.clone());
+    let terminal = format!("routine-task-detail-{origin}");
+    let finish =
+        chrono::DateTime::<Utc>::from_timestamp(saved["start"].as_i64().unwrap() + 120, 0).unwrap();
+    sqlx::query("INSERT INTO turns(turn_id,session_key,channel_id,agent_id,provider,session_id,
+        started_at,finished_at,duration_ms,input_tokens,consumed_origin_ids,terminal_outcome,terminal_confirmed_at)
+        VALUES($1,$1,$2,'boot-agent','claude',$1,$4::timestamptz-INTERVAL '120 seconds',$4,120000,0,ARRAY[$3]::text[],'completed',$4)")
+        .bind(&terminal).bind(PARENT.to_string()).bind(origin).bind(finish)
+        .execute(pool).await.unwrap();
+    for _ in 0..2 {
+        assert!(
+            !crate::services::chat::delegation_card::refresh_routine_cards(&registry, pool)
+                .await
+                .unwrap()
+        );
+    }
+    let edits = edits();
+    assert_eq!(edits.len(), edits_before + 1);
+    let edited: Value =
+        serde_json::from_str(edits.last().unwrap().splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert!(
+        edited["components"][0]["components"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("끝남")
+    );
+    assert_eq!(posted_messages(mock, PARENT).len(), 1);
+    edited
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn registered_routine_task_detail_stays_folded_across_completion_pg() {
+    use crate::services::routines::builtin_check::prepare;
+    use crate::services::routines::execution_mode::PROMPT;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (script_loader, script_ref) = input_script(temp.path(), "runtime-script-result-marker");
+    let prompt_loader = RoutineScriptLoader::new().unwrap();
+    let registered = "  Registered task\npassword=fixture-fold-nonsecret-value\n다음 줄  ";
+    let source = format!("https://discord.com/channels/1/{PARENT}/42");
+    let long_description = format!("Stored description\n{}", "설😀".repeat(900));
+    for (one_shot, is_prompt, description) in [
+        (true, true, Some("Stored description".to_owned())),
+        (false, true, Some("Other description".to_owned())),
+        (false, false, Some(long_description.clone())),
+        (false, false, None),
+    ] {
+        let script = if is_prompt { PROMPT } else { &script_ref };
+        let loader = if is_prompt {
+            &prompt_loader
+        } else {
+            &script_loader
+        };
+        let mut new = routine(script, "fresh", None);
+        new.description = description.clone();
+        new.schedule = (!one_shot).then(|| "@every 1h".to_owned());
+        new.post_prompt = Some(!one_shot);
+        new.source_message_url = Some(source.clone());
+        new.next_due_at = Some(Utc::now() - Duration::minutes(12));
+        let lifecycle = RoutineLifecycle {
+            one_shot,
+            check_state: if is_prompt {
+                prepare(script, Some(json!({"prompt":registered})), false, one_shot)
+                    .await
+                    .unwrap()
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        let row = store
+            .attach_routine_with_choice(
+                new,
+                Some(&ExecutionDefinition {
+                    mode: RoutineExecutionMode::Channel,
+                    runner: RunnerSpec::quickjs(script),
+                }),
+                3,
+                &Default::default(),
+                None,
+                lifecycle,
+            )
+            .await
+            .unwrap();
+        let claimed = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+        assert_eq!(claimed.routine_id, row.id);
+        let mock = input_discord(None).await;
+        let bot = InputBotHttp::new(mock.http.clone());
+        let outcome = crate::services::routines::execute_claimed_script_run(
+            &store,
+            loader,
+            Some(&bot),
+            claimed,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.status, "succeeded");
+        let request = bot.starts.lock().unwrap().pop().unwrap();
+        assert!(request.prompt.contains(&source) && request.prompt.contains("늦게 시작했어요."));
+        assert!(request.prompt.contains(if is_prompt {
+            registered
+        } else {
+            "runtime-script-result-marker"
+        }));
+        let posts = posted_messages(&mock, PARENT);
+        assert_eq!(posts.len(), 1);
+        let posted = &posts[0];
+        let parts = posted["components"][0]["components"].as_array().unwrap();
+        assert!(
+            parts[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("원래 예약 시각")
+        );
+        for marker in [
+            source.as_str(),
+            "runtime-script-result-marker",
+            "fixture-fold-nonsecret-value",
+        ] {
+            assert!(!posted.to_string().contains(marker));
+        }
+        let edited = complete_task_card(&pool, &mock, &request.origin_id).await;
+        if is_prompt || description.is_some() {
+            let before = task_fold(posted, false);
+            assert_eq!(task_fold(&edited, false), before);
+            let text = &before[0];
+            assert!(!text.contains("늦게 시작했어요.") && !text.contains(&source));
+            if is_prompt {
+                assert!(text.starts_with("Registered task\n") && text.ends_with("다음 줄"));
+                assert!(!text.contains("fixture-fold-nonsecret-value"));
+                assert!(!text.contains("description"));
+            } else {
+                assert!(text.starts_with("Stored description\n"));
+                assert!(text.ends_with("…"));
+            }
+        } else {
+            for message in [posted, &edited] {
+                assert!(
+                    !message["components"][0]["components"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|part| part["type"] == 24)
+                );
+            }
+        }
+        if !one_shot {
+            store.stop_routine(&row.id).await.unwrap();
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn task_and_detection_share_one_fold_and_utf16_budget_pg() {
+    use crate::services::chat::delegation_card::post_routine_card;
+    use crate::services::routines::discord_port::RoutineCardNotice;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let mock = input_discord(None).await;
+    let origin = "routine:fold-budget:run:sample";
+    let started = Utc::now().timestamp();
+    let notice = |run_id: &str, task_detail: String| RoutineCardNotice {
+        pool: pool.clone(),
+        run_id: run_id.into(),
+        origin_id: origin.into(),
+        agent_id: "boot-agent".into(),
+        provider: "claude".into(),
+        parent: PARENT,
+        name: "합성 예산".into(),
+        description: Some("기존 미리 보기".into()),
+        task_detail: Some(task_detail),
+        detection: Some(format!("발견한 일\n{}", "글😀".repeat(1600))),
+        started,
+        scheduled_for: None,
+    };
+    let task = format!("등록한 일\n{}", "한😀".repeat(1600));
+    assert_eq!(
+        post_routine_card(&mock.http, PARENT, notice("fold-budget", task))
+            .await
+            .unwrap(),
+        900001
+    );
+    let posts = posted_messages(&mock, PARENT);
+    assert_eq!(posts.len(), 1);
+    let before = task_fold(&posts[0], true);
+    assert!(before[0].starts_with("등록한 일\n"));
+    assert!(before[1].starts_with("발견한 일\n"));
+    assert!(before.iter().all(|text| text.ends_with('…')));
+    let audit = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT detail FROM audit_logs WHERE entity_type='routine_card' AND entity_id=$1",
+        )
+        .bind(origin)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let saved = audit().await;
+    let retry = "바뀐 등록 본문";
+    assert_eq!(
+        post_routine_card(
+            &mock.http,
+            PARENT,
+            notice("fold-budget-retry", retry.into())
+        )
+        .await
+        .unwrap(),
+        900001
+    );
+    let retried = audit().await;
+    assert_eq!(retried["run_id"], "fold-budget-retry");
+    assert_eq!(retried["task_detail"], saved["task_detail"]);
+    assert_eq!(posted_messages(&mock, PARENT).len(), 1);
+    let patches: Vec<_> = mock
+        .requests_for(PARENT)
+        .into_iter()
+        .filter(|line| {
+            line.starts_with(&format!(
+                "PATCH /api/v10/channels/{PARENT}/messages/900001 "
+            ))
+        })
+        .collect();
+    assert_eq!(patches.len(), 1);
+    let retry_message: Value =
+        serde_json::from_str(patches[0].splitn(3, ' ').nth(2).unwrap()).unwrap();
+    assert_eq!(task_fold(&retry_message, true), before);
+    assert!(!retry_message.to_string().contains(retry));
+    let edited = complete_task_card(&pool, &mock, origin).await;
+    assert_eq!(task_fold(&edited, true), before);
     pool.close().await;
     db.drop().await;
 }

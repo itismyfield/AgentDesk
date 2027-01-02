@@ -521,6 +521,12 @@ impl ScreenRecovery<'_> {
             location.endpoint_config_key.clone(),
         );
         header.owner_node = Some(record.owner.owner_node.clone());
+        let raw = serde_json::to_value(record).map_err(|error| error.to_string())?;
+        let claim = record.claim_turn_pg(pool, &raw, Some(key.nonce.to_string()));
+        replay::guarded(authority.0, authority.1, claim, || Ok(()))
+            .await
+            .map_err(|error| format!("{error:?}"))?
+            .map_err(failed_read)?;
         let inputs = steering::screen_inputs(pool, key, execution)
             .await
             .map_err(failed_read)?;
