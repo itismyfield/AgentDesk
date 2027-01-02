@@ -4568,3 +4568,147 @@ async fn screen_watch_wakes_when_missing_log_directories_appear() {
     await_within(changed.changed(), WAIT_CAP).await.unwrap();
     assert!(*changed.borrow());
 }
+
+#[test]
+fn screen_watch_missing_dir_warns_once_per_path_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::external;
+    use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
+    use crate::services::chat::external_sessions::binding::Window;
+    use crate::services::chat::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use crate::test_support::wait::poll_within;
+
+    let runtime_root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let root = runtime_root.path().canonicalize().unwrap();
+    let channel = CHANNEL + 901;
+    let provider = ProviderKind::Antigravity;
+    let config = boot_config(
+        ("test-node", &channel.to_string(), &provider),
+        HostKind::HerdrCore,
+        &[],
+    );
+    let _forced = force_config_for_test(&config);
+    let _boot = test_override::force_boot(typed_boot(channel));
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (_db, _authority, pool, shared, gate, wire, missing_b) = runtime.block_on(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+
+        let mut owner = test_support::owner(&channel.to_string());
+        owner.provider = provider.as_str().into();
+        owner.logical_key = "AgentDesk-antigravity-missing-dir-test".into();
+        owner.runtime_root = root.display().to_string();
+
+        let conversation = Uuid::new_v4().to_string();
+        let missing_a = PathBuf::from(format!("missing-agy-screen-{}/logs", Uuid::new_v4()));
+        let missing_b = PathBuf::from(format!("missing-agy-screen-{}/logs", Uuid::new_v4()));
+        let transcript_a = missing_a.join("transcript.jsonl");
+        let window_a = Window::initial(&transcript_a).await.unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        external::register(
+            &mut tx,
+            &owner,
+            &format!("missing-dir-session-{channel}"),
+            root.to_str().unwrap(),
+            &conversation,
+            async { Ok(()) },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        window_a.store(&mut *tx, channel).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let original = OriginalSession {
+            process: ProcessStamp {
+                pid: std::process::id(),
+                start: "previous".into(),
+            },
+            path: transcript_a,
+            cwd: root.clone(),
+            home: Some(root.join(".gemini")),
+            node: owner.owner_node.clone(),
+        };
+        let resume = EffortResume {
+            native_session: conversation,
+            original: Some(Box::new(original)),
+            required: true,
+            operation: Uuid::new_v4().to_string(),
+            retired_nonce: String::new(),
+        };
+        begin_move(channel, HostKind::HerdrCore, Some(resume), None);
+
+        let gate = ownership::gate(provider.as_str());
+        gate.acquired();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let namespace = format!("antigravity/{}", owner.discord_token_hash);
+        let active = ActivationRoot::activate(&authority, &root, &namespace).unwrap();
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let inner = Arc::get_mut(&mut shared).unwrap();
+        inner.provider = provider;
+        inner.set_token_hash_for_test(&owner.discord_token_hash);
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap())
+                .is_ok()
+        );
+
+        (db, authority, pool, shared, gate, Wire::default(), missing_b)
+    });
+
+    let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+        runtime.block_on(async {
+            let run_once = async || {
+                let connect = std::future::ready(Some(recovery_tests::share(&wire)));
+                Box::pin(recovery_ports::recover_channels(
+                    &shared,
+                    Some(channel),
+                    connect,
+                ))
+                .await;
+                poll_within(
+                    async || {
+                        (!autonomous::watching_screen(channel))
+                            .then_some(())
+                            .ok_or("screen watch still active")
+                    },
+                    WAIT_CAP,
+                    "screen watch exit",
+                )
+                .await
+                .unwrap();
+            };
+
+            run_once().await;
+            run_once().await;
+
+            let window_b = Window::initial(&missing_b.join("transcript.jsonl"))
+                .await
+                .unwrap();
+            window_b.store(&pool, channel).await.unwrap();
+            run_once().await;
+            run_once().await;
+        });
+    });
+
+    gate.lost();
+    end_switch(channel, false);
+
+    let warnings = logs
+        .lines()
+        .filter(|line| line.contains("agy screen watch unavailable"))
+        .count();
+    assert_eq!(
+        warnings, 2,
+        "expected one warning per distinct missing screen dir (2 total), got {warnings}:\n{logs}"
+    );
+}
