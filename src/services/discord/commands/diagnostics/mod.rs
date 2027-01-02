@@ -52,9 +52,15 @@ mod report_tests {
             items[2].text = "사용자가 쓴 말".into();
             items[3].text = "요청 본문\n\n──────────\n📨 **회신 필수 계약**: 숨길 내용".into();
             assert!(
-                queue_report(&queues, true, Some(42), crate::services::chat::messenger::post_url, false)
-                    .0
-                    .contains("<#7>")
+                queue_report(
+                    &queues,
+                    true,
+                    Some(42),
+                    crate::services::chat::messenger::post_url,
+                    false
+                )
+                .0
+                .contains("<#7>")
             );
             let (front, full) = queue_report(
                 &queues,
@@ -167,16 +173,15 @@ mod report_tests {
             fs::write(file, "[").unwrap();
             for ids in [vec![channel], vec![unreadable], vec![channel, unreadable]] {
                 let visible = ids.iter().map(ToString::to_string).collect();
-                let (all, _) =
-                    build_queue_report(
-                        &shared,
-                        &provider,
-                        channel,
-                        Some(&visible),
-                        Some(42),
-                        crate::services::chat::messenger::post_url,
-                    )
-                    .await;
+                let (all, _) = build_queue_report(
+                    &shared,
+                    &provider,
+                    channel,
+                    Some(&visible),
+                    Some(42),
+                    crate::services::chat::messenger::post_url,
+                )
+                .await;
                 assert_eq!(all.contains("읽지 못"), ids.contains(&unreadable), "{all}");
                 assert_eq!(
                     all.contains("waiting V2 prompt"),

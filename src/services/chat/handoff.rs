@@ -761,8 +761,7 @@ mod tests {
     fn discord_failure_maps_to_bad_gateway_with_status_when_available() {
         let detail = r#"HTTP 403 {"message":"Missing Permissions"}"#;
         for status in ["422 Unprocessable Entity", "500 Internal Server Error"] {
-            let error =
-                sent_response(ManualSend::SendFailed(status, detail.into())).unwrap_err();
+            let error = sent_response(ManualSend::SendFailed(status, detail.into())).unwrap_err();
             assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
             assert_eq!(
                 error.body(),

@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::chat::outbound::delivery::{deliver_outbound, delivery_raw_message_id};
 use crate::services::chat::outbound::{
-    DiscordOutboundMessage, OutboundPolicy, HttpOutboundClient, shared_outbound_deduper,
+    DiscordOutboundMessage, HttpOutboundClient, OutboundPolicy, shared_outbound_deduper,
 };
 use poise::serenity_prelude::{CreateAttachment, CreateMessage};
 

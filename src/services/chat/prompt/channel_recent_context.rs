@@ -1,6 +1,6 @@
 mod closed_channel;
 
-use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::ids::ChannelId;
 use crate::services::chat::shared_state::PostUrl;
 use sqlx::PgPool;
 
@@ -623,7 +623,11 @@ fn quoted(
     }
     let missing = rows.len() - selected.len();
     if missing + cut > 0 {
-        let url = post_url(guild, ChannelId::new(channel), Some(MessageId::new(first)));
+        let url = post_url(
+            guild,
+            ChannelId::new(channel),
+            Some(crate::domain::ids::MessageId::new(first)),
+        );
         out.push_str(&format!("{missing}개 생략, {cut}개 일부 생략 ({first}–{last}). {url}\n허용된 기록은 GET /api/agents/{{id}}/transcripts?channel_id={channel}&before={first} 및 /api/agents/{{id}}/transcripts/{{turn_id}}에서 확인하세요.\n"));
     }
     for row in selected.values() {

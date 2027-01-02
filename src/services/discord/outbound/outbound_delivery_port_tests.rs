@@ -6,7 +6,7 @@ use axum::{Json, Router, extract::State, routing::post};
 use serde_json::{Value, json};
 
 use crate::domain::outbound::{
-    DeliveryResult, OutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
+    DeliveryResult, OutboundDelivery, OutboundIntent, OutboundPolicy, OutboundTargetKey,
     first_raw_message_id,
 };
 use crate::services::chat::outbound::install_engine_ports;
@@ -113,14 +113,15 @@ fn queue_report_uses_messenger_post_url_instead_of_discord_path() {
 
     let messenger = Messenger {
         post_url: |_, channel, message| {
-            format!("https://example.invalid/posts/{channel}/{}", message.unwrap())
+            format!(
+                "https://example.invalid/posts/{channel}/{}",
+                message.unwrap()
+            )
         },
         ..crate::services::chat::messenger::DISCORD_MESSENGER
     };
-    let queues = std::collections::HashMap::from([(
-        ChannelId::new(7),
-        vec![queued_at_generation(1000, 1)],
-    )]);
+    let queues =
+        std::collections::HashMap::from([(ChannelId::new(7), vec![queued_at_generation(1000, 1)])]);
     let (report, _) = queue_report(&queues, false, Some(42), messenger.post_url, false);
     assert!(report.contains("https://example.invalid/posts/7/1000"));
     assert!(!report.contains("discord.com/channels/"));

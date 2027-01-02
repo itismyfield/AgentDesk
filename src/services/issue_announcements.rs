@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 
 use crate::domain::outbound::{
-    DeliveryResult, OutboundPolicy, OutboundDelivery, OutboundIntent, OutboundTargetKey,
+    DeliveryResult, OutboundDelivery, OutboundIntent, OutboundPolicy, OutboundTargetKey,
     first_raw_message_id,
 };
 

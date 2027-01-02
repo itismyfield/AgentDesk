@@ -2,7 +2,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 
 use super::delivery::{deliver_outbound, first_raw_message_id};
 use super::{
-    DeliveryResult, DiscordOutboundMessage, OutboundPolicy, HttpOutboundClient,
+    DeliveryResult, DiscordOutboundMessage, HttpOutboundClient, OutboundPolicy,
     shared_outbound_deduper,
 };
 
