@@ -128,9 +128,9 @@ impl<B: BindingEvents> Sources<B> {
             Some(scope) => store.for_each_replay_frame(
                 source.0,
                 scope,
-                |frame, version, ledger| match frame {
+                |frame, version, in_prefix| match frame {
                     SpoolFrame::Record(record) => {
-                        UnitDeriver::independent_replay_tail(route, record, version, ledger)
+                        UnitDeriver::independent_replay_tail(route, record, version, in_prefix)
                     }
                     SpoolFrame::Skipped { .. } => true,
                 },

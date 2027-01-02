@@ -511,8 +511,20 @@ impl ChannelStore {
 
 impl OStore {
     pub fn peek_binding_checkpoint(&self, channel: u64) -> Result<Option<u64>, StoreError> {
+        self.binding_checkpoint_with(channel, super::source_refresh::snapshot)
+    }
+
+    pub fn wait_binding_checkpoint(&self, channel: u64) -> Result<Option<u64>, StoreError> {
+        self.binding_checkpoint_with(channel, super::source_refresh::wait_snapshot)
+    }
+
+    fn binding_checkpoint_with(
+        &self,
+        channel: u64,
+        snapshot: fn(&Path) -> Result<Option<durable::LockedFile>, StoreError>,
+    ) -> Result<Option<u64>, StoreError> {
         let dir = self.channel_dir(channel);
-        let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
+        let Some(_publication) = snapshot(&dir)? else {
             return Ok(None);
         };
         Checkpoint::read(&dir, channel).map(|read| read.map(|checkpoint| checkpoint.seq))
