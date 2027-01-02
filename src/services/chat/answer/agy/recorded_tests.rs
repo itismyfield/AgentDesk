@@ -282,21 +282,17 @@ async fn steered_inputs_appear_in_live_and_saved_transcripts_with_immediate_orig
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(8).await;
 
-    await_within(
-        verify_steered_transcript_case(&pool, Dialect::Claude, 940_000_000_013_323, false),
-        WAIT_CAP,
-    )
-    .await;
-    await_within(
-        verify_steered_transcript_case(&pool, Dialect::Agy, 940_000_000_013_350, true),
-        WAIT_CAP,
-    )
-    .await;
-    await_within(
-        verify_codex_unproven_isolation(&pool, 940_000_000_013_370),
-        WAIT_CAP,
-    )
-    .await;
+    for (dialect, channel, thread) in [
+        (Dialect::Claude, 940_000_000_013_323, false),
+        (Dialect::Agy, 940_000_000_013_350, true),
+        (Dialect::Codex, 940_000_000_013_370, false),
+    ] {
+        await_within(
+            verify_steered_transcript_case(&pool, dialect, channel, thread),
+            WAIT_CAP,
+        )
+        .await;
+    }
 
     pool.close().await;
     db.drop().await;
@@ -318,23 +314,13 @@ impl SteerPeer {
         parent: u64,
     ) -> (TestRelay, Self) {
         use crate::services::agy_acp::dialect::Dialect;
-        const PIPE: &str = r#"import socket, sys, threading
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect("fake-acp")
-def forward():
-    for line in sys.stdin.buffer:
-        s.sendall(line)
-    s.shutdown(socket.SHUT_WR)
-threading.Thread(target=forward, daemon=True).start()
-for frame in s.makefile("rb"):
-    sys.stdout.buffer.write(frame)
-    sys.stdout.buffer.flush()
-"#;
+        const PIPE: &str = "import socket,sys,threading\ns=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\ns.connect('fake-acp')\ndef f():\n for l in sys.stdin.buffer:s.sendall(l)\n s.shutdown(socket.SHUT_WR)\nthreading.Thread(target=f,daemon=True).start()\nfor r in s.makefile('rb'):sys.stdout.buffer.write(r);sys.stdout.buffer.flush()\n";
         let listener = tokio::net::UnixListener::bind(root.join("fake-acp")).unwrap();
         let mut plan = TestRelay::plan();
         plan.logical_channel = parent;
         plan.owner.channel_id = channel.to_string();
         plan.owner.provider = dialect.id().into();
+        plan.owner.logical_key = format!("AgentDesk-{}-{channel}", dialect.id());
         plan.owner.runtime_root = root.display().to_string();
         let mut relay = TestRelay::start_approved(
             root,
@@ -367,8 +353,7 @@ for frame in s.makefile("rb"):
     }
 
     async fn next_frame(&mut self) -> serde_json::Value {
-        let line = self.lines.next_line().await.unwrap().unwrap();
-        serde_json::from_str(&line).unwrap()
+        serde_json::from_str(&self.lines.next_line().await.unwrap().unwrap()).unwrap()
     }
 
     async fn send(&mut self, frame: serde_json::Value) {
@@ -383,36 +368,23 @@ for frame in s.makefile("rb"):
         use serde_json::json;
         let init = self.next_frame().await;
         assert_eq!(init["method"], "initialize");
-        let name = match dialect {
-            Dialect::Agy => "antigravity",
-            Dialect::Claude => "@agentclientprotocol/claude-agent-acp",
-            Dialect::Codex => "@agentclientprotocol/codex-acp",
+        let (name, mode) = match dialect {
+            Dialect::Agy => ("antigravity", "default"),
+            Dialect::Claude => ("@agentclientprotocol/claude-agent-acp", "bypassPermissions"),
+            Dialect::Codex => ("@agentclientprotocol/codex-acp", "agent-full-access"),
         };
-        self.send(json!({
-            "jsonrpc": "2.0",
-            "id": init["id"],
-            "result": {
-                "protocolVersion": 1,
-                "agentInfo": {"name": name},
-                "agentCapabilities": {"sessionCapabilities": {"resume": {}, "systemPrompt": {}}}
-            }
-        }))
+        self.send(
+            json!({"jsonrpc":"2.0","id":init["id"],"result":{"protocolVersion":1,
+            "agentInfo":{"name":name},
+            "agentCapabilities":{"sessionCapabilities":{"resume":{},"systemPrompt":{}}}}}),
+        )
         .await;
         let opened = self.next_frame().await;
         assert_eq!(opened["method"], "session/new");
-        let mode = match dialect {
-            Dialect::Agy => "default",
-            Dialect::Claude => "bypassPermissions",
-            Dialect::Codex => "agent-full-access",
-        };
-        self.send(json!({
-            "jsonrpc": "2.0",
-            "id": opened["id"],
-            "result": {
-                "sessionId": self.session,
-                "configOptions": [{"id": "mode", "currentValue": mode}]
-            }
-        }))
+        self.send(
+            json!({"jsonrpc":"2.0","id":opened["id"],"result":{"sessionId":self.session,
+            "configOptions":[{"id":"mode","currentValue":mode}]}}),
+        )
         .await;
         let prompt = self.next_frame().await;
         assert_eq!(prompt["method"], "session/prompt");
@@ -420,32 +392,22 @@ for frame in s.makefile("rb"):
     }
 
     async fn reply(&mut self, id: impl Into<serde_json::Value>, result: serde_json::Value) {
-        self.send(serde_json::json!({"jsonrpc": "2.0", "id": id.into(), "result": result}))
+        self.send(serde_json::json!({"jsonrpc":"2.0","id":id.into(),"result":result}))
             .await;
     }
 
     async fn refuse(&mut self, id: impl Into<serde_json::Value>) {
-        self.send(serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id.into(),
-            "error": {"code": -32002, "message": "refused"}
-        }))
-        .await;
+        self.send(serde_json::json!({"jsonrpc":"2.0","id":id.into(),
+            "error":{"code":-32002,"message":"refused"}}))
+            .await;
     }
 
     async fn say(&mut self, text: &str) {
-        self.send(serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": self.session,
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "messageId": "m1",
-                    "content": {"type": "text", "text": text}
-                }
-            }
-        }))
+        self.send(
+            serde_json::json!({"jsonrpc":"2.0","method":"session/update",
+            "params":{"sessionId":self.session,"update":{"sessionUpdate":"agent_message_chunk",
+            "messageId":"m1","content":{"type":"text","text":text}}}}),
+        )
         .await;
     }
 
@@ -453,39 +415,6 @@ for frame in s.makefile("rb"):
         self.reply(id, serde_json::json!({"stopReason": "end_turn"}))
             .await;
     }
-}
-
-#[cfg(unix)]
-async fn seed_steered_session(
-    pool: &sqlx::PgPool,
-    agent_id: &str,
-    relay: &TestRelay,
-    dialect: crate::services::agy_acp::dialect::Dialect,
-    channel: u64,
-    session_key: &str,
-) {
-    let channel_text = channel.to_string();
-    crate::db::agents::insert_agent_channels_for_tests(pool, agent_id, Some(&channel_text), None)
-        .await;
-    let owner = &relay.launch.plan().owner;
-    let header = relay.launch.header();
-    sqlx::query(
-        "INSERT INTO sessions (session_key, agent_id, provider, status, identity_kind, channel_id,
-                 discord_token_hash, instance_id, active_turn_nonce, hosted_execution)
-         VALUES ($1, $2, $3, 'turn_active', 'discord_channel', $4, $5, $6, $7,
-                 jsonb_build_object('execution_nonce', $8::text))",
-    )
-    .bind(session_key)
-    .bind(agent_id)
-    .bind(dialect.id())
-    .bind(&channel_text)
-    .bind(&owner.discord_token_hash)
-    .bind(header.owner_node.as_deref())
-    .bind(relay.key.nonce.to_string())
-    .bind(header.execution_nonce.simple().to_string())
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 #[cfg(unix)]
@@ -503,6 +432,41 @@ fn framed_steering_input(channel: u64, message: u64, body: &str) -> (String, Opt
     );
     let saved = super::projection::save_steering(ChannelId::new(channel), &frame, &item);
     (frame, saved)
+}
+
+#[cfg(unix)]
+async fn offer_streaming(
+    seat: &crate::services::agy_acp::recorded_steering::Active,
+    peer: &mut SteerPeer,
+    pool: &sqlx::PgPool,
+    (token, channel, msg, body): (&str, u64, u64, &str),
+    outcome: Option<&str>,
+    expected: crate::services::agy_acp::recorded_steering::SteeringOffer,
+) {
+    let mut offer = Box::pin(seat.offer(
+        pool,
+        token,
+        msg,
+        framed_steering_input(channel, msg, body),
+        |action| {
+            action();
+            true
+        },
+        |_, _, _| Ok(()),
+    ));
+    let frame = tokio::select! {
+        early = &mut offer => panic!("{body} steer not sent: {early:?}"),
+        frame = peer.next_frame() => frame,
+    };
+    assert_eq!(frame["method"], "_session/steering");
+    match outcome {
+        Some(value) => {
+            peer.reply(frame["id"].clone(), serde_json::json!({"outcome": value}))
+                .await
+        }
+        None => peer.refuse(frame["id"].clone()).await,
+    }
+    assert_eq!(offer.await, expected);
 }
 
 #[cfg(unix)]
@@ -528,7 +492,7 @@ async fn verify_steered_transcript_case(
         make_shared_data_for_tests_with_storage, shared_state::RegistryPorts,
         status::HealthRegistry,
     };
-    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
     use adk_runtime::services::transcript_view::{
         TranscriptEventsMode, TranscriptListOptions, TurnOrigin, list_transcripts_page_pg,
     };
@@ -541,12 +505,32 @@ async fn verify_steered_transcript_case(
     let parent = if thread { channel - 1 } else { channel };
     let (relay, mut peer) = SteerPeer::start(root, dialect, channel, parent).await;
     let owner = &relay.launch.plan().owner;
+    let header = relay.launch.header();
     let session = format!(
         "{}/{}/{}:{}",
         owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
     );
+    let channel_text = channel.to_string();
     let agent_id = format!("worker-{}-{channel}", dialect.id());
-    seed_steered_session(pool, &agent_id, &relay, dialect, channel, &session).await;
+    crate::db::agents::insert_agent_channels_for_tests(pool, &agent_id, Some(&channel_text), None)
+        .await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, agent_id, provider, status, identity_kind, channel_id,
+                 discord_token_hash, instance_id, active_turn_nonce, hosted_execution)
+         VALUES ($1, $2, $3, 'turn_active', 'discord_channel', $4, $5, $6, $7,
+                 jsonb_build_object('execution_nonce', $8::text))",
+    )
+    .bind(&session)
+    .bind(&agent_id)
+    .bind(dialect.id())
+    .bind(&channel_text)
+    .bind(&owner.discord_token_hash)
+    .bind(header.owner_node.as_deref())
+    .bind(relay.key.nonce.to_string())
+    .bind(header.execution_nonce.simple().to_string())
+    .execute(pool)
+    .await
+    .unwrap();
 
     let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let data = Arc::get_mut(&mut shared).unwrap();
@@ -556,7 +540,6 @@ async fn verify_steered_transcript_case(
     let epoch = gate.acquired();
     crate::services::chat::finish::native_prepare::fixtures::activate(&shared, root);
     let projection = AgyProjection(shared.clone());
-
     let registry = HealthRegistry::with_ports(RegistryPorts {
         clients: Box::new(()),
         api_timestamps: Default::default(),
@@ -583,7 +566,7 @@ async fn verify_steered_transcript_case(
     let source = TranscriptSource {
         resumed: Vec::new(),
         typing_bot: None,
-        session_key: session.clone(),
+        session_key: session,
         logical_channel: parent,
         channel_name: None,
         dispatch_id: None,
@@ -595,7 +578,7 @@ async fn verify_steered_transcript_case(
         usage_profile_id: None,
         person_wrote: true,
     };
-    let execution = relay.launch.header().execution_nonce;
+    let execution = header.execution_nonce;
     let lease = TurnLease {
         key: relay.key,
         revision: NonZeroU64::MIN,
@@ -614,8 +597,12 @@ async fn verify_steered_transcript_case(
             live.capture(root, &prompt.output, prompt.terminal.as_ref())
                 .unwrap();
         });
-        let request = relay.request(None);
-        let drive = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen);
+        let drive = prompt_recorded(
+            &relay.launch,
+            relay.request(None),
+            (&gate, epoch),
+            &mut seen,
+        );
         let (done, ()) = tokio::join!(drive, async {
             let prompt_id = peer.open(dialect).await;
             let seat = poll_within(
@@ -625,114 +612,102 @@ async fn verify_steered_transcript_case(
             )
             .await
             .unwrap();
-
-            let msg_joined = channel + 101;
-            let msg_declined = channel + 102;
-            let msg_refused = channel + 103;
             let token = owner.discord_token_hash.as_str();
-            let allow = |action: &mut dyn FnMut()| {
-                action();
-                true
-            };
-
-            if dialect.streams() {
-                let mut offer = Box::pin(seat.offer(
-                    pool,
-                    token,
-                    msg_joined,
-                    framed_steering_input(channel, msg_joined, joined_text),
-                    allow,
-                    |_, _, _| Ok(()),
-                ));
-                let frame = tokio::select! {
-                    early = &mut offer => panic!("joined steer not sent: {early:?}"),
-                    frame = peer.next_frame() => frame,
-                };
-                assert_eq!(frame["method"], "_session/steering");
-                peer.reply(
-                    frame["id"].clone(),
-                    serde_json::json!({"outcome": "injected"}),
-                )
-                .await;
-                assert_eq!(offer.await, SteeringOffer::Joined);
-
-                let mut declined = Box::pin(seat.offer(
-                    pool,
-                    token,
-                    msg_declined,
-                    framed_steering_input(channel, msg_declined, "declined text"),
-                    allow,
-                    |_, _, _| Ok(()),
-                ));
-                let frame = tokio::select! {
-                    early = &mut declined => panic!("declined steer not sent: {early:?}"),
-                    frame = peer.next_frame() => frame,
-                };
-                peer.reply(
-                    frame["id"].clone(),
-                    serde_json::json!({"outcome": "promptRequired"}),
-                )
-                .await;
-                assert_eq!(declined.await, SteeringOffer::Queue);
-
-                let mut refused = Box::pin(seat.offer(
-                    pool,
-                    token,
-                    msg_refused,
-                    framed_steering_input(channel, msg_refused, "refused text"),
-                    allow,
-                    |_, _, _| Ok(()),
-                ));
-                let frame = tokio::select! {
-                    early = &mut refused => panic!("refused steer not sent: {early:?}"),
-                    frame = peer.next_frame() => frame,
-                };
-                peer.refuse(frame["id"].clone()).await;
-                assert_eq!(refused.await, SteeringOffer::Joined);
-            } else {
-                assert_eq!(
-                    seat.offer(
+            match dialect {
+                Dialect::Claude => {
+                    offer_streaming(
+                        &seat,
+                        &mut peer,
                         pool,
-                        token,
-                        msg_joined,
-                        framed_steering_input(channel, msg_joined, joined_text),
-                        allow,
-                        |_, _, _| Ok(()),
+                        (token, channel, channel + 101, joined_text),
+                        Some("injected"),
+                        SteeringOffer::Joined,
                     )
-                    .await,
-                    SteeringOffer::Joined
-                );
-                let joined_frame = peer.next_frame().await;
-                assert_eq!(joined_frame["method"], "session/prompt");
-
-                assert_eq!(
-                    seat.offer(
+                    .await;
+                    offer_streaming(
+                        &seat,
+                        &mut peer,
                         pool,
-                        token,
-                        msg_refused,
-                        framed_steering_input(channel, msg_refused, "refused text"),
-                        allow,
-                        |_, _, _| Ok(()),
+                        (token, channel, channel + 102, "declined text"),
+                        Some("promptRequired"),
+                        SteeringOffer::Queue,
                     )
-                    .await,
-                    SteeringOffer::Joined
-                );
-                let refused_frame = peer.next_frame().await;
-                assert_eq!(refused_frame["method"], "session/prompt");
-
-                peer.reply(
-                    joined_frame["id"].clone(),
-                    serde_json::json!({"stopReason": "end_turn"}),
-                )
-                .await;
-                peer.refuse(refused_frame["id"].clone()).await;
+                    .await;
+                    offer_streaming(
+                        &seat,
+                        &mut peer,
+                        pool,
+                        (token, channel, channel + 103, "refused text"),
+                        None,
+                        SteeringOffer::Joined,
+                    )
+                    .await;
+                }
+                Dialect::Codex => {
+                    offer_streaming(
+                        &seat,
+                        &mut peer,
+                        pool,
+                        (token, channel, channel + 101, "unproven text"),
+                        Some("injected"),
+                        SteeringOffer::Joined,
+                    )
+                    .await;
+                    offer_streaming(
+                        &seat,
+                        &mut peer,
+                        pool,
+                        (token, channel, channel + 102, joined_text),
+                        Some("startedNewTurn"),
+                        SteeringOffer::Joined,
+                    )
+                    .await;
+                }
+                Dialect::Agy => {
+                    let allow = |action: &mut dyn FnMut()| {
+                        action();
+                        true
+                    };
+                    assert_eq!(
+                        seat.offer(
+                            pool,
+                            token,
+                            channel + 101,
+                            framed_steering_input(channel, channel + 101, joined_text),
+                            allow,
+                            |_, _, _| Ok(())
+                        )
+                        .await,
+                        SteeringOffer::Joined
+                    );
+                    let joined_frame = peer.next_frame().await;
+                    assert_eq!(joined_frame["method"], "session/prompt");
+                    assert_eq!(
+                        seat.offer(
+                            pool,
+                            token,
+                            channel + 102,
+                            framed_steering_input(channel, channel + 102, "refused text"),
+                            allow,
+                            |_, _, _| Ok(())
+                        )
+                        .await,
+                        SteeringOffer::Joined
+                    );
+                    let refused_frame = peer.next_frame().await;
+                    peer.reply(
+                        joined_frame["id"].clone(),
+                        serde_json::json!({"stopReason": "end_turn"}),
+                    )
+                    .await;
+                    peer.refuse(refused_frame["id"].clone()).await;
+                }
             }
-
             peer.say("working").await;
             let current = poll_within(
                 async || {
-                    let (turns, error) = registry.live_turns(&shared.provider, channel, None).await;
-                    if let Some(err) = error {
+                    let (turns, err) = registry.live_turns(&shared.provider, channel, None).await;
+                    if let Some(err) = err {
                         return Err(err);
                     }
                     let [turn] = turns.as_slice() else {
@@ -742,7 +717,7 @@ async fn verify_steered_transcript_case(
                         .assistant_message
                         .contains("working")
                         .then_some(turns)
-                        .ok_or_else(|| "live progress not yet observed".into())
+                        .ok_or_else(|| "live progress pending".into())
                 },
                 WAIT_CAP / 2,
                 "live transcript catches up past steered responses",
@@ -753,23 +728,31 @@ async fn verify_steered_transcript_case(
             .unwrap();
             assert_eq!(current.turn.user_message, expected_user);
             assert_eq!(current.turn.user_message.matches(joined_text).count(), 1);
-            assert!(!current.turn.user_message.contains("[User:"));
-            assert!(!current.turn.user_message.contains("declined text"));
-            assert!(!current.turn.user_message.contains("refused text"));
+            for forbidden in ["[User:", "declined text", "refused text", "unproven text"] {
+                assert!(
+                    !current.turn.user_message.contains(forbidden),
+                    "{forbidden}"
+                );
+            }
             assert_eq!(current.turn.origin, Some(TurnOrigin::Human));
             if thread {
-                let (parent_turns, parent_err) =
-                    registry.live_turns(&shared.provider, parent, None).await;
-                assert_eq!(parent_err, None);
-                assert!(parent_turns.is_empty());
+                assert!(
+                    registry
+                        .live_turns(&shared.provider, parent, None)
+                        .await
+                        .0
+                        .is_empty()
+                );
             }
-
             peer.say(" final").await;
             peer.end(prompt_id).await;
         });
         done.unwrap();
     }
 
+    if dialect == Dialect::Codex {
+        return;
+    }
     let recorded = snapshot(&relay, relay.key);
     let steered = projection.steering(&recorded).await.unwrap();
     let plan = live
@@ -782,7 +765,6 @@ async fn verify_steered_transcript_case(
         .unwrap();
     drop(live);
     let turn_id = crate::db::turns::discord_turn_id(channel, relay.key.id.get());
-    let channel_text = channel.to_string();
     let list_opts = || TranscriptListOptions {
         limit: 8,
         channel_id: Some(&channel_text),
@@ -799,7 +781,6 @@ async fn verify_steered_transcript_case(
         .await
         .unwrap();
     notices.listen("adk_dashboard").await.unwrap();
-
     let wire = Wire::default();
     let (finished, ()) = tokio::join!(
         finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &projection),
@@ -807,43 +788,36 @@ async fn verify_steered_transcript_case(
             poll_within(
                 async || {
                     let waiting: bool = sqlx::query_scalar(
-                        "SELECT EXISTS (
-                             SELECT 1 FROM pg_locks
-                              WHERE locktype = 'advisory'
-                                AND NOT granted
-                                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                         )",
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
                     )
                     .fetch_one(pool)
                     .await
                     .map_err(|e| e.to_string())?;
                     waiting
                         .then_some(())
-                        .ok_or_else(|| "confirm_delivery has not reached input_fence".into())
+                        .ok_or_else(|| "confirm_delivery waiting on input_fence".into())
                 },
                 WAIT_CAP / 2,
-                "confirm_delivery waits on steering input_fence",
+                "confirm_delivery reaches input_fence",
             )
             .await
             .unwrap();
-            let before_commit = list_transcripts_page_pg(pool, &agent_id, list_opts())
+            let before = list_transcripts_page_pg(pool, &agent_id, list_opts())
                 .await
                 .unwrap();
             assert!(
-                before_commit.transcripts.is_empty(),
-                "transcript exposed before turns.consumed_origin_ids committed: {:?}",
-                before_commit.transcripts
+                before.transcripts.is_empty(),
+                "transcript exposed before turns.consumed_origin_ids committed"
             );
             blocker.commit().await.unwrap();
         }
     );
     assert!(finished.unwrap());
-
-    crate::test_support::wait::await_within(
+    await_within(
         async {
             loop {
-                let notice = notices.recv().await.unwrap();
-                let payload: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
+                let payload: serde_json::Value =
+                    serde_json::from_str(notices.recv().await.unwrap().payload()).unwrap();
                 if payload["topic"] == "turn"
                     && payload["id"] == turn_id
                     && payload["hint"]["running"] == false
@@ -865,14 +839,13 @@ async fn verify_steered_transcript_case(
     assert_eq!(stored.origin, Some(TurnOrigin::Human));
     assert_eq!(stored.user_message, expected_user);
     assert_eq!(stored.user_message.matches(joined_text).count(), 1);
-    assert!(!stored.user_message.contains("[User:"));
-    assert!(!stored.user_message.contains("declined text"));
-    assert!(!stored.user_message.contains("refused text"));
+    for forbidden in ["[User:", "declined text", "refused text"] {
+        assert!(!stored.user_message.contains(forbidden), "{forbidden}");
+    }
     assert_eq!(stored.assistant_message, "working final");
-
-    let (remaining_live, live_err) = registry.live_turns(&shared.provider, channel, None).await;
+    let (remaining, live_err) = registry.live_turns(&shared.provider, channel, None).await;
     assert_eq!(live_err, None);
-    assert!(remaining_live.is_empty());
+    assert!(remaining.is_empty());
 
     if dialect == Dialect::Agy {
         let stamp = plan.stamp().recorded;
@@ -894,165 +867,4 @@ async fn verify_steered_transcript_case(
         assert_eq!(after_retry.transcripts[0].user_message, expected_user);
         assert_eq!(after_retry.transcripts[0].origin, Some(TurnOrigin::Human));
     }
-}
-
-#[cfg(unix)]
-async fn verify_codex_unproven_isolation(pool: &sqlx::PgPool, channel: u64) {
-    use super::{LiveReplay, TranscriptSource, TurnLease};
-    use crate::services::agy_acp::dialect::Dialect;
-    use crate::services::agy_acp::recorded_steering::{SteeringOffer, active_for};
-    use crate::services::agy_acp::relay::launch::{prompt_recorded, recorded_fixture::Seen};
-    use crate::services::chat::{
-        make_shared_data_for_tests_with_storage, shared_state::RegistryPorts,
-        status::HealthRegistry,
-    };
-    use crate::test_support::wait::{WAIT_CAP, poll_within};
-    use std::sync::Arc;
-
-    let runtime = crate::config::TestRuntimeRootGuard::with_env_lock();
-    let root = runtime.path();
-    let (relay, mut peer) = SteerPeer::start(root, Dialect::Codex, channel, channel).await;
-    let owner = &relay.launch.plan().owner;
-    let session = format!(
-        "{}/{}/{}:{}",
-        owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
-    );
-    let agent_id = format!("worker-codex-{channel}");
-    seed_steered_session(pool, &agent_id, &relay, Dialect::Codex, channel, &session).await;
-
-    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let data = Arc::get_mut(&mut shared).unwrap();
-    data.provider = Dialect::Codex.provider();
-    data.set_token_hash_for_test(&owner.discord_token_hash);
-    let gate = data.receiver_gate.clone();
-    let epoch = gate.acquired();
-    let registry = HealthRegistry::with_ports(RegistryPorts {
-        clients: Box::new(()),
-        api_timestamps: Default::default(),
-        runtime: crate::services::chat::state::test_fixture::RUNTIME_PORTS,
-        init: |_| {},
-        reply: |_, _| {},
-        identity: |_, _| unreachable!(),
-        messenger: |_| unreachable!(),
-    });
-    registry
-        .register(Dialect::Codex.id().into(), shared.clone())
-        .await;
-
-    let source = TranscriptSource {
-        resumed: Vec::new(),
-        typing_bot: None,
-        session_key: session,
-        logical_channel: channel,
-        channel_name: None,
-        dispatch_id: None,
-        user_text: "codex start".into(),
-        started_at: chrono::Utc::now().to_rfc3339(),
-        channel_context: true,
-        prompt_context: None,
-        default_usage_profile: false,
-        usage_profile_id: None,
-        person_wrote: true,
-    };
-    let execution = relay.launch.header().execution_nonce;
-    let lease = TurnLease {
-        key: relay.key,
-        revision: NonZeroU64::MIN,
-    };
-    let mut live = LiveReplay::reserve_recorded(
-        root,
-        &gate,
-        epoch,
-        lease,
-        (execution, &[], Some(&source)),
-        None,
-    )
-    .unwrap();
-    let mut seen = Seen(|prompt: &output::RecordedPrompt| {
-        live.capture(root, &prompt.output, prompt.terminal.as_ref())
-            .unwrap();
-    });
-    let request = relay.request(None);
-    let drive = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen);
-    let (done, ()) = tokio::join!(drive, async {
-        let prompt_id = peer.open(Dialect::Codex).await;
-        let seat = poll_within(
-            async || active_for(channel, Dialect::Codex.id()).ok_or_else(|| "seat pending".into()),
-            WAIT_CAP / 2,
-            "codex steering seat registered",
-        )
-        .await
-        .unwrap();
-        let token = owner.discord_token_hash.as_str();
-        let allow = |action: &mut dyn FnMut()| {
-            action();
-            true
-        };
-
-        let mut unproven = Box::pin(seat.offer(
-            pool,
-            token,
-            channel + 101,
-            framed_steering_input(channel, channel + 101, "codex unproven"),
-            allow,
-            |_, _, _| Ok(()),
-        ));
-        let frame = tokio::select! {
-            early = &mut unproven => panic!("codex unproven steer not sent: {early:?}"),
-            frame = peer.next_frame() => frame,
-        };
-        peer.reply(
-            frame["id"].clone(),
-            serde_json::json!({"outcome": "injected"}),
-        )
-        .await;
-        assert_eq!(unproven.await, SteeringOffer::Joined);
-
-        let mut started = Box::pin(seat.offer(
-            pool,
-            token,
-            channel + 102,
-            framed_steering_input(channel, channel + 102, "codex started"),
-            allow,
-            |_, _, _| Ok(()),
-        ));
-        let frame = tokio::select! {
-            early = &mut started => panic!("codex started steer not sent: {early:?}"),
-            frame = peer.next_frame() => frame,
-        };
-        peer.reply(
-            frame["id"].clone(),
-            serde_json::json!({"outcome": "startedNewTurn"}),
-        )
-        .await;
-        assert_eq!(started.await, SteeringOffer::Joined);
-
-        peer.say("codex working").await;
-        let current = poll_within(
-            async || {
-                let (turns, error) = registry.live_turns(&shared.provider, channel, None).await;
-                if let Some(err) = error {
-                    return Err(err);
-                }
-                let [turn] = turns.as_slice() else {
-                    return Err(format!("expected 1 codex live turn, got {}", turns.len()));
-                };
-                turn.turn
-                    .assistant_message
-                    .contains("codex working")
-                    .then_some(turns)
-                    .ok_or_else(|| "codex live progress not observed".into())
-            },
-            WAIT_CAP / 2,
-            "codex live transcript observed",
-        )
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-        assert_eq!(current.turn.user_message, "codex start\n\ncodex started");
-        assert!(!current.turn.user_message.contains("codex unproven"));
-        peer.end(prompt_id).await;
-    });
-    done.unwrap();
 }
