@@ -255,6 +255,7 @@ mod forum {
         post_attempts: Vec<std::time::Instant>,
         refuse_moderation: bool,
         refuse_edit: bool,
+        refuse_card: bool,
         dms: Vec<Value>,
         dm_cards: Vec<Value>,
         dm_edits: Vec<Value>,
@@ -358,8 +359,12 @@ mod forum {
         State(mock): State<Mock>,
         Path(target): Path<u64>,
         Json(body): Json<Value>,
-    ) -> Json<Value> {
+    ) -> Response {
         let mut forum = mock.lock().unwrap();
+        if forum.refuse_card && body["content"].is_null() {
+            forum.refused_images.push(body);
+            return refused(StatusCode::BAD_REQUEST);
+        }
         let id = forum
             .messages
             .iter()
@@ -375,7 +380,7 @@ mod forum {
         forum.last_send_target = Some(target);
         let sent = message_json(id, discord_mock::BOT_ID, &content);
         forum.messages.push((id, discord_mock::BOT_ID, content));
-        Json(sent)
+        Json(sent).into_response()
     }
 
     #[derive(serde::Deserialize)]
@@ -2413,87 +2418,101 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_record_only_answer_is_kept_for_get_and_never_reaches_a_session_pg() {
-        let rig = Rig::new().await;
-        let id = rig.ask_with(json!({"record_only": true})).await;
-        rig.sweep().await;
-        rig.says(OWNER, "의견 하나");
-        rig.sweep().await;
-        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
-        let open = rig.read(id).await;
-        assert_eq!(open.lifecycle, Lifecycle::Open);
-        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
-        assert_eq!(
-            discussion::select(&chosen, &rig.shared).await.unwrap(),
-            discussion::Selection::Recorded
-        );
-        rig.sweep().await;
-        rig.sweep().await;
+        for refused in [false, true] {
+            let rig = Rig::new().await;
+            rig.mock.lock().unwrap().refuse_card = refused;
+            let id = rig.ask_with(json!({"record_only": true})).await;
+            rig.sweep().await;
+            rig.says(OWNER, "의견 하나");
+            rig.sweep().await;
+            assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+            let open = rig.read(id).await;
+            assert_eq!(open.lifecycle, Lifecycle::Open);
+            let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+            assert_eq!(
+                discussion::select(&chosen, &rig.shared).await.unwrap(),
+                discussion::Selection::Recorded
+            );
+            rig.sweep().await;
+            rig.sweep().await;
 
-        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
-        assert!(
-            decisions::unsettled(&rig.pool, None, None)
+            assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+            assert!(
+                decisions::unsettled(&rig.pool, None, None)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let shown = requests::load_owned(&rig.pool, id, CAPABILITY)
                 .await
                 .unwrap()
-                .is_empty()
-        );
-        let shown = requests::load_owned(&rig.pool, id, CAPABILITY)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (shown.lifecycle, shown.selected_option, shown.delivery),
-            (Lifecycle::Closed, Some(2), None)
-        );
-        assert_eq!(shown.opinions[0]["text"], "의견 하나", "{}", shown.opinions);
-        let text = rig.starter().0;
-        assert!(
-            text.contains("선택: 2. 축소") && text.contains("기록됨"),
-            "{text}"
-        );
-        {
-            let forum = rig.mock.lock().unwrap();
-            assert_eq!((forum.archived, forum.locked), (true, true));
-        }
-        assert!(rig.drain().await.is_empty());
-        rig.age_selection(id).await;
-        rig.sweep().await;
-        rig.sweep().await;
-        let sent = rig.drain().await;
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0, "200 OK");
-        {
-            let forum = rig.mock.lock().unwrap();
-            assert_eq!(forum.last_send_target, Some(CHANNEL));
-            let card = &forum.last_send["components"][0];
-            assert_eq!(card["accent_color"], 16_705_372, "{}", forum.last_send);
-            let text = card["components"][0]["content"].as_str().unwrap();
-            let text = text.replace(['\u{200B}', '\u{200C}'], "");
-            assert_eq!(text, format!("`결론 대기`\n**{}**", open.title));
-            let button = &card["components"][1]["components"];
-            assert_eq!(button.as_array().unwrap().len(), 1);
-            assert_eq!(button[0]["label"], "결정 보기");
-            let post = open.publication.forum_thread_id.as_deref().unwrap();
-            let url = button[0]["url"].as_str().unwrap();
-            assert!(url.starts_with("https://discord.com/channels/") && url.ends_with(post));
-            assert!(!forum.last_send.to_string().contains(&id.to_string()));
-            let mentions = &forum.last_send["allowed_mentions"];
-            assert_eq!(mentions["parse"], json!([]));
-            for key in ["users", "roles"] {
-                assert!(mentions.get(key).is_none_or(|ids| ids == &json!([])));
+                .unwrap();
+            assert_eq!(
+                (shown.lifecycle, shown.selected_option, shown.delivery),
+                (Lifecycle::Closed, Some(2), None)
+            );
+            assert_eq!(shown.opinions[0]["text"], "의견 하나", "{}", shown.opinions);
+            let text = rig.starter().0;
+            assert!(
+                text.contains("선택: 2. 축소") && text.contains("기록됨"),
+                "{text}"
+            );
+            {
+                let forum = rig.mock.lock().unwrap();
+                assert_eq!((forum.archived, forum.locked), (true, true));
             }
+            assert!(rig.drain().await.is_empty());
+            rig.age_selection(id).await;
+            rig.sweep().await;
+            rig.sweep().await;
+            let sent = rig.drain().await;
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, "200 OK");
+            {
+                let forum = rig.mock.lock().unwrap();
+                assert_eq!(forum.last_send_target, Some(CHANNEL));
+                let sent = if refused {
+                    let text = forum.last_send["content"].as_str().unwrap();
+                    let text = text.replace(['\u{200B}', '\u{200C}'], "");
+                    let head = format!("`결론 대기`\n**{}**\n[결정 보기](<", open.title);
+                    assert!(text.starts_with(&head), "{text}");
+                    assert_eq!(forum.refused_images.len(), 1);
+                    &forum.refused_images[0]
+                } else {
+                    assert!(forum.refused_images.is_empty());
+                    &forum.last_send
+                };
+                let card = &sent["components"][0];
+                assert_eq!(card["accent_color"], 16_705_372, "{}", forum.last_send);
+                let text = card["components"][0]["content"].as_str().unwrap();
+                let text = text.replace(['\u{200B}', '\u{200C}'], "");
+                assert_eq!(text, format!("`결론 대기`\n**{}**", open.title));
+                let button = &card["components"][1]["components"];
+                assert_eq!(button.as_array().unwrap().len(), 1);
+                assert_eq!(button[0]["label"], "결정 보기");
+                let post = open.publication.forum_thread_id.as_deref().unwrap();
+                let url = button[0]["url"].as_str().unwrap();
+                assert!(url.starts_with("https://discord.com/channels/") && url.ends_with(post));
+                assert!(!forum.last_send.to_string().contains(&id.to_string()));
+                let mentions = &forum.last_send["allowed_mentions"];
+                assert_eq!(mentions["parse"], json!([]));
+                for key in ["users", "roles"] {
+                    assert!(mentions.get(key).is_none_or(|ids| ids == &json!([])));
+                }
+            }
+            assert!(
+                followup::result(&rig.pool, (id, CAPABILITY), "기록을 마쳤어요.")
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(rig.drain().await[0].0, "200 OK");
+            let finished = rig.read(id).await;
+            assert_eq!(finished.selected_option, Some(2));
+            assert_eq!(finished.opinions[0]["text"], "의견 하나");
+            assert_eq!(finished.conclusion.as_deref(), Some("기록을 마쳤어요."));
+            assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+            rig.close().await;
         }
-        assert!(
-            followup::result(&rig.pool, (id, CAPABILITY), "기록을 마쳤어요.")
-                .await
-                .unwrap()
-        );
-        assert_eq!(rig.drain().await[0].0, "200 OK");
-        let finished = rig.read(id).await;
-        assert_eq!(finished.selected_option, Some(2));
-        assert_eq!(finished.opinions[0]["text"], "의견 하나");
-        assert_eq!(finished.conclusion.as_deref(), Some("기록을 마쳤어요."));
-        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
-        rig.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
