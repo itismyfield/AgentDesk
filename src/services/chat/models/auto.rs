@@ -171,7 +171,7 @@ fn model_for(
         .ok()?
         .model_tiers
         .highest_requires_work
-        && !work_channel(agent)
+        && !work(agent)
     {
         AutoTier::Middle
     } else {
