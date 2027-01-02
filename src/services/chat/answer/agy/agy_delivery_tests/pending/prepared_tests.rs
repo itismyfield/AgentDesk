@@ -417,9 +417,14 @@ impl Rig {
         projection: &(impl Projection + Sync),
         token: Option<Arc<CancelToken>>,
     ) -> Result<Plan, ProduceFailure> {
+        use crate::services::tui_input::human_frame::idle;
+        let first = lease.key.id.get();
+        let resumed = token
+            .iter()
+            .map(|_| (first, idle("7", "7", &request.prompt)));
         let transcript = TranscriptSource {
             person_wrote: false,
-            resumed: Vec::new(),
+            resumed: resumed.collect(),
             typing_bot: Some("fixture".into()),
             session_key: self.session_key(),
             logical_channel: self.channel,
@@ -3763,6 +3768,7 @@ enum ScreenEnd {
     Normal,
     Background,
     Restart,
+    AuthorityLost,
     Cancel,
 }
 
@@ -3775,6 +3781,11 @@ fn screen_answer_releases_the_queue_with_a_live_child_even_after_restart_pg() {
             WAIT_CAP,
         );
     }
+}
+
+#[test]
+fn an_answered_turn_cut_off_by_an_authority_change_stays_finished_after_restarts_pg() {
+    screen_with_people(Busy::RoutineFirst, ScreenEnd::AuthorityLost);
 }
 
 #[test]
@@ -3800,7 +3811,10 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
     settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
         let _home =
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
-        let background = matches!(end, ScreenEnd::Background | ScreenEnd::Restart);
+        let background = matches!(
+            end,
+            ScreenEnd::Background | ScreenEnd::Restart | ScreenEnd::AuthorityLost
+        );
         if background {
             rig.inputs = vec![format!("dlg:{parent}:0123456789abcdef:worker")];
         }
@@ -3861,7 +3875,7 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
         if matches!(end, ScreenEnd::Background | ScreenEnd::Cancel) {
             crate::services::chat::finish::native_prepare::fixtures::activate(&shared, &rig.root);
         }
-        let discord = if end == ScreenEnd::Cancel {
+        let discord = if matches!(end, ScreenEnd::Cancel | ScreenEnd::AuthorityLost) {
             MockDiscord::channel(CHANNEL).await
         } else {
             MockDiscord::start_with(Arc::new(|_, path| {
@@ -3907,6 +3921,25 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
                 Vec::new(),
                 send_people(&shared, CHANNEL, first + 4..first + 5).await,
             )
+        } else if end == ScreenEnd::AuthorityLost {
+            use crate::services::chat::queue::input_owner::origin::InputOrigin;
+            use crate::services::turn_orchestrator::test_support::queue_item;
+            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+            hydrate(&shared.mailbox(target), persistence, target).await;
+            let origin = format!("decision:{}", Uuid::new_v4());
+            let context = serde_json::json!({"origin":"headless","source":"decision",
+                "metadata":{"human_input":{"source":"decision","origin_id":origin}}});
+            assert_eq!(
+                InputOrigin::from_context(Some(&context)),
+                InputOrigin::Decision
+            );
+            let mut decision = queue_item(CHANNEL, first + 1, 1, 5, "decision".to_owned());
+            decision.author_is_bot = false;
+            let mailbox = shared.mailbox(target);
+            let ticket = "decision".to_owned();
+            let admitted = mailbox.v2_admit_ticket_with_context(decision, ticket, context);
+            admitted.await.unwrap();
+            (vec![(first + 1, "decision".to_owned())], Vec::new())
         } else {
             wait_behind(&shared, CHANNEL, first, busy).await
         };
@@ -3932,6 +3965,9 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
             )
             .await
             .unwrap();
+            if end == ScreenEnd::AuthorityLost {
+                return;
+            }
             if busy == Busy::Subagents {
                 let ended = "<SYSTEM_MESSAGE>\n[Message] sender=child content=Task id \"child\" has completed:\nCommand exited with code 7.\n</SYSTEM_MESSAGE>";
                 step(3, "SYSTEM_MESSAGE", ended, None);
@@ -3966,6 +4002,58 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
                 }
                 join(&shared, &people).await;
             });
+        } else if end == ScreenEnd::AuthorityLost {
+            use crate::services::chat::outbound::answer_port::agy::recovery::adopt_restarted_turns;
+            rig.gate.lost();
+            let error = run.await.unwrap_err();
+            assert!(
+                matches!(&error, ProduceFailure::Held(why) if why.contains("authority changed")),
+                "{error:?}"
+            );
+            drop(projection);
+            let _boot = test_override::force_boot(typed_boot(CHANNEL));
+            let restart = async || {
+                rig.gate.acquired();
+                let shared = open();
+                let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+                hydrate(&shared.mailbox(target), persistence, target).await;
+                assert_eq!(adopt_restarted_turns(&shared, None).await, [CHANNEL]);
+                shared
+            };
+            let recover = async |shared: &Arc<crate::services::chat::SharedData>| {
+                let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
+                let recovered = recovery_ports::recover_channels(shared, Some(CHANNEL), connect);
+                Box::pin(recovered).await;
+            };
+            shared = restart().await;
+            people = send_people(&shared, CHANNEL, first + 11..first + 12).await;
+            tokio::select! {
+                () = recover(&shared) => panic!("the running turn ended at the first restart"),
+                () = async {
+                    while active(CHANNEL).is_none()
+                        || !shared.mailbox(target).has_active_turn().await.unwrap()
+                    {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    join(&shared, &people).await;
+                } => {}
+            }
+            rig.gate.lost();
+            let asked = format!("<USER_REQUEST>\n{}\n</USER_REQUEST>", typed()[1]);
+            step(4, "USER_INPUT", &asked, None);
+            step(5, "PLANNER_RESPONSE", "joined answer", None);
+            let ended = "<SYSTEM_MESSAGE>\n[Message] sender=child content=Task id \"child\" has completed:\nCommand exited with code 7.\n</SYSTEM_MESSAGE>";
+            step(6, "SYSTEM_MESSAGE", ended, None);
+            step(7, "PLANNER_RESPONSE", "later work", Some("run_command"));
+            shared = restart().await;
+            crate::services::chat::finish::native_prepare::fixtures::activate(&shared, &rig.root);
+            tokio::time::timeout(Duration::from_secs(5), recover(&shared))
+                .await
+                .expect("the answered turn came back as running after the restart");
+            assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
+            let posts = discord.successful_requests_for(CHANNEL);
+            let failed = |post: &&String| post.contains("이 글에 대한 답을 마치지 못했어요");
+            assert_eq!(posts.iter().filter(failed).count(), 0, "{posts:?}");
         } else {
             tokio::select! {
                 result = &mut run => panic!("the turn ended before the people joined: {result:?}"),
@@ -4057,6 +4145,8 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
             if end == ScreenEnd::Restart {
                 let later = send_people(&shared, CHANNEL, first + 12..first + 13).await;
                 grant(&later[0]).await;
+            } else if end == ScreenEnd::AuthorityLost {
+                grant(&waits[0]).await;
             } else {
                 use crate::services::chat::input::start::provider_dispatch::OwnerTurn;
                 use crate::services::chat::queue::input_owner::drive::claim_turn;

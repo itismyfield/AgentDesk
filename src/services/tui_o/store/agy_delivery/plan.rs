@@ -403,9 +403,9 @@ impl Plan {
     ) -> Result<Self, &'static str> {
         if !answered_inputs.is_empty() {
             if answered_inputs.windows(2).any(|pair| pair[0] >= pair[1])
-                || answered_inputs
-                    .iter()
-                    .any(|id| self.recorded.steered.binary_search(id).is_err())
+                || answered_inputs.iter().any(|id| {
+                    *id != self.key.id.get() && self.recorded.steered.binary_search(id).is_err()
+                })
             {
                 return Err("invalid agy answered inputs");
             }
