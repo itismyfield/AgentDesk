@@ -8,11 +8,11 @@ use sqlx::types::Json;
 use super::{ACTOR, Engine, IDLE_MINUTES, agent, decision, work};
 use crate::config::Config;
 use crate::db::dispatched_sessions::session_moved_pg;
+use crate::db::message_outbox::send_once;
 use crate::db::projects::events::record;
 use crate::db::projects::notices::{self, Notice, PRESTART_MINUTES};
 use crate::db::projects::{self, Project};
-use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::outbox::{CardNotice, OutboxMessage};
+use crate::domain::outbound::outbox::CardNotice;
 use crate::domain::pipeline::Returned;
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::routines::discord_port::RoutineInputClaim;
@@ -67,6 +67,10 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
         place(notice.thread.as_deref(), page)
     });
     let links = [decision, link("PR 보기", &notice.pr), place.flatten()];
+    let (title, links) = (
+        work::shown_title(&notice.title),
+        links.into_iter().flatten(),
+    );
     let removed = || format!("담당이 순서에서 뺀 앞 일감은 {}예요", removed(notice));
     let returned = |by: &Json<Returned>| {
         let reason = work::shown(&by.0.reason).unwrap_or_else(|| "이유 표시 생략".into());
@@ -82,33 +86,11 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
         reason: (notice.removed.as_ref().map(|_| removed()))
             .or_else(|| notice.wait_reason.as_ref().map(|by| by.0.label().into()))
             .or_else(|| notice.returned.as_ref().map(returned)),
-        project: Some(project.name.clone()),
-        links: links.into_iter().flatten().collect(),
-        ..CardNotice::new(&notice.what, work::shown_title(&notice.title))
+        ..CardNotice::new(&notice.what, title, Some(&project.name), links)
     }
 }
 
 impl Engine {
-    pub(super) async fn tell(
-        &self,
-        channel: u64,
-        card: &CardNotice,
-        reason: &str,
-        key: &str,
-    ) -> Result<()> {
-        let message = OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &card.plain(),
-            bot: UtilityBotRole::Notify.alias(),
-            source: "system",
-            reason_code: Some(reason),
-            session_key: Some(key),
-        };
-        crate::db::message_outbox::send_once(&mut *self.pool.acquire().await?, message, key, card)
-            .await?;
-        Ok(())
-    }
-
     pub(super) async fn tell_items(
         &self,
         config: &Config,
@@ -125,7 +107,8 @@ impl Engine {
         let route = agent::parent_of(&self.pool, owner, None).await?;
         for notice in pending.iter().filter(|notice| notice.post) {
             let card = card(config, project, notice);
-            let told = self.tell(route.1, &card, "project_item", &notice.key);
+            let mut conn = self.pool.acquire().await?;
+            let told = send_once(&mut conn, route.1, ("project_item", &notice.key), &card);
             if let Err(error) = told.await {
                 tracing::warn!(key = %notice.key, %error, "project item not told");
             }

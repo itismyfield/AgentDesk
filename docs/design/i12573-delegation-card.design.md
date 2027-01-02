@@ -119,13 +119,13 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 |N23|외부 에이전트 회신·실패·만료|글·카드|S/remote_agent_mailbox/store.rs:239,270,275,280 · O:22,24,25|상대가 보낸 답은 원문을 보존한다. 실패와 만료는 카드로 보낸다|
 |N24|재개 실패 후 새 대화·보관한 인계|카드·글|S/claude/fresh_notice.rs:27 · O:26 · R/routes/agents_turn_target/rotation.rs:79|보관한 인계의 값을 복사할 수 있도록 글로 둔다|
 |N25|출력 실패·중단|카드·글|S/tui_o/alarm.rs:236,443 · O:27–34|운영자에게 보내는 사건 번호와 진단 기록은 검색·복사를 위해 글로 둔다|
-|N26|프로젝트 완료·마지막 항목|카드|S/project_engine/planner.rs:387 · O:35|진행 결과를 표시한다|
+|N26|프로젝트 완료·로그인 필요·일감의 머지, 실패, 대기, 되돌아옴·남겨 둔 작업 폴더|카드|S/project_engine/planner.rs:870,1105 · S/project_engine/tell.rs:62 · S/maintenance/jobs/worktree_orphan_sweep/finished.rs:181 · G/delegation_card.rs:219|상태, 제목, 프로젝트 이름을 한 모양으로 보여 주고 볼 곳은 단추로 연다. Discord가 카드를 거절한 때만 글로 한 번 보낸다|
 |N27|프로젝트 문제·확인 요청|카드|S/project_engine/triage.rs:64–72 · S/project_engine/decision.rs:63,348 · D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|결정 포럼의 카드에 모으고 별도 공지를 반복하지 않는다|
-|N28|결정 미응답·의견·파일 제외·결과·장기 지연|글·카드|G/decisions/followup.rs:164,185,238,414,445|스레드의 호출과 응답 번호를 보존한다. 하루를 넘긴 지연은 카드로 알린다|
-|N29|루틴 변경·시작·재개·분리·멈춤·연속 실패|글·카드|S/routines/discord_log.rs:470,528 · S/routines/discord_log/presentation.rs:68 · S/routines/discord_log/failure_alert.rs:94 · O:36–39|변경 이력은 스레드에서 시간순으로 읽는다. 중단과 실패 경고는 카드로 구분한다|
+|N28|결정 미응답·의견·파일 제외·결과·장기 지연|글·카드|G/decisions/followup.rs:164,185,238,414,443|스레드의 호출과 응답 번호를 보존한다. 하루를 넘긴 지연은 번호 없이 N26과 같은 카드로 알리고 ‘결정 보기’ 단추를 붙인다|
+|N29|루틴 변경·시작·재개·분리·멈춤·연속 실패|글·카드|S/routines/discord_log.rs:470,528 · S/routines/discord_log/presentation.rs:68 · S/routines/discord_log/failure_alert.rs:94 · O:35–38|변경 이력은 스레드에서 시간순으로 읽는다. 중단과 실패 경고는 카드로 구분한다|
 |N30|이슈 진행·완료|카드|S/issue_announcements.rs:353,370,434|같은 안내를 갱신한다|
 |N31|화면 보기·만료·종료|카드|R/routes/desktop_handoff/card.rs:78,94,106|사용 가능한 조작과 종료를 표시한다|
-|N32|대화 지우기·설정 적용 시점과 거절·작업 중단|글·카드|D/status/channel_clear.rs:194 · D/actions/control/provider_reset.rs:86,101 · D/actions/effort_restart/notice.rs:6 · O:40|명령에 짧게 답하고 거절 사유를 복사할 수 있게 한다. 작업 중단은 카드로 알린다|
+|N32|대화 지우기·설정 적용 시점과 거절·작업 중단|글·카드|D/status/channel_clear.rs:194 · D/actions/control/provider_reset.rs:86,101 · D/actions/effort_restart/notice.rs:6 · O:39|명령에 짧게 답하고 거절 사유를 복사할 수 있게 한다. 작업 중단은 카드로 알린다|
 
 ## 글을 그대로 두는 이유
 

@@ -17,8 +17,7 @@ use crate::db::message_outbox::send_once;
 use crate::db::projects::events::record;
 use crate::db::projects::runs::{self, Open, Seat};
 use crate::db::projects::{self, Control, Project, evals};
-use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::outbox::{CardNotice, OutboxMessage};
+use crate::domain::outbound::outbox::CardNotice;
 use crate::domain::pipeline::{
     Candidate, Executor, ItemStatus, Kind, Outcome, PickOrder, PickRequest, Picked, Priority, Run,
     Stage, State, StopMode, WaitReason as W,
@@ -864,20 +863,10 @@ impl Engine {
         let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
         record(&mut tx, project.at(), "project_done", ACTOR, json!({})).await?;
         let session = format!("project:{id}:done:{seq}");
-        let card = CardNotice {
-            project: Some(project.name.clone()),
-            links: page(config, id, None).into_iter().collect(),
-            ..CardNotice::new("project_done", super::work::shown_title(&title))
-        };
-        let message = OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &card.plain(),
-            bot: UtilityBotRole::Notify.alias(),
-            source: "system",
-            reason_code: Some("project_done"),
-            session_key: Some(&session),
-        };
-        send_once(&mut tx, message, &session, &card).await?;
+        let title = super::work::shown_title(&title);
+        let name = Some(&*project.name);
+        let card = CardNotice::new("project_done", title, name, page(config, id, None));
+        send_once(&mut tx, channel, ("project_done", &session), &card).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1098,13 +1087,14 @@ impl Engine {
         let (agent, provider) = by.subject();
         let (_, channel) = agent::parent_of(&self.pool, agent, Some(provider)).await?;
         let guide = W::ProviderLogin.label().split_once('\n');
+        let (title, page) = (format!("{provider} 계정"), page(config, &project.id, None));
         let card = CardNotice {
             reason: guide.map(|(_, guide)| guide.into()),
-            project: Some(project.name.clone()),
-            links: page(config, &project.id, None).into_iter().collect(),
-            ..CardNotice::new("project_login", format!("{provider} 계정"))
+            ..CardNotice::new("project_login", title, Some(&project.name), page)
         };
-        self.tell(channel, &card, "project_login", key).await
+        let mut conn = self.pool.acquire().await?;
+        send_once(&mut conn, channel, ("project_login", key), &card).await?;
+        Ok(())
     }
 
     async fn tend(

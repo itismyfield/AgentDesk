@@ -12,8 +12,7 @@ use super::trees::{
 };
 use crate::db::message_outbox::send_once;
 use crate::db::projects::events::{Place, record};
-use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::outbox::{CardNotice, OutboxMessage};
+use crate::domain::outbound::outbox::CardNotice;
 use crate::services::git::worktree_cleanup::record_preserved;
 use crate::services::git::{KeptUntil, ManagedWorktreeCleanup, cleanup_managed_worktree};
 use crate::services::project_engine::{
@@ -173,23 +172,14 @@ async fn tell(pool: &PgPool, project: &str, uid: Uuid, why: &str) -> Result<()> 
         ..project.at()
     };
     record(&mut tx, at, "worktree_kept", ACTOR, json!({"why": why})).await?;
-    let page = page(&config, &project.id, Some(&item));
+    let place = place(thread.as_deref(), page(&config, &project.id, Some(&item)));
+    let (title, name) = (shown_title(&title), Some(&*project.name));
     let card = CardNotice {
         reason: Some(format!("{why}이 있어요")),
-        project: Some(project.name.clone()),
-        links: place(thread.as_deref(), page).into_iter().collect(),
-        ..CardNotice::new("worktree_kept", shown_title(&title))
+        ..CardNotice::new("worktree_kept", title, name, place)
     };
     let key = format!("project-item:{uid}:worktree-kept:{seq}");
-    let message = OutboxMessage {
-        target: &format!("channel:{channel}"),
-        content: &card.plain(),
-        bot: UtilityBotRole::Notify.alias(),
-        source: "system",
-        reason_code: Some("worktree_kept"),
-        session_key: Some(&key),
-    };
-    send_once(&mut tx, message, &key, &card).await?;
+    send_once(&mut tx, channel, ("worktree_kept", &key), &card).await?;
     tx.commit().await?;
     Ok(())
 }

@@ -28,11 +28,18 @@ pub struct CardNotice {
 }
 
 impl CardNotice {
-    pub fn new(kind: &str, title: String) -> Self {
+    pub fn new(
+        kind: &str,
+        title: String,
+        project: Option<&str>,
+        links: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
         Self {
             version: CARD_NOTICE_VERSION,
             kind: kind.to_owned(),
             title,
+            project: project.map(str::to_owned),
+            links: links.into_iter().collect(),
             ..Self::default()
         }
     }

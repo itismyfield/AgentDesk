@@ -384,6 +384,8 @@ impl Site {
         if let Some(port) = source["server"]["port"].as_u64() {
             config.server.port = port as u16;
         }
+        let base = source["cluster"]["api_base_url"].as_str();
+        config.cluster.api_base_url = base.map(str::to_owned);
         config.projects = serde_json::from_value(source["projects"].clone()).unwrap();
         config.workspaces = serde_json::from_value(source["workspaces"].clone()).unwrap();
         if let Some(agents) = source.get("agents") {
@@ -816,17 +818,37 @@ async fn item_lines(world: &world::World) -> Vec<String> {
             .await
             .unwrap();
     }
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target, content FROM message_outbox WHERE reason_code = 'project_item' ORDER BY id",
+    let rows: Vec<(String, String, Option<Value>)> = sqlx::query_as(
+        "SELECT target, content, session_notice FROM message_outbox
+         WHERE reason_code = 'project_item' ORDER BY id",
     )
     .fetch_all(&world.site.pool)
     .await
     .unwrap();
     assert!(
-        rows.iter().all(|(target, _)| target == "channel:4242"),
+        rows.iter().all(|(target, ..)| target == "channel:4242"),
         "{rows:?}"
     );
-    rows.into_iter().map(|(_, content)| content).collect()
+    let line = |(_, content, card): (String, String, Option<Value>)| {
+        let card = card.expect("every project notice is a card");
+        for part in ["title", "project", "reason"] {
+            assert!(content.contains(card[part].as_str().unwrap_or_default()));
+        }
+        assert!(
+            !content.contains("http") && !content.contains("<#"),
+            "{content}"
+        );
+        let links = card["links"].as_array().unwrap();
+        let linked = |label: &str| links.iter().any(|link| link[0] == label);
+        let needed = match card["kind"].as_str().unwrap() {
+            "merged" => "PR 보기",
+            "stalled" | "returned" => "작업 대화 보기",
+            _ => return content,
+        };
+        assert!(linked(needed), "{card}");
+        content
+    };
+    rows.into_iter().map(line).collect()
 }
 
 #[cfg(unix)]
@@ -1048,8 +1070,9 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.add("code", "again", &next).await;
     world.steps("code", "again").await;
     world.told(&[("4242", "code"), ("4242", "code")]).await;
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT content, session_key FROM message_outbox WHERE reason_code = 'project_done' ORDER BY id",
+    let rows = sqlx::query_as::<_, (String, String, Option<Value>)>(
+        "SELECT content, session_key, session_notice FROM message_outbox
+         WHERE reason_code = 'project_done' ORDER BY id",
     )
     .fetch_all(&world.site.pool)
     .await
@@ -1057,10 +1080,11 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     assert_eq!(rows.len(), 2);
     let titles = rows
         .iter()
-        .map(|(message, _)| {
-            let (_, end) = message.split_once("마지막 일감 ‘").unwrap();
-            end.strip_suffix("’까지 마쳤어요. 따로 하실 일은 없어요.")
-                .unwrap()
+        .map(|(message, _, card)| {
+            let card = card.as_ref().expect("a finished project is a card");
+            assert_eq!(card["kind"], "project_done");
+            assert!(message.starts_with("마지막 일감까지 마쳤어요 · "));
+            card["title"].as_str().unwrap()
         })
         .collect::<Vec<_>>();
     assert_eq!(titles[0], "A 완료 일감");
@@ -1071,7 +1095,7 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     assert!(!title.contains(hidden.as_str()));
     assert!(
         rows.iter()
-            .all(|(_, key)| key.starts_with("project:code:done:"))
+            .all(|(_, key, _)| key.starts_with("project:code:done:"))
     );
     assert_ne!(rows[0].1, rows[1].1);
     world.project("followup", world::headless()).await;

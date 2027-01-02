@@ -93,16 +93,23 @@ pub(crate) async fn insert_unless_duplicate(
 
 pub async fn send_once(
     connection: &mut PgConnection,
-    message: OutboxMessage<'_>,
-    key: &str,
+    channel: u64,
+    (reason, key): (&str, &str),
     card: &CardNotice,
 ) -> sqlx::Result<()> {
-    let card = serde_json::to_value(card).map_err(|error| sqlx::Error::Encode(error.into()))?;
+    let notice = serde_json::to_value(card).map_err(|error| sqlx::Error::Encode(error.into()))?;
     let row = NewRow {
-        message,
+        message: OutboxMessage {
+            target: &format!("channel:{channel}"),
+            content: &card.plain(),
+            bot: crate::domain::bot_role::UtilityBotRole::Notify.alias(),
+            source: "system",
+            reason_code: Some(reason),
+            session_key: Some(key),
+        },
         dedupe_key: Some(key),
         dedupe_ttl_secs: 0,
-        session_notice: Some(card),
+        session_notice: Some(notice),
         output_origin: None,
         producer_turn_nonce: None,
     };

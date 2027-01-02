@@ -441,20 +441,11 @@ async fn post(
             return Ok(serde_json::json!({"ok":true,"turn_id":turn_id}));
         }
         let link = publication::post_url(&request.publication);
-        let card = CardNotice {
-            links: link
-                .map(|url| ("결정 보기".into(), url))
-                .into_iter()
-                .collect(),
-            ..CardNotice::new("decision_result", request.title.clone())
-        };
-        let guild = current.guild_id.get();
+        let link = link.map(|url| ("결정 보기".into(), url));
+        let card = CardNotice::new("decision_result", request.title.clone(), None, link);
+        let (guild, key) = (current.guild_id.get(), followup.to_string());
         return crate::services::chat::delegation_card::send_notice(
-            &ctx.http,
-            logical,
-            &card,
-            guild,
-            &followup.to_string(),
+            &ctx.http, logical, &card, guild, &key,
         )
         .await
         .map(receipt)
