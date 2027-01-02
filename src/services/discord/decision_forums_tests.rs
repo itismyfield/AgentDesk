@@ -46,7 +46,19 @@ fn channel_json(&(id, kind, parent, ref name): &FakeChannel) -> Value {
     channel.guild_id = serenity::GuildId::new(GUILD);
     channel.name = name.clone();
     channel.kind = kind;
-    channel.parent_id = Some(serenity::ChannelId::new(parent));
+    if name == "existing-root" {
+        channel.position = 5;
+    }
+    if name == "restricted" {
+        channel
+            .permission_overwrites
+            .push(serenity::PermissionOverwrite {
+                kind: serenity::PermissionOverwriteType::Member(serenity::UserId::new(2)),
+                deny: serenity::Permissions::VIEW_CHANNEL,
+                allow: serenity::Permissions::empty(),
+            });
+    }
+    channel.parent_id = std::num::NonZeroU64::new(parent).map(serenity::ChannelId::from);
     serde_json::to_value(channel).unwrap()
 }
 
@@ -73,7 +85,18 @@ async fn list(State(d): State<Discord>) -> Json<Value> {
 
 async fn create(State(d): State<Discord>, Json(body): Json<Value>) -> Response {
     let number = d.posts.fetch_add(1, SeqCst) as u64;
-    let parent = body["parent_id"].as_str().unwrap().parse().unwrap();
+    let parent = body["parent_id"]
+        .as_str()
+        .map(|v| v.parse().unwrap())
+        .unwrap_or_default();
+    if parent == 0 {
+        assert_eq!(body["position"], 0);
+        assert_eq!(body["permission_overwrites"][0]["id"], GUILD.to_string());
+        assert_eq!(
+            body["permission_overwrites"][0]["deny"],
+            serenity::Permissions::VIEW_CHANNEL.bits().to_string()
+        );
+    }
     let kind = serenity::ChannelType::from(body["type"].as_u64().unwrap_or(0) as u8);
     let created = (
         900 + number,
@@ -101,7 +124,26 @@ async fn channel(State(d): State<Discord>, Path(id): Path<u64>) -> Response {
 async fn fake_discord(d: Discord) -> serenity::Http {
     let mut me = serenity::User::default();
     me.id = serenity::UserId::new(1);
-    let mut member = serde_json::to_value(serenity::Member::default()).unwrap();
+    let mut owner = serenity::Member::default();
+    owner.user.id = me.id;
+    let mut reader = serenity::Member::default();
+    reader.user.id = serenity::UserId::new(2);
+    let mut guild = serenity::Guild::default();
+    guild.id = serenity::GuildId::new(GUILD);
+    guild.owner_id = me.id;
+    let mut everyone = serenity::Role::default();
+    everyone.id = serenity::RoleId::new(GUILD);
+    everyone.permissions = serenity::Permissions::VIEW_CHANNEL
+        | serenity::Permissions::READ_MESSAGE_HISTORY
+        | serenity::Permissions::SEND_MESSAGES_IN_THREADS;
+    guild.roles.insert(everyone.id, everyone);
+    let mut admin_role = serenity::Role::default();
+    admin_role.id = serenity::RoleId::new(ADMIN_ROLE);
+    admin_role.permissions = serenity::Permissions::ADMINISTRATOR;
+    guild.roles.insert(admin_role.id, admin_role);
+    let guild = serenity::PartialGuild::from(guild);
+    let members = json!([owner, reader]);
+    let mut member = serde_json::to_value(owner).unwrap();
     member["roles"] = json!([ADMIN_ROLE.to_string()]);
     let admin = d.admin.clone();
     let roles = move || {
@@ -113,6 +155,14 @@ async fn fake_discord(d: Discord) -> serenity::Http {
         Json(json!([role]))
     };
     let app = Router::new()
+        .route(
+            "/api/v10/guilds/{g}",
+            get(move || async move { Json(guild) }),
+        )
+        .route(
+            "/api/v10/guilds/{g}/members",
+            get(move || async move { Json(members) }),
+        )
         .route("/api/v10/guilds/{g}/channels", get(list).post(create))
         .route("/api/v10/channels/{id}", get(channel))
         .route("/api/v10/users/@me", get(move || async move { Json(me) }))
@@ -143,7 +193,7 @@ async fn resolve(
         serenity::GuildId::new(GUILD),
         serenity::ChannelId::new(CATEGORY),
     );
-    resolve_or_create(pool, http, config, guild, category, "decision", None).await
+    resolve_or_create(pool, http, config, guild, Some(category), "decision", None).await
 }
 
 async fn pg_with(d: &Discord) -> (TestPostgresDb, PgPool, Arc<serenity::Http>) {
@@ -153,7 +203,7 @@ async fn pg_with(d: &Discord) -> (TestPostgresDb, PgPool, Arc<serenity::Http>) {
 }
 
 #[test]
-fn channel_create_forum_kind_requires_category() {
+fn channel_create_forum_kind_accepts_a_root_or_quiet_parent() {
     use crate::cli::args::{Commands, DiscordAction};
     use crate::cli::discord_channel_create::ChannelKind;
     #[derive(clap::Parser)]
@@ -178,7 +228,7 @@ fn channel_create_forum_kind_requires_category() {
         })
     };
     assert_eq!(parse(&[]).unwrap(), ChannelKind::Text);
-    assert!(parse(&["--kind", "forum"]).is_err());
+    assert_eq!(parse(&["--kind", "forum"]).unwrap(), ChannelKind::Forum);
     let forum = parse(&["--kind", "forum", "--category-id", "6"]);
     assert_eq!(forum.unwrap(), ChannelKind::Forum);
 }
@@ -192,7 +242,10 @@ async fn decision_forum_pg_concurrent_callers_create_one_forum() {
     };
     d.admin.store(true, SeqCst);
     let (db, pool, http) = pg_with(&d).await;
-    let config = DecisionsConfig::default();
+    let config = DecisionsConfig {
+        quiet_categories: vec![CATEGORY.to_string()],
+        ..Default::default()
+    };
     let call = || {
         let (pool, http, config) = (pool.clone(), http.clone(), config.clone());
         tokio::spawn(async move { resolve(&pool, &http, &config).await })
@@ -243,7 +296,10 @@ async fn decision_forum_pg_unknown_create_is_never_resent() {
     d.admin.store(true, SeqCst);
     d.lose_create.store(true, SeqCst);
     let (db, pool, http) = pg_with(&d).await;
-    let config = DecisionsConfig::default();
+    let config = DecisionsConfig {
+        quiet_categories: vec![CATEGORY.to_string()],
+        ..Default::default()
+    };
     for _ in 0..2 {
         let error = resolve(&pool, &http, &config).await.unwrap_err();
         assert!(matches!(error, ForumError::CreateUnknown), "{error}");
@@ -259,7 +315,7 @@ async fn decision_forum_pg_unknown_create_is_never_resent() {
         &http,
         &config,
         serenity::GuildId::new(GUILD),
-        serenity::ChannelId::new(CATEGORY),
+        Some(serenity::ChannelId::new(CATEGORY)),
         "게임-결정",
         None,
     )
@@ -278,7 +334,10 @@ async fn decision_forum_pg_reuses_existing_and_rechecks_the_cache() {
     d.add(10, serenity::ChannelType::Text, CATEGORY, "decision");
     d.add(11, serenity::ChannelType::Forum, OTHER_CATEGORY, "decision");
     let (db, pool, http) = pg_with(&d).await;
-    let config = DecisionsConfig::default();
+    let config = DecisionsConfig {
+        quiet_categories: vec![CATEGORY.to_string()],
+        ..Default::default()
+    };
     let error = resolve(&pool, &http, &config).await.unwrap_err();
     assert!(matches!(error, ForumError::InventoryUnavailable), "{error}");
 
@@ -306,25 +365,164 @@ async fn decision_forum_pg_reuses_existing_and_rechecks_the_cache() {
         .unwrap()
         .2 = OTHER_CATEGORY;
     d.admin.store(true, SeqCst);
-    let replaced = resolve(&pool, &http, &config).await.unwrap();
-    assert_eq!((replaced.created, d.posts.load(SeqCst)), (true, 1));
-    assert_ne!(replaced.id, 12);
-
-    d.channels.lock().unwrap().retain(|c| c.0 != replaced.id);
+    let error = resolve(&pool, &http, &config).await.unwrap_err();
+    assert!(matches!(error, ForumError::OverrideInvalid(_)));
     d.add(13, serenity::ChannelType::Forum, CATEGORY, "decision");
     d.add(14, serenity::ChannelType::Forum, CATEGORY, "decision");
-    let error = resolve(&pool, &http, &config).await.unwrap_err();
-    assert!(matches!(error, ForumError::Ambiguous(2, _)), "{error}");
-
-    let mut config = DecisionsConfig::default();
+    assert_eq!(d.posts.load(SeqCst), 0);
+    let mut config = DecisionsConfig {
+        quiet_categories: vec![CATEGORY.to_string()],
+        ..Default::default()
+    };
     config
-        .forums_by_category
+        .quiet_forums_by_category
         .insert(CATEGORY.to_string(), "13".into());
     assert_eq!(resolve(&pool, &http, &config).await.unwrap().id, 13);
     config
-        .forums_by_category
+        .quiet_forums_by_category
         .insert(CATEGORY.to_string(), "10".into());
     let error = resolve(&pool, &http, &config).await.unwrap_err();
     assert!(matches!(error, ForumError::OverrideInvalid(_)), "{error}");
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forum_tag_patch_preserves_existing_fields_and_serializes_concurrent_callers() {
+    use axum::routing::get;
+    let original =
+        json!({"id": "1", "name": "keep", "moderated": true, "emoji_id": "99", "emoji_name": null});
+    let value = Arc::new(Mutex::new(
+        json!({"type":15,"flags":0,"available_tags":[original.clone()]}),
+    ));
+    let patches = Arc::new(AtomicUsize::new(0));
+    let get_value = value.clone();
+    let patch_value = value.clone();
+    let patch_counter = patches.clone();
+    let router = Router::new().route(
+        "/api/v10/channels/{id}",
+        get(move || {
+            let value = get_value.lock().unwrap().clone();
+            async move { Json(value) }
+        })
+        .patch(move |Json(mut body): Json<Value>| {
+            let mut value = patch_value.lock().unwrap();
+            patch_counter.fetch_add(1, SeqCst);
+            body["available_tags"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["id"] = json!("2");
+            value["available_tags"] = body["available_tags"].clone();
+            let response = value.clone();
+            async move { Json(response) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = serenity::HttpBuilder::new("test-token")
+        .proxy(proxy)
+        .ratelimiter_disabled(true)
+        .build();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut config = crate::config::Config::default();
+    config.workspaces.insert(
+        "a".into(),
+        crate::config::WorkspaceConfig {
+            name: "new".into(),
+            ..Default::default()
+        },
+    );
+    let forum = serenity::ChannelId::new(20);
+    let (left, right) = tokio::join!(
+        tags::prepare(&pool, &http, forum, &config, Some("a")),
+        tags::prepare(&pool, &http, forum, &config, Some("a")),
+    );
+    assert_eq!(left.unwrap(), Some(2));
+    assert_eq!(right.unwrap(), Some(2));
+    assert_eq!(patches.load(SeqCst), 1);
+    assert_eq!(value.lock().unwrap()["available_tags"][0], original);
+    value.lock().unwrap()["flags"] = json!(serenity::ChannelFlags::REQUIRE_TAG.bits());
+    assert!(matches!(
+        tags::prepare(&pool, &http, forum, &config, None).await,
+        Err(ForumError::RequiresTag)
+    ));
+    assert_eq!(patches.load(SeqCst), 1);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn separate_sources_share_one_root_and_new_channels_keep_publishing_pg() {
+    let d = Discord::default();
+    d.admin.store(true, SeqCst);
+    let guild = serenity::GuildId::new(GUILD);
+    for (category, source) in [(600, 31), (601, 32), (602, 33)] {
+        d.add(category, serenity::ChannelType::Category, 0, "category");
+        d.add(
+            source,
+            serenity::ChannelType::Text,
+            category,
+            if source == 31 { "restricted" } else { "source" },
+        );
+    }
+    d.add(100, serenity::ChannelType::Forum, 600, "decision");
+    d.add(200, serenity::ChannelType::Forum, 0, "existing-root");
+    let (db, pool, http) = pg_with(&d).await;
+    let mut config = DecisionsConfig::default();
+    let id = serenity::ChannelId::new;
+    let first = resolve_publication(&pool, &http, &config, guild, Some(id(600)))
+        .await
+        .unwrap();
+    assert_eq!(d.posts.load(SeqCst), 1);
+    assert!(first.created);
+    assert_ne!(first.id, 100);
+    for category in [Some(id(600)), Some(id(601)), Some(id(602)), None] {
+        assert_eq!(
+            resolve_publication(&pool, &http, &config, guild, category)
+                .await
+                .unwrap()
+                .id,
+            first.id
+        );
+    }
+    d.add(35, serenity::ChannelType::Text, 602, "new-source");
+    assert_eq!(
+        resolve_publication(&pool, &http, &config, guild, Some(id(602)))
+            .await
+            .unwrap()
+            .id,
+        first.id
+    );
+    assert_eq!(d.posts.load(SeqCst), 1);
+    let before = audience::inspect(&http, guild, id(first.id), &config)
+        .await
+        .unwrap();
+    assert_eq!(
+        before
+            .sources
+            .iter()
+            .find(|s| s.channel == 31)
+            .unwrap()
+            .gained_viewers,
+        1
+    );
+    config
+        .root_forums_by_guild
+        .insert(guild.to_string(), "200".into());
+    assert_eq!(
+        resolve_publication(&pool, &http, &config, guild, Some(id(601)))
+            .await
+            .unwrap()
+            .id,
+        200
+    );
+    config.quiet_categories.push("602".into());
+    let quiet = resolve_publication(&pool, &http, &config, guild, Some(id(602)))
+        .await
+        .unwrap();
+    assert_ne!(quiet.id, 200);
+    assert_ne!(quiet.id, first.id);
+    assert_eq!(d.posts.load(SeqCst), 2);
     db.drop().await;
 }

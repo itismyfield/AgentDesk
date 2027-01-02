@@ -8,18 +8,15 @@ import { Button } from "../../kit/free/button-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
 import { plainLine } from "../../lib/plainLine";
 import { randomHex } from "../../lib/randomHex";
-import type { Agent } from "../../types";
 import { SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
-import AgentPersona from "../AgentPersona";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 import { SESSION_KEY, useDeviceSession } from "../common/personalData";
 import { DiscordText } from "../common/DiscordText";
 import { useChildDraftGuard, useReportDraft } from "../../lib/useDraftLeaveGuard";
 import { DiscardEditsDialog } from "../common/DiscardEditsDialog";
 import { Drawer } from "../common/overlay/Drawer";
-import { agentName } from "../home/homeModel";
 import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
-import { DECISIONS_KEY, decisionKey, decisionStatus, refusalText, useDecision } from "./decisionModel";
+import { DECISIONS_KEY, decisionKey, decisionHeading, decisionStatus, refusalText, useDecision } from "./decisionModel";
 
 type Tr = (ko: string, en: string) => string;
 type Answer = { ordinals: number[] } | { text: string; key: string };
@@ -128,7 +125,7 @@ function Opinions({ decision, tr, isKo }: { decision: Decision; tr: Tr; isKo: bo
   );
 }
 
-function DecisionBody({ decision, agent, isKo, tr, report }: { decision: Decision; agent?: Agent; isKo: boolean; tr: Tr; report: (dirty: boolean) => void }) {
+function DecisionBody({ decision, isKo, tr, report }: { decision: Decision; isKo: boolean; tr: Tr; report: (dirty: boolean) => void }) {
   const client = useQueryClient();
   const session = useDeviceSession();
   const [picked, setPicked] = useState<number[]>([]);
@@ -183,10 +180,9 @@ function DecisionBody({ decision, agent, isKo, tr, report }: { decision: Decisio
 
   return (
     <div data-testid="decision-detail" className="grid min-w-0 gap-5 text-[13.5px] leading-[22px] [overflow-wrap:anywhere]">
+      <h2 className={HEADING}>{plainLine(decision.title)}</h2>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-[var(--fg-dim)]">
         <span className="flex min-w-0 items-center gap-2">
-          {agent ? <AgentPersona agent={agent} size={20} /> : null}
-          <span className="min-w-0 truncate">{agent ? agentName(agent, isKo) : decision.agent_id}</span>
           <Cap>{formatRelativeTime(Date.parse(decision.created_at), isKo)}</Cap>
         </span>
         <span className="flex items-center gap-2"><StatusDot tone={status.tone} />{status.label}</span>
@@ -280,10 +276,9 @@ function DecisionBody({ decision, agent, isKo, tr, report }: { decision: Decisio
   );
 }
 
-export function DecisionDrawer({ id, listed, agents, isKo, tr, onClose }: {
+export function DecisionDrawer({ id, listed, isKo, tr, onClose }: {
   id: string | null;
   listed?: Decision;
-  agents: ReadonlyMap<string, Agent>;
   isKo: boolean;
   tr: Tr;
   onClose: () => void;
@@ -292,7 +287,7 @@ export function DecisionDrawer({ id, listed, agents, isKo, tr, onClose }: {
   const query = useDecision(id, listed);
   const missing = refusalReason(query.error) === "decision_not_found";
   const decision = missing ? undefined : query.data ?? listed;
-  const title = decision ? plainLine(decision.title) : tr("결정", "Decision");
+  const title = decision ? decisionHeading(decision) : tr("결정", "Decision");
   return (
     <Drawer open={Boolean(id)} onClose={() => guard.confirmLeave(onClose)} title={title} ariaLabel={title} width="min(560px, 100vw)">
       {query.isError ? (
@@ -304,7 +299,7 @@ export function DecisionDrawer({ id, listed, agents, isKo, tr, onClose }: {
           />
         </div>
       ) : null}
-      {decision ? <DecisionBody key={decision.request_id} decision={decision} agent={agents.get(decision.agent_id)} isKo={isKo} tr={tr} report={guard.report} />
+      {decision ? <DecisionBody key={decision.request_id} decision={decision} isKo={isKo} tr={tr} report={guard.report} />
         : query.isError ? null : <SectionLoading label={tr("결정을 불러오는 중", "Loading the decision")} />}
       <DiscardEditsDialog guard={guard} tr={tr} title={tr("보내지 않은 의견이 있어요.", "Discard your unsent opinion?")} />
     </Drawer>

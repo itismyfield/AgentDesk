@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::chat::decision_forums::resolve_or_create;
+use crate::services::chat::decision_forums::{resolve_publication, tags};
 use crate::services::chat::http::ArchivedPublicPage;
 use crate::services::chat::outbound::bot_http::BotHandles;
 use crate::services::chat::outbound::repost::{send_limited, wire_client};
@@ -22,7 +22,6 @@ use crate::services::chat::{DiscordBotSettings, Error, SharedData, decision_foru
 use crate::services::tui_o::repost::send::AttemptGuard;
 
 pub const BUTTON: &str = "decision:";
-const FORUM_NAME: &str = "decision";
 const CLOCK_SKEW_SECS: i64 = 300;
 
 #[derive(Clone, Copy)]
@@ -68,30 +67,89 @@ impl Audience {
     }
 }
 
-async fn target(http: &Http, request: &RequestRow) -> Result<(GuildId, ChannelId), Error> {
+struct Source {
+    guild: GuildId,
+    category: Option<ChannelId>,
+    channel_id: ChannelId,
+    parent: discord::GuildChannel,
+    private_thread: Option<discord::GuildChannel>,
+}
+
+async fn target(http: &Http, request: &RequestRow) -> Result<Source, Error> {
+    let source: ChannelId = request.target_channel_id.parse()?;
     let logical: ChannelId = request.logical_channel_id.parse()?;
     let unavailable = "decision target category unavailable";
-    let channel = admitted(logical.to_channel(http)).await?;
-    let scope = channel.guild().ok_or(unavailable)?;
-    Ok((scope.guild_id, scope.parent_id.ok_or(unavailable)?))
+    let scope = admitted(source.to_channel(http))
+        .await?
+        .guild()
+        .ok_or(unavailable)?;
+    if scope.id != source {
+        return Err(unavailable.into());
+    }
+    let guild = scope.guild_id;
+    let (parent, private_thread) = match scope.kind {
+        discord::ChannelType::PublicThread
+        | discord::ChannelType::PrivateThread
+        | discord::ChannelType::NewsThread => {
+            let parent = scope.parent_id.ok_or(unavailable)?;
+            if parent != logical && source != logical {
+                return Err(unavailable.into());
+            }
+            let actual = admitted(parent.to_channel(http))
+                .await?
+                .guild()
+                .ok_or(unavailable)?;
+            if actual.id != parent {
+                return Err(unavailable.into());
+            }
+            let private = (scope.kind == discord::ChannelType::PrivateThread).then_some(scope);
+            (actual, private)
+        }
+        _ if logical == source => (scope, None),
+        _ => return Err(unavailable.into()),
+    };
+    if parent.guild_id != guild
+        || !matches!(
+            parent.kind,
+            discord::ChannelType::Text | discord::ChannelType::News | discord::ChannelType::Forum
+        )
+    {
+        return Err(unavailable.into());
+    }
+    Ok(Source {
+        guild,
+        category: parent.parent_id,
+        channel_id: source,
+        parent,
+        private_thread,
+    })
 }
 
-fn config() -> crate::config::decisions::DecisionsConfig {
-    crate::config::snapshot()
-        .map(|c| c.discord.decisions.clone())
-        .unwrap_or_default()
-}
-
-fn category_allows_ping(category: ChannelId, quiet: &[String]) -> bool {
-    !quiet.contains(&category.to_string())
+fn category_is_quiet(category: Option<ChannelId>, quiet: &[String]) -> bool {
+    category.is_some_and(|id| quiet.iter().any(|raw| raw.parse::<u64>() == Ok(id.get())))
 }
 
 pub async fn can_ping(http: &Http, request: &RequestRow) -> bool {
-    let quiet = config().quiet_categories;
-    quiet.is_empty()
-        || target(http, request)
-            .await
-            .is_ok_and(|(_, id)| category_allows_ping(id, &quiet))
+    if request.place == "dm" || request.display.as_ref().is_some_and(|d| d.0.quiet) {
+        return false;
+    }
+    let Some(source) = target(http, request).await.ok() else {
+        return false;
+    };
+    crate::config::snapshot()
+        .is_some_and(|c| !category_is_quiet(source.category, &c.discord.decisions.quiet_categories))
+}
+
+fn allowed_mentions(recipient: Option<UserId>) -> discord::CreateAllowedMentions {
+    discord::CreateAllowedMentions::new()
+        .users(recipient)
+        .replied_user(false)
+}
+
+pub(super) fn quiet_payload(message: &mut Value) {
+    let flags = message["flags"].as_u64().unwrap_or_default();
+    message["flags"] = json!(flags | 4096);
+    message["allowed_mentions"] = json!({"parse":[],"users":[],"roles":[],"replied_user":false});
 }
 
 pub fn mention(user: Option<UserId>) -> String {
@@ -145,35 +203,137 @@ pub async fn publish(
         )
         .await;
     }
-    let (guild, category) = target(&ctx.http, request).await?;
-    let config = config();
+    let source = target(&ctx.http, request).await?;
+    let current = crate::config::snapshot().ok_or("decision config unavailable")?;
+    let config = &current.discord.decisions;
+    let quiet = category_is_quiet(source.category, &config.quiet_categories);
     let command = command(bots)?;
-    let forum =
-        resolve_or_create(pool, &command, &config, guild, category, FORUM_NAME, None).await?;
+    let forum = resolve_publication(pool, &command, config, source.guild, source.category).await?;
+    if let Some(thread) = &source.private_thread {
+        decision_forums::audience::verify_private_thread(
+            &command,
+            source.guild,
+            thread,
+            &source.parent,
+            discord::ChannelId::new(forum.id),
+        )
+        .await?;
+    }
     super::ingress::remember(forum.id);
-    if !requests::begin_publication(pool, id, forum.id, bot, app.get(), &handles).await? {
+    let channel = discord::ChannelId::new(forum.id);
+    let agent = requests::agent_name(Some(&current), &request.agent_id);
+    if !requests::claim_display(
+        pool,
+        id,
+        Some(forum.id),
+        None,
+        (bot, app.get()),
+        &handles,
+        (&agent, quiet),
+    )
+    .await?
+    {
         return Ok(());
     }
-    let title: String = request.title.chars().take(100).collect();
-    let channel = discord::ChannelId::new(forum.id);
-    let recipient = category_allows_ping(category, &config.quiet_categories)
-        .then_some(audience.forum_recipient());
-    let body = |row: &RequestRow| -> Result<Value, Error> {
-        let parts = sections(row, recipient, "게시 준비 중");
-        let mentions = discord::CreateAllowedMentions::new().users(recipient);
-        let message = layout(row, &parts, (&handles, true), mentions)?;
-        Ok(json!({"name": title, "message": message}))
+    let mut claimed = requests::load_place(pool, id, "forum")
+        .await?
+        .ok_or("decision publication unavailable")?;
+    if claimed.project_id != request.project_id
+        || claimed.related_project != request.related_project
+        || !claimed
+            .display
+            .as_ref()
+            .is_some_and(|d| d.0.project_id == claimed.project_id)
+    {
+        requests::settle_publication(
+            pool,
+            id,
+            PublicationOutcome::Rejected("decision_project_changed"),
+        )
+        .await?;
+        return Ok(());
+    }
+    let workspace_changed = claimed.workspace_id != request.workspace_id;
+    let request = &mut claimed;
+    let mut tag = {
+        let c = &current;
+        let node = c
+            .cluster
+            .node_name()
+            .map(|n| crate::services::platform::lasting_node_name(&n))
+            .unwrap_or_default();
+        let parent = (source.parent.id != source.channel_id).then(|| source.parent.id.to_string());
+        let workspace = if request.related_project {
+            request.workspace_id.as_deref()
+        } else {
+            tags::channel_workspace(c, &request.target_channel_id, parent.as_deref(), &node)
+        };
+        let workspace = if workspace_changed { None } else { workspace };
+        match tags::prepare(pool, &command, channel, c, workspace).await {
+            Ok(tag) => tag,
+            Err(_) => {
+                requests::settle_publication(
+                    pool,
+                    id,
+                    PublicationOutcome::Rejected("decision_forum_requires_tag"),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
     };
-    let payload = body(request)?;
-    let posted = post_thread(&ctx.http, channel, &payload, request).await;
-    let posted = if let Some(fallback) = image_fallback(pool, request, &handles, &posted).await? {
-        post_thread(&ctx.http, channel, &body(&fallback)?, &fallback).await
-    } else {
-        posted
+    let title: String = request.title.chars().take(100).collect();
+    let body = |row: &RequestRow, tag: Option<u64>, quiet: bool| -> Result<Value, Error> {
+        let recipient = (!quiet).then_some(audience.forum_recipient());
+        let parts = sections(row, recipient, "게시 준비 중");
+        let mut message = json!(layout(
+            row,
+            &parts,
+            (&handles, true),
+            allowed_mentions(recipient)
+        )?);
+        if quiet {
+            quiet_payload(&mut message);
+        }
+        let mut payload = json!({"name": title, "message": message});
+        if let Some(tag) = tag {
+            payload["applied_tags"] = json!([tag.to_string()]);
+        }
+        Ok(payload)
+    };
+    let posted = loop {
+        let latest = requests::load_place(pool, id, "forum")
+            .await?
+            .ok_or("decision publication unavailable")?;
+        if latest.project_id != request.project_id
+            || latest.related_project != request.related_project
+            || latest.display.as_ref().map(|d| &d.0) != request.display.as_ref().map(|d| &d.0)
+            || latest.lifecycle != Lifecycle::Open
+        {
+            requests::settle_publication(
+                pool,
+                id,
+                PublicationOutcome::Rejected("decision_project_changed"),
+            )
+            .await?;
+            return Ok(());
+        }
+        if latest.workspace_id != request.workspace_id {
+            tag = None;
+        }
+        let posted = post_thread(&ctx.http, channel, &body(request, tag, quiet)?, request).await;
+        if matches!(&posted, Err((Some(400), _, true))) && tag.take().is_some() {
+            continue;
+        }
+        if let Some(fallback) = image_fallback(pool, request, &handles, &posted).await? {
+            *request = fallback;
+            continue;
+        }
+        break posted;
     };
     let outcome = match posted {
         Ok(thread) => receipt(thread.id),
-        Err((status, error)) => match status {
+        Err((status, error, _)) => match status {
             Some(403) => PublicationOutcome::Rejected("decision_post_forbidden"),
             Some(400 | 401 | 404 | 413 | 422) => {
                 PublicationOutcome::Rejected("decision_post_rejected")
@@ -207,20 +367,30 @@ async fn publish_dm(
     };
     let body = |row: &RequestRow| -> Result<Value, Error> {
         let parts = sections(row, None, "게시 준비 중");
-        let message = layout(
-            row,
-            &parts,
-            (handles, true),
-            discord::CreateAllowedMentions::new(),
-        )?;
+        let message = layout(row, &parts, (handles, true), allowed_mentions(None))?;
         Ok(json!(message))
     };
-    let payload = body(request)?;
-    if !requests::claim(pool, id, None, Some(channel.get()), identity, handles).await? {
+    let current = crate::config::snapshot();
+    let agent = requests::agent_name(current.as_deref(), &request.agent_id);
+    if !requests::claim_display(
+        pool,
+        id,
+        None,
+        Some(channel.get()),
+        identity,
+        handles,
+        (&agent, true),
+    )
+    .await?
+    {
         return Ok(());
     }
-    let sent = post_direct(http, channel, &payload, request).await;
-    let sent = if let Some(fallback) = image_fallback(pool, request, handles, &sent).await? {
+    let request = requests::load_place(pool, id, "dm")
+        .await?
+        .ok_or("decision publication unavailable")?;
+    let payload = body(&request)?;
+    let sent = post_direct(http, channel, &payload, &request).await;
+    let sent = if let Some(fallback) = image_fallback(pool, &request, handles, &sent).await? {
         post_direct(http, channel, &body(&fallback)?, &fallback).await
     } else {
         sent
@@ -230,7 +400,7 @@ async fn publish_dm(
             thread_id: channel.get(),
             message_id: message.id.get(),
         },
-        Err((Some(400 | 401 | 403 | 404 | 413 | 422), _)) => {
+        Err((Some(400 | 401 | 403 | 404 | 413 | 422), _, _)) => {
             PublicationOutcome::Rejected("decision_dm_forbidden")
         }
         Err(_) => return Ok(()),
@@ -239,7 +409,13 @@ async fn publish_dm(
     Ok(())
 }
 
-type Posted<'a, T> = BoxFuture<'a, Result<T, (Option<u16>, String)>>;
+type PostError = (Option<u16>, String, bool);
+type Posted<'a, T> = BoxFuture<'a, Result<T, PostError>>;
+
+fn post_error(e: discord::Error) -> PostError {
+    let tag = matches!(&e, discord::Error::Http(discord::http::HttpError::UnsuccessfulRequest(e)) if e.status_code.as_u16() == 400 && e.error.code == 50035 && !e.error.errors.is_empty() && e.error.errors.iter().all(|err| err.path.split('.').next() == Some("applied_tags")));
+    (decision_forums::status(&e), e.to_string(), tag)
+}
 
 fn post_thread<'a>(
     http: &'a Http,
@@ -253,7 +429,7 @@ fn post_thread<'a>(
         }
         admitted(http.create_forum_post(channel, body, None))
             .await
-            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+            .map_err(post_error)
     })
 }
 
@@ -269,7 +445,7 @@ fn post_direct<'a>(
         }
         crate::services::chat::http::post_message(http, ids::channel_id(channel), body)
             .await
-            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+            .map_err(post_error)
     })
 }
 
@@ -277,9 +453,9 @@ async fn image_fallback<T>(
     pool: &PgPool,
     request: &RequestRow,
     handles: &[String],
-    result: &Result<T, (Option<u16>, String)>,
+    result: &Result<T, PostError>,
 ) -> Result<Option<RequestRow>, Error> {
-    if request.images.is_empty() || !matches!(result, Err((Some(400 | 413), _))) {
+    if request.images.is_empty() || !matches!(result, Err((Some(400 | 413), _, false))) {
         return Ok(None);
     }
     let missing: Vec<_> = request
@@ -323,7 +499,7 @@ async fn post_images<T: serde::de::DeserializeOwned>(
     channel_id: discord::ChannelId,
     body: &Value,
     request: &RequestRow,
-) -> Result<T, (Option<u16>, String)> {
+) -> Result<T, PostError> {
     use reqwest::multipart::{Form, Part};
     let route = if request.place == "dm" {
         Route::ChannelMessages { channel_id }
@@ -332,7 +508,7 @@ async fn post_images<T: serde::de::DeserializeOwned>(
     };
     let base = http.proxy.as_deref().unwrap_or("https://discord.com");
     let url = (route.path()).replacen("https://discord.com", base.trim_end_matches('/'), 1);
-    let client = wire_client(http.proxy.is_some()).map_err(|error| (None, error))?;
+    let client = wire_client(http.proxy.is_some()).map_err(|error| (None, error, false))?;
     let build = || {
         let mut form = Form::new().text("payload_json", body.to_string());
         for (index, (image, bytes)) in request.images.iter().zip(&request.uploads).enumerate() {
@@ -356,8 +532,23 @@ async fn post_images<T: serde::de::DeserializeOwned>(
     let post = Request::new(route, LightMethod::Post);
     let guard = AttemptGuard::until(None);
     let sent = send_limited((http, &client), &post, build, &guard, None).await;
-    let sent = sent.map_err(|outcome| (None, format!("{outcome:?}")))?;
-    let refused = |error: reqwest::Error| (error.status().map(|s| s.as_u16()), error.to_string());
+    let sent = sent.map_err(|outcome| (None, format!("{outcome:?}"), false))?;
+    let refused =
+        |error: reqwest::Error| (error.status().map(|s| s.as_u16()), error.to_string(), false);
+    if sent.status().as_u16() == 400 {
+        let detail = sent.json::<Value>().await.ok();
+        let tag = detail.is_some_and(|d| {
+            d["code"] == 50035
+                && d["errors"].as_object().is_some_and(|errors| {
+                    errors.len() == 1 && errors.get("applied_tags").is_some_and(Value::is_object)
+                })
+        });
+        return Err((
+            Some(400),
+            "decision multipart post rejected".to_owned(),
+            tag,
+        ));
+    }
     let sent = sent.error_for_status().map_err(refused)?;
     sent.json().await.map_err(refused)
 }
@@ -583,27 +774,38 @@ async fn render(
     request: &RequestRow,
     recipient: discord::UserId,
 ) -> Result<discord::ChannelId, Error> {
-    let mut sections = sections(request, None, &status(request));
+    let pinged = can_ping(http, request).await.then_some(recipient);
+    let mut redacted;
+    let display = if request
+        .display
+        .as_ref()
+        .is_some_and(|d| d.0.project_id.is_some() && d.0.project_id != request.project_id)
+    {
+        redacted = request.clone();
+        if let Some(snapshot) = &mut redacted.display {
+            snapshot.0.project_name = None;
+            snapshot.0.item_title = None;
+        }
+        &redacted
+    } else {
+        request
+    };
+    let sections = sections(display, pinged, &status(request));
     let dm = request.place == "dm";
     let channel = if dm {
         &request.dm_channel_id
     } else {
         &request.publication.forum_thread_id
     };
-    let prefix = mention(Some(recipient));
     let revision = request.work_digest.as_ref().map(|_| {
         blake3::hash(sections.join("\n").as_bytes())
             .to_hex()
             .to_string()
     });
     if let Some(previous) = request.rendered.as_deref()
-        && previous.strip_prefix(&prefix).unwrap_or(previous)
-            == revision.clone().unwrap_or_else(|| sections.join("\n"))
+        && previous == revision.clone().unwrap_or_else(|| sections.join("\n"))
     {
         return parsed(channel);
-    }
-    if !dm && can_ping(http, request).await {
-        sections[0].insert_str(0, &prefix);
     }
     let thread = if dm {
         parsed(channel)?
@@ -616,7 +818,7 @@ async fn render(
     } else {
         &request.publication.forum_message_id
     })?;
-    let mentions = discord::CreateAllowedMentions::new();
+    let mentions = allowed_mentions(None);
     let controls = (request.button_handles.as_slice(), disabled);
     let mut message = json!(layout(request, &sections, controls, mentions)?);
     message["content"] = Value::Null;
@@ -690,6 +892,72 @@ pub fn recommendation(percent: Option<i16>) -> String {
     percent.map_or_else(|| "추천 확인 불가".into(), |n| format!("추천 {n}%"))
 }
 
+fn neutral_name(name: &str) -> String {
+    let clean: String = name.chars().map(|c| match c {
+        '@' => '＠', '<' => '＜', '>' => '＞', '*' => '∗', '_' => '＿',
+        '`' => '｀', '~' => '～', '|' => '｜', '[' => '［', ']' => '］',
+        '(' => '（', ')' => '）', '#' => '＃', '\\' => '＼',
+        c if c.is_control() || c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}') => ' ',
+        c => c,
+    }).collect();
+    clean.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate_units(value: &str, limit: usize) -> String {
+    let mut left = limit;
+    value
+        .chars()
+        .take_while(|c| {
+            let Some(rest) = left.checked_sub(c.len_utf16()) else {
+                return false;
+            };
+            left = rest;
+            true
+        })
+        .collect()
+}
+
+fn heading(request: &RequestRow, budget: usize) -> Option<String> {
+    let snapshot = &request.display.as_ref()?.0;
+    if snapshot.version != 2 {
+        return None;
+    }
+    let agent = neutral_name(&snapshot.agent_name);
+    let project = snapshot
+        .project_name
+        .as_deref()
+        .map(neutral_name)
+        .filter(|name| !name.is_empty());
+    let item = snapshot
+        .item_title
+        .as_deref()
+        .map(neutral_name)
+        .filter(|name| !name.is_empty());
+    let mut name = if agent.is_empty() {
+        neutral_name(&request.agent_id)
+    } else {
+        agent
+    };
+    if let Some(project) = project {
+        name.push_str(" · ");
+        name.push_str(&project);
+    }
+    if let Some(item) = item {
+        name.push_str(if snapshot.project_name.is_some() {
+            " / "
+        } else {
+            " · "
+        });
+        name.push_str(&item);
+    }
+    let cap = budget.min(512).max(1);
+    Some(if name.encode_utf16().count() > cap {
+        truncate_units(&name, cap.saturating_sub(1)) + "…"
+    } else {
+        name
+    })
+}
+
 fn sections(request: &RequestRow, recipient: Option<UserId>, status: &str) -> Vec<String> {
     let prefix = mention(recipient);
     let context = if request.work_digest.is_some() {
@@ -697,7 +965,12 @@ fn sections(request: &RequestRow, recipient: Option<UserId>, status: &str) -> Ve
     } else {
         request.context.clone()
     };
-    let context = format!("{prefix}**{}**\n{context}", request.title);
+    let context = if request.display.as_ref().is_some_and(|d| d.0.version == 2) {
+        let suffix = recipient.map_or_else(String::new, |id| format!(" <@{id}>"));
+        format!("**{}**{suffix}\n{context}", request.title)
+    } else {
+        format!("{prefix}**{}**\n{context}", request.title)
+    };
     let options = request.options.iter().enumerate().map(|(index, option)| {
         let chance = match (request.multiple, option.recommended) {
             (false, _) if request.work_digest.is_some() => String::new(),
@@ -712,7 +985,11 @@ fn sections(request: &RequestRow, recipient: Option<UserId>, status: &str) -> Ve
             option.detail.trim()
         )
     });
-    let asker = format!("{} · ref={}", request.agent_id, request.request_ref);
+    let asker = if request.display.as_ref().is_some_and(|d| d.0.version == 2) {
+        format!("ref={}", request.request_ref)
+    } else {
+        format!("{} · ref={}", request.agent_id, request.request_ref)
+    };
     let mut parts: Vec<_> = std::iter::once(context)
         .chain(options)
         .map(|section| section.trim().to_owned())
@@ -721,6 +998,17 @@ fn sections(request: &RequestRow, recipient: Option<UserId>, status: &str) -> Ve
         .map(|line| format!("-# {line}\n"))
         .collect();
     let marker = marker(request.request_id);
+    let used: usize = parts.iter().map(|s| s.encode_utf16().count()).sum();
+    if let Some(name) = heading(
+        request,
+        4000usize.saturating_sub(
+            used.saturating_sub(recipient.map_or(0, |id| mention(Some(id)).len()))
+                + marker.len()
+                + 1060,
+        ),
+    ) {
+        parts[0].insert_str(0, &format!("{name}\n"));
+    }
     let used: usize = parts.iter().map(|s| s.encode_utf16().count()).sum();
     let limit = 4000usize.saturating_sub(used + marker.len() + 24);
     if footer.encode_utf16().count() > limit {
@@ -838,14 +1126,54 @@ pub async fn verified_card(
     let Some(raw) = parts[0]["content"].as_str() else {
         return Ok(false);
     };
-    let prefix = mention(Some(owner));
+    let version = request.display.as_ref().map_or(1, |d| d.0.version);
     let expected = sections(request, None, "");
-    let button = &parts[2 + index * 2]["accessory"];
-    Ok(parts.as_array().is_some_and(|a| a.len() == 7)
-        && parts[2]["components"][0]["content"] == expected[1]
-        && parts[4]["components"][0]["content"] == expected[2]
-        && raw.strip_prefix(&prefix).unwrap_or(raw) == expected[0]
-        && button["custom_id"] == request.button_handles[index]
-        && button["disabled"] != true
-        && button["label"] == ["1. 시작", "2. 거절"][index])
+    let heading_ok = match version {
+        1 => raw.strip_prefix(&mention(Some(owner))).unwrap_or(raw) == expected[0],
+        2 => {
+            raw == expected[0]
+                || (!request.display.as_ref().is_some_and(|d| d.0.quiet)
+                    && raw == sections(request, Some(owner), "")[0])
+        }
+        _ => false,
+    };
+    if index > 1 || request.button_handles.len() != 2 || expected.len() != 4 {
+        return Ok(false);
+    }
+    let controls = buttons(request, &request.button_handles, false);
+    if controls.len() != 2 {
+        return Ok(false);
+    }
+    Ok(
+        message["id"].as_str() == request.publication.forum_message_id.as_deref()
+            && message["author"]["id"].as_str() == request.provider_bot_id.as_deref()
+            && message["components"]
+                .as_array()
+                .is_some_and(|a| a.len() == 1)
+            && message["components"][0]["type"] == 17
+            && parts.as_array().is_some_and(|a| a.len() == 7)
+            && [10, 14, 9, 14, 9, 14, 10]
+                .into_iter()
+                .enumerate()
+                .all(|(n, kind)| parts[n]["type"] == kind)
+            && parts[6]["content"]
+                .as_str()
+                .is_some_and(|value| value.ends_with(&marker(request.request_id)))
+            && heading_ok
+            && controls.iter().enumerate().all(|(n, control)| {
+                let part = &parts[2 + n * 2];
+                let button = &part["accessory"];
+                let expected_control = json!(control);
+                part["components"]
+                    .as_array()
+                    .is_some_and(|values| values.len() == 1)
+                    && part["components"][0]["type"] == 10
+                    && part["components"][0]["content"] == expected[n + 1]
+                    && button["type"] == expected_control["type"]
+                    && button["style"] == expected_control["style"]
+                    && button["custom_id"] == request.button_handles[n]
+                    && button["disabled"] != true
+                    && button["label"] == ["1. 시작", "2. 거절"][n]
+            }),
+    )
 }
