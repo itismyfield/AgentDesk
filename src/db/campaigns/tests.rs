@@ -143,6 +143,7 @@ async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconn
             options: &options,
             multiple: false,
             record_only: true,
+            blocking: false,
             expires_at: None,
             campaign_wait: Some(&wait),
             recipient: None,

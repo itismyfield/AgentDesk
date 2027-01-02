@@ -171,7 +171,12 @@ async fn decision_ask_stored_before_record_only_is_still_the_same_request_pg() {
 
     let (same, created, _) = store(&pool, &ask, scope, capability).await.unwrap();
     assert_eq!((same, created), (id, false));
-    for flag in ["record_only", "multiple"] {
+    let mut explicit = body.clone();
+    explicit["blocking"] = json!(false);
+    let explicit: Ask = serde_json::from_value(explicit).unwrap();
+    let (same, created, _) = store(&pool, &explicit, scope, capability).await.unwrap();
+    assert_eq!((same, created), (id, false));
+    for flag in ["record_only", "multiple", "blocking"] {
         let mut changed = body.clone();
         changed[flag] = json!(true);
         let changed: Ask = serde_json::from_value(changed).unwrap();
@@ -1134,7 +1139,7 @@ mod forum {
             bot_http::clients(&rig.registry),
             &ctx.http,
             &finishing,
-            serenity::UserId::new(OWNER),
+            Some(serenity::UserId::new(OWNER)),
         )
         .await
         .unwrap();
@@ -3716,6 +3721,188 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         );
         #[cfg(unix)]
         drop(ready);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blocking_decision_alert_is_once_only_for_an_unanswered_authorized_recipient_pg() {
+        let rig = Rig::with_env_lock().await;
+        let mut config = crate::config::Config::default();
+        config.data.dir = rig._root.path().join("data");
+        config.discord.decisions.quiet_categories = vec![CATEGORY.to_string()];
+        crate::config_live_reload::install(config);
+        rig.allow(&[RECIPIENT]).await;
+        let script = rig._root.path().join("imessage_fixture.py");
+        let receipt = script.with_extension("json");
+        std::fs::write(
+            &script,
+            r#"import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path(__file__).with_suffix(".json").write_text(json.dumps(args))
+sys.exit({"sent": 0, "failed": 1, "uncertain": 3}[args[2]])
+"#,
+        )
+        .unwrap();
+        for (index, (name, blocking, record_only, age, terminal, expected)) in [
+            ("sent", true, false, 11, "", Some(("sent", "delivered"))),
+            ("dm-sent", true, false, 11, "", Some(("sent", "delivered"))),
+            ("ordinary", false, false, 11, "", None),
+            ("record", true, true, 11, "", None),
+            ("early", true, false, 9, "", None),
+            ("old", true, false, 1441, "", None),
+            ("answered", true, false, 11, "answer", None),
+            ("closed", true, false, 11, "close", None),
+            ("expired", true, false, 11, "expire", None),
+            ("failed", true, false, 11, "", Some(("failed", "sender_failed"))),
+            ("uncertain", true, false, 11, "", Some(("uncertain", "delivery_unconfirmed"))),
+            ("missing-map", true, false, 11, "", Some(("failed", "recipient_not_mapped"))),
+            ("delisted", true, false, 11, "", Some(("failed", "recipient_not_allowed"))),
+            ("resolved-after-claim", true, false, 11, "", Some(("skipped", "decision_no_longer_waiting"))),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rig.allow(&[RECIPIENT]).await;
+            let dm = name == "dm-sent";
+            let place = if dm { "dm" } else { "forum" };
+            let recipient = if dm {
+                json!({"dm_only":RECIPIENT.to_string()})
+            } else {
+                json!(RECIPIENT.to_string())
+            };
+            let id = rig
+                .ask_with(json!({
+                    "ref":name,"blocking":blocking,"record_only":record_only,"recipient":recipient
+                }))
+                .await;
+            if index == 0 || dm {
+                worker::publish_now(
+                    &rig.pool,
+                    rig.registry.clone(),
+                    bot_http::clients(&rig.registry).clone(),
+                    id,
+                )
+                .await
+                .unwrap();
+                let mock = rig.mock.lock().unwrap();
+                let initial = if dm {
+                    mock.dm_cards.last().unwrap()
+                } else {
+                    &mock.initial
+                };
+                assert_eq!(initial["allowed_mentions"]["users"], expected_users(false));
+            } else {
+                assert!(
+                    requests::begin_publication(
+                        &rig.pool, id, FORUM, discord_mock::BOT_ID, discord_mock::BOT_ID, &[],
+                    )
+                    .await
+                    .unwrap()
+                );
+                let thread_id = 10_000 + index as u64;
+                assert!(
+                    requests::settle_publication(
+                        &rig.pool,
+                        id,
+                        requests::PublicationOutcome::Disabled {
+                            thread_id,
+                            message_id: thread_id,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                );
+            }
+            let row = rig.read(id).await;
+            assert_eq!(row.blocking, blocking);
+            sqlx::query("UPDATE decision_publications SET started_at=NOW()-make_interval(mins=>$2) WHERE request_id=$1")
+                .bind(id).bind(age).execute(&rig.pool).await.unwrap();
+            match terminal {
+                "answer" => {
+                    store::admit(&rig.pool, &row, (RECIPIENT, store::Source::Dashboard { idempotency_key: None }), None, "의견")
+                        .await.unwrap();
+                }
+                "close" => {
+                    followup::close(&rig.pool, (id, CAPABILITY), "끝")
+                        .await
+                        .unwrap();
+                }
+                "expire" => {
+                    sqlx::query("UPDATE decision_requests SET expires_at=NOW()-INTERVAL '1 second' WHERE request_id=$1")
+                        .bind(id).execute(&rig.pool).await.unwrap();
+                }
+                _ => {}
+            }
+            let due = store::blocking_due(&rig.pool, id, place).await.unwrap();
+            assert_eq!(due, expected.is_some(), "{name}");
+            let body = followup::blocking_payload(&row).unwrap();
+            let expected_link = if dm {
+                format!("배포\nhttps://discord.com/channels/@me/{}/{}",
+                    row.dm_channel_id.as_ref().unwrap(), row.dm_message_id.as_ref().unwrap())
+            } else {
+                format!("배포\nhttps://discord.com/channels/{}/{}/{}",
+                    row.publication.guild_id.as_ref().unwrap(),
+                    row.publication.forum_thread_id.as_ref().unwrap(),
+                    row.publication.forum_message_id.as_ref().unwrap())
+            };
+            assert_eq!(body, expected_link);
+            let claim = || store::claim_blocking(&rig.pool, id, place, "test-body");
+            let (a, b) = crate::test_support::wait::await_within(
+                async { tokio::join!(claim(), claim()) },
+                crate::test_support::wait::WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            let (a, b) = (a.unwrap(), b.unwrap());
+            if let Some(expected) = expected {
+                assert_ne!(a.is_some(), b.is_some(), "{name}");
+                let claim_id = a.or(b).unwrap();
+                if name == "resolved-after-claim" {
+                    followup::close(&rig.pool, (id, CAPABILITY), "끝").await.unwrap();
+                }
+                if name == "delisted" {
+                    rig.allow(&[]).await;
+                }
+                let sends = std::cell::Cell::new(0);
+                let mock_person = if dm { "sent" } else { name };
+                let result = || async {
+                    sends.set(sends.get() + 1);
+                    let people_by_user_id = if name == "missing-map" {
+                        Default::default()
+                    } else {
+                        [(RECIPIENT.to_string(), mock_person.to_owned())].into()
+                    };
+                    let config = crate::config::decisions::BlockingImessage {
+                        script: script.clone(),
+                        people_by_user_id,
+                    };
+                    let recipient = super::super::publication::Audience::of(&rig.shared, &row)
+                        .await
+                        .and_then(|audience| audience.recipient);
+                    followup::send_blocking_imessage(Some(&config), recipient, Some(&body)).await
+                };
+                if receipt.exists() {
+                    std::fs::remove_file(&receipt).unwrap();
+                }
+                followup::dispatch_blocking(&rig.pool, (id, claim_id), place, result)
+                    .await.unwrap();
+                assert_eq!(sends.get(), usize::from(name != "resolved-after-claim"));
+                if ["sent", "failed", "uncertain"].contains(&mock_person) {
+                    let args: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+                    assert_eq!(args, json!(["send", "--person", mock_person, "--text", body]));
+                } else {
+                    assert!(!receipt.exists(), "{name}");
+                }
+                let saved: (String, String) = sqlx::query_as(
+                    "SELECT send_status,send_reason FROM decision_followups WHERE followup_id=$1",
+                ).bind(claim_id).fetch_one(&rig.pool).await.unwrap();
+                assert_eq!((saved.0.as_str(), saved.1.as_str()), expected);
+                assert!(claim().await.unwrap().is_none(), "{name}");
+            } else {
+                assert!(a.is_none() && b.is_none(), "{name}");
+            }
+        }
         rig.close().await;
     }
 

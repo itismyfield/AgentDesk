@@ -100,6 +100,7 @@ impl RoutineStore {
             options: &options,
             multiple: false,
             record_only: true,
+            blocking: false,
             expires_at: Some(ask.expires_at),
             campaign_wait: None,
             recipient,

@@ -1,0 +1,7 @@
+[
+  "not_null_column:decision_requests.blocking",
+  "column:decision_followups.send_status",
+  "column:decision_followups.send_reason",
+  "validated_constraint:public.decision_followups:decision_followups_transport",
+  "index:decision_followups_one_imessage"
+]

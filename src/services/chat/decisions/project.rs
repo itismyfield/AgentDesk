@@ -293,6 +293,7 @@ async fn submit_once(
         Ask {
             agent_id: actor.to_owned(),
             record_only: true,
+            blocking: true,
             request_ref: id.to_string(),
             title: open.item.title.chars().take(100).collect(),
             context: ask.question.clone(),
@@ -393,6 +394,7 @@ fn ask_for_run(
     Ok(Ask {
         agent_id: agent.to_owned(),
         record_only: true,
+        blocking: stage,
         request_ref: id.to_string(),
         title,
         context,
@@ -485,6 +487,7 @@ pub fn conclude(
                     request_ref: id.to_string(),
                     stage_run_id: Some(id),
                     record_only: true,
+                    blocking: true,
                     title: "담당자가 답하지 않은 대기를 풀까요?".into(),
                     context: question.question.chars().take(500).collect(),
                     images: images::empty(),
@@ -605,20 +608,13 @@ pub mod settlement {
                 session_key: Some(&id.to_string()),
             };
             let outbox_id = enqueue_on_tx(tx, message).await?;
-            sqlx::query(
-                "INSERT INTO decision_followups (followup_id, request_id, kind, idempotency_key,
-             body_sha256, reference_message_id, outbox_id, place)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            crate::db::decisions::discussion::store_followup(
+                tx,
+                (id, request),
+                (kind, key),
+                (&digest(body), reference),
+                (outbox_id, &place),
             )
-            .bind(id)
-            .bind(request)
-            .bind(kind)
-            .bind(key)
-            .bind(digest(body))
-            .bind(reference)
-            .bind(outbox_id)
-            .bind(place)
-            .execute(&mut **tx)
             .await?;
         }
         Ok(true)

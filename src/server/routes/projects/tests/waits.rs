@@ -958,6 +958,79 @@ async fn a_person_decides_a_judging_stage_pg() {
 }
 
 #[tokio::test]
+async fn project_blocking_alert_stops_when_the_bound_stage_is_answered_or_cancelled_pg() {
+    use crate::db::decisions::{discussion, requests};
+    let mut world = World::open().await;
+    world.project("code", headless()).await;
+    let cases = ["answered", "cancelled"];
+    for item in cases {
+        world.add("code", item, "초안").await;
+        let ask = json!({"stage":"make", "question":"고르세요", "options":[
+            {"key":"go", "label":"진행", "recommendation_percent":50},
+            {"key":"stop", "label":"중단", "recommendation_percent":50}]});
+        world
+            .site
+            .done("POST", &format!("/projects/code/items/{item}/ask"), ask)
+            .await;
+    }
+    tick_engine(&world, Some(world.bots()))
+        .tick(&world.site.config)
+        .await
+        .unwrap();
+    for item in cases {
+        let run = world.question("code", item).await;
+        let request = world.request(&run).await;
+        assert!(request.blocking && request.record_only);
+        let pool = &world.site.pool;
+        let id = request.request_id;
+        assert!(requests::begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
+        assert!(
+            requests::settle_publication(
+                pool,
+                id,
+                requests::PublicationOutcome::Disabled {
+                    thread_id: id.as_u64_pair().1,
+                    message_id: 1,
+                },
+            )
+            .await
+            .unwrap()
+        );
+        sqlx::query("UPDATE decision_publications SET started_at=NOW()-INTERVAL '11 minutes' WHERE request_id=$1")
+            .bind(id).execute(pool).await.unwrap();
+        assert!(discussion::blocking_due(pool, id, "forum").await.unwrap());
+        let claim = discussion::claim_blocking(pool, id, "forum", "fixture")
+            .await
+            .unwrap();
+        assert!(claim.is_some());
+        if item == "answered" {
+            assert!(matches!(world.choose(&run, "stop").await, Admission::Recorded(_)));
+            tick_engine(&world, Some(world.bots()))
+                .tick(&world.site.config)
+                .await
+                .unwrap();
+        } else {
+            world.site.done(
+                "POST",
+                &format!("/projects/code/items/{item}/actions"),
+                json!({"action":"cancel","reason":"그만"}),
+            ).await;
+        }
+        let mut tx = pool.begin().await.unwrap();
+        assert!(!discussion::lock_blocking(&mut tx, id, "forum").await.unwrap());
+        tx.commit().await.unwrap();
+        assert!(
+            discussion::claim_blocking(pool, id, "forum", "fixture")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!discussion::blocking_due(pool, id, "forum").await.unwrap());
+    }
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
     let mut world = World::open().await;
     world.project("code", headless()).await;

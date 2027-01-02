@@ -48,6 +48,7 @@ pub struct NewRequest<'a> {
     pub options: &'a [OptionRow],
     pub multiple: bool,
     pub record_only: bool,
+    pub blocking: bool,
     pub expires_at: Option<DateTime<Utc>>,
     pub campaign_wait: Option<&'a CampaignWait>,
     pub recipient: Option<&'a str>,
@@ -102,8 +103,8 @@ pub async fn create_on_tx(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
              title, context, record_only, images, uploads, expires_at, campaign_wait,
-             recipient_user_id, stage_run_id, multiple, scope)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+             recipient_user_id, stage_run_id, multiple, scope, blocking)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -125,6 +126,7 @@ pub async fn create_on_tx(
     .bind(new.stage_run_id)
     .bind(new.multiple)
     .bind(new.scope)
+    .bind(new.blocking)
     .execute(&mut **tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -457,6 +459,7 @@ pub struct RequestRow {
     #[serde(skip)]
     pub work_provider: Option<String>,
     pub record_only: bool,
+    pub blocking: bool,
     pub multiple: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -568,7 +571,7 @@ async fn read(
     sqlx::query_as(concat!(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
                 r.target_channel_id, r.request_ref, r.title, COALESCE(w.request_text,r.context) AS context,
-                w.input_digest AS work_digest,w.work_owner,w.work_provider,r.images, r.uploads, r.record_only, r.multiple, r.created_at, r.expires_at,
+                w.input_digest AS work_digest,w.work_owner,w.work_provider,r.images, r.uploads, r.record_only, r.blocking, r.multiple, r.created_at, r.expires_at,
                 r.recipient_user_id AS recipient,
                 r.closed_at, r.conclusion, r.scope, COALESCE($4, q.preferred) AS place, p.dm_channel_id, p.dm_message_id,
                 CASE WHEN $4::TEXT IS NULL THEN q.state ELSE COALESCE(p.state, 'pending') END AS publication,
