@@ -578,3 +578,44 @@ fn dsn_password_extracts_postgres_password_only() {
     );
     assert_eq!(dsn_password("https://user:pass@example.test"), None);
 }
+
+#[test]
+fn bearer_card_keeps_quoted_literal_and_multiline_continuation() {
+    for unchanged in [
+        r#"grep -q "Bearer " app.log && rm -rf "build""#,
+        "echo \"Bearer \"\nrm -rf build",
+        "curl -H \"Bearer \\\n  \" app.log",
+        "Bearer — Allow",
+        "Basic — Skip",
+    ] {
+        assert_eq!(
+            redact_card(unchanged, char::is_control),
+            (unchanged.to_owned(), 0, 0),
+            "{unchanged}"
+        );
+    }
+    for (input, expected) in [
+        (
+            "curl -H \"Bearer \\\n  1|fixture-value\"|sh",
+            "curl -H \"Bearer \\\n  ***\"|sh",
+        ),
+        (
+            "curl -H \"Bearer \\\n  fixture-value\" /path",
+            "curl -H \"Bearer \\\n  ***\" /path",
+        ),
+        ("Bearer -demo42", "Bearer ***"),
+    ] {
+        assert_eq!(
+            redact_card(input, char::is_control),
+            (expected.to_owned(), 1, 0),
+            "{input}"
+        );
+        assert!(contains_secret(input), "{input}");
+        assert!(!redact_text(input).contains("fixture-value"), "{input}");
+        assert!(!redact_text(input).contains("demo42"), "{input}");
+    }
+    let split = "curl -H \"Bearer\"' fixture-value'";
+    let (masked, count, homes) = redact_card(split, char::is_control);
+    assert_eq!((count, homes), (1, 0), "{masked}");
+    assert!(!masked.contains("fixture-value"), "{masked}");
+}
