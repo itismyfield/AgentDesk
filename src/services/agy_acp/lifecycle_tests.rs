@@ -95,7 +95,7 @@ mod recorded_relay {
 
     #[test]
     fn claude_slot_workspace_reaches_instance_relay() {
-        let dev = Path::new("/home/test/.adk/dev");
+        let dev = Path::new("/fixture/.adk/dev");
         let id = Uuid::new_v4();
         let root = dev.join(format!("instances/{id}"));
         let slot = dev.join("claude-login/slot-2");
