@@ -244,6 +244,7 @@ pub async fn catch_up(
             .or(request.publication.forum_message_id.as_ref())
     };
     let mut cursor: discord::MessageId = publication::parsed(&from.cloned())?;
+    let result_reference = dm.then_some(cursor);
     loop {
         let query = discord::GetMessages::new().after(cursor).limit(PAGE);
         let mut page =
@@ -261,7 +262,7 @@ pub async fn catch_up(
         page.sort_unstable_by_key(|message| message.id);
         for message in &page {
             if request.provider_bot_id.as_deref() == Some(message.author.id.to_string().as_str()) {
-                followup::confirm(pool, &posted, message).await?;
+                followup::confirm(pool, &posted, message, result_reference).await?;
             }
             if !dm {
                 record(pool, request, message, audience).await?;
