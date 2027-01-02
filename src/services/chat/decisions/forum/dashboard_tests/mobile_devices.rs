@@ -734,6 +734,21 @@ async fn device_port_opens_seven_addresses_and_only_to_a_connected_signature_pg(
             let read = phone.ask(&port, method, path).await;
             assert_eq!(read.status, 200, "{method} {path}: {}", read.body);
             assert_eq!(read.headers["cache-control"], "private, no-store");
+            if path == "/api/agents?last_talk=1" {
+                assert!(
+                    read.body["agents"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|agent| agent["id"] == "asker"),
+                    "{}",
+                    read.body
+                );
+            } else if path == "/api/agents/asker/turn" {
+                assert_eq!(read.body["agent_id"], "asker", "{}", read.body);
+            } else if path == "/api/agents/asker/transcripts/phone-turn" {
+                assert_eq!(read.body["user_message"], "hello", "{}", read.body);
+            }
             assert_eq!(
                 refused(&phone.ask(&closed, method, path).await),
                 (403, "device_route_not_allowed")
@@ -1082,6 +1097,47 @@ async fn device_message_author_is_the_signed_user_pg() {
         .await
         .unwrap();
 
+    let decision_origin = format!("decision:{}", Uuid::new_v4());
+    let result_origin = format!("decision-result:{}", Uuid::new_v4());
+    for (origin, expected_error) in [
+        (
+            "a2ui:0123456789abcdef0123456789abcdef:r1:0",
+            "origin_id_reserved",
+        ),
+        (
+            "a2ui-retained:0123456789abcdef0123456789abcdef:r1:0",
+            "origin_id_reserved",
+        ),
+        (
+            "a2ui-modal:0123456789abcdef0123456789abcdef:r1:0",
+            "origin_id_reserved",
+        ),
+        ("handoff:1", "origin_id_reserved"),
+        (result_origin.as_str(), "origin_id_reserved"),
+        ("dlg-wake:1", "origin_id_reserved"),
+        ("project-run:test:1", "origin_id_reserved"),
+        ("dlg:1:abc:w", "origin_id_reserved"),
+        (decision_origin.as_str(), "decision_source_not_allowed"),
+    ] {
+        let reply = phone
+            .post_json(
+                &talk,
+                "/api/agents/asker/turn/deliver",
+                &json!({
+                    "text": "reserved origin",
+                    "author_discord_user_id": OWNER.to_string(),
+                    "origin_id": origin,
+                }),
+            )
+            .await;
+        assert_eq!(reply.status, 400, "{origin}: {}", reply.body);
+        assert_eq!(
+            reply.body["error"], expected_error,
+            "{origin}: {}",
+            reply.body
+        );
+    }
+
     for (idx, text) in [(1, "!allowall"), (2, "trust")] {
         let sent = phone
             .post_json(
@@ -1177,18 +1233,34 @@ async fn device_is_never_a_local_operator_pg() {
 
         let mode_path = format!("/api/channels/{CHANNEL}/mode");
         let image_path = format!("/api/decision-inbox/{}/images/0", Uuid::new_v4());
+        let delete_device_path = format!("/api/mobile/v2/devices/{}", Uuid::new_v4());
         for (method, path) in [
             ("GET", "/api/settings"),
+            ("PUT", "/api/settings"),
+            ("PATCH", "/api/settings/config"),
             ("PATCH", "/api/settings/runtime-config"),
             ("GET", "/api/agents/asker"),
+            ("POST", "/api/agents"),
+            ("DELETE", "/api/agents/asker"),
             ("POST", "/api/agents/asker/turn/start"),
             ("POST", mode_path.as_str()),
             ("POST", "/api/decision"),
             ("POST", "/api/decisions"),
             ("GET", "/api/routines"),
+            ("POST", "/api/routines"),
+            ("PATCH", "/api/routines/phone-task"),
+            ("POST", "/api/routines/phone-task/pause"),
+            ("POST", "/api/routines/phone-task/resume"),
+            ("POST", "/api/routines/phone-task/detach"),
+            ("POST", "/api/routines/phone-task/run-now"),
+            ("GET", "/api/cluster/nodes"),
             ("GET", "/api/users"),
             ("GET", "/api/user-session"),
             ("GET", "/api/mobile/v2/device"),
+            ("GET", "/api/mobile/v2/devices"),
+            ("DELETE", delete_device_path.as_str()),
+            ("POST", "/api/mobile/v2/cards/sync"),
+            ("POST", "/api/mobile/v2/cards/any-card/press"),
             ("GET", "/api/mobile/v2/bridge/revocations"),
             ("GET", "/api/automations/inputs"),
             ("GET", image_path.as_str()),
@@ -1201,6 +1273,19 @@ async fn device_is_never_a_local_operator_pg() {
             );
         }
     }
+
+    let (_, manage) = rig.listeners_on(None, "manage", Some(rig.registry.clone()));
+    rig.sql("UPDATE dashboard_users SET role = 'member' WHERE id = 'u_owner'")
+        .await;
+    let non_owner = phone.ask(&manage, "GET", "/api/automations").await;
+    assert_eq!(refused(&non_owner), (403, "owner_required"));
+    rig.sql("UPDATE dashboard_users SET role = 'owner' WHERE id = 'u_owner'")
+        .await;
+    assert_eq!(
+        phone.ask(&manage, "GET", "/api/automations").await.status,
+        200
+    );
+
     rig.close().await;
 }
 
@@ -1235,12 +1320,59 @@ async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
         1
     );
 
+    let audits: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT actor, detail FROM audit_logs
+         WHERE action = 'inject' AND detail->>'channel_id' = $1
+         ORDER BY id",
+    )
+    .bind(CHANNEL.to_string())
+    .fetch_all(&rig.pool)
+    .await
+    .unwrap();
+    assert_eq!(audits.len(), 1, "{audits:?}");
+    assert_eq!(audits[0].0, "api:phone", "{audits:?}");
+    assert!(audits[0].1.get("auth_strength").is_none(), "{audits:?}");
+
+    let second_body = json!({
+        "text": "second from phone",
+        "author_discord_user_id": OWNER.to_string(),
+        "channel_id": CHANNEL.to_string(),
+        "origin_id": "phone-direct-2",
+    });
+    let second = phone
+        .post_json(talk, "/api/agents/asker/turn/deliver", &second_body)
+        .await;
+    assert_eq!(second.status, 200, "{}", second.body);
+    assert_eq!(second.body["delivery"], "queued", "{}", second.body);
+
     let queued_path = format!("/api/channels/{CHANNEL}/queued-inputs");
     let queued = phone.ask(talk, "GET", &queued_path).await;
     assert_eq!(queued.status, 200, "{}", queued.body);
-    assert_eq!(queued.body["count"], 1, "{}", queued.body);
-    assert_eq!(queued.body["inputs"][0]["text"], valid_body["text"]);
+    assert_eq!(queued.body["count"], 2, "{}", queued.body);
+    let inputs = queued.body["inputs"].as_array().unwrap();
+    let first_id = inputs
+        .iter()
+        .find(|item| item["text"] == valid_body["text"])
+        .expect("first queued input missing")["message_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        inputs
+            .iter()
+            .any(|item| item["text"] == second_body["text"]),
+        "{}",
+        queued.body
+    );
     let cancel_path = format!("/api/channels/{CHANNEL}/queued-inputs/cancel");
+    let single_cancel = phone
+        .post_json(talk, &cancel_path, &json!({"message_id": first_id}))
+        .await;
+    assert_eq!(single_cancel.status, 200, "{}", single_cancel.body);
+    let remaining = phone.ask(talk, "GET", &queued_path).await;
+    assert_eq!(remaining.status, 200, "{}", remaining.body);
+    assert_eq!(remaining.body["count"], 1, "{}", remaining.body);
+    assert_eq!(remaining.body["inputs"][0]["text"], second_body["text"]);
     let cancelled = phone.post_json(talk, &cancel_path, &json!({})).await;
     assert_eq!(cancelled.status, 200, "{}", cancelled.body);
     let after_cancel = phone.ask(talk, "GET", &queued_path).await;
@@ -1249,13 +1381,41 @@ async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
 
     end_turn(&rig.shared, CHANNEL).await;
     let clear_path = format!("/api/channels/{CHANNEL}/clear");
+    let move_input = crate::services::turn_orchestrator::native_settlement::MoveInput {
+        source: "other-node".into(),
+        channel: CHANNEL,
+        message: 1,
+        position: 0,
+        count: 1,
+        digest: [0; 32],
+    };
     for forwarded in [
         json!({"reason": "new chat", "discord_actor": OWNER}),
         json!({"reason": "new chat", "idle_family": [CHANNEL]}),
+        json!({"reason": "new chat", "cancel": (1_i64, move_input)}),
     ] {
         let refused_clear = phone.post_json(talk, &clear_path, &forwarded).await;
         assert_eq!(refused_clear.status, 409, "{}", refused_clear.body);
         assert_eq!(refused_clear.body["error"], "unverified forwarded clear");
+    }
+    for internal_reason in ["/node login", "/stop"] {
+        let refused_clear = phone
+            .post_json(
+                talk,
+                &clear_path,
+                &json!({"reason": internal_reason, "provider": "claude"}),
+            )
+            .await;
+        assert_eq!(
+            refused_clear.status, 409,
+            "{internal_reason}: {}",
+            refused_clear.body
+        );
+        assert_eq!(
+            refused_clear.body["error"], "invalid_request",
+            "{internal_reason}: {}",
+            refused_clear.body
+        );
     }
 
     drop(hosted);
@@ -1367,6 +1527,18 @@ fn device_port_opens_talk_and_manage_stages_and_shares_decision_admission_pg() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     runtime.block_on(check_device_stages(&rig));
+    let inject_actors: Vec<String> = runtime.block_on(async {
+        sqlx::query_scalar(
+            "SELECT actor FROM audit_logs
+             WHERE action = 'inject' AND detail->>'channel_id' = $1
+             ORDER BY id",
+        )
+        .bind(CHANNEL.to_string())
+        .fetch_all(&rig.pool)
+        .await
+        .unwrap()
+    });
+    assert_eq!(inject_actors, ["api:phone", "api:phone"]);
     drop(dedupe);
     drop(live);
     runtime.block_on(rig.close());
@@ -1571,6 +1743,19 @@ async fn check_device_stages(rig: &Rig) {
                 .post_json(
                     &manage_port,
                     &select_stranger,
+                    &json!({"option_ordinal": 1})
+                )
+                .await
+        ),
+        (404, "decision_not_found")
+    );
+    let card_token_select = format!("/api/decision-inbox/{}/selection", Uuid::new_v4().simple());
+    assert_eq!(
+        refused(
+            &phone
+                .post_json(
+                    &manage_port,
+                    &card_token_select,
                     &json!({"option_ordinal": 1})
                 )
                 .await

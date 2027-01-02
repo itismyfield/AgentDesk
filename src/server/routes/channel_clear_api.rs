@@ -33,7 +33,9 @@ pub async fn clear_channel(
     if body.reason.trim().is_empty() {
         return Err(refusal(StatusCode::BAD_REQUEST, "reason is required"));
     }
-    if device.is_some() && (body.idle_family.is_some() || body.discord_actor.is_some()) {
+    if device.is_some()
+        && (body.cancel.is_some() || body.idle_family.is_some() || body.discord_actor.is_some())
+    {
         return Err(refusal(StatusCode::CONFLICT, "unverified forwarded clear"));
     }
     let registry = super::channel_registry(&state)?;
