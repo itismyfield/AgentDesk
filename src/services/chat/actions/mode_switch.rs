@@ -204,7 +204,6 @@ impl Data {
         &self,
         channel: ChannelId,
     ) -> futures::future::BoxFuture<'_, Result<bool, Error>> {
-        use crate::services::chat::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::terminal_choice::terminal_open;
         Box::pin(async move {
             let (shared, provider) = (&self.shared, self.provider.as_str());
@@ -215,15 +214,8 @@ impl Data {
                 return Ok(false);
             }
             let id = uuid::Uuid::new_v4().to_string();
-            let (gate, _) = shared.begin_mode_switch(channel, &id, None).await?;
-            let to = (native::Mode::Stream, false);
-            let pool = shared.pg_pool.clone().ok_or("채널 저장소가 없습니다.")?;
-            let settled = async move { settle_move(&pool, channel.get(), None).await };
-            if let Some(switch) = native::admit_with(self, channel, to, settled).await? {
-                let by = (id.as_str(), "/model", "channel-ai");
-                let quiet = |_: String| async { Ok(()) };
-                super::channel_restart::run_switch(self, channel, (switch, Ok(gate)), by, quiet).await?;
-            }
+            let (_gate, _) = shared.begin_mode_switch(channel, &id, None).await?;
+            super::restart_hosted::close_tui(shared, channel).await?;
             Ok(!terminal_open(channel.get(), provider))
         })
     }
@@ -358,10 +350,6 @@ pub(in crate::services::chat) mod native {
         use crate::services::chat::input::{
             HeadlessTurnReservation, start::start_reserved_headless_turn_with_owner,
         };
-        let (wanted, old) = target;
-        if wanted == Mode::Stream && current_mode(&data.provider, channel.get(), old)? != wanted {
-            official_ready(&data.provider, channel.get(), &data.shared.settings).await?;
-        }
         let (shared, token) = (Arc::clone(&data.shared), data.token.clone());
         admit_with(data, channel, target, async move {
             start_reserved_headless_turn_with_owner(
@@ -393,6 +381,9 @@ pub(in crate::services::chat) mod native {
     ) -> Result<Option<Switch>, String> {
         let (shared, provider) = (&data.shared, &data.provider);
         let adopted = ingress::adopt_command(shared, channel).await?;
+        if current_mode(provider, channel.get(), old)? != wanted && wanted == Mode::Stream {
+            official_ready(provider, channel.get(), &shared.settings).await?;
+        }
         let conversation = known_conversation(data, channel).await;
         let fresh = adopted && !old && conversation.is_none();
         if let Some(pool) = shared.pg_pool.as_ref().filter(|_| fresh) {
