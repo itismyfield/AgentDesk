@@ -1786,7 +1786,6 @@ async fn stale_pending_open_route_retires_after_timeout_without_recheck_loop_pg(
 
     let mut payload = output::tests::payload(&f.channel.to_string(), "8093552", &local);
     payload.provider = f.provider.as_str().into();
-    payload.target_instance_id = "remote-worker".into();
     let seeded_at = Instant::now();
     let pending_id = outbox::insert_pending(&pool, &payload, 1, None)
         .await
