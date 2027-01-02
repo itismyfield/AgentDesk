@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::chat::decision_forums::{resolve_publication, tags, verify_destination};
+use crate::services::chat::decision_forums::{resolve_publication, tags};
 use crate::services::chat::http::ArchivedPublicPage;
 use crate::services::chat::outbound::bot_http::BotHandles;
 use crate::services::chat::outbound::repost::{send_limited, wire_client};
@@ -147,39 +147,6 @@ pub fn command(bots: &BotHandles) -> Result<std::sync::Arc<Http>, Error> {
         .map_err(|(_, error)| error.into())
 }
 
-async fn final_destination(
-    pool: &PgPool,
-    (http, command): (&Http, &Http),
-    source: Source,
-    destination: (ChannelId, bool, Option<&str>),
-    request: &RequestRow,
-) -> Result<(), Error> {
-    if target(http, request).await? != source {
-        return Err("decision source changed".into());
-    }
-    let (guild, category, source_channel, _) = source;
-    let config = crate::config::snapshot().ok_or("decision config unavailable")?;
-    verify_destination(
-        pool,
-        command,
-        &config.discord.decisions,
-        guild,
-        category,
-        (
-            source_channel,
-            !request.related_project || request.project_id.is_some(),
-        ),
-        destination,
-    )
-    .await?;
-    if target(http, request).await? != source
-        || !crate::config::snapshot().is_some_and(|latest| std::sync::Arc::ptr_eq(&latest, &config))
-    {
-        return Err("decision source or config changed".into());
-    }
-    Ok(())
-}
-
 pub async fn publish(
     pool: &PgPool,
     bots: &BotHandles,
@@ -222,33 +189,14 @@ pub async fn publish(
         )
         .await;
     }
-    let source = target(&ctx.http, request).await?;
-    let (guild, category, source_channel, parent_channel) = source;
+    let (guild, category, source_channel, parent_channel) = target(&ctx.http, request).await?;
     let current = crate::config::snapshot().ok_or("decision config unavailable")?;
     let config = &current.discord.decisions;
     let quiet = category_is_quiet(category, &config.quiet_categories);
-    let approved_digest = (!quiet)
-        .then(|| {
-            config
-                .root_forums_by_guild
-                .get(&guild.to_string())
-                .map(|root| root.audience_digest.as_str())
-        })
-        .flatten();
     let command = command(bots)?;
-    let forum = resolve_publication(
-        pool,
-        &command,
-        config,
-        guild,
-        category,
-        source_channel,
-        !request.related_project || request.project_id.is_some(),
-    )
-    .await?;
+    let forum = resolve_publication(pool, &command, config, guild, category).await?;
     super::ingress::remember(forum.id);
     let channel = discord::ChannelId::new(forum.id);
-    let destination = (channel, quiet, approved_digest);
     let agent = requests::agent_name(Some(&current), &request.agent_id);
     if !requests::claim_display(
         pool,
@@ -297,19 +245,6 @@ pub async fn publish(
             tags::channel_workspace(c, &request.target_channel_id, parent.as_deref(), &node)
         };
         let workspace = if workspace_changed { None } else { workspace };
-        if workspace.is_some()
-            && final_destination(pool, (&ctx.http, &command), source, destination, request)
-                .await
-                .is_err()
-        {
-            requests::settle_publication(
-                pool,
-                id,
-                PublicationOutcome::Rejected("decision_destination_changed"),
-            )
-            .await?;
-            return Ok(());
-        }
         match tags::prepare(pool, &command, channel, c, workspace).await {
             Ok(tag) => tag,
             Err(_) => {
@@ -350,14 +285,11 @@ pub async fn publish(
             || latest.related_project != request.related_project
             || latest.display.as_ref().map(|d| &d.0) != request.display.as_ref().map(|d| &d.0)
             || latest.lifecycle != Lifecycle::Open
-            || final_destination(pool, (&ctx.http, &command), source, destination, &latest)
-                .await
-                .is_err()
         {
             requests::settle_publication(
                 pool,
                 id,
-                PublicationOutcome::Rejected("decision_destination_changed"),
+                PublicationOutcome::Rejected("decision_project_changed"),
             )
             .await?;
             return Ok(());

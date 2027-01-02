@@ -774,22 +774,6 @@ async fn campaign_decision_takes_the_blocked_node_deadline_and_expires_pg() {
     db.drop().await;
 }
 
-#[test]
-fn decision_display_agent_name_precedence() {
-    let mut config = crate::config::Config::default();
-    config
-        .agents
-        .push(serde_yaml::from_str("id: asker\nname: English\nname_ko: 한글").unwrap());
-    let name = |config: &crate::config::Config| {
-        crate::db::decisions::requests::agent_name(Some(config), "asker")
-    };
-    assert_eq!(name(&config), "한글");
-    config.agents[0].name_ko = Some("   ".into());
-    assert_eq!(name(&config), "English");
-    config.agents[0].name.clear();
-    assert_eq!(name(&config), "asker");
-}
-
 #[tokio::test]
 async fn decision_display_claim_preserves_names_and_hides_private_relations_pg() {
     use crate::db::decisions::{

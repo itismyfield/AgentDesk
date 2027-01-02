@@ -69,7 +69,7 @@ pub async fn store_key(
     let guild_id = guild_id.to_string();
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("decision_forum_store:{guild_id}:{key}"))
+        .bind(format!("decision_forum_store:{guild_id}"))
         .execute(&mut *tx)
         .await?;
     sqlx::query(
@@ -82,6 +82,16 @@ pub async fn store_key(
     .bind(forum_id)
     .execute(&mut *tx)
     .await?;
+    if let Some(id) = forum_id {
+        sqlx::query(
+            "DELETE FROM decision_forums
+             WHERE guild_id = $1 AND category_id = '@old:' || $2 AND forum_id = $2",
+        )
+        .bind(&guild_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query(
         "INSERT INTO decision_forums (guild_id, category_id, forum_name, state, forum_id, error)
          VALUES ($1, $2, $3, $4, $5, $6)
@@ -98,24 +108,4 @@ pub async fn store_key(
     .execute(&mut *tx)
     .await?;
     tx.commit().await
-}
-
-pub async fn published_forums(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT DISTINCT forum_id FROM decision_publications WHERE place='forum' AND forum_id IS NOT NULL").fetch_all(pool).await
-}
-
-pub async fn preserve_publications(
-    pool: &PgPool,
-    guild: u64,
-    ids: &[String],
-    names: &[String],
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO decision_forums (guild_id,category_id,forum_name,state,forum_id)
-         SELECT $1,'@old:' || f.id,f.name,'ready',f.id FROM unnest($2::text[],$3::text[]) AS f(id,name)
-         WHERE EXISTS (SELECT 1 FROM decision_publications p WHERE p.place='forum' AND p.forum_id=f.id)
-           AND NOT EXISTS (SELECT 1 FROM decision_forums d WHERE d.forum_id=f.id)
-         ON CONFLICT DO NOTHING"
-    ).bind(guild.to_string()).bind(ids).bind(names).execute(pool).await?;
-    Ok(())
 }

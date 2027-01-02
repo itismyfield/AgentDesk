@@ -5,7 +5,7 @@ use poise::serenity_prelude as serenity;
 use serenity::{
     ChannelId, ChannelType, GuildChannel, GuildId, Http, Member, PartialGuild, Permissions, RoleId,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(serde::Serialize)]
 pub struct Difference {
@@ -20,10 +20,6 @@ pub struct Difference {
 pub struct Report {
     pub audience_digest: String,
     pub sources: Vec<Difference>,
-    #[serde(skip)]
-    pub(super) channel: GuildChannel,
-    #[serde(skip)]
-    pub(super) forums: (Vec<String>, Vec<String>),
 }
 
 fn access(guild: &PartialGuild, channel: &GuildChannel, member: &Member) -> u8 {
@@ -82,7 +78,6 @@ pub async fn inspect(
     guild_id: GuildId,
     root_id: ChannelId,
     config: &DecisionsConfig,
-    source: Option<(ChannelId, Option<ChannelId>, bool)>,
 ) -> Result<Report, ForumError> {
     let guild = admitted(http.get_guild(guild_id)).await?;
     let me = admitted(http.get_current_user()).await?.id;
@@ -120,7 +115,7 @@ pub async fn inspect(
     {
         return Err(ForumError::AudienceUnverified);
     }
-    usable(root, None)?;
+    usable(root)?;
     let users = members(http, &guild).await?;
     if !users.contains_key(&me.get()) {
         return Err(ForumError::AudienceUnverified);
@@ -139,7 +134,6 @@ pub async fn inspect(
         digest.update(&[*value]);
     }
     let mut sources = Vec::new();
-    let mut safe_channels = BTreeSet::new();
     for (&id, channel) in &channels {
         let category = channel.parent_id;
         if id == root_id
@@ -166,76 +160,10 @@ pub async fn inspect(
             delta.lost_writers += usize::from(from & !to & 4 != 0);
             digest.update(&[from]);
         }
-        if delta.gained_viewers == 0 {
-            safe_channels.insert(id);
-        }
         sources.push(delta);
     }
-    if let Some((source, expected, allow_wider)) = source {
-        let fetch = admitted(http.get_channel(source)).await?;
-        let Some(channel) = fetch.guild() else {
-            return Err(ForumError::AudienceUnverified);
-        };
-        if channel.guild_id != guild_id || channel.id != source {
-            return Err(ForumError::AudienceUnverified);
-        }
-        let thread = matches!(
-            channel.kind,
-            ChannelType::NewsThread | ChannelType::PublicThread | ChannelType::PrivateThread
-        );
-        let base = if thread {
-            channel.parent_id.and_then(|id| channels.get(&id))
-        } else {
-            channels.get(&source)
-        }
-        .ok_or(ForumError::AudienceUnverified)?;
-        if !sources.iter().any(|s| s.channel == base.id.get()) || base.parent_id != expected {
-            return Err(ForumError::AudienceUnverified);
-        }
-        if !allow_wider
-            && (!safe_channels.contains(&base.id)
-                || sources.iter().any(|s| {
-                    s.category == expected.map(ChannelId::get)
-                        && s.gained_viewers > 0
-                        && channels
-                            .get(&ChannelId::new(s.channel))
-                            .is_some_and(|c| c.kind == ChannelType::Forum)
-                }))
-        {
-            return Err(ForumError::AudienceUnverified);
-        }
-        if channel.kind == ChannelType::PrivateThread {
-            if channel.thread_metadata.as_ref().is_none_or(|m| m.locked)
-                || !safe_channels.contains(&base.id)
-            {
-                return Err(ForumError::AudienceUnverified);
-            }
-            let mut participants = BTreeSet::new();
-            for m in admitted(http.get_channel_thread_members(source)).await? {
-                if m.id != source || !users.contains_key(&m.user_id.get()) {
-                    return Err(ForumError::AudienceUnverified);
-                }
-                participants.insert(m.user_id);
-            }
-            for (member, &to) in users.values().zip(&root_users) {
-                if to & 1 != 0
-                    && !participants.contains(&member.user.id)
-                    && !guild.user_permissions_in(base, member).manage_threads()
-                {
-                    return Err(ForumError::AudienceUnverified);
-                }
-            }
-        }
-    }
-    let forums = channels
-        .values()
-        .filter(|c| c.kind == ChannelType::Forum)
-        .map(|c| (c.id.to_string(), c.name.clone()))
-        .unzip();
     Ok(Report {
-        forums,
         audience_digest: digest.finalize().to_hex().to_string(),
         sources,
-        channel: root.clone(),
     })
 }

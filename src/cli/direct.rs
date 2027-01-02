@@ -635,7 +635,6 @@ async fn forum_audience(
         guild,
         forum_id.into(),
         config,
-        None,
     )
     .await
     .map_err(|err| err.to_string())?;

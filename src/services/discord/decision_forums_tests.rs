@@ -46,6 +46,9 @@ fn channel_json(&(id, kind, parent, ref name): &FakeChannel) -> Value {
     channel.guild_id = serenity::GuildId::new(GUILD);
     channel.name = name.clone();
     channel.kind = kind;
+    if name == "existing-root" {
+        channel.position = 5;
+    }
     if name == "restricted" {
         channel
             .permission_overwrites
@@ -383,64 +386,6 @@ async fn decision_forum_pg_reuses_existing_and_rechecks_the_cache() {
     db.drop().await;
 }
 
-#[test]
-fn tag_names_are_normalized_distinct_and_bounded_by_utf16() {
-    let mut config = crate::config::Config::default();
-    for (id, name) in [
-        ("a", " Ｌａｂ "),
-        ("b", "Lab"),
-        ("c", "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀"),
-        ("d", "  "),
-    ] {
-        config.workspaces.insert(
-            id.into(),
-            crate::config::WorkspaceConfig {
-                name: name.into(),
-                ..Default::default()
-            },
-        );
-    }
-    let a = tags::tag_name(&config, "a").unwrap();
-    let b = tags::tag_name(&config, "b").unwrap();
-    let c = tags::tag_name(&config, "c").unwrap();
-    assert_ne!(a, b);
-    assert!(a.starts_with("Lab-") && b.starts_with("Lab-"));
-    assert!(c.encode_utf16().count() <= 20);
-    assert!(tags::tag_name(&config, "d").is_none());
-    assert_eq!(tags::tag_name(&config, "a"), Some(a));
-}
-
-#[test]
-fn tag_channel_mapping_uses_explicit_thread_then_parent_never_unknown() {
-    let mut config = crate::config::Config::default();
-    for id in ["a", "b"] {
-        config.workspaces.insert(
-            id.into(),
-            crate::config::WorkspaceConfig {
-                name: id.into(),
-                ..Default::default()
-            },
-        );
-    }
-    let mapping = &mut config.discord.decisions.workspace_by_channel;
-    mapping.insert("101".into(), "a".into());
-    mapping.insert("102".into(), "b".into());
-    mapping.insert("103".into(), "missing".into());
-    assert_eq!(
-        tags::channel_workspace(&config, "102", Some("101"), ""),
-        Some("b")
-    );
-    assert_eq!(
-        tags::channel_workspace(&config, "104", Some("101"), ""),
-        Some("a")
-    );
-    assert_eq!(
-        tags::channel_workspace(&config, "103", Some("101"), ""),
-        None
-    );
-    assert_eq!(tags::channel_workspace(&config, "105", None, ""), None);
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forum_tag_patch_preserves_existing_fields_and_serializes_concurrent_callers() {
     use axum::routing::get;
@@ -508,8 +453,7 @@ async fn forum_tag_patch_preserves_existing_fields_and_serializes_concurrent_cal
 }
 
 #[tokio::test]
-async fn separate_sources_share_one_approved_root_and_audience_changes_stop_new_posts_pg() {
-    use crate::config::decisions::RootForum;
+async fn separate_sources_share_one_root_and_new_channels_keep_publishing_pg() {
     let d = Discord::default();
     d.admin.store(true, SeqCst);
     let guild = serenity::GuildId::new(GUILD);
@@ -523,16 +467,35 @@ async fn separate_sources_share_one_approved_root_and_audience_changes_stop_new_
         );
     }
     d.add(100, serenity::ChannelType::Forum, 600, "decision");
+    d.add(200, serenity::ChannelType::Forum, 0, "existing-root");
     let (db, pool, http) = pg_with(&d).await;
     let mut config = DecisionsConfig::default();
-    let first = resolve_or_create(&pool, &http, &config, guild, None, "decision", None)
+    let id = serenity::ChannelId::new;
+    let first = resolve_publication(&pool, &http, &config, guild, Some(id(600)))
         .await
         .unwrap();
     assert_eq!(d.posts.load(SeqCst), 1);
     assert!(first.created);
     assert_ne!(first.id, 100);
-    let root = serenity::ChannelId::new(first.id);
-    let before = audience::inspect(&http, guild, root, &config, None)
+    for category in [Some(id(600)), Some(id(601)), Some(id(602)), None] {
+        assert_eq!(
+            resolve_publication(&pool, &http, &config, guild, category)
+                .await
+                .unwrap()
+                .id,
+            first.id
+        );
+    }
+    d.add(35, serenity::ChannelType::Text, 602, "new-source");
+    assert_eq!(
+        resolve_publication(&pool, &http, &config, guild, Some(id(602)))
+            .await
+            .unwrap()
+            .id,
+        first.id
+    );
+    assert_eq!(d.posts.load(SeqCst), 1);
+    let before = audience::inspect(&http, guild, id(first.id), &config)
         .await
         .unwrap();
     assert_eq!(
@@ -544,89 +507,22 @@ async fn separate_sources_share_one_approved_root_and_audience_changes_stop_new_
             .gained_viewers,
         1
     );
-    config.root_forums_by_guild.insert(
-        guild.to_string(),
-        RootForum {
-            forum_id: root.to_string(),
-            audience_digest: "unapproved".into(),
-        },
-    );
-    let id = serenity::ChannelId::new;
-    let first_source = Some(id(600));
-    assert!(
-        resolve_publication(&pool, &http, &config, guild, first_source, id(31), true)
-            .await
-            .is_err()
-    );
     config
         .root_forums_by_guild
-        .get_mut(&guild.to_string())
-        .unwrap()
-        .audience_digest = before.audience_digest;
-    for (category, source) in [(600, 31), (601, 32), (602, 33)] {
-        assert_eq!(
-            resolve_publication(
-                &pool,
-                &http,
-                &config,
-                guild,
-                Some(id(category)),
-                id(source),
-                true
-            )
-            .await
-            .unwrap()
-            .id,
-            root.get()
-        );
-    }
-    assert!(
-        resolve_publication(&pool, &http, &config, guild, first_source, id(31), false)
-            .await
-            .is_err()
-    );
-    d.add(35, serenity::ChannelType::Text, 602, "new-source");
+        .insert(guild.to_string(), "200".into());
     assert_eq!(
-        resolve_publication(&pool, &http, &config, guild, Some(id(602)), id(35), true)
+        resolve_publication(&pool, &http, &config, guild, Some(id(601)))
             .await
             .unwrap()
             .id,
-        root.get()
+        200
     );
-    assert_eq!(d.posts.load(SeqCst), 1);
+    config.quiet_categories.push("602".into());
+    let quiet = resolve_publication(&pool, &http, &config, guild, Some(id(602)))
+        .await
+        .unwrap();
+    assert_ne!(quiet.id, 200);
+    assert_ne!(quiet.id, first.id);
+    assert_eq!(d.posts.load(SeqCst), 2);
     db.drop().await;
-}
-
-#[test]
-fn tag_workspace_fallback_matches_explicit_unique_root_on_the_current_node() {
-    let mut config = crate::config::Config::default();
-    config.agents.push(serde_yaml::from_str(
-        "id: a\nname: A\nchannels:\n  codex: {id: '101', workspace: /workspace/lab/sub}\n  claude: {id: '102', workspace: /workspace/laboratory}\n  agy: {id: '103', workspace: /workspace/lab/../other}\n",
-    ).unwrap());
-    config.workspaces.insert(
-        "lab".into(),
-        crate::config::WorkspaceConfig {
-            name: "Lab".into(),
-            worktree_dirs: [("node".into(), "/workspace/lab".into())]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        tags::channel_workspace(&config, "101", None, "node"),
-        Some("lab")
-    );
-    assert_eq!(tags::channel_workspace(&config, "102", None, "node"), None);
-    assert_eq!(tags::channel_workspace(&config, "103", None, "node"), None);
-    assert_eq!(tags::channel_workspace(&config, "101", None, "other"), None);
-    config.workspaces.insert(
-        "ambiguous".into(),
-        crate::config::WorkspaceConfig {
-            name: "Ambiguous".into(),
-            worktree_dirs: [("node".into(), "/workspace".into())].into_iter().collect(),
-            ..Default::default()
-        },
-    );
-    assert_eq!(tags::channel_workspace(&config, "101", None, "node"), None);
 }

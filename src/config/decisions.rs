@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 #[serde(default)]
 pub struct DecisionsConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub root_forums_by_guild: BTreeMap<String, RootForum>,
+    pub root_forums_by_guild: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub quiet_forums_by_category: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -14,18 +14,10 @@ pub struct DecisionsConfig {
     pub quiet_categories: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
-pub struct RootForum {
-    pub forum_id: String,
-    #[serde(default)]
-    pub audience_digest: String,
-}
-
 impl DecisionsConfig {
     pub fn forum_ids(&self) -> impl Iterator<Item = &String> {
         self.root_forums_by_guild
             .values()
-            .map(|root| &root.forum_id)
             .chain(self.quiet_forums_by_category.values())
     }
 

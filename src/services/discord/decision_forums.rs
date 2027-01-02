@@ -36,164 +36,9 @@ pub async fn resolve_publication(
     config: &DecisionsConfig,
     guild: serenity::GuildId,
     category: Option<serenity::ChannelId>,
-    source: serenity::ChannelId,
-    allow_wider: bool,
 ) -> Result<ResolvedForum, ForumError> {
-    if category.is_some_and(|id| config.is_quiet(id.get())) {
-        let category = category.ok_or(ForumError::Unconfigured)?;
-        let forum = if let Some(raw) = config.quiet_forums_by_category.get(&category.to_string()) {
-            if config
-                .root_forums_by_guild
-                .values()
-                .any(|root| root.forum_id == *raw)
-            {
-                return Err(ForumError::OverrideInvalid(raw.clone()));
-            }
-            verified(http, guild, Some(category), raw).await?
-        } else {
-            registered_category(pool, http, guild, category).await?
-        };
-        return register(pool, guild, Some(category), &forum, false).await;
-    }
-    if let Some(root) = config.root_forums_by_guild.get(&guild.to_string()) {
-        if root.audience_digest.is_empty() {
-            return Err(ForumError::AudienceUnverified);
-        }
-        let id = parse_id(&root.forum_id)?;
-        let lock =
-            PooledAdvisoryLock::acquire(pool, LOCK_NAMESPACE, &format!("{guild}:{ROOT}")).await?;
-        let result = async {
-            let report = audience::inspect(
-                http,
-                guild,
-                id,
-                config,
-                Some((source, category, allow_wider)),
-            )
-            .await?;
-            if report.audience_digest != root.audience_digest {
-                return Err(ForumError::AudienceUnverified);
-            }
-            let result = register(pool, guild, None, &report.channel, false).await?;
-            store::preserve_publications(pool, guild.get(), &report.forums.0, &report.forums.1)
-                .await?;
-            Ok(result)
-        }
-        .await;
-        lock.unlock().await?;
-        return result;
-    }
-    let category = category.ok_or(ForumError::Unconfigured)?;
-    let forum = registered_category(pool, http, guild, category).await?;
-    register(pool, guild, Some(category), &forum, false).await
-}
-
-pub async fn verify_destination(
-    pool: &PgPool,
-    http: &serenity::Http,
-    config: &DecisionsConfig,
-    guild: serenity::GuildId,
-    category: Option<serenity::ChannelId>,
-    (source, allow_wider): (serenity::ChannelId, bool),
-    (forum, was_quiet, digest): (serenity::ChannelId, bool, Option<&str>),
-) -> Result<(), ForumError> {
-    let root = config.root_forums_by_guild.get(&guild.to_string());
-    if !was_quiet && category.is_some_and(|id| config.is_quiet(id.get())) {
-        return Err(ForumError::AudienceUnverified);
-    }
-    if !was_quiet && let Some(slot) = root {
-        if Some(slot.audience_digest.as_str()) != digest
-            || digest == Some("")
-            || parse_id(&slot.forum_id)? != forum
-        {
-            return Err(ForumError::AudienceUnverified);
-        }
-        let report = audience::inspect(
-            http,
-            guild,
-            forum,
-            config,
-            Some((source, category, allow_wider)),
-        )
-        .await?;
-        if report.audience_digest != slot.audience_digest {
-            return Err(ForumError::AudienceUnverified);
-        }
-        return Ok(());
-    }
-    if digest.is_some() {
-        return Err(ForumError::AudienceUnverified);
-    }
-    let category = category.ok_or(ForumError::Unconfigured)?;
-    let registered = store::load(pool, guild.get(), category.get())
-        .await?
-        .map(|r| r.state);
-    if registered != Some(ForumState::Ready(forum.to_string())) {
-        return Err(ForumError::AudienceUnverified);
-    }
-    if was_quiet {
-        return verify_pinned_quiet(http, config, guild, Some(category), forum).await;
-    }
-    verified(http, guild, Some(category), &forum.to_string()).await?;
-    Ok(())
-}
-
-async fn verify_pinned_quiet(
-    http: &serenity::Http,
-    config: &DecisionsConfig,
-    guild: serenity::GuildId,
-    category: Option<serenity::ChannelId>,
-    forum: serenity::ChannelId,
-) -> Result<(), ForumError> {
-    let category = category.ok_or(ForumError::Unconfigured)?;
-    let raw = forum.to_string();
-    if config
-        .root_forums_by_guild
-        .values()
-        .any(|root| root.forum_id == raw)
-        || config
-            .quiet_forums_by_category
-            .get(&category.to_string())
-            .is_some_and(|current| current != &raw)
-    {
-        return Err(ForumError::OverrideInvalid(raw));
-    }
-    verified(http, guild, Some(category), &raw).await?;
-    Ok(())
-}
-
-async fn registered_category(
-    pool: &PgPool,
-    http: &serenity::Http,
-    guild: serenity::GuildId,
-    category: serenity::ChannelId,
-) -> Result<serenity::GuildChannel, ForumError> {
-    if let Some(row) = store::load(pool, guild.get(), category.get()).await? {
-        return match row.state {
-            ForumState::Ready(id) => verified(http, guild, Some(category), &id).await,
-            _ => Err(ForumError::Unconfigured),
-        };
-    }
-    let prior: std::collections::HashSet<_> =
-        store::published_forums(pool).await?.into_iter().collect();
-    if prior.is_empty() || !sees_every_channel(http, guild).await? {
-        return Err(ForumError::Unconfigured);
-    }
-    let mut channels = admitted(http.get_channels(guild))
-        .await?
-        .into_iter()
-        .filter(|ch| {
-            ch.guild_id == guild
-                && ch.parent_id == Some(category)
-                && ch.kind == serenity::ChannelType::Forum
-                && prior.contains(&ch.id.to_string())
-        });
-    let forum = channels.next().ok_or(ForumError::Unconfigured)?;
-    if channels.next().is_some() {
-        return Err(ForumError::Unconfigured);
-    }
-    usable(&forum, Some(category))?;
-    Ok(forum)
+    let destination = category.filter(|id| config.is_quiet(id.get()));
+    resolve_or_create(pool, http, config, guild, destination, "decision", None).await
 }
 
 fn parse_id(raw: &str) -> Result<serenity::ChannelId, ForumError> {
@@ -251,13 +96,16 @@ async fn resolve_locked(
     topic: Option<&str>,
 ) -> Result<ResolvedForum, ForumError> {
     let key = key(category);
-    let root = config.root_forums_by_guild.get(&guild.to_string());
     let configured = match category {
-        None => root.map(|entry| &entry.forum_id),
+        None => config.root_forums_by_guild.get(&guild.to_string()),
         Some(_) => config.quiet_forums_by_category.get(&key),
     };
     if let Some(raw) = configured {
-        if category.is_some() && root.is_some_and(|entry| entry.forum_id == *raw) {
+        let overlaps = match category {
+            None => config.quiet_forums_by_category.values().any(|id| id == raw),
+            Some(_) => config.root_forums_by_guild.values().any(|id| id == raw),
+        };
+        if overlaps {
             return Err(ForumError::OverrideInvalid(raw.clone()));
         }
         let forum = verified(http, guild, category, raw).await?;
@@ -278,9 +126,6 @@ async fn resolve_locked(
         }
     }
     let name = pending_name.as_deref().unwrap_or(name);
-    if category.is_none() && !sees_every_channel(http, guild).await? {
-        return Err(ForumError::InventoryUnavailable);
-    }
     let found: Vec<_> = admitted(http.get_channels(guild))
         .await?
         .into_iter()
@@ -293,7 +138,7 @@ async fn resolve_locked(
         .collect();
     match found.as_slice() {
         [forum] => {
-            usable(forum, category)?;
+            usable(forum)?;
             return register(pool, guild, category, forum, false).await;
         }
         [] => {}
@@ -302,7 +147,7 @@ async fn resolve_locked(
     if pending_name.is_some() {
         return Err(ForumError::CreateUnknown);
     }
-    if category.is_some() && !sees_every_channel(http, guild).await? {
+    if !sees_every_channel(http, guild).await? {
         return Err(ForumError::InventoryUnavailable);
     }
     store::store_key(
@@ -336,7 +181,7 @@ async fn resolve_locked(
             {
                 return Err(ForumError::CreateUnknown);
             }
-            usable(&forum, category)?;
+            usable(&forum)?;
             register(pool, guild, category, &forum, true).await
         }
         Err(error) if matches!(status(&error), Some(400 | 401 | 403)) => {
@@ -372,7 +217,7 @@ async fn verified(
                 && channel.kind == serenity::ChannelType::Forum
                 && channel.parent_id == category =>
         {
-            usable(&channel, category)?;
+            usable(&channel)?;
             Ok(channel)
         }
         Err(error) if status(&error) != Some(404) => Err(error.into()),

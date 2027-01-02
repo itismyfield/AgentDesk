@@ -28,21 +28,13 @@ pub enum ForumError {
     AudienceUnverified,
     #[error("the forum requires a tag; a decision must also be publishable without a tag")]
     RequiresTag,
-    #[error("there is no approved server forum or previously registered forum for this source")]
-    Unconfigured,
     #[error("discord: {0}")]
     Discord(#[from] serenity::Error),
     #[error("storage: {0}")]
     Storage(#[from] sqlx::Error),
 }
 
-pub(super) fn usable(
-    channel: &serenity::GuildChannel,
-    category: Option<serenity::ChannelId>,
-) -> Result<(), ForumError> {
-    if category.is_none() && channel.position != 0 {
-        return Err(ForumError::OverrideInvalid(channel.id.to_string()));
-    }
+pub(super) fn usable(channel: &serenity::GuildChannel) -> Result<(), ForumError> {
     if channel.flags.contains(serenity::ChannelFlags::REQUIRE_TAG) {
         return Err(ForumError::RequiresTag);
     }

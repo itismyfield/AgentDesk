@@ -215,6 +215,7 @@ mod forum {
     const CHANNEL: u64 = 8_211_400_001;
     const CHILD: u64 = 8_211_400_002;
     const FORUM: u64 = 711;
+    const QUIET_FORUM: u64 = 712;
     const OWNER: u64 = 100;
     const STRANGER: u64 = 101;
     const DM: u64 = 909;
@@ -250,8 +251,7 @@ mod forum {
         forbid_post: bool,
         refuse_image_post: Option<StatusCode>,
         refuse_tag_post: bool,
-        move_after_tag_failure: bool,
-        source_moved: bool,
+        posted_forum: Option<u64>,
         applied_tags: Vec<Value>,
         refused_images: Vec<Value>,
         partial_archive: bool,
@@ -275,17 +275,18 @@ mod forum {
     fn channel_json(id: u64, forum: &Forum) -> Value {
         use serenity::ChannelType::{Forum as ForumKind, PublicThread, Text};
         let (kind, parent) = match id {
-            CHANNEL => (Text, CATEGORY + u64::from(forum.source_moved)),
-            CHILD => (PublicThread, CHANNEL),
-            FORUM => (ForumKind, CATEGORY),
-            _ => (PublicThread, FORUM),
+            CHANNEL => (Text, Some(CATEGORY)),
+            CHILD => (PublicThread, Some(CHANNEL)),
+            FORUM => (ForumKind, None),
+            QUIET_FORUM => (ForumKind, Some(CATEGORY)),
+            _ => (PublicThread, Some(forum.posted_forum.unwrap_or(FORUM))),
         };
         let mut channel = serenity::GuildChannel::default();
         channel.id = serenity::ChannelId::new(id);
         channel.guild_id = serenity::GuildId::new(GUILD);
         channel.name = forum.name.unwrap_or("decision").into();
         channel.kind = kind;
-        channel.parent_id = Some(serenity::ChannelId::new(parent));
+        channel.parent_id = parent.map(serenity::ChannelId::new);
         channel.owner_id = Some(serenity::UserId::new(discord_mock::BOT_ID));
         let mut channel = serde_json::to_value(channel).unwrap();
         if kind == ForumKind {
@@ -315,7 +316,11 @@ mod forum {
         (status, Json(json!({"message": "refused", "code": 0}))).into_response()
     }
 
-    async fn create_post(State(mock): State<Mock>, form: axum::body::Bytes) -> Response {
+    async fn create_post(
+        State(mock): State<Mock>,
+        Path(forum_id): Path<u64>,
+        form: axum::body::Bytes,
+    ) -> Response {
         let wire = form.to_vec();
         let form = String::from_utf8_lossy(&form);
         let form = form
@@ -331,7 +336,6 @@ mod forum {
         forum.post_attempts.push(std::time::Instant::now());
         forum.applied_tags.push(body["applied_tags"].clone());
         if body["applied_tags"].is_array() && std::mem::take(&mut forum.refuse_tag_post) {
-            forum.source_moved = forum.move_after_tag_failure;
             return (StatusCode::BAD_REQUEST, Json(json!({"message":"Invalid Form Body", "code":50035,
                 "errors":{"applied_tags":{"0":{"_errors":[{"code":"INVALID_TAG","message":"Unknown tag"}]}}}
             }))).into_response();
@@ -355,6 +359,7 @@ mod forum {
         forum.wire = wire;
         forum.initial = body["message"].clone();
         forum.posts += 1;
+        forum.posted_forum = Some(forum_id);
         forum.thread = Some(800);
         forum.starter = body["message"].clone();
         let content = body["message"]["content"]
@@ -609,21 +614,16 @@ mod forum {
             .execute(&pool)
             .await
             .unwrap();
-            crate::db::decision_forums::store(
-                &pool,
-                GUILD,
-                CATEGORY,
-                "decision",
-                &crate::db::decision_forums::ForumState::Ready(FORUM.to_string()),
-            )
-            .await
-            .unwrap();
             let mock = Mock::default();
             let app = Router::new()
                 .route(
                     "/api/v10/guilds/{g}/channels",
                     get(async |State(mock): State<Mock>| {
-                        Json(json!([channel_json(FORUM, &mock.lock().unwrap())]))
+                        let forum = mock.lock().unwrap();
+                        Json(json!([
+                            channel_json(FORUM, &forum),
+                            channel_json(QUIET_FORUM, &forum)
+                        ]))
                     }),
                 )
                 .route("/api/v10/guilds/{g}/threads/active", get(threads))
@@ -647,10 +647,7 @@ mod forum {
                         Json(json!({"threads": [], "members": [], "has_more": partial}))
                     }),
                 )
-                .route(
-                    &format!("/api/v10/channels/{FORUM}/threads"),
-                    post(create_post),
-                )
+                .route("/api/v10/channels/{id}/threads", post(create_post))
                 .route("/api/v10/channels/{id}/messages", get(history).post(send))
                 .route(
                     "/api/v10/channels/{id}/messages/{message}",
@@ -1545,12 +1542,15 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let rig = Rig::new().await;
         let name = "게임-결정";
         rig.mock.lock().unwrap().name = Some(name);
-        crate::db::decision_forums::store(
+        let http = super::super::publication::command(bot_http::clients(&rig.registry)).unwrap();
+        chat::decision_forums::resolve_or_create(
             &rig.pool,
-            GUILD,
-            CATEGORY,
+            &http,
+            &Default::default(),
+            serenity::GuildId::new(GUILD),
+            None,
             name,
-            &crate::db::decision_forums::ForumState::Ready(FORUM.to_string()),
+            None,
         )
         .await
         .unwrap();
@@ -3569,7 +3569,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 module_path!()
             );
             let (_, name) = name.split_once("::").unwrap();
-            for case in ["quiet", "thread", "moved", "default", "other"] {
+            for case in ["quiet", "thread", "default", "other"] {
                 let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
                 child
                     .env(PROBE, case)
@@ -3594,17 +3594,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             ),
             "quiet" => (
                 CHANNEL,
-                json!({"quiet_categories": [CATEGORY.to_string()], "quiet_forums_by_category": {(CATEGORY.to_string()): FORUM.to_string()}}),
+                json!({"quiet_categories": [CATEGORY.to_string()]}),
                 true,
-            ),
-            "moved" => (
-                CHILD,
-                json!({"workspace_by_channel": {(CHANNEL.to_string()): "w"}}),
-                false,
             ),
             "thread" => (
                 CHILD,
-                json!({"quiet_categories": [CATEGORY.to_string()], "quiet_forums_by_category": {(CATEGORY.to_string()): FORUM.to_string()}, "workspace_by_channel": {(CHANNEL.to_string()): "w"}}),
+                json!({"quiet_categories": [CATEGORY.to_string()], "quiet_forums_by_category": {(CATEGORY.to_string()): QUIET_FORUM.to_string()}, "workspace_by_channel": {(CHANNEL.to_string()): "w"}}),
                 true,
             ),
             _ => unreachable!(),
@@ -3613,7 +3608,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let mut config = crate::config::Config::default();
         config.data.dir = rig._root.path().join("data");
         config.discord.decisions = serde_json::from_value(configured.clone()).unwrap();
-        if matches!(case.as_str(), "thread" | "moved") {
+        if case == "thread" {
             config.workspaces.insert(
                 "w".into(),
                 crate::domain::pipeline::WorkspaceConfig {
@@ -3621,9 +3616,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                     ..Default::default()
                 },
             );
-            let mut mock = rig.mock.lock().unwrap();
-            mock.refuse_tag_post = true;
-            mock.move_after_tag_failure = case == "moved";
+            rig.mock.lock().unwrap().refuse_tag_post = true;
         }
         let serialized = json!(config.discord.decisions);
         crate::config_live_reload::install(config);
@@ -3641,16 +3634,6 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         rig.allow(&[RECIPIENT, LISTED]).await;
         let named = json!({"recipient": RECIPIENT.to_string(), "target": {"channel_id": target.to_string()}});
         let (status, asked) = rig.post_ask(named).await;
-        if case == "moved" {
-            assert_eq!(status, StatusCode::BAD_GATEWAY, "{asked}");
-            {
-                let forum = rig.mock.lock().unwrap();
-                assert_eq!(forum.applied_tags, [json!(["1001"])]);
-                assert_eq!(forum.posts, 0);
-            }
-            rig.close().await;
-            return;
-        }
         assert_eq!(status, StatusCode::CREATED, "{asked}");
         let id: Uuid = asked["request_id"].as_str().unwrap().parse().unwrap();
         let initial = rig.mock.lock().unwrap().initial.clone();
@@ -3678,6 +3661,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let stored = rig.read(id).await;
         assert_eq!(stored.logical_channel_id, CHANNEL.to_string());
         assert_eq!(stored.target_channel_id, target.to_string());
+        assert_eq!(
+            stored.publication.forum_id,
+            Some((if quiet { QUIET_FORUM } else { FORUM }).to_string())
+        );
 
         rig.age_publication().await;
         rig.sweep().await;
