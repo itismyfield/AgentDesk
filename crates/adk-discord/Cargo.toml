@@ -12,7 +12,7 @@ path = "../../src/adk_discord_lib.rs"
 workspace = true
 
 [features]
-test-support = ["adk-chat/test-support", "adk-engine/test-support", "adk-runtime/test-support", "dep:adk-test-support", "dep:reqwest", "dep:tempfile"]
+test-support = ["adk-chat/test-support", "adk-engine/test-support", "adk-runtime/test-support", "dep:adk-test-support", "dep:tempfile"]
 
 [dependencies]
 adk-chat = { path = "../adk-chat" }
@@ -31,7 +31,7 @@ futures = "0.3"
 poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
 rand = "0.8"
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query", "multipart"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "native_tls_backend"] }

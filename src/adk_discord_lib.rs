@@ -122,3 +122,15 @@ pub mod discord_fixture {
         make_shared_data_for_tests_with_ports(pg_pool, shutdown_remaining, RUNTIME_PORTS)
     }
 }
+
+#[path = "services/discord/read_adapter.rs"]
+pub mod read_adapter;
+
+#[path = "services/discord/handoff_adapter.rs"]
+pub mod handoff_adapter;
+
+#[path = "services/discord/mailbox_adapter.rs"]
+pub mod mailbox_adapter;
+
+#[path = "services/discord/cli_adapter.rs"]
+pub mod cli_adapter;

@@ -572,6 +572,48 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             })
             self.assertEqual(set(sdk_declarations(root)), set())
 
+    def test_completed_top_level_discord_boundaries_reject_sdk_and_api(self) -> None:
+        with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
+            from audit_maintainability.checks.module_layers import sdk_declarations
+
+        runtime = "crates/adk-runtime/src/lib.rs"
+        engine = "crates/adk-engine/src/lib.rs"
+        route = "src/server/routes/discord.rs"
+        handoff = "src/server/routes/desktop_handoff/card.rs"
+        mailbox = "src/server/outbox_actionable_delivery/routing_notice.rs"
+        direct = "src/cli/direct.rs"
+        channel = "src/cli/discord_channel_create.rs"
+        sdk = "use poise::serenity_prelude::Http;\n"
+        url = 'const BASE: &str = "https://discord.com/api/v10";\n'
+        rejected = {
+            runtime: sdk,
+            engine: url,
+            route: sdk,
+            handoff: url,
+            mailbox: "use serenity::Http;\n",
+            direct: sdk,
+            channel: url,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+                "src/lib.rs": sdk + url,
+                "src/services/discord/read_adapter.rs": sdk + url,
+            }
+            for name in ("adk-runtime", "adk-engine"):
+                files[f"crates/{name}/Cargo.toml"] = (
+                    f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
+                )
+            self.write(root, {**files, **rejected})
+            got = list(sdk_declarations(root))
+            self.assertEqual({file for file, _ in got}, set(rejected), got)
+            self.write(root, {
+                file: '#[cfg(test)] mod tests { ' + text + ' }\n'
+                for file, text in rejected.items()
+            })
+            self.assertEqual(list(sdk_declarations(root)), [])
+
     def test_raw_discord_http_outside_discord_crate_is_rejected(self) -> None:
         source = (
             "pub async fn probe() {\n"

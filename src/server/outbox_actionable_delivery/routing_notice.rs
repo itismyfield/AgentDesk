@@ -1,3 +1,4 @@
+use adk_discord::mailbox_adapter::{MailboxDisplay, reply_bot_identity};
 use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
@@ -130,9 +131,8 @@ async fn pull_line(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
     display: &adk_runtime::services::remote_agent_mailbox::PullDisplay,
-    http: std::sync::Arc<poise::serenity_prelude::Http>,
+    bot: &MailboxDisplay,
 ) -> Result<(), (&'static str, String)> {
-    use crate::services::chat::outbound::{ports, send_gate};
     use adk_runtime::services::remote_agent_mailbox::{
         PICKED_UP, PULL_RECEIPT, destination, remember_pull_receipt,
     };
@@ -162,16 +162,9 @@ async fn pull_line(
             if owner.started.is_none() {
                 checkpoint(pool, row, 0, None).await?;
             }
-            let message = send_gate::mailbox_receipt(
-                http,
-                (display.channel, display.bot),
-                &content,
-                &nonce,
-                owner.started,
-                None,
-                Some(display.origin),
-            )
-            .await?;
+            let message = bot
+                .receipt(&content, &nonce, owner.started, None, Some(display.origin))
+                .await?;
             checkpoint(pool, row, 0, Some(&message)).await?;
         }
         return Ok(());
@@ -179,15 +172,7 @@ async fn pull_line(
     let message = if let Some(message) = owner.confirmed.first() {
         message.clone()
     } else if let Some(started) = owner.started {
-        let Ok(message) = send_gate::mailbox_seen_receipt(
-            &http,
-            (display.channel, display.bot),
-            &content,
-            &nonce,
-            started,
-        )
-        .await
-        else {
+        let Ok(message) = bot.seen(&content, &nonce, started).await else {
             return Ok(());
         };
         remember_pull_receipt(pool, display.request_id, *receipt, &message)
@@ -204,12 +189,12 @@ async fn pull_line(
     else {
         return Ok(());
     };
-    let (channel, message) = (display.channel.into(), message.into());
+    let message = message.into();
     if display.state == "progress" {
         let changed = crate::domain::outbound::alert_origin::mailbox_content(PICKED_UP, &nonce);
-        let _ = ports::revise_post(http, channel, message, &changed).await;
+        let _ = bot.revise(message, &changed).await;
     } else {
-        let _ = ports::discard_post(http, channel, message).await;
+        let _ = bot.discard(message).await;
     }
     Ok(())
 }
@@ -220,10 +205,7 @@ async fn refresh_pull_display(
     row: &PendingMessageOutboxRow,
     owner: &adk_runtime::services::remote_agent_mailbox::Destination,
 ) -> Result<bool, (&'static str, String)> {
-    use crate::services::chat::{
-        marks::{TurnViewState, reaction_set::apply_remote_mailbox_mark},
-        outbound::{bot_http, send_gate},
-    };
+    use crate::services::chat::marks::TurnViewState;
     use adk_runtime::services::remote_agent_mailbox::{finish_pull_display, lock_pull_display};
     let Some((tx, display)) = lock_pull_display(pool, row.id).await.map_err(retryable)? else {
         return Ok(false);
@@ -241,27 +223,21 @@ async fn refresh_pull_display(
         if (owner.channel, owner.guild, owner.bot) != target
             || owner.request_id != Some(display.request_id)
             || owner.publication.is_some()
-            || bot_http::clients(registry)
-                .reply_bot_identity(binding.reply_bot.as_deref())
-                .await
-                .map_err(retryable)?
-                != Some(display.bot)
         {
             return Err((
                 "422 Unprocessable Entity",
                 "mailbox display bot mismatch".into(),
             ));
         }
-        let http = send_gate::resolve_original_bot_http(registry, target, true).await?;
+        let bot = MailboxDisplay::resolve(registry, target, binding.reply_bot.as_deref()).await?;
         let state = match display.state.as_str() {
             "registered" => TurnViewState::Queued,
             "progress" => TurnViewState::Pending,
             "final" => TurnViewState::Completed,
             _ => TurnViewState::Failed,
         };
-        let mark =
-            apply_remote_mailbox_mark(&http, display.channel.into(), display.origin.into(), state);
-        let line = pull_line(pool, row, &display, http.clone());
+        let mark = bot.mark(display.origin, state);
+        let line = pull_line(pool, row, &display, &bot);
         let (_, line) = tokio::join!(mark, line);
         line
     };
@@ -278,7 +254,6 @@ pub(super) async fn deliver_owned(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> Result<(String, String), (&'static str, String)> {
-    use crate::services::chat::outbound::send_gate;
     use adk_runtime::services::remote_agent_mailbox::{Error, destination};
     let refused = |reason: &str| ("422 Unprocessable Entity", reason.to_owned());
     let mut owner = match destination(pool, row.id, &row.content).await {
@@ -313,7 +288,6 @@ pub(super) async fn deliver_owned(
         tracing::warn!("remote mailbox status display unavailable");
     }
     let target = (owner.channel, owner.guild, owner.bot);
-    let recipient = (owner.channel, owner.bot);
     if let Some(scope) = &owner.publication {
         use crate::config::remote_agents::{binding, publication};
         if publication(scope).map(|p| (p.channel_id, p.guild_id, p.reply_bot_user_id))
@@ -322,11 +296,7 @@ pub(super) async fn deliver_owned(
             return Err(refused("publication destination mismatch"));
         }
         let name = binding(owner.channel).and_then(|b| b.reply_bot.as_deref());
-        if crate::services::chat::outbound::bot_http::clients(registry)
-            .reply_bot_identity(name)
-            .await
-            .map_err(retryable)?
-            != Some(owner.bot)
+        if reply_bot_identity(registry, name).await? != Some(owner.bot)
         {
             return Err(refused("publication bot identity mismatch"));
         }
@@ -335,9 +305,7 @@ pub(super) async fn deliver_owned(
     let (title, _) = notice(row).unzip();
     let title = title.as_deref().filter(|_| parts.len() == 1);
     for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
-        let http =
-            send_gate::resolve_original_bot_http(registry, target, owner.publication.is_some())
-                .await?;
+        let bot = MailboxDisplay::open(registry, target, owner.publication.is_some()).await?;
         let nonce = format!("{}{index}", owner.nonce);
         let content = crate::domain::outbound::alert_origin::mailbox_content(part, &nonce);
         let started = owner.started.take();
@@ -346,7 +314,7 @@ pub(super) async fn deliver_owned(
         }
         let message = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            send_gate::mailbox_receipt(http, recipient, &content, &nonce, started, title, None),
+            bot.receipt(&content, &nonce, started, title, None),
         )
         .await
         .map_err(retryable)??;

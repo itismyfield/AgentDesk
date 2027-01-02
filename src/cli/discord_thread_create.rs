@@ -501,7 +501,7 @@ mod tests {
                 .build();
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let result = await_within(
-                super::super::discord_thread_archive::archive(
+                adk_discord::cli_adapter::archive(
                     &http,
                     "300",
                     expect_parent,

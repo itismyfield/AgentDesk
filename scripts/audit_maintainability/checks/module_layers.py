@@ -657,6 +657,7 @@ def sdk_declarations(repo):
     yield from _common_input_reaches(repo)
     yield from _common_card_reaches(repo)
     yield from _common_outbound_reaches(repo)
+    yield from _top_level_discord_effects(repo)
 
 
 def _written_paths(tokens):
@@ -665,6 +666,38 @@ def _written_paths(tokens):
     for tree in USE_TREE.finditer(text):
         paths.update("::".join(name for name, _ in path) for path in _use_paths(text, *tree.span("tree")))
     return paths
+
+
+def _top_level_discord_effects(repo):
+    sources = {repo / name for name in (
+        "src/cli/direct.rs",
+        "src/cli/discord_channel_create.rs",
+        "src/cli/discord_thread_archive.rs",
+        "src/server/routes/discord.rs",
+        "src/server/routes/desktop_handoff/card.rs",
+        "src/server/outbox_actionable_delivery/routing_notice.rs",
+    )}
+    for name, (manifest, root) in workspace_lib_roots(repo).items():
+        if name in {"adk-runtime", "adk-engine"}:
+            sources.update(walk(root, repo, production=True, manifest_dir=manifest.parent).reached)
+    for source in sorted(sources):
+        if not source.is_file() or is_test_rs(source):
+            continue
+        relative = source.relative_to(repo).as_posix()
+        raw = read_text(source)
+        if not any(word in raw for word in ("serenity", "poise", "discord.com/api")):
+            continue
+        tokens = production_tokens(source) or []
+        paths = _written_paths(tokens)
+        for forbidden in ("serenity", "poise", "serenity_prelude"):
+            if any(f"::{forbidden}::" in f"::{path}::" for path in paths):
+                yield relative, f"Discord SDK outside adapter: `{forbidden}`"
+        urls = [token.value for token in tokens
+                if token.kind == "string" and "discord.com/api" in token.value]
+        if relative == "src/services/discord_http.rs" and "https://discord.com/api/v10" in urls:
+            urls.remove("https://discord.com/api/v10")
+        if urls:
+            yield relative, "Discord REST URL outside adapter"
 
 
 def _mounts_adapter(tokens, source_pattern):

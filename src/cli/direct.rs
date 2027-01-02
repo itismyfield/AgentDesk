@@ -357,25 +357,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     })
 }
 
-async fn command_http_for_cli(
-    state: &AppState,
-) -> Result<Arc<poise::serenity_prelude::Http>, String> {
-    let registry = state
-        .health_registry
-        .as_ref()
-        .ok_or_else(|| "Discord health registry not available".to_string())?;
-    crate::services::chat::outbound::bot_http::clients(&registry)
-        .utility_bot(crate::domain::bot_role::UtilityBotRole::Command)
-        .client()
-        .http
-        .clone()
-        .ok_or_else(|| "command bot HTTP not initialized (missing command token?)".to_string())
-}
-
-fn resolve_guild_id(
-    state: &AppState,
-    override_guild_id: Option<&str>,
-) -> Result<poise::serenity_prelude::GuildId, String> {
+fn resolve_guild_id(state: &AppState, override_guild_id: Option<&str>) -> Result<u64, String> {
     let raw = override_guild_id
         .or_else(|| {
             state
@@ -384,9 +366,7 @@ fn resolve_guild_id(
                 .effective_guild_id(&state.config.discord)
         })
         .ok_or_else(|| "guild id not configured; pass --guild-id".to_string())?;
-    raw.parse::<u64>()
-        .map(poise::serenity_prelude::GuildId::new)
-        .map_err(|err| format!("invalid guild id {raw:?}: {err}"))
+    adk_discord::cli_adapter::parse_guild_id(raw)
 }
 
 #[cfg(test)]
@@ -409,14 +389,14 @@ mod guild_tests {
                 health_registry: None,
                 cluster_instance_id: None,
             };
-            assert_eq!(resolve_guild_id(&state, None).unwrap().get(), 222);
-            assert_eq!(resolve_guild_id(&state, Some("333")).unwrap().get(), 333);
+            assert_eq!(resolve_guild_id(&state, None).unwrap(), 222);
+            assert_eq!(resolve_guild_id(&state, Some("333")).unwrap(), 333);
             let config = Arc::make_mut(&mut state.config);
             config.onboarding.guild_id = None;
             config.discord.guild_id = None;
             assert!(resolve_guild_id(&state, None).is_err());
             Arc::make_mut(&mut state.config).discord.guild_id = Some("444".into());
-            assert_eq!(resolve_guild_id(&state, None).unwrap().get(), 444);
+            assert_eq!(resolve_guild_id(&state, None).unwrap(), 444);
         }
     }
 
@@ -655,68 +635,24 @@ async fn create_discord_channel(
     topic: Option<&str>,
     guild_id_override: Option<&str>,
 ) -> Result<(), String> {
-    use poise::serenity_prelude as serenity;
-    let http = command_http_for_cli(state).await?;
+    use adk_discord::cli_adapter;
+    let http = cli_adapter::command_http(state.health_registry.as_deref())?;
     let guild_id = resolve_guild_id(state, guild_id_override)?;
-    if kind == Some(super::discord_channel_create::ChannelKind::Forum) {
-        let forum = super::discord_channel_create::create_forum(
-            state,
+    let result = if kind == Some(super::discord_channel_create::ChannelKind::Forum) {
+        cli_adapter::create_forum(
+            state.pg_pool.as_ref(),
+            &state.config.discord.decisions,
             &http,
             guild_id,
             name,
             category_id,
             topic,
-        );
-        print_json(&forum.await?);
-        return Ok(());
-    }
-
-    let category = category_id
-        .map(|raw| {
-            raw.parse::<u64>()
-                .map(serenity::ChannelId::new)
-                .map_err(|err| format!("invalid category id {raw:?}: {err}"))
-        })
-        .transpose()?;
-    let (channel_kind, kind_name, create_name) = if kind.is_none() {
-        (serenity::ChannelType::Category, "category", "category")
+        )
+        .await?
     } else {
-        (serenity::ChannelType::Text, "text", "channel")
+        cli_adapter::create_channel(&http, guild_id, name, kind.is_none(), category_id, topic)
+            .await?
     };
-    let existing = guild_id
-        .channels(&*http)
-        .await
-        .map_err(|err| format!("list channels for guild {guild_id}: {err}"))?;
-    let (id, channel, created) = if let Some((id, channel)) =
-        existing.into_iter().find(|(_, channel)| {
-            channel.kind == channel_kind
-                && channel.name == name
-                && (kind.is_none() || channel.parent_id == category)
-        }) {
-        (id, channel, false)
-    } else {
-        let mut builder = serenity::builder::CreateChannel::new(name).kind(channel_kind);
-        if let Some(category) = category {
-            builder = builder.category(category);
-        }
-        if let Some(topic) = topic {
-            builder = builder.topic(topic);
-        }
-        let channel = guild_id
-            .create_channel(&*http, builder)
-            .await
-            .map_err(|err| format!("create {create_name} {name:?}: {err}"))?;
-        (channel.id, channel, true)
-    };
-    let mut result = json!({
-        "id": id.get().to_string(),
-        "name": channel.name,
-        "kind": kind_name,
-    });
-    if kind.is_some() {
-        result["category_id"] = json!(category.map(|c| c.get().to_string()));
-    }
-    result["created"] = json!(created);
     print_json(&result);
     Ok(())
 }
@@ -726,41 +662,16 @@ async fn update_channel_topic(state: &AppState, id: u64, topic: &str) -> Result<
         return Err("channel topic must not be empty".into());
     }
     let guild = resolve_guild_id(state, None)?;
-    let http = command_http_for_cli(state).await?;
-    let channel = poise::serenity_prelude::ChannelId::new(id);
-    let read = || async {
-        http.get_channel(channel)
-            .await
-            .map_err(|err| err.to_string())?
-            .guild()
-            .filter(|c| c.guild_id == guild && c.id == channel)
-            .ok_or_else(|| "channel outside configured guild".to_string())
-    };
-    let current = read().await?;
-    if !state
-        .config
-        .remote_agents
-        .bindings
-        .iter()
-        .any(|binding| binding.channel_id == id)
-        && crate::services::chat::settings::direct_role_binding(
-            crate::domain::ids::ChannelId::new(id),
-            Some(&current.name),
-        )
-        .is_none()
-    {
-        return Err("channel not registered".into());
-    }
-    http.edit_channel(channel, &json!({"topic": topic}), None)
-        .await
-        .map_err(|err| err.to_string())?;
-    let updated = read().await?;
-    if updated.topic.as_deref().unwrap_or_default() != topic {
-        return Err("channel topic verification failed".into());
-    }
-    print_json(
-        &json!({"id": id.to_string(), "name": current.name, "previous_topic": current.topic, "topic": updated.topic}),
-    );
+    let http = adk_discord::cli_adapter::command_http(state.health_registry.as_deref())?;
+    let updated = adk_discord::cli_adapter::update_channel_topic(
+        &http,
+        guild,
+        id,
+        topic,
+        &state.config.remote_agents,
+    )
+    .await?;
+    print_json(&updated);
     Ok(())
 }
 
@@ -772,7 +683,7 @@ pub(crate) async fn cmd_discord_thread_create(
     auto_archive_minutes: u16,
 ) -> Result<(), String> {
     let state = build_app_state(true).await?;
-    let http = command_http_for_cli(&state).await?;
+    let http = adk_discord::cli_adapter::command_http(state.health_registry.as_deref())?;
     let result = super::discord_thread_create::create(
         &http,
         parent_channel_id,
@@ -792,8 +703,8 @@ pub(crate) async fn cmd_discord_thread_archive(
     remove_owner: bool,
 ) -> Result<(), String> {
     let state = build_app_state(true).await?;
-    let http = command_http_for_cli(&state).await?;
-    let result = super::discord_thread_archive::archive(
+    let http = adk_discord::cli_adapter::command_http(state.health_registry.as_deref())?;
+    let result = adk_discord::cli_adapter::archive(
         &http,
         thread,
         expect_parent,
