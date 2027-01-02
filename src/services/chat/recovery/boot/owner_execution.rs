@@ -116,6 +116,11 @@ pub(crate) async fn read_switch_mode(
         .map_err(execution::ReadError::temporary)
 }
 
+pub(super) fn read_limit(pool: Option<&sqlx::PgPool>) -> tokio::sync::Semaphore {
+    let limit = pool.map_or(1, |pool| pool.options().get_max_connections() / 2);
+    tokio::sync::Semaphore::new(limit.clamp(1, 8) as usize)
+}
+
 pub async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
@@ -123,13 +128,14 @@ pub async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     let Some(channels) = local_channels(&snapshot, provider) else {
         return;
     };
-    prepare_channels(snapshot, provider, pool, channels).await;
+    prepare_channels(snapshot, provider, pool, channels, &read_limit(pool)).await;
 }
 
 pub(super) async fn prepare_queued(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     queued: &std::collections::HashSet<ChannelId>,
+    reads: &tokio::sync::Semaphore,
 ) {
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
@@ -139,7 +145,7 @@ pub(super) async fn prepare_queued(
         .map(|id| id.get())
         .filter(|&id| snapshot.execution_for(id, provider.as_str()).is_none())
         .collect();
-    prepare_channels(snapshot, provider, pool, channels).await;
+    prepare_channels(snapshot, provider, pool, channels, reads).await;
 }
 
 async fn prepare_channels(
@@ -147,16 +153,17 @@ async fn prepare_channels(
     provider: &ProviderKind,
     pool: Option<&sqlx::PgPool>,
     channels: Vec<u64>,
+    reads: &tokio::sync::Semaphore,
 ) {
     if channels.is_empty() {
         return;
     }
     let local = super::instance::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
     let local = &local;
-    let limit = pool.map_or(1, |pool| pool.options().get_max_connections() / 2);
     let snapshot = &snapshot;
     let read = |channel| async move {
         let guard = snapshot.lock_execution_refresh(channel).await;
+        let _read = reads.acquire().await;
         let result = match (pool, local) {
             (Some(pool), Ok(local)) => {
                 let read = execution::read_observation(pool, provider.as_str(), channel, local);
@@ -175,10 +182,9 @@ async fn prepare_channels(
         };
         (channel, result, guard)
     };
-    let mut reads = futures::stream::iter(channels)
-        .map(read)
-        .buffer_unordered(limit.clamp(1, 8) as usize);
-    while let Some((channel, result, _guard)) = reads.next().await {
+    let mut reading: futures::stream::FuturesUnordered<_> =
+        channels.into_iter().map(read).collect();
+    while let Some((channel, result, _guard)) = reading.next().await {
         if let Err(error) = &result {
             record_hold(provider.as_str(), channel);
             if error.remote_owner.is_none() {
