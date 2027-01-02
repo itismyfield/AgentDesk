@@ -125,10 +125,25 @@ function EntryDetail({ entry, isKo, tr, guard, onDone }: { entry: CalendarEntry;
   const edit = useRef<HTMLButtonElement>(null);
   const restore = useRef(false);
   useLayoutEffect(() => {
-    if (!editing && restore.current) {
+    if (editing || !restore.current) return;
+    const button = edit.current;
+    if (!button) {
       restore.current = false;
-      edit.current?.focus({ preventScroll: true });
+      return;
     }
+    const focus = () => {
+      if (!restore.current || !button.isConnected) return true;
+      if (document.querySelector("dialog[open]")) return false;
+      restore.current = false;
+      button.focus({ preventScroll: true });
+      return true;
+    };
+    if (focus()) return;
+    const observer = new MutationObserver(() => {
+      if (focus()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+    return () => observer.disconnect();
   }, [editing]);
   const finishEditing = () => { restore.current = true; setEditing(false); };
   const [asking, setAsking] = useState(false);
