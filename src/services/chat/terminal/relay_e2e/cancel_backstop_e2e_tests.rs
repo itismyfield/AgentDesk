@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::discord_mock::USER_ID;
 use super::stop_command_catch_up_e2e::{queued_ids, recent_snowflake_base};
-use super::{RelayE2eHarness, wait_until};
+use super::{GatewayEvent, RelayE2eHarness, wait_until};
 use crate::config::test_env_lock::acquire_shared_test_env_lock;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::queue_dispatch::kickoff::install_owner_race_pause;
@@ -48,12 +48,11 @@ fn run_scenario(scenario: impl std::future::Future<Output = ()>) {
         .block_on(scenario);
 }
 
-#[test]
-fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
-    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(concat!(
-        module_path!(),
-        "::a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it"
-    )) {
+pub fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it(
+    receive: GatewayEvent,
+    test_name: &str,
+) {
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(test_name) {
         return;
     }
     run_scenario(async {
@@ -75,7 +74,7 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
         let base = recent_snowflake_base();
         let (active, queued) = (base | 41, base | 42);
         h.hold_turn(active).await;
-        h.deliver_user_message(queued, Q).await.unwrap();
+        h.deliver_user_message(queued, Q, receive).await.unwrap();
         assert_eq!(queued_ids(&h).await, vec![queued]);
         let persisted = h.durable_queue();
         assert_eq!(persisted.len(), 1);

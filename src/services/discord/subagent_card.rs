@@ -260,11 +260,11 @@ pub(super) mod fixtures {
     }
 }
 
-pub(super) fn is_output_thread(channel: ChannelId) -> bool {
+pub fn is_output_thread(channel: ChannelId) -> bool {
     CARDS.contains_key(&MessageId::new(channel.get()))
 }
 
-pub(super) async fn has_output_starter(
+pub async fn has_output_starter(
     http: &Arc<serenity::Http>,
     pool: Option<&sqlx::PgPool>,
     bot: serenity::UserId,

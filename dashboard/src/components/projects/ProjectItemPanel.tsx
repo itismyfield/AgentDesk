@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { isMissing, type Project, type ProjectItem, type TaskState } from "../../api/projects";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
+import { Button } from "../../kit/free/button-clean";
 import { formatDurationMs } from "../../lib/formatDuration";
 import { plainLine } from "../../lib/plainLine";
 import { AgentDetailSection, SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
@@ -14,7 +15,8 @@ import { decisionPath } from "../decisions/decisionModel";
 import { ItemProgress } from "./ProjectBoard";
 import { ProjectRunEvidence, stageThread, Thread } from "./ProjectRunEvidence";
 import { useProjectItem } from "./projectQueries";
-import { itemNumber, itemState, nextStep, leadLine, pendingText, personWait, projectPath, readableBody, stageName, stageState, type Tr } from "./projectView";
+import { hasStoppedRun, itemNumber, itemState, nextStep, leadLine, pendingText, personWait, projectPath, readableBody, stageName, stageState, type Tr } from "./projectView";
+import { useProjectChange } from "./useProjectChange";
 
 const FACTS = "m-0 grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 text-[13px] leading-5";
 const LINK = "text-[var(--accent-fg)] hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center";
@@ -28,10 +30,31 @@ function OutLink({ href, children }: { href: string; children: ReactNode }) {
   return <a href={href} target="_blank" rel="noopener noreferrer" className={LINK}>{children}<ExternalLink size={12} aria-hidden className="ml-1 inline shrink-0" /></a>;
 }
 
-export function ProjectItemPanel({ project, id, listed, today, language, tr }: { project: Project; id: string; listed?: ProjectItem; today: string; language: string; tr: Tr }) {
+export function ProjectItemPanel({
+  project,
+  id,
+  listed,
+  today,
+  language,
+  tr,
+  connected = true,
+  online = true,
+  locked = false,
+}: {
+  project: Project;
+  id: string;
+  listed?: ProjectItem;
+  today: string;
+  language: string;
+  tr: Tr;
+  connected?: boolean;
+  online?: boolean;
+  locked?: boolean;
+}) {
   const query = useProjectItem(project.id, id);
   const roster = useWorkspaceAgents();
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const { run, busy, message, dialog } = useProjectChange({ project, itemId: id, online, locked, tr });
   const missing = isMissing(query.error);
   const behind = query.data && listed && listed.revision > query.data.revision;
   const detail = missing || behind ? undefined : query.data;
@@ -59,7 +82,29 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
     return thread && (stage.state === "started" || stage.state === "consumed") ? [{ stage, thread }] : [];
   });
   const passed = stages.filter(({ state }) => state === "passed" || state === "skipped").length;
-  const tasks = project.controls?.tasks ?? [];
+  const controls = project.status !== "archived" ? project.controls : undefined;
+  const tasks = controls?.tasks ?? [];
+  const task = tasks.find((entry) => entry.id === item.id);
+  const canAct = Boolean(controls && task && item.status === "failed");
+  const stoppedRun = hasStoppedRun(detail);
+  const showRetry = Boolean(task?.retryable || stoppedRun);
+  const actionBlocked = locked || busy || Boolean(controls?.edit_denied);
+  const actionHint = !connected || !online
+    ? { alert: true, text: tr("연결이 끊겼어요. 다시 연결한 뒤 변경할 수 있어요.", "Disconnected. Reconnect to make changes.") }
+    : locked
+      ? { alert: false, text: tr("최신 상태를 확인하기 전까지 변경을 잠갔어요.", "Changes are locked until the latest state is confirmed.") }
+      : controls?.edit_denied
+        ? { alert: false, text: tr("세션과 실행이 모두 끝난 뒤 취소하거나 다시 시도할 수 있어요.", "Wait for all sessions and runs to settle before retrying or cancelling.") }
+        : task?.retryable
+          ? { alert: false, text: tr("재시도 준비 뒤 프로젝트 제어에서 재개를 누르면 다시 시작해요.", "After preparing a retry, resume from Project controls to start again.") }
+          : stoppedRun
+            ? {
+                alert: false,
+                text: project.control === "running"
+                  ? tr("프로젝트 제어에서 먼저 멈춘 뒤 재시도 준비를 누를 수 있어요.", "Stop the project in Project controls first to unlock Prepare retry.")
+                  : tr("프로젝트가 멈춘 뒤 재시도 준비를 누를 수 있어요.", "Prepare retry unlocks once the project stops."),
+              }
+            : { alert: false, text: tr("취소하면 끝남으로 옮겨지고 확인 필요에서 내려가요.", "Cancelling moves this item to Done and clears Needs attention.") };
   const children = detail?.children.map((child) => {
     const { status, phases } = tasks.find((task) => task.id === child.id) ?? {
       status: child.status,
@@ -100,6 +145,23 @@ export function ProjectItemPanel({ project, id, listed, today, language, tr }: {
           <Fact label={decision ? tr("물음", "Question") : tr("이유", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting?.text ?? pendingText(item.pending!, tr))}</Fact>
         ) : null}
       </dl>
+      {canAct && task ? (
+        <div data-testid="item-actions" className="grid min-w-0 gap-2 rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-2)] p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="destructive" disabled={actionBlocked} onClick={() => run({ kind: "cancel", task })}>
+              {tr("일감 취소", "Cancel item")}
+            </Button>
+            {showRetry ? (
+              <Button size="sm" variant="secondary" disabled={actionBlocked || !task.retryable} onClick={() => run({ kind: "reopen", task })}>
+                {tr("재시도 준비", "Prepare retry")}
+              </Button>
+            ) : null}
+          </div>
+          <p role={actionHint.alert ? "alert" : undefined} className="m-0 text-[12.5px] leading-5 text-[var(--fg-muted)]">{actionHint.text}</p>
+        </div>
+      ) : null}
+      {message ? <p role="status" className="m-0 text-[13px] leading-5 text-[var(--fg-dim)]">{message}</p> : null}
+      {dialog}
       <dl className={FACTS}>
         {agent ? <Fact label={tr("담당", "Assignee")}><span className="inline-flex min-w-0 items-center gap-2"><AgentPersona agent={agent} size={20} />{localeName(language, agent)}</span></Fact> : null}
         {needs.length ? (

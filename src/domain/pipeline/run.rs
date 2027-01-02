@@ -258,6 +258,11 @@ impl Executor {
 }
 
 impl Run {
+    pub fn failure_limit(&self) -> bool {
+        self.kind == Kind::Limit
+            && matches!(&self.input.ask, Some(ask) if ask.targets.is_none() && ask.caps.is_empty())
+    }
+
     pub fn at(&self, stage: &str, key: &str) -> bool {
         self.stage_id == stage && self.instance_key == key
     }

@@ -65,6 +65,28 @@ pub fn create_git_worktree(
     Ok((wt_path, branch))
 }
 
+pub fn create_thread_worktree(
+    repo: &str,
+    channel: &str,
+    provider: &str,
+) -> Result<Option<(String, String)>, String> {
+    let result = create_git_worktree(repo, channel, provider);
+    if result.is_err()
+        && let Err(error) = GitCommand::new()
+            .repo(repo)
+            .env("LC_ALL", "C")
+            .args(["rev-parse", "--git-dir"])
+            .run_output()
+        && error.status_code() == Some(128)
+        && error
+            .stderr_text()
+            .starts_with("fatal: not a git repository (or any ")
+    {
+        return Ok(None);
+    }
+    result.map(Some)
+}
+
 pub(super) fn restored_worktree_info(
     parent: Option<&str>,
     worktree_path: &str,

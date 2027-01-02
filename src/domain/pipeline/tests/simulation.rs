@@ -319,7 +319,8 @@ fn a_failed_frame_cannot_authorize_paid_video_even_at_its_retry_limit() {
 }
 
 fn redo(flow: &mut Flow) {
-    let made = flow.case.runs.iter().filter(|run| run.outputs.is_some());
+    let sent = |run: &&Run| run.outputs.is_some() || run.ended(Outcome::Failed);
+    let made = flow.case.runs.iter().filter(sent);
     let made = made.map(|run| (run.stage_id.clone(), run.instance_key.clone()));
     let made: Vec<_> = made.collect();
     let index = flow.rng.gen_range(0..made.len().max(1));

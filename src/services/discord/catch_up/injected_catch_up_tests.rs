@@ -293,16 +293,34 @@ pub async fn history_sweep_for_tests(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> (MessageId, Vec<MessageId>) {
-    authorize(shared).await;
     let message = message_id_with_age(1, Duration::from_secs(60));
-    write_checkpoint(root, provider, channel_id, message.get() - 1);
     let text = "missed while the preferred node restarted";
+    let sources = sweep_message_for_tests(
+        root,
+        shared,
+        provider,
+        channel_id,
+        (message, HUMAN_ID, text),
+    )
+    .await;
+    (message, sources)
+}
+
+pub(in crate::services::chat) async fn sweep_message_for_tests(
+    root: &std::path::Path,
+    shared: &Arc<chat::SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    (message, author, text): (MessageId, u64, &str),
+) -> Vec<MessageId> {
+    authorize(shared).await;
+    write_checkpoint(root, provider, channel_id, message.get() - 1);
     let api = TestCatchUpApi::new(vec![discord_message(
-        channel_id, message, HUMAN_ID, false, text,
+        channel_id, message, author, false, text,
     )]);
     crate::services::chat::catch_up::catch_up_missed_messages_with_api(&api, shared, provider)
         .await;
-    (message, queued_sources(shared, channel_id).await)
+    queued_sources(shared, channel_id).await
 }
 
 pub fn live_intervention_for_tests(id: MessageId) -> Intervention {
@@ -391,6 +409,7 @@ async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
 
     super::super::boot_catch_up(
         &http,
+        crate::services::chat::messenger::READER,
         &serenity::cache::Cache::new(),
         &shared,
         &provider,

@@ -1,35 +1,12 @@
 use poise::serenity_prelude as serenity;
 
+use super::model_options::{ModelPickerOptionSpec, display_model_value};
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::models::{
-    DEFAULT_PICKER_VALUE, is_default_picker_value, selectable_models,
-};
-
-const DISCORD_SELECT_MENU_TEXT_LIMIT: usize = 100;
 
 pub(super) fn provider_card_color(provider: &ProviderKind) -> u32 {
     provider
         .descriptor()
         .map_or(0x5865F2, |entry| entry.card_color)
-}
-
-fn truncate_picker_text(raw: &str) -> String {
-    raw.chars().take(DISCORD_SELECT_MENU_TEXT_LIMIT).collect()
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ModelPickerOptionSpec {
-    pub value: String,
-    pub label: String,
-    pub description: String,
-    pub selected: bool,
-}
-
-fn display_model_value(raw: &str) -> &str {
-    match raw {
-        "default" | "(default)" | "system default" | DEFAULT_PICKER_VALUE => "기본값",
-        other => other,
-    }
 }
 
 pub(super) fn build_model_picker_summary_lines(
@@ -51,37 +28,6 @@ pub(super) fn build_model_picker_summary_lines(
             .unwrap_or("AI와 모델을 선택한 뒤 저장하세요.")
             .into(),
     ]
-}
-
-pub(super) fn build_model_picker_option_specs(
-    provider: &ProviderKind,
-    pending_model: Option<&str>,
-    override_model: Option<&str>,
-    default_model: &str,
-    default_source: &str,
-) -> Vec<ModelPickerOptionSpec> {
-    let selected = pending_model.or(override_model);
-    let mut options: Vec<_> = selectable_models(provider)
-        .map(|e| ModelPickerOptionSpec {
-            selected: selected.is_some_and(|s| s.eq_ignore_ascii_case(&e.value)),
-            value: e.value.into_owned(),
-            description: truncate_picker_text(&e.description),
-            label: truncate_picker_text(&e.label),
-        })
-        .collect();
-    if options.is_empty() {
-        options.push(ModelPickerOptionSpec {
-            value: DEFAULT_PICKER_VALUE.into(),
-            label: "기본값".into(),
-            description: truncate_picker_text(&format!(
-                "{default_source} · {}",
-                display_model_value(default_model)
-            )),
-            selected: selected.is_some_and(is_default_picker_value),
-        });
-    }
-    options.sort_by_key(|e| !e.selected);
-    options
 }
 
 pub(super) fn build_model_picker_options(

@@ -18,7 +18,7 @@ services::tui_prompt_dedupe::hosted_source::tests::
 services::chat::turn_admission::allowed_turn_sender_tests
 services::chat::formatting::delivery::attachment_delivery_tests
 =services::chat::catch_up::classification_order_tests::catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected
-services::chat::input::receive::gate::tests
+receive::gate::tests
 server::outbox_actionable_delivery::tests
 services::observability::events::
 services::message_outbox::dedupe_key_tests

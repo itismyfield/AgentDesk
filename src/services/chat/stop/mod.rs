@@ -26,7 +26,7 @@ pub use judged_stop::{ChannelJudgement, ChannelStop, CommandStop, begin_user_sto
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
 pub use notice::observed_stop_text;
-pub(in crate::services::chat) use notice::{ALREADY_STOPPING_RESPONSE, STOPPING_RESPONSE};
+pub use notice::{ALREADY_STOPPING_RESPONSE, STOPPING_RESPONSE};
 
 mod notice {
     pub const STOPPING_RESPONSE: &str = "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.";

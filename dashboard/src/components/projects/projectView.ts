@@ -174,6 +174,10 @@ export function itemState({ phases, status }: Pick<ProjectItem, "phases" | "stat
 
 const UNSETTLED = ["reserved", "consumed", "started", "unknown", "needs_decision"];
 
+export function hasStoppedRun(detail?: Pick<ProjectItemDetail, "stages">): boolean {
+  return Boolean(detail?.stages.some((stage) => String(stage.state) === "stopped"));
+}
+
 export function nextStep({ project, item, detail, unread, isKo, tr }: {
   project: Project; item: ProjectItem; detail?: ProjectItemDetail; unread: string; isKo: boolean; tr: Tr;
 }): string {
@@ -181,11 +185,27 @@ export function nextStep({ project, item, detail, unread, isKo, tr }: {
   const waiting = personWait(item);
   if (status === "done" || status === "cancelled" || item.phases.some((phase) => phase.kind === "user_stopped")) return tr("더 할 일이 없어요", "Nothing left to do");
   if (pending?.reason === "unknown" || item.phases.some(phase => phase.kind === "unknown")) return tr("실행 상태를 확인해야 해요", "Check the run status");
-  if (status === "failed") return tr("다시 할지 취소할지 에이전트에게 알려 주세요", "Tell an agent whether to retry or cancel");
+  if (status === "failed") {
+    const task = project.status !== "archived" ? project.controls?.tasks.find((entry) => entry.id === item.id) : undefined;
+    if (!task) return tr("다시 할지 취소할지 에이전트에게 알려 주세요", "Tell an agent whether to retry or cancel");
+    if (task.retryable) return tr("재시도 준비 뒤 프로젝트를 재개하거나 일감을 취소할 수 있어요", "Prepare a retry and resume the project, or cancel this item");
+    if (hasStoppedRun(detail)) {
+      return project.control === "running"
+        ? tr("일감을 취소하거나 프로젝트를 멈춘 뒤 다시 시도할 수 있어요", "Cancel this item, or stop the project to retry")
+        : tr("프로젝트가 멈춘 뒤 다시 시도하거나 취소할 수 있어요", "Wait for the project to stop, then retry or cancel");
+    }
+    return tr("일감을 취소하거나 에이전트에게 다음 조치를 맡겨 주세요", "Cancel this item or ask an agent what to do next");
+  }
   if (waiting?.decision_request_id) return tr("답을 고르면 이어서 해요", "Continues once you answer");
   if (pending?.reason === "user_reply") return tr("답변을 받으면 이어서 해요", "Continues when you reply");
   if (waiting) {
-    const { at } = (waiting.condition ?? {}) as { at?: string };
+    const condition = waiting.condition;
+    if (condition && typeof condition === "object" && !Array.isArray(condition)
+      && condition.kind === "issue_closed" && typeof condition.repo === "string" && typeof condition.issue_number === "number") {
+      const issue = `${condition.repo}#${condition.issue_number}`;
+      return tr(`${issue}가 닫히면 이어서 해요`, `Continues once ${issue} closes`);
+    }
+    const { at } = (condition ?? {}) as { at?: string };
     const when = at && [dayLabel(seoulDate(at), isKo), seoulTime(at)].join(" ");
     return when ? tr(`${when}부터 이어서 해요`, `Continues from ${when}`) : tr("조건이 풀리면 이어서 해요", "Continues once its condition is met");
   }

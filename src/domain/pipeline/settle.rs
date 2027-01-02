@@ -175,11 +175,26 @@ impl Case {
         if !run.open() {
             return Ok(false);
         }
-        let ask = run.input.ask.clone().unwrap_or_default();
-        let mut options = ask.options.iter();
-        let named = |key: &Option<String>| key.as_deref() == Some(choice);
-        let option = options.find(|option| option.label == choice || named(&option.key));
-        let option = option.ok_or_else(|| Refusal::new("choice_unknown", choice))?;
+        let mut ask = run.input.ask.clone().unwrap_or_default();
+        let recovering = choice == "retry" && self.tool_failure_question(&run);
+        if recovering
+            && !ask
+                .options
+                .iter()
+                .any(|by| by.key.as_deref() == Some(choice))
+        {
+            ask.options.push(option(
+                "retry",
+                "다시 시도",
+                "고친 도구 단계를 다시 실행해요.",
+            ));
+            run.input.ask = Some(ask.clone());
+        }
+        let opt = ask
+            .options
+            .iter()
+            .find(|by| by.key.as_deref() == Some(choice) || !recovering && by.label == choice);
+        let option = opt.ok_or_else(|| Refusal::new("choice_unknown", choice))?;
         let key = option.key.as_ref().unwrap_or(&option.label);
         let said = [Some(&*option.label), note].into_iter().flatten();
         let reason = said.collect::<Vec<_>>().join(": ");
@@ -285,12 +300,43 @@ impl Case {
         Ok(open)
     }
 
+    pub fn tool_failure_question(&self, run: &Run) -> bool {
+        if run.executor != Executor::Decision || run.input.ask.is_none() {
+            return false;
+        }
+        if run.failure_limit() {
+            return self
+                .definition
+                .stage(&run.stage_id)
+                .is_some_and(|stage| stage.tool().is_some());
+        }
+        run.kind == Kind::Triage
+            && self.runs.iter().any(|by| {
+                Some(by.id) == run.target_run_id
+                    && by.executor.tool().is_some()
+                    && !by.open()
+                    && by.ended(Outcome::Errored)
+            })
+    }
+
     pub fn redo(&mut self, stage: &str, key: &str, reason: &str) -> Result<Uuid, Refusal> {
         self.adopt_merge();
+        let recovery = self
+            .runs
+            .iter()
+            .position(|run| run.open() && run.at(stage, key) && self.tool_failure_question(run));
+        if let Some(index) = recovery {
+            let id = self.runs[index].id;
+            self.choose(id, "retry", Some(reason))?;
+            self.runs[index].evidence["manual_redo"] = json!(true);
+            return Ok(id);
+        }
         let maker = self.definition.stage(stage);
         let maker = maker.filter(|stage| stage.maker().is_some());
         let made = maker.and_then(|_| self.board().made(stage, key));
-        let made = made.ok_or_else(|| Refusal::new("nothing_to_redo", stage))?;
+        let Some(made) = made else {
+            return self.rerun(stage, key);
+        };
         self.strike(made, Failure::new(None, reason));
         self.reopen_merge(made, None);
         let restart = (stage.to_owned(), key.to_owned(), self.last(stage, key));

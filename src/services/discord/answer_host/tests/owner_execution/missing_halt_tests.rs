@@ -661,7 +661,12 @@ async fn scenario(wake: Wake) {
                 .retired
         );
         std::fs::remove_file(&source.path).unwrap();
-        until(|| log.count("writer actor stopped") == 1).await;
+        until(|| {
+            let cursors = store.peek_cursors(channel).unwrap();
+            cursors.iter().any(|c| c.source == source && c.retired)
+        })
+        .await;
+        assert_eq!(log.count("writer actor stopped"), 0);
         accepts(channel).await;
         write_claude_reply(&path, &native, reply);
         until(|| {

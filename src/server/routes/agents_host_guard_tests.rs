@@ -116,8 +116,13 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
             token.bind_claude_tmux_session(&moved);
         }
 
-        let (status, Json(stop)) =
-            super::stop_agent_turn(State(state.clone()), Path(agent.clone()), None).await;
+        let (status, Json(stop)) = super::stop_agent_turn(
+            State(state.clone()),
+            Path(agent.clone()),
+            None,
+            axum::body::Bytes::new(),
+        )
+        .await;
         let what = format!("other_host={other_host}");
         let cancelled = || token.cancelled.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(status, StatusCode::CONFLICT, "{what}: {stop}");

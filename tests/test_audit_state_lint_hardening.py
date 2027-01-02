@@ -416,6 +416,70 @@ class DiscordBoundaryAuditTests(AuditRepoCase):
             self.assertIn(f"{name}: card answer route reaches Discord code: `{path}`", output)
         self.assertEqual(output.count("card answer route reaches Discord code"), len(rejected), output)
 
+    def test_common_input_policy_reaching_discord_is_rejected(self) -> None:
+        with patch.object(sys, "path", [str(REPO_ROOT / "scripts"), *sys.path]):
+            from audit_maintainability.checks.module_layers import sdk_declarations
+
+        admission = "src/services/chat/input/admission.rs"
+        command = "src/services/chat/actions/text_command_match.rs"
+        clear = "src/services/chat/actions/control/clear_audit.rs"
+        ingress = "src/services/chat/queue/input_owner/ingress.rs"
+        messenger = "src/services/chat/state/parts.rs"
+        input_mod = "src/services/chat/input/mod.rs"
+        chat_root = "src/adk_chat_lib.rs"
+        manifest = "crates/adk-chat/Cargo.toml"
+        files = {
+            admission: (
+                "use crate::services::{chat::input::receive, discord::events};\n"
+                "fn probe() { let _ = poise::serenity_prelude::Message::default(); }\n"
+                'const NOTE: &str = "adk_discord";\n'
+            ),
+            command: (
+                "use adk_discord::connect::Command;\n"
+                "use serenity::{model::channel::Message};\n"
+            ),
+            clear: "use crate::services::discord::clear;\n",
+            ingress: "use super::receive::Click;\n",
+            messenger: (
+                "use poise::serenity_prelude as serenity;\n"
+                "pub struct Messenger { pub turn_message: fn(&serenity::Message) }\n"
+            ),
+            input_mod: '#[path = "../../discord/receive.rs"] mod adapter;\n',
+            chat_root: '#[cfg_attr(unix, path = "services/discord/receive/gate.rs")] mod gate;\n',
+            "src/services/chat/input/portable.rs": (
+                'const NOTE: &str = "discord/receive.rs";\n'
+                "use crate::services::discord::events;\n"
+            ),
+            "src/services/discord/receive/gate.rs": "use poise::serenity_prelude::Message;\n",
+            "src/services/chat/input/admission_tests.rs": "use serenity::model::channel::Message;\n",
+            "Cargo.toml": '[workspace]\nmembers = ["crates/adk-chat"]\n',
+            manifest: (
+                '[package]\nname = "adk-chat"\nversion = "0.1.0"\n'
+                '[dependencies]\npoise = "0.7"\n'
+                '[dev-dependencies]\nadapter = { package = "adk-discord", path = "../adk-discord" }\n'
+            ),
+        }
+        expected = {
+            (source, f"common input policy reaches Discord code: `{path}`")
+            for source, paths in {
+                admission: ("input::receive", "services::discord", "poise", "serenity_prelude"),
+                command: ("adk_discord", "serenity"),
+                clear: ("services::discord",),
+                ingress: ("super::receive",),
+                messenger: ("poise", "serenity_prelude", "serenity"),
+            }.items()
+            for path in paths
+        }
+        expected.update({
+            (input_mod, "common chat remounts Discord receive adapter"),
+            (chat_root, "common chat remounts Discord receive adapter"),
+            (manifest, "Discord SDK `adk-discord` declared in dev-dependencies as `adapter`"),
+        })
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write(root, files)
+            self.assertEqual(set(sdk_declarations(root)), expected)
+
     def test_raw_discord_http_outside_discord_crate_is_rejected(self) -> None:
         source = (
             "pub async fn probe() {\n"

@@ -50,13 +50,13 @@ export function config(env: NodeJS.ProcessEnv) {
     state = get('STATE')
   demand(key.length === 32 && key.toString('base64') === raw && isAbsolute(state))
   const service = env.ADK_MAILBOX_SERVICE ?? 'dot'
-  demand(/^[a-z][a-z0-9_-]{0,63}$/.test(service) && !/^(grok(bot)?|pickleb?|muse)$/.test(service.replace(/[-_]/g, '')))
+  demand(service !== 'gemini' && /^[a-z][a-z0-9_-]{0,63}$/.test(service) && !/^(grok(bot)?|pickleb?|muse)$/.test(service.replace(/[-_]/g, '')))
   const dotClient = env.ADK_MAILBOX_DOT_CLIENT === undefined ? undefined : get('DOT_CLIENT')
   const work = env.ADK_MAILBOX_WORK_SUBJECT
     ? { subject: get('WORK_SUBJECT'), client: get('WORK_CLIENT'), token: get('WORK_TOKEN') }
     : undefined
   if (work) demand(work.client !== dotClient && work.subject !== get('OWNER') && /^[!-~]{32,}$/.test(work.token) && work.token !== env.ADK_MAILBOX_PUBLISH_TOKEN)
-  const accounts = new Set(['pickle', 'pickle-b', 'muse'])
+  const accounts = new Set(['pickle', 'pickle-b', 'muse', 'gemini'])
   for (const variable of Object.keys(env)) {
     if (!variable.startsWith('ADK_MAILBOX_') || !variable.endsWith('_PULL')) continue
     const raw = variable.slice('ADK_MAILBOX_'.length, -'_PULL'.length)
@@ -69,9 +69,11 @@ export function config(env: NodeJS.ProcessEnv) {
   const pulls = [...accounts].map(name => {
     const variable = 'ADK_MAILBOX_' + name.toUpperCase().replaceAll('-', '_')
     const enabled = env[variable + '_PULL'] === '1'
+    const mcp = name === 'gemini'
+    if (mcp && enabled) demand(work)
     const publishToken = env[variable + '_PUBLISH_TOKEN']
     if (publishToken !== undefined) demand(/^[!-~]{32,}$/.test(publishToken))
-    return { service: name, enabled, path: join(state, name + '.sha256'), publishToken }
+    return { service: name, enabled, mcp, path: join(state, name + '.sha256'), publishToken }
   })
   const tokens = [work?.token, env.ADK_MAILBOX_PUBLISH_TOKEN, ...pulls.map(p => p.publishToken)].filter(Boolean)
   demand(new Set(tokens).size === tokens.length)

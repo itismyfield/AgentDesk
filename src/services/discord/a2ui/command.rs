@@ -18,7 +18,7 @@ pub fn route(id: &str) -> Option<&str> {
     }
 }
 
-pub(crate) async fn reply(
+pub async fn reply(
     ctx: Context<'_>,
     text: &str,
     details: Option<String>,
@@ -27,7 +27,7 @@ pub(crate) async fn reply(
     report(ctx, text, None, details, rows).await
 }
 
-pub(crate) async fn report(
+pub async fn report(
     ctx: Context<'_>,
     text: &str,
     environment: Option<&str>,
@@ -85,7 +85,7 @@ pub(crate) async fn report(
     Ok(id)
 }
 
-pub(crate) async fn open(
+pub async fn open(
     ctx: &discord::Context,
     event: &discord::ComponentInteraction,
     data: &Data,

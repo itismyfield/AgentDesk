@@ -52,8 +52,15 @@ pub(crate) async fn ws_handler(
                 .map(str::to_owned)
         });
 
+    let audience = match device {
+        Some(_) => Audience::Device {
+            decisions: access.device_decisions(),
+        },
+        None => Audience::Browser,
+    };
+
     ws.on_upgrade(move |socket| async move {
-        let relay = relay(socket, tx, last_event_id, device.is_some());
+        let relay = relay(socket, tx, last_event_id, audience);
         match device {
             Some(device) => tokio::select! {
                 () = relay => {}
@@ -65,15 +72,21 @@ pub(crate) async fn ws_handler(
     .into_response()
 }
 
+#[derive(Clone, Copy)]
+enum Audience {
+    Browser,
+    Device { decisions: bool },
+}
+
 struct Outlet {
     sender: SplitSink<WebSocket, Message>,
-    to_device: bool,
+    audience: Audience,
 }
 
 impl Outlet {
     async fn send(&mut self, frame: Message) -> bool {
         let sent = self.sender.send(frame);
-        if !self.to_device {
+        if matches!(self.audience, Audience::Browser) {
             return sent.await.is_ok();
         }
         let sent = timeout(DEVICE_SEND_WAIT, sent).await;
@@ -81,20 +94,30 @@ impl Outlet {
     }
 
     fn shows(&self, event: &BroadcastEvent) -> bool {
-        !self.to_device
-            || match event.event.as_str() {
-                DASHBOARD_RESYNC => true,
-                "dashboard_changed" => {
-                    matches!(event.data["topic"].as_str(), Some("turn" | "agent"))
-                }
+        let Audience::Device { decisions } = self.audience else {
+            return true;
+        };
+        match event.event.as_str() {
+            DASHBOARD_RESYNC => true,
+            "dashboard_changed" => match event.data["topic"].as_str() {
+                Some("turn" | "agent") => true,
+                Some("decision") => decisions,
                 _ => false,
-            }
+            },
+            _ => false,
+        }
     }
 }
 
-async fn relay(socket: WebSocket, tx: BroadcastTx, last_event_id: Option<String>, to_device: bool) {
+async fn relay(
+    socket: WebSocket,
+    tx: BroadcastTx,
+    last_event_id: Option<String>,
+    audience: Audience,
+) {
+    let to_device = matches!(audience, Audience::Device { .. });
     let (sender, mut receiver) = socket.split();
-    let mut outlet = Outlet { sender, to_device };
+    let mut outlet = Outlet { sender, audience };
     let mut rx = tx.subscribe();
 
     let connected = json!({"type": "connected"}).to_string();
@@ -416,6 +439,51 @@ mod dashboard_relay_tests {
 
         reader.close().await;
         writer.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn failed_and_recovered_routine_runs_reach_the_socket_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let bus = new_broadcast();
+        let mut socket = connect(&bus, "").await;
+        crate::server::dashboard_events::spawn(&pool, bus);
+        assert_resync(&mut socket, "listener_reconnected").await;
+        sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('routine', 's', 'n')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        for (run, outcome, announced) in [
+            ("first", "failed", true),
+            ("second", "succeeded", true),
+            ("third", "succeeded", false),
+        ] {
+            sqlx::query("INSERT INTO routine_runs (id, routine_id) VALUES ($1, 'routine')")
+                .bind(run)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE routine_runs SET status = $2 WHERE id = $1")
+                .bind(run)
+                .bind(outcome)
+                .execute(&pool)
+                .await
+                .unwrap();
+            if announced {
+                assert_eq!(
+                    next(&mut socket).await["data"],
+                    json!({"topic": "routine", "id": "routine", "project_id": null,
+                           "op": "updated", "revision": null, "hint": null}),
+                    "{run}"
+                );
+            }
+        }
+        let request = ask(&mut pool.acquire().await.unwrap()).await;
+        assert_eq!(next(&mut socket).await["data"]["id"], json!(request));
+
+        pool.close().await;
         db.drop().await;
     }
 }

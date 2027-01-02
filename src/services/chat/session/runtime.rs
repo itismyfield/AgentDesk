@@ -34,9 +34,9 @@ use self::restore_cwd::{
     persist_session_cwd_to_db, restore_hosted_cwd, restore_session_cwd_from_db,
 };
 pub use self::worktree::{
-    ReusableFolder, WorktreeInfo, create_git_worktree, detect_worktree_conflict,
-    reconstruct_managed_worktree_metadata, resolve_reusable_folder, select_auto_start_folder,
-    session_workspace,
+    ReusableFolder, WorktreeInfo, create_git_worktree, create_thread_worktree,
+    detect_worktree_conflict, reconstruct_managed_worktree_metadata, resolve_reusable_folder,
+    select_auto_start_folder, session_workspace,
 };
 pub use intake_reads::{
     cached_intake_read, push_intake_read, read_deadline, restart_intake_reads, scope_intake_reads,
@@ -514,21 +514,7 @@ async fn apply_thread_bootstrap(
     let (repo, channel, provider) = (parent_path.to_owned(), ch.clone(), provider_kind.clone());
     let git = Span::current("restore_git_worktree");
     let created = tokio::task::spawn_blocking(move || {
-        let result = create_git_worktree(&repo, &channel, provider.as_str());
-        if result.is_err()
-            && let Err(error) = crate::services::git::GitCommand::new()
-                .repo(&repo)
-                .env("LC_ALL", "C")
-                .args(["rev-parse", "--git-dir"])
-                .run_output()
-            && error.status_code() == Some(128)
-            && error
-                .stderr_text()
-                .starts_with("fatal: not a git repository (or any ")
-        {
-            return Ok(None);
-        }
-        result.map(Some)
+        create_thread_worktree(&repo, &channel, provider.as_str())
     })
     .await
     .unwrap_or_else(|error| Err(format!("worktree task failed: {error}")));

@@ -747,11 +747,16 @@ impl Selection {
                                     && allows_channel_input(current, provider.as_str()),
                                 "thread selection changed"
                             );
-                            let (path, _) =
-                                create_git_worktree(&repo, &id.to_string(), provider.as_str())
-                                    .map_err(anyhow::Error::msg)?;
+                            let path = session_runtime::create_thread_worktree(
+                                &repo,
+                                &id.to_string(),
+                                provider.as_str(),
+                            )
+                            .map_err(anyhow::Error::msg)?
+                            .map_or_else(|| repo.clone(), |(path, _)| path);
+                            let moved = tree["cwd"] != path || tree["node"] != node;
                             current["worktree"] = serde_json::json!({"cwd":path,"node":node,
-                            "notice":true,"at":chrono::Utc::now().timestamp()});
+                            "notice":moved,"at":chrono::Utc::now().timestamp()});
                             Ok(path)
                         })
                         .await??
