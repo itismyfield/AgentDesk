@@ -3871,3 +3871,87 @@ fn a_skill_typed_to_the_old_bot_runs_as_the_chosen_ai_pg() {
         db.drop().await;
     });
 }
+
+#[test]
+fn skill_autocomplete_reads_chosen_ais_auth_and_skills_after_switch_pg() {
+    isolated(async {
+        use crate::db::agents::{channel_ai, finish_switch, insert_agent_channels_for_tests};
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+
+        let rig = Rig::new().await;
+        let id = discord_mock::CHANNEL_ID;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        insert_agent_channels_for_tests(&pool, "commands", Some(&id.to_string()), None).await;
+        bind_command_channel(json!({"id": id.to_string()}));
+        let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+        config.discord.channel_ai_switch = vec!["commands".into()];
+        crate::config_live_reload::install(config);
+
+        let registry = Arc::new(crate::new_registry());
+        let build_runtime = async |provider: ProviderKind, tag: &str| {
+            let mut shared =
+                crate::discord_fixture::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            {
+                let data = Arc::get_mut(&mut shared).unwrap();
+                data.provider = provider.clone();
+                data.token_hash = tag.into();
+                data.health_registry = Arc::downgrade(&registry);
+            }
+            {
+                let mut settings = shared.settings.write().await;
+                settings.provider = provider.clone();
+                settings.owner_user_id = Some(42);
+                settings.allowed_channel_ids = vec![id];
+            }
+            shared
+                .http
+                .cached_bot_token
+                .set(format!("token-{tag}"))
+                .unwrap();
+            registry
+                .register(provider.as_str().into(), shared.clone())
+                .await;
+            shared
+        };
+        let claude_shared = build_runtime(Claude, "ac-old-claude").await;
+        let codex_shared = build_runtime(Codex, "ac-chosen-codex").await;
+
+        *claude_shared.skills_cache.write().await =
+            vec![("doctor".into(), "Claude 전용 진단".into())];
+        *codex_shared.skills_cache.write().await =
+            vec![("codex-only".into(), "Codex 전용 스킬".into())];
+
+        channel_ai(&pool, id, id, &Claude, None).await.unwrap();
+        channel_ai(&pool, id, id, &Claude, Some(&Codex))
+            .await
+            .unwrap();
+        finish_switch(&pool, id, &Claude, &Codex).await.unwrap();
+
+        let claude_data = Data {
+            shared: claude_shared.clone(),
+            token: "token-ac-old-claude".into(),
+            provider: Claude,
+        };
+        let switched = rig.invoke(&claude_data, "skill", Some(("skill", ""))).await;
+        let values: Vec<_> = switched["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| choice["value"].as_str().unwrap())
+            .collect();
+        assert!(values.contains(&"codex-only"), "{values:?}");
+        assert!(!values.contains(&"doctor"), "{values:?}");
+
+        codex_shared.settings.write().await.owner_user_id = Some(7);
+        let denied = rig.invoke(&claude_data, "skill", Some(("skill", ""))).await;
+        assert_eq!(denied["choices"], json!([]));
+        assert!(
+            rig.replies.lock().unwrap().is_empty(),
+            "autocomplete must not send messages"
+        );
+
+        pool.close().await;
+        db.drop().await;
+    });
+}
