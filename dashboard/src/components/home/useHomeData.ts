@@ -24,6 +24,7 @@ const READ_GAP_MS = 120_000;
 const TURN_READ_GAP_MS = 30_000;
 
 export const TURN_TOPICS: readonly string[] = ["turn", "agent"];
+export const ROUTINE_TOPICS: readonly string[] = [...TURN_TOPICS, "routine"];
 export const NO_TOPICS: readonly string[] = [];
 
 export const useStartCardVisit = () => useDeviceSession().showStart;
