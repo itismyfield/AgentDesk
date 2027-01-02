@@ -5266,7 +5266,7 @@
   },
   {
     "category": "admin",
-    "description": "Save to Memento when configured. Write failures and health-check backoff return 503 without inserting into local_memory. PostgreSQL handles writes only when Memento is unconfigured or ADK_FORCE_LOCAL_MEMORY=1.",
+    "description": "Save to Memento when configured. With global=true, omit workspace in this API request; the server sends an explicit empty workspace to Memento. For a shared write use agentId=default; omit agentId for a private write. Write failures and health-check backoff return 503 without inserting into local_memory. PostgreSQL handles writes only when Memento is unconfigured or ADK_FORCE_LOCAL_MEMORY=1.",
     "example": {
       "request": {
         "body": {
@@ -5284,11 +5284,35 @@
     },
     "method": "POST",
     "params": {
+      "agentId": {
+        "description": "Memento shared-write identity: default. Omit for a private write.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Non-zero Discord channel ID used to resolve memory scope when supplied.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "channel_name": {
+        "description": "Optional channel name for memory scope resolution.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "content": {
         "description": "Fragment content",
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "global": {
+        "description": "Memento global write. When true, omit workspace; the server sends an explicit empty workspace to Memento.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "importance": {
         "description": "Importance score 0.0–1.0",
@@ -5315,7 +5339,7 @@
         "type": "string"
       },
       "workspace": {
-        "description": "Optional for local storage. Memento requires workspace, channel_id, global=true or MEMENTO_WORKSPACE.",
+        "description": "Optional for local storage. For Memento, omit workspace with global=true; otherwise supply workspace, channel_id or MEMENTO_WORKSPACE.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -7531,7 +7555,7 @@
   },
   {
     "category": "ops",
-    "description": "This phone's connection: {device: {device_id, name, linked, connected_at, expires_at}, features: {cards}}. Use extends it to 90 days at most once a day. 401 device_unknown, device_revoked or device_expired. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
+    "description": "This phone's connection: {device: {device_id, name, linked, connected_at, expires_at}, features: {cards, signed_query, access}}. signed_query is true; access is none, read, talk or manage. Use extends it to 90 days at most once a day. 401 device_unknown, device_revoked or device_expired. Signed by the phone's key in a DPoP header (ES256 over method, URL, time, one-time id and body hash). 503 mobile_not_open until mobile.public_origin is set; 403 agent_request with Authorization, Cookie, X-Agent-Id or X-Channel-Id; 401 invalid_proof, clock_skew, body_mismatch or proof_reused.",
     "method": "GET",
     "path": "/api/mobile/v2/device",
     "subcategory": "auth"
@@ -7758,7 +7782,7 @@
   },
   {
     "category": "agents",
-    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, multiple, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed or null), options, selection ({ordinal, ordinals, label, selected_at, selected_by, source} or null; ordinals lists the chosen option numbers and is empty with a null label when nothing was chosen, ordinal is null when multiple; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
+    "description": "Decisions newest first for the dashboard: {open_count, decisions, next_cursor}. Each item carries request_id, ref, title, context, agent_id, record_only, multiple, created_at, lifecycle (open, selecting, closed), selectable, not_selectable_reason (not_published, already_selected, closed, forum_only or null), options, selection ({ordinal, ordinals, label, selected_at, selected_by, source} or null; ordinals lists the chosen option numbers and is empty with a null label when nothing was chosen, ordinal is null when multiple; selected_by is a Discord user id and source is discord or dashboard), delivery, delivery_detail, opinion_count, images (metadata only), conclusion, closed_at and discord ({publication, thread_id, thread_url}). The requester capability, its hash and button handles are never returned. Supports ETag with If-None-Match. 400 invalid_query or invalid_cursor (read again from the first page).",
     "method": "GET",
     "params": {
       "status": {
