@@ -88,9 +88,7 @@ async fn clear_owner_row(
                         AND BTRIM(instance_id) <> ''
                         AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted')) AS executors,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object('instance_id', instance_id, 'status', status,
-                                'capabilities', jsonb_build_object(
-                                    'intake_worker', capabilities->'intake_worker',
-                                    'execution_readiness', capabilities->'execution_readiness')))
+                                'capabilities', capabilities))
                       FROM worker_nodes
                       WHERE (last_heartbeat_at < NOW() - ($4::bigint * INTERVAL '1 second')) IS NOT TRUE
                         AND LOWER(status) = 'online'), '[]'::jsonb) AS workers

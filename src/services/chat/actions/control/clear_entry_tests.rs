@@ -2964,7 +2964,11 @@ async fn remote_clear_owner_reads_local_and_foreign_in_one_query_pg() {
             .connect_with((*rig.pool.connect_options()).clone())
             .await
             .unwrap();
-        let owner = remote_clear_owner(rig.shared(), &probe, provider, channel)
+        let shared =
+            crate::services::chat::discord_fixture::make_shared_data_for_tests_with_storage(Some(
+                probe.clone(),
+            ));
+        let owner = remote_clear_owner(&shared, &probe, provider, channel)
             .await
             .unwrap();
         assert_eq!(owner.as_deref(), expected);
