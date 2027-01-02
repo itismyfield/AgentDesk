@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -46,6 +47,10 @@ struct Isolated {
     id: String,
     screen: u32,
     size: (f64, f64),
+    baseline: HashSet<u64>,
+    followed: HashSet<u64>,
+    ignored: HashSet<u64>,
+    active_follow: Option<u64>,
 }
 
 pub(super) struct Opened {
@@ -60,6 +65,9 @@ const VIRTUAL_DISPLAY: &str = "TailRemote Display";
 const REPAINT_WINDOW: Duration = Duration::from_millis(150);
 const PLATE_LIFE: Duration = Duration::from_secs(12);
 const SECOND: Duration = Duration::from_secs(1);
+const WATCH_GRACE: Duration = Duration::from_secs(30);
+const WATCH_MAX: Duration = Duration::from_secs(600);
+const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
 const FAILED: &str = "screen_failed";
 
@@ -78,7 +86,223 @@ pub(super) struct Target {
     pub pid: i32,
     pub window_id: u64,
     pub space: Option<Space>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_text: Option<String>,
     pub terminal: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundsState {
+    Rect,
+    Empty,
+    Missing,
+}
+
+enum ViewCheckError {
+    Driver(HandoffError),
+    Message(String),
+}
+
+fn is_non_occluding_kind(window: &Value) -> bool {
+    matches!(
+        window["kind"].as_str(),
+        Some("window_sharing_indicator" | "passive_popup")
+    )
+}
+
+fn normalize_identity(raw: &str) -> String {
+    let lowered = raw.trim().to_ascii_lowercase();
+    lowered
+        .strip_suffix(".exe")
+        .or_else(|| lowered.strip_suffix(".app"))
+        .unwrap_or(&lowered)
+        .trim()
+        .to_owned()
+}
+
+fn matches_browser_identity(raw: &str) -> bool {
+    let trimmed = normalize_identity(raw);
+    if trimmed.is_empty() {
+        return false;
+    }
+    const BUNDLE_PREFIXES: [&str; 15] = [
+        "com.citrolabs.ego",
+        "com.apple.safari",
+        "com.google.chrome",
+        "org.mozilla.firefox",
+        "company.thebrowser.browser",
+        "company.thebrowser.dia",
+        "com.brave.browser",
+        "com.microsoft.edgemac",
+        "com.microsoft.edge",
+        "org.chromium.chromium",
+        "com.vivaldi.",
+        "com.operasoftware.opera",
+        "app.zen-browser.",
+        "ai.perplexity.comet",
+        "com.kagi.kagimacos",
+    ];
+    if BUNDLE_PREFIXES
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+    {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    let joined = tokens.join(" ");
+    const PHRASES: [&str; 10] = [
+        "ego lite",
+        "ego browser",
+        "google chrome",
+        "microsoft edge",
+        "brave browser",
+        "zen browser",
+        "arc browser",
+        "dia browser",
+        "orion browser",
+        "comet browser",
+    ];
+    if PHRASES.iter().any(|phrase| {
+        joined == *phrase
+            || (joined.starts_with(phrase) && joined.as_bytes().get(phrase.len()) == Some(&b' '))
+    }) || matches!(
+        joined.as_str(),
+        "arc" | "brave" | "msedge" | "zen" | "comet" | "dia"
+    ) {
+        return true;
+    }
+    matches!(
+        tokens[0],
+        "safari" | "chromium" | "chrome" | "firefox" | "vivaldi" | "opera" | "orion"
+    )
+}
+
+pub(crate) fn is_browser_window(row: &Value, app_name: Option<&str>) -> bool {
+    ["bundle_id", "app", "app_name", "process_name", "owner_name"]
+        .into_iter()
+        .filter_map(|key| row[key].as_str())
+        .chain(app_name)
+        .any(matches_browser_identity)
+}
+
+fn matches_security_prompt_identity(raw: &str) -> bool {
+    let trimmed = normalize_identity(raw);
+    if trimmed.is_empty() {
+        return false;
+    }
+    const PREFIXES: [&str; 12] = [
+        "coreautha",
+        "securityagent",
+        "usernotificationcenter",
+        "authorizationhost",
+        "universalaccessauthwarn",
+        "authenticationservicesagent",
+        "com.apple.localauthentication",
+        "com.apple.securityagent",
+        "com.apple.usernotificationcenter",
+        "com.apple.authorizationhost",
+        "com.apple.universalaccessauthwarn",
+        "com.apple.authenticationservices",
+    ];
+    if PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix)) {
+        return true;
+    }
+    let compact: String = trimmed
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    matches!(
+        compact.as_str(),
+        "coreautha"
+            | "securityagent"
+            | "usernotificationcenter"
+            | "authorizationhost"
+            | "universalaccessauthwarn"
+            | "authenticationservicesagent"
+    )
+}
+
+fn is_security_prompt_window(row: &Value) -> bool {
+    if matches!(
+        row["kind"].as_str(),
+        Some("security_prompt" | "permission_prompt" | "system_alert")
+    ) {
+        return true;
+    }
+    ["bundle_id", "app", "app_name", "process_name", "owner_name"]
+        .into_iter()
+        .filter_map(|key| row[key].as_str())
+        .any(matches_security_prompt_identity)
+}
+
+fn bounds_state(rect: &Value) -> BoundsState {
+    let [x, y, w, h] = ["x", "y", "width", "height"].map(|k| rect[k].as_f64());
+    match (x, y, w, h) {
+        (Some(x), Some(y), Some(w), Some(h))
+            if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() =>
+        {
+            if w > 0. && h > 0. {
+                BoundsState::Rect
+            } else {
+                BoundsState::Empty
+            }
+        }
+        _ => BoundsState::Missing,
+    }
+}
+
+fn is_in_front_of(other: &Value, target: &Value) -> bool {
+    let other_layer = other["layer"].as_i64().unwrap_or(0);
+    let target_layer = target["layer"].as_i64().unwrap_or(0);
+    if other_layer != target_layer {
+        return other_layer > target_layer;
+    }
+    match (other["z_index"].as_i64(), target["z_index"].as_i64()) {
+        (Some(oz), Some(tz)) => oz > tz,
+        _ => false,
+    }
+}
+
+fn center_in(rect: &Value, area: &Value) -> bool {
+    let Some((cx, cy)) = middle(rect) else {
+        return false;
+    };
+    let (Some(ax), Some(ay), Some(aw), Some(ah)) = (
+        area["x"].as_f64(),
+        area["y"].as_f64(),
+        area["width"].as_f64(),
+        area["height"].as_f64(),
+    ) else {
+        return false;
+    };
+    aw > 0. && ah > 0. && cx >= ax && cx <= ax + aw && cy >= ay && cy <= ay + ah
+}
+
+fn window_frame(row: &Value, layout: &Value) -> Option<Value> {
+    let wid = row["window_id"].as_u64()?;
+    let pid = row["pid"].as_i64()?;
+    let key = wid.to_string();
+    let from_layout = &layout[&key];
+    if from_layout["pid"] == row["pid"] && bounds_state(from_layout) == BoundsState::Rect {
+        return Some(from_layout.clone());
+    }
+    let bounds = &row["bounds"];
+    (bounds_state(bounds) == BoundsState::Rect).then(|| {
+        json!({
+            "pid": pid,
+            "window_id": wid,
+            "x": bounds["x"],
+            "y": bounds["y"],
+            "width": bounds["width"],
+            "height": bounds["height"],
+        })
+    })
 }
 
 pub(crate) fn release_terminal(waiting: &Path, close: bool) {
@@ -208,12 +432,89 @@ impl Desktop {
             .is_ok_and(|status| !status.contains("Sessions: none"))
     }
 
-    pub async fn check(&self, args: &Value, space: Option<&mut Space>) -> Result<(), Reply> {
-        self.window(args, false).await.map_err(screen_error)?;
-        match space {
-            Some(space) => self.space(space, false).await.map(drop),
-            None => Ok(()),
+    pub async fn check_space(&self, space: &mut Space) -> Result<(), Reply> {
+        self.space(space, false).await.map(drop)
+    }
+
+    pub async fn check_visible_unobstructed(&self, args: &Value) -> Result<Value, Reply> {
+        let rows = self.all_windows(args).await.map_err(screen_error)?;
+        let target = rows
+            .iter()
+            .find(|w| w["pid"] == args["pid"] && w["window_id"] == args["window_id"])
+            .ok_or_else(|| screen_error(WindowClosed))?;
+        if target["is_on_screen"] == false {
+            return Err(failed(
+                "선택한 창이 화면에 보이지 않아요. 창을 맨 앞으로 연 뒤 다시 요청해 주세요.",
+                "The selected window is not visible on screen. Bring it to the front and try again.",
+            ));
         }
+        let target_bounds = bounds_state(&target["bounds"]);
+        let target_layer = target["layer"].as_i64().unwrap_or(0);
+        let same_app_blocker = rows
+            .iter()
+            .filter(|w| {
+                w["pid"] == args["pid"]
+                    && w["window_id"] != args["window_id"]
+                    && w["is_on_screen"] == true
+                    && !is_non_occluding_kind(w)
+                    && w["layer"]
+                        .as_i64()
+                        .is_none_or(|layer| (0..24).contains(&layer))
+            })
+            .filter(|w| {
+                let other_layer = w["layer"].as_i64().unwrap_or(0);
+                let other_bounds = bounds_state(&w["bounds"]);
+                if other_bounds == BoundsState::Empty {
+                    return false;
+                }
+                if other_layer > target_layer {
+                    return true;
+                }
+                if !is_in_front_of(w, target) {
+                    return false;
+                }
+                match (target_bounds, other_bounds) {
+                    (BoundsState::Rect, BoundsState::Rect) => {
+                        overlaps(&target["bounds"], &w["bounds"])
+                    }
+                    _ => true,
+                }
+            })
+            .max_by_key(|w| {
+                (
+                    w["layer"].as_i64().unwrap_or(0),
+                    w["z_index"].as_i64().unwrap_or(i64::MIN),
+                )
+            });
+        if let Some(blocker) = same_app_blocker {
+            let id = blocker["window_id"].as_u64().unwrap_or_default();
+            let title = blocker["title"].as_str().unwrap_or_default();
+            return Err(failed(
+                &format!(
+                    "같은 앱의 다른 창({id}번 {title:?})이 대상 창을 덮고 있어요. 가린 창을 닫거나 대상 창을 맨 앞으로 가져온 뒤 다시 요청해 주세요."
+                ),
+                &format!(
+                    "Another window of the same app ({id} {title:?}) is covering the target window. Close it or bring the target window to the front and try again."
+                ),
+            ));
+        }
+        let other_app_blocked = rows.iter().any(|w| {
+            w["pid"] != args["pid"]
+                && w["is_on_screen"] == true
+                && !is_non_occluding_kind(w)
+                && matches!(w["layer"].as_i64(), None | Some(0 | 8))
+                && is_in_front_of(w, target)
+                && target_bounds == BoundsState::Rect
+                && bounds_state(&w["bounds"]) == BoundsState::Rect
+                && overlaps(&target["bounds"], &w["bounds"])
+        });
+        if other_app_blocked {
+            return Err(failed(
+                "다른 앱의 창이 대상 창을 가리고 있어요. 대상 창을 맨 앞으로 가져온 뒤 다시 요청해 주세요.",
+                "A window from another app is covering the target window. Bring the target window to the front and try again.",
+            ));
+        }
+        Ok(target.clone())
     }
 
     async fn space(&self, space: &mut Space, open: bool) -> Result<Vec<String>, Reply> {
@@ -467,7 +768,7 @@ impl Desktop {
         let args = json!({"session":session,"pid":target.pid,"window_id":target.window_id});
         let mut plate = None;
         let result = self
-            .arrange(hash, &args, target.space.as_mut(), limit, &mut plate)
+            .arrange(hash, &args, &mut target, limit, &mut plate)
             .await;
         if result.is_err() {
             let _ = self.restore(Some(hash)).await;
@@ -493,20 +794,29 @@ impl Desktop {
         let owner = owner.to_owned();
         let desktop = Arc::downgrade(self);
         let bin = self.driver_bin.clone();
-        let until = Instant::now() + 30 * SECOND;
+        let started = Instant::now();
+        let grace = started + WATCH_GRACE;
+        let max_until = started + WATCH_MAX;
         tokio::spawn(async move {
             loop {
-                sleep(Duration::from_millis(500)).await;
+                sleep(WATCH_INTERVAL).await;
+                let now = Instant::now();
+                if now >= max_until {
+                    break;
+                }
                 let Some(desktop) = desktop.upgrade() else {
                     break;
                 };
-                let Ok(cards) = tokio::time::timeout_at(until, desktop.cards.lock()).await else {
+                if now >= grace && !desktop.viewing_active().await {
+                    break;
+                }
+                let Ok(cards) = tokio::time::timeout_at(max_until, desktop.cards.lock()).await
+                else {
                     break;
                 };
                 if cards.watcher.as_ref() != Some(&session)
-                    || Instant::now() >= until
                     || display
-                        .refill(&desktop, &owner, &args, until)
+                        .tick(&desktop, &owner, &args, max_until)
                         .await
                         .is_none()
                 {
@@ -522,7 +832,7 @@ impl Desktop {
         &self,
         hash: &str,
         args: &Value,
-        space: Option<&mut Space>,
+        target: &mut Target,
         limit: Instant,
         plate: &mut Option<Instant>,
     ) -> Result<(Value, Option<Isolated>), Reply> {
@@ -534,15 +844,19 @@ impl Desktop {
         };
         let (url, displays) = self.remote().await.map_err(no_remote)?;
         self.release_previous(hash, args).await?;
-        self.check(args, None).await?;
+        self.window(args, false).await.map_err(screen_error)?;
         let front = self.front(args).await?;
         let mut ready = Instant::now() + 8 * SECOND;
-        if let Some(space) = space {
+        if let Some(space) = target.space.as_mut() {
             let gone = *plate.insert(self.show_space(args, space).await?);
             ready = gone.max(Instant::now() + 8 * SECOND);
         }
         if let Front::SecurityPrompt = front {
             return self.shared_link(args, &url, &displays).await;
+        }
+        self.check_visible_unobstructed(args).await?;
+        if let Some(text) = target.expect_text.as_deref() {
+            self.verify_view_for_open(args.clone(), text.trim()).await?;
         }
         if ready > limit {
             return Err(failed(
@@ -608,12 +922,18 @@ impl Desktop {
         let _ = self.fill_display(&layout["main"], args).await;
     }
 
-    async fn fill_display(&self, bounds: &Value, args: &Value) -> Option<()> {
-        let mut area = bounds.as_object()?.clone();
+    async fn fill_display_checked(&self, bounds: &Value, args: &Value) -> Result<(), HandoffError> {
+        let mut area = bounds.as_object().ok_or(Unavailable)?.clone();
         for attr in ["pid", "window_id", "session"] {
             area.insert(attr.into(), args[attr].clone());
         }
-        self.put(&Value::Object(area)).await
+        call(&self.driver_bin, "set_window_frame", Value::Object(area))
+            .await
+            .map(drop)
+    }
+
+    async fn fill_display(&self, bounds: &Value, args: &Value) -> Option<()> {
+        self.fill_display_checked(bounds, args).await.ok()
     }
 
     async fn shared_display(
@@ -710,8 +1030,19 @@ impl Desktop {
         }
         if !self.backend.macos() || info["shared"] == true {
             let _ = self.restore(Some(owner)).await;
-        } else if info["frame"]["window_id"] != args["window_id"] {
-            let _ = self.put(&info["frame"]).await;
+        } else {
+            if info["frame"]["window_id"] != args["window_id"] {
+                let _ = self.put(&info["frame"]).await;
+            }
+            for frame in info["followed"]
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values())
+            {
+                if frame["window_id"] != args["window_id"] {
+                    let _ = self.put(frame).await;
+                }
+            }
         }
         Ok(())
     }
@@ -740,6 +1071,16 @@ impl Desktop {
             .map(drop)
     }
 
+    async fn all_windows(&self, args: &Value) -> Result<Vec<Value>, HandoffError> {
+        let filter = json!({"session": args["session"]});
+        let list = call(&self.driver_bin, "list_windows", filter).await?;
+        list.get("windows")
+            .unwrap_or(&list)
+            .as_array()
+            .cloned()
+            .ok_or(Unavailable)
+    }
+
     async fn window(&self, args: &Value, front: bool) -> Result<Value, HandoffError> {
         let filter = json!({"session":args["session"],"pid":args["pid"]});
         let list = call(&self.driver_bin, "list_windows", filter).await?;
@@ -755,22 +1096,28 @@ impl Desktop {
                 .cloned()
                 .ok_or(WindowClosed);
         }
-        app.filter(|w| w["is_on_screen"] == true && w["kind"].is_null())
+        app.filter(|w| w["is_on_screen"] == true && !is_non_occluding_kind(w))
             .filter(|w| matches!(w["layer"].as_i64(), None | Some(0 | 8)))
-            .filter_map(|w| Some((w["z_index"].as_i64()?, w)))
-            .max_by_key(|(z, _)| *z)
-            .map(|(_, w)| w.clone())
+            .max_by_key(|w| {
+                (
+                    w["layer"].as_i64().unwrap_or(0),
+                    w["z_index"].as_i64().unwrap_or(i64::MIN),
+                )
+            })
+            .cloned()
             .ok_or(WindowClosed)
     }
 
-    pub async fn verify_view(&self, mut args: Value, text: &str) -> axum::response::Result<()> {
+    async fn verify_view_reason(&self, mut args: Value, text: &str) -> Result<(), ViewCheckError> {
         args["include_accessibility_tree"] = json!(true);
         args["include_screenshot"] = json!(false);
         args["tree_format"] = json!("elements");
         args["query"] = json!(text);
         let state = match call(&self.driver_bin, "get_window_state", args.clone()).await {
             Ok(v) if v["pid"] == args["pid"] && v["window_id"] == args["window_id"] => v,
-            Err(HandoffError::WindowClosed) => return Err(HandoffError::WindowClosed.into()),
+            Err(HandoffError::WindowClosed) => {
+                return Err(ViewCheckError::Driver(HandoffError::WindowClosed));
+            }
             _ => Value::Null,
         };
         let rows = ["elements", "observations"].map(|key| state[key].as_array());
@@ -800,19 +1147,40 @@ impl Desktop {
             window = self.window(&args, false).await.unwrap_or_default();
             window["title"].as_str().unwrap_or("제목 확인 불가")
         };
-        Err(remote_error(&format!("{reason} 현재 창 제목은 {title:?}입니다.")).into())
+        Err(ViewCheckError::Message(format!(
+            "{reason} 현재 창 제목은 {title:?}입니다."
+        )))
+    }
+
+    pub async fn verify_view(&self, args: Value, text: &str) -> axum::response::Result<()> {
+        match self.verify_view_reason(args, text).await {
+            Ok(()) => Ok(()),
+            Err(ViewCheckError::Driver(error)) => Err(error.into()),
+            Err(ViewCheckError::Message(message)) => Err(remote_error(&message).into()),
+        }
+    }
+
+    async fn verify_view_for_open(&self, args: Value, text: &str) -> Result<(), Reply> {
+        match self.verify_view_reason(args, text).await {
+            Ok(()) => Ok(()),
+            Err(ViewCheckError::Driver(error)) => Err(screen_error(error)),
+            Err(ViewCheckError::Message(message)) => Err(failed(
+                &message,
+                "The expected text was not found in the active view.",
+            )),
+        }
     }
 }
 
 impl Isolated {
-    async fn refill(
+    async fn tick(
         &mut self,
         desktop: &Desktop,
         owner: &str,
         args: &Value,
         until: Instant,
     ) -> Option<()> {
-        let info = desktop.arrangement()?;
+        let mut info = desktop.arrangement()?;
         if info["owner"] != owner || info["id"] != self.id || !info["others"].is_null() {
             return None;
         }
@@ -821,12 +1189,182 @@ impl Isolated {
         (layout[window.to_string()]["pid"] == args["pid"]).then_some(())?;
         let bounds = &layout["display"];
         let size = display_size(bounds)?;
-        if self.size != size {
+        let resized = self.size != size;
+        if resized {
             (Instant::now() < until).then_some(())?;
             desktop.fill_display(bounds, args).await?;
             self.size = size;
         }
+        self.follow_new_windows(desktop, &mut info, args, &layout, resized)
+            .await;
         Some(())
+    }
+
+    async fn follow_new_windows(
+        &mut self,
+        desktop: &Desktop,
+        info: &mut Value,
+        args: &Value,
+        layout: &Value,
+        resized: bool,
+    ) {
+        let Ok(rows) = desktop.all_windows(args).await else {
+            return;
+        };
+        let display_bounds = &layout["display"];
+        let target_window = args["window_id"].as_u64().unwrap_or_default();
+        let live_ids: HashSet<u64> = rows
+            .iter()
+            .filter_map(|row| row["window_id"].as_u64())
+            .collect();
+        let visible_ids: HashSet<u64> = rows
+            .iter()
+            .filter(|row| row["is_on_screen"] == true)
+            .filter_map(|row| row["window_id"].as_u64())
+            .collect();
+        let active_gone = self
+            .active_follow
+            .is_some_and(|wid| !visible_ids.contains(&wid));
+        if active_gone {
+            self.active_follow = None;
+        }
+        let mut ledger_changed = false;
+        self.followed.retain(|wid| live_ids.contains(wid));
+        if let Some(map) = info.get_mut("followed").and_then(Value::as_object_mut) {
+            let before_len = map.len();
+            map.retain(|k, _| k.parse::<u64>().is_ok_and(|wid| live_ids.contains(&wid)));
+            if map.len() != before_len {
+                ledger_changed = true;
+            }
+        }
+        for row in &rows {
+            if let Some(wid) = row["window_id"].as_u64()
+                && wid != target_window
+                && !self.baseline.contains(&wid)
+                && is_security_prompt_window(row)
+            {
+                self.ignored.insert(wid);
+            }
+        }
+        let target_row = rows
+            .iter()
+            .find(|w| w["pid"] == args["pid"] && w["window_id"] == args["window_id"]);
+        let top = rows
+            .iter()
+            .filter(|w| {
+                let Some(wid) = w["window_id"].as_u64() else {
+                    return false;
+                };
+                let Some(pid) = w["pid"].as_i64() else {
+                    return false;
+                };
+                wid > 0
+                    && pid > 0
+                    && i32::try_from(pid).is_ok()
+                    && wid != target_window
+                    && !self.baseline.contains(&wid)
+                    && !self.ignored.contains(&wid)
+                    && w["is_on_screen"] == true
+                    && !is_non_occluding_kind(w)
+                    && matches!(w["layer"].as_i64(), None | Some(0 | 8))
+            })
+            .max_by_key(|w| {
+                (
+                    w["layer"].as_i64().unwrap_or(0),
+                    w["z_index"].as_i64().unwrap_or(i64::MIN),
+                )
+            });
+        if let Some(row) = top {
+            let wid = row["window_id"].as_u64().unwrap_or_default();
+            let pid = row["pid"].as_i64().unwrap_or_default();
+            let wid_key = wid.to_string();
+            let win_args = json!({
+                "session": args["session"],
+                "pid": pid,
+                "window_id": wid,
+            });
+            let on_virtual = if bounds_state(&row["bounds"]) == BoundsState::Rect {
+                center_in(&row["bounds"], display_bounds)
+            } else {
+                self.followed.contains(&wid)
+            };
+            if !on_virtual {
+                let saved_frame = !info["followed"]
+                    .as_object()
+                    .is_some_and(|map| map.contains_key(&wid_key));
+                if saved_frame && let Some(orig) = window_frame(row, layout) {
+                    if !info["followed"].is_object() {
+                        info["followed"] = json!({});
+                    }
+                    info["followed"][&wid_key] = orig;
+                    let _ = desktop.record(info);
+                } else if ledger_changed {
+                    let _ = desktop.record(info);
+                }
+                match desktop
+                    .fill_display_checked(display_bounds, &win_args)
+                    .await
+                {
+                    Ok(()) => {
+                        self.followed.insert(wid);
+                        match call(&desktop.driver_bin, "bring_to_front", win_args).await {
+                            Err(HandoffError::SecurityPrompt | HandoffError::InputRefused) => {
+                                self.ignored.insert(wid);
+                            }
+                            _ => {
+                                self.active_follow = Some(wid);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        if matches!(
+                            error,
+                            HandoffError::SecurityPrompt | HandoffError::InputRefused
+                        ) {
+                            self.ignored.insert(wid);
+                        }
+                        if saved_frame
+                            && let Some(map) =
+                                info.get_mut("followed").and_then(Value::as_object_mut)
+                            && map.remove(&wid_key).is_some()
+                        {
+                            let _ = desktop.record(info);
+                        }
+                    }
+                }
+                return;
+            }
+            if resized && self.active_follow == Some(wid) {
+                let _ = desktop
+                    .fill_display_checked(display_bounds, &win_args)
+                    .await;
+            }
+            self.followed.insert(wid);
+            let ahead_of_target = target_row.is_none_or(|target| !is_in_front_of(target, row));
+            if self.active_follow != Some(wid) && (active_gone || ahead_of_target) {
+                match call(&desktop.driver_bin, "bring_to_front", win_args).await {
+                    Ok(_) => {
+                        self.active_follow = Some(wid);
+                    }
+                    Err(HandoffError::SecurityPrompt | HandoffError::InputRefused) => {
+                        self.ignored.insert(wid);
+                    }
+                    Err(_) => {}
+                }
+            } else if !ahead_of_target && self.active_follow == Some(wid) {
+                self.active_follow = None;
+            }
+            if ledger_changed {
+                let _ = desktop.record(info);
+            }
+            return;
+        }
+        if ledger_changed {
+            let _ = desktop.record(info);
+        }
+        if active_gone {
+            let _ = call(&desktop.driver_bin, "bring_to_front", args.clone()).await;
+        }
     }
 }
 
@@ -912,12 +1450,48 @@ impl Desktop {
         if before[&key]["pid"] != args["pid"] {
             return Err("target window not found");
         }
+        let current_windows = self
+            .all_windows(args)
+            .await
+            .map_err(|_| "window list unavailable")?;
+        let same_owner = saved.as_ref().is_some_and(|info| info["owner"] == hash);
         let mut info =
             saved.unwrap_or_else(|| json!({"frame":before[&key],"screens":self.backend.screens()}));
         info["owner"] = json!(hash);
         if info["frame"]["window_id"] != args["window_id"] {
             info["frame"] = before[&key].clone();
         }
+        let mut followed = HashSet::new();
+        let mut baseline = HashSet::new();
+        if same_owner {
+            if let Some(map) = info["followed"].as_object() {
+                followed.extend(map.keys().filter_map(|k| k.parse::<u64>().ok()));
+            }
+            if let Some(ids) = info["baseline"].as_array() {
+                baseline.extend(ids.iter().filter_map(Value::as_u64));
+            }
+        } else if let Some(obj) = info.as_object_mut() {
+            obj.remove("followed");
+        }
+        for frame in before.as_object().into_iter().flat_map(|map| map.values()) {
+            if let Some(wid) = frame["window_id"].as_u64()
+                && wid != window
+                && !followed.contains(&wid)
+            {
+                baseline.insert(wid);
+            }
+        }
+        for row in &current_windows {
+            if let Some(wid) = row["window_id"].as_u64()
+                && wid != window
+                && !followed.contains(&wid)
+            {
+                baseline.insert(wid);
+            }
+        }
+        let mut baseline_list: Vec<u64> = baseline.iter().copied().collect();
+        baseline_list.sort_unstable();
+        info["baseline"] = json!(baseline_list);
         if add {
             info["id"] = Value::Null;
             info["first"] = before.clone();
@@ -999,6 +1573,10 @@ impl Desktop {
             id: id.to_owned(),
             screen,
             size,
+            baseline,
+            followed,
+            ignored: HashSet::new(),
+            active_follow: None,
         })
     }
 
@@ -1038,7 +1616,13 @@ impl Desktop {
         for (key, frame) in info["others"].as_object().into_iter().flatten() {
             frames[key] = frame.clone();
         }
-        frames[window.to_string()] = info["frame"].clone();
+        let target = window.to_string();
+        for (key, frame) in info["followed"].as_object().into_iter().flatten() {
+            if *key != target {
+                frames[key] = frame.clone();
+            }
+        }
+        frames[&target] = info["frame"].clone();
         let adding = || {
             let changed = fs::metadata(self.path(DISPLAY).ok()?)
                 .ok()?
@@ -1063,11 +1647,13 @@ impl Desktop {
             _ => {}
         }
         let now = self.settle(&info["screens"], window).await?;
-        let target = window.to_string();
         let first = &info["first"];
-        frames
-            .as_object_mut()?
-            .retain(|key, _| *key == target || now[key] != first[key]);
+        let followed = info["followed"].as_object();
+        frames.as_object_mut()?.retain(|key, _| {
+            *key == target
+                || now[key] != first[key]
+                || followed.is_some_and(|map| map.contains_key(key))
+        });
         self.put_back(&frames, &now, "").await;
         self.backend.remirror(&info["screens"]).then_some(())?;
         self.forget_arrangement()
@@ -1497,7 +2083,7 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, H
             Some("security_prompt_protected") => Err(HandoffError::SecurityPrompt),
             Some("no_focused_text_input") => Err(HandoffError::NoFocusedTextInput),
             _ if result["effect"] == "no_effect" => Err(HandoffError::NoEffect),
-            _ if matches!(tool, "list_windows" | "bring_to_front")
+            _ if matches!(tool, "list_windows" | "bring_to_front" | "set_window_frame")
                 && (refused || code.is_some()) =>
             {
                 Err(HandoffError::InputRefused)

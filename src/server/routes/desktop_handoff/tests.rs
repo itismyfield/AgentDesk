@@ -326,6 +326,13 @@ pub(in crate::server::routes) mod fixture {
             if let Ok(frame) = std::fs::read(path.with_file_name("frame")) {
                 frames["93"] = serde_json::from_slice(&frame).unwrap();
             }
+            if let Ok(extra) = std::fs::read(path.with_file_name("extra-frames"))
+                && let Ok(map) = serde_json::from_slice::<serde_json::Map<String, Value>>(&extra)
+            {
+                for (wid, frame) in map {
+                    frames[wid] = frame;
+                }
+            }
             if let Ok(height) = std::fs::read_to_string(path.with_file_name("neighbor")) {
                 let height: u32 = height.parse().unwrap();
                 let shown = if path.exists() {
@@ -607,5 +614,338 @@ print(json.dumps(result))
         let (_, Json(body)) = ambiguous.unwrap_err();
         assert_eq!(body["error"], "screen_failed");
         assert!(body.get("url").is_none());
+    }
+}
+
+#[cfg(unix)]
+mod window_follow {
+    use super::*;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    use std::os::unix::fs::PermissionsExt;
+
+    const FOLLOW_DRIVER: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+root = Path(__file__).parent
+tool, args = sys.argv[2], json.load(sys.stdin)
+with (root / "driver.log").open("a") as log:
+    log.write(json.dumps([tool, args]) + "\n")
+
+def atomic_write(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    os.replace(tmp, path)
+
+windows_file = root / "windows.json"
+windows = json.loads(windows_file.read_text()) if windows_file.exists() else []
+extra_file = root / "extra-frames"
+extra = json.loads(extra_file.read_text()) if extra_file.exists() else {}
+frame_file = root / "frame"
+main_frame = json.loads(frame_file.read_text()) if frame_file.exists() else None
+
+if tool == "list_windows":
+    for w in windows:
+        wid = w.get("window_id")
+        if wid == 93 and main_frame:
+            w["bounds"] = {k: main_frame[k] for k in ("x", "y", "width", "height")}
+        elif str(wid) in extra:
+            f = extra[str(wid)]
+            w["bounds"] = {k: f[k] for k in ("x", "y", "width", "height")}
+    print(json.dumps({"windows": windows}))
+elif tool == "set_window_frame":
+    wid = args["window_id"]
+    if wid == 206:
+        print(json.dumps({"code": "security_prompt_protected", "effect": "refused"}))
+        sys.exit(1)
+    frame = {k: v for k, v in args.items() if k != "session"}
+    if wid == 93:
+        atomic_write(frame_file, frame)
+    else:
+        extra[str(wid)] = frame
+        atomic_write(extra_file, extra)
+    print(json.dumps({"ok": True, "effect": "confirmed"}))
+elif tool == "bring_to_front":
+    wid = args["window_id"]
+    if wid == 206:
+        print(json.dumps({"code": "security_prompt_protected", "effect": "refused"}))
+        sys.exit(1)
+    (root / "foreground").write_text(str(wid))
+    print(json.dumps({"activated": True, "landed_on_target": True}))
+else:
+    print(json.dumps({"ok": True, "effect": "confirmed"}))
+"#;
+
+    const FOLLOW_TAILREMOTE: &str = r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$1 $2" in
+"status ") echo 'Sessions: 1';;
+"display add") echo add >> added; touch virtual;;
+"display remove") rm -f virtual;;
+*) exit 1;;
+esac
+"#;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn virtual_display_follows_new_windows_without_exposing_baseline_or_clicking_security_prompts()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (name, script) in [("driver", FOLLOW_DRIVER), ("tailremote", FOLLOW_TAILREMOTE)] {
+            let path = root.join(name);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let cards_dir = root.join(driver::CARDS);
+        std::fs::create_dir_all(&cards_dir).unwrap();
+        let hash = "42".repeat(32);
+        let target_doc = json!({"pid": 41, "window_id": 93, "title": "Checkout"});
+        std::fs::write(cards_dir.join(&hash), format!("card\n{target_doc}")).unwrap();
+
+        let target_row = || {
+            json!({
+                "pid": 41, "window_id": 93, "title": "Checkout",
+                "bounds": {"x": 4, "y": 8, "width": 500, "height": 300},
+                "is_on_screen": true, "layer": 0, "z_index": 10
+            })
+        };
+        let baseline_row = |z: i64| {
+            json!({
+                "pid": 55, "window_id": 200, "title": "Private Mail",
+                "bounds": {"x": 600, "y": 40, "width": 500, "height": 400},
+                "is_on_screen": true, "layer": 0, "z_index": z
+            })
+        };
+        let auth_prompt_row = || {
+            json!({
+                "pid": 99, "window_id": 205, "title": "Touch ID",
+                "process_name": "CoreAuthA",
+                "bundle_id": "com.apple.LocalAuthentication.UICore",
+                "bounds": {"x": 300, "y": 200, "width": 320, "height": 180},
+                "is_on_screen": true, "layer": 8, "z_index": 120
+            })
+        };
+        let protected_row = || {
+            json!({
+                "pid": 98, "window_id": 206, "title": "Permission",
+                "bounds": {"x": 280, "y": 180, "width": 340, "height": 200},
+                "is_on_screen": true, "layer": 0, "z_index": 110
+            })
+        };
+        let set_windows = |rows: Value| {
+            let tmp = root.join("windows.json.tmp");
+            std::fs::write(&tmp, rows.to_string()).unwrap();
+            std::fs::rename(tmp, root.join("windows.json")).unwrap();
+        };
+        let extra_frames = || -> Value {
+            std::fs::read(root.join("extra-frames"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_else(|| json!({}))
+        };
+        let ledger = || -> Value {
+            serde_json::from_slice(&std::fs::read(root.join("handoff-display")).unwrap()).unwrap()
+        };
+        let foreground = || std::fs::read_to_string(root.join("foreground")).unwrap_or_default();
+
+        std::fs::write(
+            root.join("extra-frames"),
+            json!({"200": {"pid": 55, "window_id": 200, "x": 600, "y": 40, "width": 500, "height": 400}})
+                .to_string(),
+        )
+        .unwrap();
+        set_windows(json!([target_row(), baseline_row(5)]));
+
+        let desktop = Arc::new(driver::Desktop {
+            driver_bin: Arc::new(root.join("driver")),
+            tailremote: root.join("tailremote"),
+            creation_root: Some(root.to_owned()),
+            backend: Arc::new(fixture::Fake::mac(root)),
+            cards: Default::default(),
+            opening: Default::default(),
+        });
+        let opened = {
+            let mut cards = desktop.cards.lock().await;
+            desktop
+                .open(
+                    &hash,
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(27),
+                    &mut cards,
+                )
+                .await
+                .unwrap()
+        };
+        assert_eq!(opened["shared"], false);
+        assert!(
+            ledger()["baseline"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(200))
+        );
+
+        let popup_201 = json!({
+            "pid": 41, "window_id": 201, "title": "OAuth Login",
+            "bounds": {"x": 100, "y": 80, "width": 420, "height": 360},
+            "is_on_screen": true, "layer": 0, "z_index": 80
+        });
+        set_windows(json!([
+            target_row(),
+            baseline_row(99),
+            auth_prompt_row(),
+            protected_row(),
+            popup_201
+        ]));
+        poll_within(
+            async || {
+                (extra_frames()["201"]["x"] == 1200 && foreground() == "201")
+                    .then_some(())
+                    .ok_or_else(|| "waiting for same-app popup 201".into())
+            },
+            WAIT_CAP,
+            "follow same-app popup 201",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ledger()["followed"]["201"],
+            json!({"pid": 41, "window_id": 201, "x": 100, "y": 80, "width": 420, "height": 360})
+        );
+
+        let app_202 = json!({
+            "pid": 77, "window_id": 202, "title": "Authenticator", "app": "1Password",
+            "bounds": {"x": 120, "y": 90, "width": 380, "height": 320},
+            "is_on_screen": true, "layer": 0, "z_index": 90
+        });
+        set_windows(json!([
+            target_row(),
+            baseline_row(99),
+            auth_prompt_row(),
+            protected_row(),
+            app_202
+        ]));
+        poll_within(
+            async || {
+                (extra_frames()["202"]["x"] == 1200 && foreground() == "202")
+                    .then_some(())
+                    .ok_or_else(|| "waiting for other-app window 202".into())
+            },
+            WAIT_CAP,
+            "follow other-app window 202",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ledger()["followed"]["202"],
+            json!({"pid": 77, "window_id": 202, "x": 120, "y": 90, "width": 380, "height": 320})
+        );
+        assert!(ledger()["followed"]["201"].is_null());
+
+        set_windows(json!([
+            target_row(),
+            baseline_row(99),
+            auth_prompt_row(),
+            protected_row()
+        ]));
+        poll_within(
+            async || {
+                (foreground() == "93")
+                    .then_some(())
+                    .ok_or_else(|| "waiting for target 93 restore".into())
+            },
+            WAIT_CAP,
+            "return focus to original target 93",
+        )
+        .await
+        .unwrap();
+
+        let app_203 = json!({
+            "pid": 77, "window_id": 203, "title": "Bank App", "app": "Bank",
+            "bounds": {"x": 140, "y": 100, "width": 400, "height": 300},
+            "is_on_screen": true, "layer": 0, "z_index": 95
+        });
+        set_windows(json!([
+            target_row(),
+            baseline_row(99),
+            auth_prompt_row(),
+            protected_row(),
+            app_203
+        ]));
+        poll_within(
+            async || {
+                (extra_frames()["203"]["x"] == 1200 && foreground() == "203")
+                    .then_some(())
+                    .ok_or_else(|| "waiting for window 203".into())
+            },
+            WAIT_CAP,
+            "follow window 203 before restore",
+        )
+        .await
+        .unwrap();
+
+        {
+            let _guard = desktop.cards.lock().await;
+            desktop.restore(Some(&hash)).await.unwrap();
+        }
+        poll_within(
+            async || {
+                let count = std::fs::read_to_string(root.join("driver.log"))
+                    .unwrap_or_default()
+                    .matches("\"end_session\"")
+                    .count();
+                (count >= 2)
+                    .then_some(())
+                    .ok_or_else(|| format!("end_session count={count}"))
+            },
+            WAIT_CAP,
+            "watcher exits cleanly after restore",
+        )
+        .await
+        .unwrap();
+
+        let restored_target: Value =
+            serde_json::from_slice(&std::fs::read(root.join("frame")).unwrap()).unwrap();
+        assert_eq!(
+            restored_target,
+            json!({"pid": 41, "window_id": 93, "x": 4, "y": 8, "width": 500, "height": 300})
+        );
+        assert_eq!(
+            extra_frames()["203"],
+            json!({"pid": 77, "window_id": 203, "x": 140, "y": 100, "width": 400, "height": 300})
+        );
+        assert_eq!(
+            extra_frames()["200"],
+            json!({"pid": 55, "window_id": 200, "x": 600, "y": 40, "width": 500, "height": 400})
+        );
+
+        let calls: Vec<Value> = std::fs::read_to_string(root.join("driver.log"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for call in &calls {
+            let tool = call[0].as_str().unwrap();
+            assert!(
+                !matches!(
+                    tool,
+                    "click" | "drag" | "type_text" | "press_key" | "get_window_state"
+                ),
+                "unexpected interactive/inspection call: {call}"
+            );
+            if matches!(tool, "set_window_frame" | "bring_to_front") {
+                let wid = call[1]["window_id"].as_u64();
+                assert_ne!(wid, Some(200), "baseline window must never move: {call}");
+                assert_ne!(wid, Some(205), "CoreAuthA window must never move: {call}");
+            }
+        }
+        let protected_moves = calls
+            .iter()
+            .filter(|call| call[0] == "set_window_frame" && call[1]["window_id"] == 206)
+            .count();
+        assert_eq!(protected_moves, 1);
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call[0] == "bring_to_front" && call[1]["window_id"] == 206)
+        );
     }
 }
