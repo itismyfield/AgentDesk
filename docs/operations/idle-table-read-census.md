@@ -110,7 +110,6 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/services/cluster/intake_router_hook/owner_record/adoption.rs:51`
 - `src/services/cluster/intake_router_hook/owner_record/cleanup.rs:72,82,98,128,134,140,149,157,201,237,250,274`
 - `src/services/cluster/intake_router_hook/owner_record/custody.rs:180,220,266`
-- `src/services/cluster/intake_router_hook/owner_record/event.rs:105,145,201,241,251,289,303`
 - `src/services/cluster/intake_router_hook/owner_record/input_start.rs`, lines 48, 119
 - `src/services/cluster/intake_router_hook/owner_record/output.rs:108`
 - `src/services/chat/actions/control/clear_teardown/execution_cleanup.rs`, line 340

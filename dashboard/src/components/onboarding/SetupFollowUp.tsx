@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 import type { OnboardingCompletionState, OnboardingConnectionStatus, OnboardingMemoryResponse } from "../../api/generated/dashboardResponses";
+import { TextField } from "../../kit/free/text-field-clean";
+import { SecretField } from "../common/SecretField";
 import { CURRENT_PASSWORD_INPUT_SEMANTICS } from "../../lib/credentialInputSemantics";
 import { readLocalStorageValue, removeLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
 import { ONBOARDING_DRAFT_STORAGE_KEY } from "../onboardingDraft";
@@ -256,8 +258,8 @@ export function SetupFollowUp({ channel, tr }: { channel?: string; tr: Tr }) {
                 if (!busy && url.trim() && key.trim()) void choose("connect");
               }}
             >
-              <input aria-label={tr("서버 주소", "Server address")} type="url" autoComplete="url" placeholder="https://" value={url} onChange={(event) => setUrl(event.target.value)} className={inputStyle} />
-              <input aria-label={tr("접속 키", "Access key")} type="password" {...CURRENT_PASSWORD_INPUT_SEMANTICS} placeholder={tr("접속 키", "Access key")} value={key} onChange={(event) => setKey(event.target.value)} className={inputStyle} />
+              <TextField size="lg" aria-label={tr("서버 주소", "Server address")} type="url" autoComplete="url" placeholder="https://" value={url} onChange={(event) => setUrl(event.target.value)} />
+              <SecretField tr={tr} aria-label={tr("접속 키", "Access key")} {...CURRENT_PASSWORD_INPUT_SEMANTICS} placeholder={tr("접속 키", "Access key")} value={key} onChange={(event) => setKey(event.target.value)} />
               <div className="flex flex-wrap gap-2">
                 <button type="submit" disabled={busy || !url.trim() || !key.trim()} className={btnSecondary}>{tr("이 서버에 연결", "Connect")}</button>
                 <button type="button" disabled={busy} onClick={() => void choose("agent")} className={btnSecondary}>{tr("에이전트에게 보낼 설치 요청 준비", "Prepare an install request for the agent")}</button>

@@ -114,7 +114,7 @@ pub(super) enum ManualDeliveryOutcome {
     },
 }
 
-pub(super) fn post_status(
+pub(crate) fn post_status(
     error: &DispatchMessagePostError,
     transient: &'static str,
 ) -> &'static str {

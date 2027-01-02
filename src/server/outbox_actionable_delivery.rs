@@ -4,7 +4,7 @@ use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
 use crate::services::chat::outbound::send_gate::ManualDeliveryAttempt;
 use crate::services::chat::status::HealthRegistry;
-use session_notice::deliver_with_bot;
+use session_notice::{deliver_with_bot, routine_thread_owner};
 
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
@@ -64,6 +64,7 @@ fn should_fallback_to_notify(
 fn retired(row: &PendingMessageOutboxRow) -> bool {
     RETIRED_SEND_SOURCES.contains(&row.source.as_str())
         || (row.source == "system" && row.reason_code.as_deref() == Some("workspace_ops_alert"))
+        || row.reason_code.as_deref() == Some("effort.restart_interrupted")
 }
 
 pub(super) async fn deliver(
@@ -90,20 +91,16 @@ pub(super) async fn deliver(
             .await
             .into();
     }
-    if let Some(result) = crate::services::chat::outbound::recovery_notice::deliver(
+    let recovery = crate::services::chat::outbound::recovery_notice::deliver(
         registry,
         (&row.source, row.reason_code.as_deref()),
         (&row.target, &row.bot),
         (&row.content, row.session_key.as_deref()),
-    )
-    .await
+    );
+    if let Some((status, body)) = recovery.await
+        && (status != crate::domain::outbound::outbox::AWAY || row.retry_count == 0)
     {
-        return result.into();
-    }
-    let routing =
-        row.source == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE;
-    if routing {
-        return routing_notice::deliver(registry, pg_pool, row).await.into();
+        return (status, body).into();
     }
     if let Some(result) = session_notice::deliver(registry, pg_pool, row).await {
         return result.into();
@@ -151,41 +148,13 @@ pub(super) async fn deliver(
     .into()
 }
 
-async fn routine_thread_owner(
-    registry: &HealthRegistry,
-    pg_pool: &PgPool,
-    row: &PendingMessageOutboxRow,
-) -> Result<Option<String>, (String, String)> {
-    if row.source != "routine-runtime"
-        || row.bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
-    {
-        return Ok(None);
-    }
-    let Some(thread) = row
-        .target
-        .strip_prefix("channel:")
-        .and_then(|id| id.parse::<u64>().ok())
-    else {
-        return Ok(None);
-    };
-    match crate::services::routines::discord_log::routine_thread_delivery_bot(
-        pg_pool, registry, thread,
-    )
-    .await
-    {
-        None => Ok(None),
-        Some(Ok(owner)) => Ok(Some(owner)),
-        Some(Err(unread)) if unread.transient => {
-            Err(("503 Service Unavailable".into(), unread.message))
-        }
-        Some(Err(unread)) => Err(("422 Unprocessable Entity".into(), unread.message)),
-    }
-}
-
 pub(super) fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
+    if status == crate::services::chat::delegation_card::UNCONFIRMED {
+        return super::MessageOutboxFailureAction::Hold;
+    }
     if status.starts_with("403 ")
         || status.starts_with("404 ")
         || status.starts_with("422 ")
@@ -197,19 +166,7 @@ pub(super) fn failure_action(
             retry_count: row.retry_count,
         }
     } else {
-        let action = super::message_outbox_failure_action(row.retry_count);
-        match action {
-            super::MessageOutboxFailureAction::Retry { retry_count, .. }
-                if row.source
-                        == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE =>
-            {
-                super::MessageOutboxFailureAction::Retry {
-                    retry_count,
-                    backoff_secs: crate::services::cluster::intake_router_hook::owner_record::event::RETRY_SECONDS,
-                }
-            }
-            action => action,
-        }
+        super::message_outbox_failure_action(row.retry_count)
     }
 }
 

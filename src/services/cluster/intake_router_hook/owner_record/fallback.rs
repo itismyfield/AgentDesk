@@ -1,5 +1,3 @@
-pub(crate) mod notice;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Availability {
     Available,

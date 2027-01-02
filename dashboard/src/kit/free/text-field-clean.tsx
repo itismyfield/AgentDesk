@@ -14,6 +14,8 @@ export type TextFieldProps = Omit<ComponentPropsWithRef<"input">, "size" | "pref
   clearable?: boolean;
   copyable?: boolean;
   counter?: boolean;
+  showLabel?: string;
+  hideLabel?: string;
   onClear?: () => void;
   inputClassName?: string;
 };
@@ -29,6 +31,8 @@ export function TextField({
   clearable = false,
   copyable = false,
   counter = false,
+  showLabel = "Show password",
+  hideLabel = "Hide password",
   onClear,
   onKeyDown,
   className,
@@ -173,7 +177,7 @@ export function TextField({
           <button
             type="button"
             className="aui-text-field-clean__action"
-            aria-label={revealed ? "Hide password" : "Show password"}
+            aria-label={revealed ? hideLabel : showLabel}
             aria-pressed={revealed}
             onClick={() => setRevealed((r) => !r)}
           >
