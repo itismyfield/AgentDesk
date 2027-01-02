@@ -23,7 +23,7 @@
 
 | 경계 | 직접 호출부 | 도착 지점 |
 |---|---|---|
-| 일반 입력 전 복원 | D/discord/receive.rs:642 | D/discord/receive/forwarded_attachment.rs:95,116 → D/chat/session/runtime.rs:338,355 |
+| 일반 입력 전 복원 | D/discord/receive.rs의 `handle_event` | D/discord/receive/forwarded_attachment.rs의 `restore_thread_session` → D/chat/session/runtime.rs:338,355 |
 | 첨부 준비 전 복원 | D/discord/receive/forwarded_attachment.rs:80 | 같은 복원과 자식 초기화 판정 |
 | 로컬 입력 | D/chat/input/start.rs:150 | M/intake_turn.rs:30 → 126 → 364 |
 | 재시작 중 수신한 글 | D/discord/catch_up/api.rs:128 | D/chat/queue/turn_admission.rs:147,181 → 대기열 선두 |

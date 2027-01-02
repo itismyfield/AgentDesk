@@ -52,6 +52,7 @@ pub struct RecordedRequest<'a> {
     pub resume: Option<&'a str>,
     pub cancel: Option<&'a CancelToken>,
     pub budget: Duration,
+    pub project: bool,
 }
 
 pub trait RecordedObserver: Send {
@@ -1781,6 +1782,7 @@ async fn drive(
         cancelling: false,
         cancel: request.cancel,
         authority,
+        project_cwd: None,
     };
     let cwd = launch
         .cwd()
@@ -1804,6 +1806,7 @@ async fn drive(
     let mut resident = session.map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     let mut setup_done = Some(setup_done);
+    driver.project_cwd = request.project.then(|| cwd.to_owned());
     let lane = launch.header().lane_review;
     let mode = match (dialect, lane) {
         (Dialect::Claude, Some(_)) => Some("auto"),
@@ -2011,6 +2014,9 @@ async fn drive(
             let mut intent = output::prompt_intent(request.key);
             if let Some(hash) = changed {
                 hash.record(&mut intent);
+            }
+            if let Some(cwd) = &driver.project_cwd {
+                intent["project_cwd"] = json!(cwd);
             }
             intent
         });
@@ -2252,6 +2258,7 @@ async fn reattach_prompt(
     let Some(current) = reader.prompt() else {
         return Ok(None);
     };
+    let project_cwd = current.project_cwd.clone();
     begin_display(
         (dir, header, current.ownership().0),
         authority,
@@ -2276,6 +2283,7 @@ async fn reattach_prompt(
         cancelling,
         cancel: cancel.map(Arc::as_ref),
         authority,
+        project_cwd,
     };
     let stop = recovery_cancel(cancel, key);
     if let Some(gate) = authority.0.handle()
@@ -2692,7 +2700,8 @@ impl Controller {
         segments: &output::Segments,
         authority: Authority<'_>,
     ) -> Result<Self, String> {
-        if recorded_state_for(header.destination, segments.dialect().id()).is_none()
+        if segments.project_cwd.is_none()
+            && recorded_state_for(header.destination, segments.dialect().id()).is_none()
             && let Ok(destination) = header.destination.try_into()
         {
             let key = TurnKey::autonomous(destination, header.execution_nonce, segments.last_input);
@@ -2709,6 +2718,7 @@ impl Controller {
             cancelling: false,
             cancel: None,
             authority,
+            project_cwd: segments.project_cwd.clone(),
         };
         let mut pending = segments.unanswered.clone();
         driver
@@ -2742,6 +2752,7 @@ struct Driver<'a> {
     cancelling: bool,
     cancel: Option<&'a CancelToken>,
     authority: (&'a OwnershipGate, u64),
+    project_cwd: Option<String>,
 }
 
 impl Driver<'_> {
@@ -3055,15 +3066,17 @@ impl Driver<'_> {
         let session = self.session.as_deref();
         let matches = session.is_some_and(|s| params["sessionId"] == s);
         let active = matches && !self.cancelling && !cancel_requested(self.cancel);
+        let headless_project = self.project_cwd.is_some();
         let _pending = self
             .prompt()
-            .filter(|_| permission && matches)
+            .filter(|_| permission && matches && !headless_project)
             .map(|prompt| permission_wait(prompt.ownership(), self.authority.1));
         let mut grant = permission && active;
         let lane = self.header.lane_review.is_some();
-        let plan = wire::plan_exit(params).filter(|_| !lane);
+        let plan = wire::plan_exit(params).filter(|_| !lane && !headless_project);
         let source = (&self.header, self.authority.1);
         let reply = match method {
+            _ if permission && headless_project => None,
             _ if permission => {
                 let offered = wire::opens_link(params)
                     || params["options"].as_array().is_some_and(|o| !o.is_empty());
@@ -3089,10 +3102,14 @@ impl Driver<'_> {
         loop {
             let reply = if permission {
                 let outcome = if grant {
-                    answer
-                        .as_ref()
-                        .map(|(value, _)| value.clone())
-                        .unwrap_or_else(|| wire::approval_outcome(params, plan))
+                    if let Some(cwd) = self.project_cwd.as_deref() {
+                        wire::headless_refusal_outcome(params, cwd)
+                    } else {
+                        answer
+                            .as_ref()
+                            .map(|(value, _)| value.clone())
+                            .unwrap_or_else(|| wire::approval_outcome(params, plan))
+                    }
                 } else {
                     wire::approval_outcome(params, None)
                 };
@@ -3278,6 +3295,7 @@ mod tests {
                 cancelling: false,
                 cancel: None,
                 authority,
+                project_cwd: None,
             };
             let frame = json!({"jsonrpc":"2.0","id":"pick","method":"elicitation/create",
                 "params":{"mode":"form","sessionId":"s","requestedSchema":{"properties":{
