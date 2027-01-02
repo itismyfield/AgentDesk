@@ -11,7 +11,89 @@ use super::{
 };
 use crate::domain::pipeline::{AutomaticWait, Case, Condition, ItemStatus, Outcome, Run};
 
-async fn progress(
+pub(super) async fn join_device(
+    conn: &mut PgConnection,
+    item: &Item,
+    run: &mut Run,
+    history: &[Run],
+) -> Result<()> {
+    if run.kind != crate::domain::pipeline::Kind::Ask || run.evidence["hold_review"].is_object() {
+        return Ok(());
+    }
+    let Some(ask) = &run.input.ask else {
+        return Ok(());
+    };
+    let source = history.iter().rev().find(|by| {
+        by.beside(run)
+            && by.ended(Outcome::NeedsDecision)
+            && by.input_digest == run.input_digest
+            && by.input.ask == run.input.ask
+    });
+    let Some(source) = source else {
+        return Ok(());
+    };
+    let resource = source
+        .resource
+        .as_deref()
+        .or_else(|| item.spec.input["resource"].as_str())
+        .filter(|name| !name.trim().is_empty());
+    let text = ask.question.to_lowercase().replace(' ', "");
+    let device = [
+        "기기",
+        "장치",
+        "아이패드",
+        "아이폰",
+        "화면",
+        "device",
+        "ipad",
+        "iphone",
+    ]
+    .iter()
+    .any(|s| text.contains(*s))
+        || resource.is_some_and(|id| text.contains(&id.to_lowercase()));
+    let unlock = ["잠금", "잠겨", "unlock"].iter().any(|s| text.contains(*s));
+    let marked = source.evidence["owner_device"] == true || text.contains("owner_device");
+    if !(marked || device && unlock) {
+        return Ok(());
+    }
+    let group = resource
+        .map(|id| format!("resource:{id}"))
+        .unwrap_or_else(|| format!("project:{}", item.project_id));
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('device_wait:' || $1))")
+        .bind(&group)
+        .execute(&mut *conn)
+        .await?;
+    let lead: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.id FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+         JOIN projects p ON p.id=i.project_id
+         WHERE r.state <> 'settled' AND r.revoked_at IS NULL AND r.item_uid <> $1
+           AND p.control='running' AND p.control_epoch=r.control_epoch
+           AND r.evidence->>'device_group'=$2 ORDER BY r.reserved_at,r.id LIMIT 1",
+    )
+    .bind(item.uid)
+    .bind(&group)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(lead) = lead {
+        run.evidence["device_lead"] = json!(lead);
+        return Ok(());
+    }
+    let held: Option<Value> = sqlx::query_scalar(
+        "SELECT hold_condition FROM project_items
+         WHERE project_id=$1 AND uid <> $2 AND eval IS NULL AND status NOT IN ('done','cancelled','failed')
+           AND (hold_condition->>'kind'='owner_device' OR
+                hold_condition->>'kind'='decision' AND hold_condition->>'owner_device'='true')
+           AND (input->>'resource' IS NULL OR input->>'resource'=$3) ORDER BY uid LIMIT 1"
+    ).bind(&item.project_id).bind(item.uid).bind(resource).fetch_optional(conn).await?;
+    if let Some(condition) = held {
+        run.evidence["device_hold"] = condition;
+    } else {
+        run.evidence["device_group"] = json!(group);
+    }
+    Ok(())
+}
+
+pub(super) async fn progress(
     conn: &mut PgConnection,
     project: &str,
     uid: Uuid,

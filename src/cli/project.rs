@@ -327,6 +327,8 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
                 let fields = ["what", "state", "why_now", "recommend"]
                     .map(|name| spec[name].as_str().unwrap_or_default());
                 body["report"]["decision"]["context"] = json!(fields.join("\n"));
+            }
+            if body["report"]["decision"].is_object() || body["report"]["forward"] == true {
                 let root = crate::config::runtime_root().ok_or("decision: no runtime root")?;
                 let scope = json!({"agent_id":agent,"ref":id,"record_only":true});
                 let cap = super::decision::ask(&root, &scope, |cap| Ok(cap.to_owned()))?;

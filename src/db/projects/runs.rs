@@ -614,6 +614,49 @@ async fn ci_evidence(
     Ok(Some(checked))
 }
 
+pub async fn follow_device(
+    pool: &PgPool,
+    spaces: &Workspaces,
+    item: &Item,
+    run: &Run,
+    actor: &str,
+) -> Result<()> {
+    let mut choice = None;
+    let mut outcome = Outcome::Stopped;
+    if let Some(id) = run.evidence["device_lead"].as_str() {
+        let id = id
+            .parse()
+            .map_err(|_| invalid("device_wait", "기기 대상을 확인하세요."))?;
+        let lead = get(pool, id).await?;
+        if lead.open() && lead.revoked_at.is_none() {
+            return Ok(());
+        }
+        if lead.ended(Outcome::Granted) && lead.revoked_at.is_none() {
+            choice = lead.verdict.and_then(|v| v.choice);
+        } else if !lead.ended(Outcome::Stopped) {
+            outcome = Outcome::Errored;
+        }
+    } else {
+        let condition = serde_json::from_value(run.evidence["device_hold"].clone())
+            .map_err(|_| invalid("device_wait", "기기 조건을 확인하세요."))?;
+        let mut conn = pool.acquire().await?;
+        use super::hold::Progress;
+        match waiting::progress(&mut conn, &item.project_id, item.uid, &condition).await? {
+            Progress::Pending => return Ok(()),
+            Progress::Satisfied => choice = Some("go".to_owned()),
+            Progress::Impossible(_) => {}
+        }
+    }
+    change(pool, spaces, item.uid, true, actor, |fresh| {
+        if fresh.admits(run) && fresh.case.runs.contains(run) {
+            fresh.case.answer_device(run, choice.as_deref(), outcome)?;
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub async fn choose(
     pool: &PgPool,
