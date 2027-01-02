@@ -345,7 +345,7 @@ fn error_causes(error: &anyhow::Error) -> Vec<String> {
 }
 
 fn log_event_error(event: &serenity::FullEvent, error: Error) {
-    use serenity::{ComponentInteractionDataKind as Kind, FullEvent};
+    use poise::serenity_prelude::{ComponentInteractionDataKind as Kind, FullEvent};
 
     let mut private = Vec::new();
     let mut custom_id = None;
