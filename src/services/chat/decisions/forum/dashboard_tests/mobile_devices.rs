@@ -1103,15 +1103,23 @@ async fn device_message_author_is_the_signed_user_pg() {
         .v2_request(|owner| owner.as_ref().unwrap().json())
         .await
         .unwrap();
-    let items = state["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2, "{state}");
-    for item in items {
-        assert_eq!(item["queued_execution"]["source"], "phone");
-        assert_eq!(
-            item["queued_execution"]["metadata"]["human_input"]["source"],
-            "phone"
-        );
+    let queued = state["items"].as_array().unwrap();
+    let retained = state["retained_inputs"].as_array().unwrap();
+    let mut origins = Vec::new();
+    for item in queued
+        .iter()
+        .chain(retained.iter().map(|entry| &entry["input"]["original"]))
+    {
+        assert_eq!(item["author_id"], OWNER);
+        let execution = &item["queued_execution"];
+        assert_eq!(execution["source"], "phone");
+        let human = &execution["metadata"]["human_input"];
+        assert_eq!(human["source"], "phone");
+        assert_eq!(human["author_discord_user_id"], OWNER.to_string());
+        origins.push(human["origin_id"].as_str().unwrap());
     }
+    origins.sort_unstable();
+    assert_eq!(origins, ["phone-text-1", "phone-text-2"]);
     for nonce in [&perm_nonce, &trust_nonce] {
         let raw = Setting("session_choice", nonce)
             .read(&rig.pool)
@@ -1241,20 +1249,11 @@ async fn talk_actions(rig: &Rig, phone: &Phone, talk: &Router) {
     let clear_path = format!("/api/channels/{CHANNEL}/clear");
     for forwarded in [
         json!({"reason": "new chat", "discord_actor": OWNER}),
-        json!({
-            "reason": "new chat",
-            "idle_family": {
-                "host": "tmux",
-                "owner": "owner",
-                "root": "/tmp",
-                "execution_nonce": "nonce",
-                "provider": "claude",
-                "channel": CHANNEL
-            }
-        }),
+        json!({"reason": "new chat", "idle_family": [CHANNEL]}),
     ] {
         let refused_clear = phone.post_json(talk, &clear_path, &forwarded).await;
         assert_eq!(refused_clear.status, 409, "{}", refused_clear.body);
+        assert_eq!(refused_clear.body["error"], "unverified forwarded clear");
     }
 
     drop(hosted);
