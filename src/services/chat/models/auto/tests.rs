@@ -2,15 +2,6 @@ use super::*;
 use axum::{Json, Router, routing::post};
 use serde_json::Value;
 
-fn work_channel(agent: &str) -> bool {
-    work_channel_with(&live_auto_models_config(), agent)
-}
-fn readable(agent: &str, opener: &Opener<'_>, allowed: &[String], owner: Option<u64>) -> bool {
-    readable_with(&live_auto_models_config(), agent, opener, allowed, owner)
-}
-fn candidates(channel: ChannelId, providers: &[ProviderKind]) -> Vec<Candidate> {
-    candidates_with(&live_auto_models_config(), channel, providers)
-}
 fn model_for(p: &ProviderKind, a: &str, d: &str, rows: &[Candidate]) -> Option<Candidate> {
     model_for_with(&live_auto_models_config(), p, a, d, rows)
 }
@@ -20,17 +11,6 @@ fn company(
     d: &str,
 ) -> (usize, &'static str) {
     company_with(&live_auto_models_config(), leads, usual, d)
-}
-async fn judged_difficulty(g: &DecisionGate, ch: (&str, bool), text: &str) -> Option<String> {
-    judged_difficulty_with(&live_auto_models_config(), g, ch, text).await
-}
-async fn difficulty(
-    g: Option<&DecisionGate>,
-    ch: (&str, bool),
-    text: &str,
-    deadline: Instant,
-) -> String {
-    difficulty_with(&live_auto_models_config(), g, ch, text, deadline).await
 }
 
 const MESSAGES: &[(&str, bool)] = &[
@@ -234,9 +214,15 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
-        let level = judged_difficulty(&gate, (agent, work_channel(agent)), input)
-            .await
-            .unwrap();
+        let settings = live_auto_models_config();
+        let level = judged_difficulty_with(
+            &settings,
+            &gate,
+            (agent, work_channel_with(&settings, agent)),
+            input,
+        )
+        .await
+        .unwrap();
         assert_eq!(level, if send { "하" } else { "중" });
     }
     server.abort();
@@ -270,9 +256,16 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
             message_id: 1,
             receiver_epoch: (&receiver, 1),
         });
-        let readable = readable(agent, &opener, &["personal-desk".into()], Some(7));
+        let settings = live_auto_models_config();
+        let readable = readable_with(
+            &settings,
+            agent,
+            &opener,
+            &["personal-desk".into()],
+            Some(7),
+        );
         let deadline = Instant::now() + Duration::from_secs(2);
-        difficulty(Some(&gate), (agent, readable), text, deadline).await;
+        difficulty_with(&settings, Some(&gate), (agent, readable), text, deadline).await;
         let body: Value = serde_json::from_str(&asked.try_recv().unwrap()).unwrap();
         let context: Value =
             serde_json::from_str(body["input"][0]["text"].as_str().unwrap()).unwrap();
@@ -292,7 +285,8 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         file,
         dir.path().join("observations"),
         || {
-            candidates(
+            candidates_with(
+                &live_auto_models_config(),
                 ChannelId::new(1),
                 &[
                     ProviderKind::Claude,
@@ -373,7 +367,14 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
         );
         let start = Instant::now();
         let deadline = start + CHOICE_BUDGET - SAVE_MARGIN;
-        let level = difficulty(Some(&gate), ("ch-work", true), "간단한 요약", deadline).await;
+        let level = difficulty_with(
+            &live_auto_models_config(),
+            Some(&gate),
+            ("ch-work", true),
+            "간단한 요약",
+            deadline,
+        )
+        .await;
         assert_eq!(level, "중", "{mode}");
         assert!(start.elapsed() < CHOICE_BUDGET, "{mode}");
     }
@@ -770,32 +771,34 @@ fn auto_models_live_reload_changes_picks_and_rejects_invalid() {
     assert_eq!(crate::config::AUTO_EFFORT_LEVELS, effort::LEVELS);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agentdesk.yaml");
-    let rows = |entries: &[(&str, &str, &str)]| {
-        entries
-            .iter()
-            .map(|&(p, m, e)| [p, m, e].map(str::to_owned))
-            .collect::<Vec<_>>()
-    };
-    let claude = rows(&[
+    let (desk, coder, adk) = ("personal-desk", "custom-coder", "project-agentdesk");
+    let (neon, carbon, astra) = (
+        "gemini-4-neon-high",
+        "gemini-4-carbon-high",
+        "gpt-6.3-astra",
+    );
+    let offered = [
         ("claude", "haiku", "low"),
         ("claude", "haiku", "medium"),
         ("claude", "sonnet", "low"),
         ("claude", "sonnet", "medium"),
         ("claude", "opus", "high"),
         ("claude", "opus", "xhigh"),
-    ]);
-    let codex = rows(&[
         ("codex", "gpt-6-sol", "medium"),
         ("codex", "gpt-6-luna", "medium"),
-        ("codex", "gpt-6.3-astra", "medium"),
-        ("codex", "gpt-6.3-astra", "high"),
-    ]);
-    let agy = rows(&[
-        ("antigravity", "gemini-4-neon-high", "high"),
-        ("antigravity", "gemini-4-carbon-high", "high"),
-    ]);
-    let pick = |p: &ProviderKind, agent, level, list: &[Candidate]| {
-        model_for(p, agent, level, list).map(|[_, m, e]| (m, e))
+        ("codex", astra, "medium"),
+        ("codex", astra, "high"),
+        ("antigravity", neon, "high"),
+        ("antigravity", carbon, "high"),
+    ]
+    .map(|(p, m, e)| [p, m, e].map(str::to_owned));
+    let pick = |p: &ProviderKind, agent, level| {
+        let list: Vec<_> = offered
+            .iter()
+            .filter(|r| r[0] == p.as_str())
+            .cloned()
+            .collect();
+        model_for(p, agent, level, &list).map(|[_, m, e]| (m, e))
     };
     let pair = |m: &str, e: &str| Some((m.to_owned(), e.to_owned()));
     let leads = [(Claude, Some(26.0)), (Codex, Some(30.0))];
@@ -803,100 +806,47 @@ fn auto_models_live_reload_changes_picks_and_rejects_invalid() {
     let applied = ReloadOutcome::Applied {
         restart_required: Vec::new(),
     };
+    let save = |body: &str| std::fs::write(&path, body).unwrap();
 
-    std::fs::write(&path, "server: {port: 8791}\n").unwrap();
+    save("server: {port: 8791}\n");
     install(load_from_path(&path).unwrap());
-    assert_eq!(
-        pick(&Claude, "personal-desk", "하", &claude),
-        pair("sonnet", "low")
-    );
-    assert_eq!(
-        pick(&Claude, "personal-desk", "중", &claude),
-        pair("sonnet", "medium")
-    );
-    assert_eq!(
-        pick(&Claude, "personal-desk", "상", &claude),
-        pair("opus", "high")
-    );
-    assert_eq!(
-        pick(&Codex, "personal-desk", "중", &codex),
-        pair("gpt-6.3-astra", "medium")
-    );
-    assert_eq!(
-        pick(&Antigravity, "custom-coder", "상", &agy),
-        pair("gemini-4-neon-high", "high")
-    );
-    assert_eq!(
-        pick(&Antigravity, "project-agentdesk", "상", &agy),
-        pair("gemini-4-carbon-high", "high")
-    );
-    assert_eq!(
-        (work("project-agentdesk"), work("custom-coder")),
-        (true, false)
-    );
-    assert_eq!(
-        (
-            company(&leads, &Claude, "중"),
-            company(&leads, &Claude, "극상"),
-            first_of("극상"),
-            first_of("상")
-        ),
-        ((0, "usual"), (0, "hardest"), Some("claude"), None)
-    );
+    for (p, agent, level, model, strength) in [
+        (Claude, desk, "하", "sonnet", "low"),
+        (Claude, desk, "중", "sonnet", "medium"),
+        (Claude, desk, "상", "opus", "high"),
+        (Codex, desk, "중", astra, "medium"),
+        (Antigravity, coder, "상", neon, "high"),
+        (Antigravity, adk, "상", carbon, "high"),
+    ] {
+        assert_eq!(pick(&p, agent, level), pair(model, strength));
+    }
+    assert!(work(adk) && !work(coder));
+    assert_eq!(company(&leads, &Claude, "중"), (0, "usual"));
+    assert_eq!(company(&leads, &Claude, "극상"), (0, "hardest"));
+    assert_eq!((first_of("극상"), first_of("상")), (Some("claude"), None));
 
-    std::fs::write(
-        &path,
-        concat!(
-            "server: {port: 8791}\n",
-            "discord:\n  auto_models:\n",
-            "    providers: {claude: {middle: [haiku]}, codex: {middle: [sol]}}\n",
-            "    difficulties: {중: {tier: highest, effort: high}, 극상: {effort: high, first_company: codex}}\n",
-            "    work_agents: [custom-coder]\n",
-            "    similar_lead: 2.0\n",
-        ),
-    )
-    .unwrap();
+    save(concat!(
+        "server: {port: 8791}\ndiscord:\n  auto_models:\n",
+        "    providers: {claude: {middle: [haiku]}, codex: {middle: [sol]}}\n",
+        "    difficulties: {중: {tier: highest, effort: high}, 극상: {effort: high, first_company: codex}}\n",
+        "    work_agents: [custom-coder]\n    similar_lead: 2.0\n",
+    ));
     assert_eq!(reload_from_path(&path, || None), applied);
-    assert_eq!(
-        pick(&Claude, "personal-desk", "하", &claude),
-        pair("haiku", "low")
-    );
-    assert_eq!(
-        pick(&Claude, "personal-desk", "중", &claude),
-        pair("opus", "high")
-    );
-    assert_eq!(
-        pick(&Claude, "personal-desk", "극상", &claude),
-        pair("opus", "high")
-    );
-    assert_eq!(
-        pick(&Codex, "personal-desk", "하", &codex),
-        pair("gpt-6-sol", "medium")
-    );
-    assert_eq!(
-        pick(&Codex, "personal-desk", "상", &codex),
-        pair("gpt-6.3-astra", "high")
-    );
-    assert_eq!(
-        pick(&Antigravity, "custom-coder", "상", &agy),
-        pair("gemini-4-carbon-high", "high")
-    );
-    assert_eq!(
-        pick(&Antigravity, "project-agentdesk", "상", &agy),
-        pair("gemini-4-neon-high", "high")
-    );
-    assert_eq!(
-        (work("custom-coder"), work("project-agentdesk")),
-        (true, false)
-    );
-    assert_eq!(
-        (
-            company(&leads, &Claude, "중"),
-            company(&leads, &Claude, "극상"),
-            first_of("극상")
-        ),
-        ((1, "most"), (1, "hardest"), Some("codex"))
-    );
+    for (p, agent, level, model, strength) in [
+        (Claude, desk, "하", "haiku", "low"),
+        (Claude, desk, "중", "opus", "high"),
+        (Claude, desk, "극상", "opus", "high"),
+        (Codex, desk, "하", "gpt-6-sol", "medium"),
+        (Codex, desk, "상", astra, "high"),
+        (Antigravity, coder, "상", carbon, "high"),
+        (Antigravity, adk, "상", neon, "high"),
+    ] {
+        assert_eq!(pick(&p, agent, level), pair(model, strength));
+    }
+    assert!(work(coder) && !work(adk));
+    assert_eq!(company(&leads, &Claude, "중"), (1, "most"));
+    assert_eq!(company(&leads, &Claude, "극상"), (1, "hardest"));
+    assert_eq!(first_of("극상"), Some("codex"));
 
     let catalog = dir.path().join("models");
     let models =
@@ -907,7 +857,10 @@ fn auto_models_live_reload_changes_picks_and_rejects_invalid() {
             let manual: Vec<_> = selectable_models(&Claude)
                 .map(|e| e.value.into_owned())
                 .collect();
-            (manual, candidates(ChannelId::new(1), &[Claude]))
+            (
+                manual,
+                candidates_with(&live_auto_models_config(), ChannelId::new(1), &[Claude]),
+            )
         });
     assert!(
         ["sonnet", "fable", "standard"]
@@ -919,39 +872,25 @@ fn auto_models_live_reload_changes_picks_and_rejects_invalid() {
     );
     assert!(!auto_choices.iter().any(|r| r[1] == "sonnet"));
 
-    std::fs::write(
-        &path,
-        "server: {port: 8791}\ndiscord: {auto_models: {difficulties: {중: {effort: turbo}}}}\n",
-    )
-    .unwrap();
+    save("server: {port: 8791}\ndiscord: {auto_models: {difficulties: {중: {effort: turbo}}}}\n");
     let ReloadOutcome::Rejected { error } = reload_from_path(&path, || None) else {
         panic!("expected rejected reload");
     };
     assert!(error.contains("effort"), "{error}");
-    assert_eq!(
-        pick(&Claude, "personal-desk", "하", &claude),
-        pair("haiku", "low")
-    );
-    assert_eq!(
-        (
-            work("custom-coder"),
-            work("project-agentdesk"),
-            first_of("극상")
-        ),
-        (true, false, Some("codex"))
-    );
+    assert_eq!(pick(&Claude, desk, "하"), pair("haiku", "low"));
+    assert!(work(coder) && !work(adk) && first_of("극상") == Some("codex"));
 
-    std::fs::write(&path, "server: {port: 8791}\ndiscord: {auto_models: {difficulties: {극상: {first_company: null}}}}\n").unwrap();
+    save(
+        "server: {port: 8791}\ndiscord: {auto_models: {difficulties: {극상: {first_company: null}}}}\n",
+    );
     assert_eq!(reload_from_path(&path, || None), applied);
+    assert_eq!(first_of("극상"), None);
     assert_eq!(
-        (
-            first_of("극상"),
-            company(
-                &[(Claude, Some(10.0)), (Codex, Some(30.0))],
-                &Claude,
-                "극상"
-            )
+        company(
+            &[(Claude, Some(10.0)), (Codex, Some(30.0))],
+            &Claude,
+            "극상"
         ),
-        (None, (1, "most"))
+        (1, "most")
     );
 }

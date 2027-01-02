@@ -906,6 +906,15 @@ fn picked_model_and_effort_apply_when_provider_matches_and_skip_on_fallback() {
         )
     }
 
+    fn flow_for(source: Value, skip_design: bool) -> Flow {
+        let mut flow = Flow::of(source, "agentdesk", 0);
+        flow.case.level = Some("high".into());
+        if skip_design {
+            flow.case.spec.skip = vec!["design".to_owned()];
+        }
+        flow
+    }
+
     let mut source = Flow::new("code", 0).source;
     source["roles"]["implementer"] = json!([
         {"agent": "project-agentdesk", "provider": "claude"},
@@ -913,17 +922,14 @@ fn picked_model_and_effort_apply_when_provider_matches_and_skip_on_fallback() {
         {"agent": "project-agentdesk", "provider": "antigravity"},
     ]);
 
-    let mut design_flow = Flow::of(source.clone(), "agentdesk", 0);
-    design_flow.case.level = Some("high".into());
+    let mut design_flow = flow_for(source.clone(), false);
     let pick_design = |_: PickRequest| picked(ProviderKind::Codex, "gpt-6.3-astra", "high");
     design_flow
         .case
         .plan(&pick_desk("design", &|_, _, _| Ok(0), &pick_design));
     assert_eq!(summary(&design_flow, "design"), ("codex", None, None));
 
-    let mut impl_flow = Flow::of(source.clone(), "agentdesk", 0);
-    impl_flow.case.level = Some("high".into());
-    impl_flow.case.spec.skip = vec!["design".to_owned()];
+    let mut impl_flow = flow_for(source.clone(), true);
     let pick_agy = |_: PickRequest| picked(ProviderKind::Antigravity, "gemini-4-carbon", "xhigh");
     let impl_desk = pick_desk("implement", &|_, _, _| Ok(0), &pick_agy);
     impl_flow.case.plan(&impl_desk);
@@ -937,15 +943,11 @@ fn picked_model_and_effort_apply_when_provider_matches_and_skip_on_fallback() {
     impl_flow.case.plan(&impl_desk);
     assert_eq!(summary(&impl_flow, "implement"), ("claude", None, None));
 
-    let mut fallback_flow = Flow::of(source, "agentdesk", 0);
-    fallback_flow.case.level = Some("high".into());
-    fallback_flow.case.spec.skip = vec!["design".to_owned()];
+    let mut fallback_flow = flow_for(source, true);
     let blocked = |_: &Stage, _: &str, by: &Candidate| {
-        if by.provider == "antigravity" {
-            Err(WaitReason::ProviderLimited)
-        } else {
-            Ok(0)
-        }
+        (by.provider != "antigravity")
+            .then_some(0)
+            .ok_or(WaitReason::ProviderLimited)
     };
     fallback_flow
         .case
