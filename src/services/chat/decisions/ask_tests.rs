@@ -3319,14 +3319,15 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 Refused
             );
         } else if case == "tamper" {
-            let mut forum = rig.mock.lock().unwrap();
-            let heading = &mut forum.starter["components"][0]["components"][0]["content"];
-            let raw = heading.as_str().unwrap().split_once('\n').unwrap().1;
-            *heading = json!(format!(
-                "<@{OWNER}> {}",
-                raw.replace(&format!(" <@{OWNER}>"), "")
-            ));
-            drop(forum);
+            {
+                let mut forum = rig.mock.lock().unwrap();
+                let heading = &mut forum.starter["components"][0]["components"][0]["content"];
+                let raw = heading.as_str().unwrap().split_once('\n').unwrap().1;
+                *heading = json!(format!(
+                    "<@{OWNER}> {}",
+                    raw.replace(&format!(" <@{OWNER}>"), "")
+                ));
+            }
             assert_eq!(
                 discussion::select(&pressed(OWNER, 0), &rig.shared)
                     .await
