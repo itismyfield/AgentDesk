@@ -1,8 +1,6 @@
+use crate::commands::cancel_backstop_tests::{ActionTransport, invoke_real_slash_action};
 use crate::domain::ids::{ChannelId, UserId};
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::actions::cancel_backstop_tests::{
-    ActionTransport, invoke_real_slash_action,
-};
 use crate::services::chat::terminal::relay_e2e::discord_mock;
 
 #[test]

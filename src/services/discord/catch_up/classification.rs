@@ -1,9 +1,11 @@
-use super::input::receive::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
 use super::restart_notice::is_restart_gap_notice;
 use super::status::UtilityBotUserIdResolution;
+use crate::services::chat::turn_admission::{
+    TurnBotIds, TurnMessage, TurnMessageRejection, turn_message_rejection,
+};
 
 pub(super) fn catch_up_turn_rejection(
-    message: &poise::serenity_prelude::Message,
+    message: &TurnMessage<'_>,
     current_bot_id: Option<u64>,
     commands: Option<&std::collections::HashSet<String>>,
     allowed_bot_ids: &[u64],

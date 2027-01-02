@@ -537,7 +537,7 @@ pub(crate) fn message_text(message: &Value) -> &str {
     displayed_text(message, message["content"].as_str().unwrap_or_default())
 }
 
-pub(crate) fn displayed_text<'a>(payload: &'a Value, content: &'a str) -> &'a str {
+pub fn displayed_text<'a>(payload: &'a Value, content: &'a str) -> &'a str {
     if content.is_empty()
         && let Some([card]) = payload["embeds"].as_array().map(Vec::as_slice)
         && card["color"] == adk_runtime::domain::outbound::intent::NOTICE_COLOR

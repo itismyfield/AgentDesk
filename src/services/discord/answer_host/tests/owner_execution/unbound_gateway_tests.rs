@@ -137,7 +137,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             history.state.release.add_permits(1);
             tokio::time::timeout(Duration::from_secs(10), Box::pin(
                 crate::services::chat::catch_up::catch_up_missed_messages(
-                    &history.http, &f.shared, &ProviderKind::Claude)))
+                    &history.http, crate::services::chat::messenger::READER, &f.shared, &ProviderKind::Claude)))
                 .await.expect("restart catch-up finishes");
             assert!(history.state.fetched.load(Ordering::SeqCst) > 0);
             assert!(history.state.returned.lock().unwrap().contains(&f.message),
@@ -151,7 +151,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             assert_eq!(f.effects.load(Ordering::SeqCst), 1);
             assert_eq!(f.shared.last_message_ids.get(&channel).map(|id| *id), Some(f.message));
             crate::services::chat::catch_up::catch_up_missed_messages(
-                &history.http, &f.shared, &ProviderKind::Claude).await;
+                &history.http, crate::services::chat::messenger::READER, &f.shared, &ProviderKind::Claude).await;
             assert_eq!(f.effects.load(Ordering::SeqCst), 1, "repeated catch-up executes the original once");
             assert!(f.disk().is_empty());
             for handle in f.handles.drain(..) {
