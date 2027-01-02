@@ -4176,7 +4176,10 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     world.shaped("code", headless(), observes).await;
     let items = "/projects/code/items";
     for id in ["remote", "other", "channel"] {
-        let body = json!({"id":id,"title":format!("{id} 확인")});
+        let body = json!({
+            "id": id, "title": format!("{id} 확인"),
+            "acceptance": [{"id": "done", "text": "된다"}]
+        });
         world.site.done("POST", items, body).await;
     }
     let mut work = json!({"id":"make","title":"초안","priority":"1","acceptance":[{"id":"one","text":"구현"}],"depends_on":["other","remote"]});
@@ -4323,7 +4326,9 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
         let line = lines.iter().find(|line| line.contains(&by)).unwrap();
         assert!(line.contains("‘시험 채널 확인’(실패)") && line.contains("시작해요"));
     }
-    let scan = json!({"id":"scan","title":"자료 확인"});
+    let scan = json!({
+        "id": "scan", "title": "자료 확인", "acceptance": [{"id": "done", "text": "된다"}]
+    });
     world.site.done("POST", items, scan).await;
     world.add("code", "publish", "발행").await;
     hold(&world, "publish", after(&world, "scan").await).await;
@@ -4456,12 +4461,19 @@ async fn stale_dependency_answer_keeps_the_current_order_pg() {
         .done(
             "POST",
             items,
-            json!({"id":"remote","title":"다른 컴퓨터에서 확인"}),
+            json!({
+                "id":"remote","title":"다른 컴퓨터에서 확인",
+                "acceptance":[{"id":"done","text":"된다"}]
+            }),
         )
         .await;
     world
         .site
-        .done("POST", items, json!({"id":"other","title":"새 순서"}))
+        .done(
+            "POST",
+            items,
+            json!({"id":"other","title":"새 순서","acceptance":[{"id":"done","text":"된다"}]}),
+        )
         .await;
     world
         .site
