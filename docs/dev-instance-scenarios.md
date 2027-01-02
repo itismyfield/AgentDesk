@@ -38,6 +38,7 @@
 | 10 | `desktop-handoff` | 화면 넘겨받기·원격 조작 | 31 | `src/server/routes/desktop_handoff*`, `dashboard/src/handoff/` |
 
 - 제외 참고: `sidecars/voice/`(67건)는 `scripts/dev-instance.sh`에 음성 sidecar와 음성 봇이 포함되지 않아 시험 서버 실행 검증 목록에서 뺐다.
+- 추가 항목: `discord-channel-delete`(#13562)는 새 CLI 명령(`agentdesk discord channel-delete`)의 진입·안전 거절·주의점을 반영하기 위해 목록에 추가했다.
 
 ### 공통 준비
 
@@ -56,6 +57,7 @@ python3 -E -s -m scripts.dev_instance.driver --instance <uuid> --provider codex 
 ```
 
 - **볼 것**: 출력 JSON의 `status`가 `OBSERVED`이고 종료 코드 0인지, 생성된 시험 스레드에서 `first_turn`·`followup_turn`(`same_session: true`)·`stop`·`clear`·`post_clear_turn`이 모두 `ok: true`이고 입력 메시지에 ✅ 반응이 붙는지, `hc_session: true`와 `transcript_persisted: true`가 확인되는지 본다.
+- **외부 에이전트 채널 유지·제거 확인**: `pickle`·`pickle-b`·`muse`는 기존 Discord 채널 바인딩(사람 글 접수, 답 전달, 바인딩별 `publication` 독립 게시)을 유지한다(`pickle`·`muse`는 채널 생략 가능, `pickle-b`는 소유자와 다른 `writer_user_id`와 `reply_bot: pickle` 채널 바인딩 필수). 반면 `dot`·`grokbot`·`gemini`·`duet-2`·`duet-3` 5종은 Discord 채널 경로(`channel_id`·`ingress_bot_user_id`·`reply_bot`·`publication`), `grok_agent`, 최상위 `remote_agents.publication`이 제거되어 `ask-external`(`remote_agents.callers`)만 사용한다. 격리된 임시 설정 파일에 `agentdesk config validate <임시-설정.yaml>`을 실행해 5종의 옛 채널 바인딩·`grok_agent`·최상위 `remote_agents.publication`은 거절되고, 피클·개인 피클·뮤즈 채널 바인딩과 채널 없는 5종(`callers` 또는 `channel_id` 없는 바인딩)은 통과하는지 확인한다(운영 설정·운영 채널은 건드리지 않는다).
 - **자주 틀리는 점**: `prepare`에 `--codex-login --codex-slot 1`을 빠뜨리면 Codex 드라이버가 전송 전에 `UNEVALUABLE(codex_login)`으로 거절한다. 기본값이 공식 통신 방식(ACP)이라 `prepare`에 `--acp-agents`를 빼고 실행하면 `BeforeKey(AcpSetup)`에서 입력이 멈춘다. 화면 방식을 시험할 때는 먼저 해당 채널에 `!tuimode on`을 보내 전환해야 한다. Claude 경로까지 같이 돌릴 때는 `prepare`에 `--acp-agents`와 유효한 `--claude-login` 슬롯을 함께 넘긴다. macOS에서 `~/.adk/release/` 하위 작업 나무나 `/tmp` 심볼릭 링크 경로를 넘기면 `prepare`가 거절한다.
 
 ### 2. `session-switch` — Discord AI 전환·세션 제어 (`/switch`·`/clear`·`!tuimode`·`!terminal`)
@@ -318,3 +320,23 @@ EOF
 
 - **볼 것**: `GET /api/handoffs`가 `{"active":0}`을 반환하고, `/handoff/test-expired`에서 `도움 요청 · AgentDesk` 제목, `발급 후 10분 유효`, `이 링크는 닫혔어요` 안내가 가로 넘침 없이 뜨는지 본다. 실제 창 공유를 시험할 때는 `agentdesk screen-handoff --help` 절차로 발급한 링크를 열어 화면 스트림과 `--close` 뒤 만료 전환까지 확인한다.
 - **자주 틀리는 점**: 배포·재기동 직후 `/api/handoffs`가 준비되기 전에 링크를 열면 404/503이 날 수 있다. 비밀번호·인증 창은 `--no-thumbnail` 없이 썸네일을 보내지 않는다.
+
+### 11. `discord-channel-delete` — 미등록 Discord 채널 삭제 안전 거절 (CLI)
+
+- **진입 방법**: `agentdesk discord channel-delete <CHANNEL_ID> --name <NAME> [--guild-id <GUILD_ID>]` (`--expect-name`은 `--name` 별칭). 실제 운영 채널은 삭제하지 않고, 시험 인스턴스의 등록된 시험 채널(`<ch>`)에 대한 안전 거절 경로와 모의 Discord 통합 시험(`channel_delete_requires_exact_match_and_refuses_bound_channels_pg`)으로 확인한다.
+- **시험 서버 명령**:
+
+```sh
+agentdesk discord channel-delete --help
+# 시험 인스턴스의 등록된 시험 채널(<ch>)에 대해 거절만 확인 (실제 운영 채널·미등록 채널 삭제 금지)
+AGENTDESK_ROOT_DIR="$HOME/.adk/dev/instances/<uuid>" \
+  AGENTDESK_CONFIG="$HOME/.adk/dev/instances/<uuid>/config/agentdesk.yaml" \
+  agentdesk discord channel-delete <ch> --name <실제-채널명> --guild-id <guild_id>
+```
+
+- **볼 것**:
+  - `--name`(`--expect-name`) 누락·빈 이름·`CHANNEL_ID=0`은 명령 인자 검증에서 즉시 거절된다.
+  - Discord 조회 결과의 채널 ID·길드 ID·정확한 채널 이름(대소문자·공백 일치)이 다르거나 대상이 카테고리(`type: 4`)이면 삭제하지 않고 거절한다.
+  - 설정(`agents` 채널/별칭·`remote_agents.bindings`·`secretary_channels`·`decisions.forums_by_category`·`session_hosts.tmux_channels`·`tui_o` 채널 및 그 아래 스레드)이나 PostgreSQL(`agents`/`provider_channels`·`sessions`·`external_threads`·활성 `intake_session_owners`·`decision_forums`·미정산 `remote_agent_requests`)에 등록된 채널·스레드는 거절 사유를 출력하고 `DELETE`를 보내지 않는다.
+  - 모의 Discord 시험(`channel_delete_requires_exact_match_and_refuses_bound_channels_pg`)에서는 모든 검증을 통과한 미등록 채널만 삭제 뒤 반환 ID를 대조하고 `{"id":"...","guild_id":"...","name":"...","deleted":true}` JSON을 출력하는지 확인한다.
+- **자주 틀리는 점**: 시험 인스턴스의 기본 `config/agentdesk.yaml`에는 `discord.guild_id`가 비어 있으므로 `--guild-id`를 생략하면 `guild id not configured; pass --guild-id`로 실패한다. 명령 봇 토큰(`credential/command_bot_token`)과 PostgreSQL 연결이 모두 필요하며 DB가 없으면 등록 검사를 생략하지 않고 거절한다. 시험 서버에서 실제 미등록 채널 ID와 정확한 이름을 넘기면 실제로 삭제되므로, 시험 서버에서는 등록된 `<ch>`나 틀린 `--name`으로 거절만 확인하고 삭제 성공 경로는 모의 Discord 시험으로 확인한다. 실제 운영 채널에는 실행하지 않는다.
