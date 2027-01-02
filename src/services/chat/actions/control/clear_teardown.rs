@@ -31,7 +31,9 @@ pub(super) async fn finish(
     #[cfg(unix)]
     let undone = report.native_completion.is_some() || report.execution.is_some();
     #[cfg(unix)]
-    if *provider == ProviderKind::Claude
+    if provider
+        .descriptor()
+        .is_ok_and(|entry| entry.archives_replaced_session_threads)
         && (report.conversation_reset
             || !(undone || report.end_unconfirmed || report.selector_only))
     {

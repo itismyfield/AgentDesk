@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
-pub const AUTO_EFFORT_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+pub use crate::domain::provider::EFFORT_LEVELS as AUTO_EFFORT_LEVELS;
 const AUTO_DIFFICULTY_KEYS: [&str; 4] = ["하", "중", "상", "극상"];
 const DEFAULT_AUTO_SIMILAR_LEAD: f64 = 5.0;
 const DEFAULT_AUTO_WORK_AGENTS: [&str; 5] = [

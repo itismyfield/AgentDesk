@@ -743,7 +743,9 @@ pub fn should_archive(provider: &ProviderKind, previous: Option<&str>, next: Opt
         return false;
     };
     cfg!(unix)
-        && *provider == ProviderKind::Claude
+        && provider
+            .descriptor()
+            .is_ok_and(|entry| entry.archives_replaced_session_threads)
         && !next
             .is_some_and(|id| old == id.trim() || uuid(old).is_some_and(|a| Some(a) == uuid(id)))
 }

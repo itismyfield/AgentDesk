@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, descriptor_by_canonical_id};
 use crate::domain::tool_summary::CardText::{
     Permission as PermissionText, Question as QuestionText,
 };
@@ -315,7 +315,9 @@ pub(crate) fn permission_prompt(
     {
         return None;
     }
-    let claude = window.owner.provider == "claude";
+    let choice_prompt = descriptor_by_canonical_id(&window.owner.provider)
+        .map(|entry| entry.choice_prompt)
+        .unwrap_or_default();
     let mut prompt = describe(window, project)?;
     prompt.request = Some((record.window_stamp()? as u64, String::new()));
     let dir = core.working_dir()?;
@@ -330,10 +332,12 @@ pub(crate) fn permission_prompt(
     }
     let mut changes = CardChanges::default();
     let path = PermissionText.render(path, &mut changes);
-    let scope = if claude && let Some(repo) = repository_scope(&dir) {
+    let scope = if choice_prompt.folder_trust_covers_repository
+        && let Some(repo) = repository_scope(&dir)
+    {
         let repo = PermissionText.render(&repo, &mut changes);
         format!("신뢰 범위는 이 저장소 전체예요.\n```\n{repo}\n```\n")
-    } else if claude {
+    } else if choice_prompt.folder_trust_covers_repository {
         "저장소와 홈 폴더가 함께 포함될 수 있어요. ".into()
     } else {
         String::new()
@@ -345,7 +349,7 @@ pub(crate) fn permission_prompt(
     if !changes.unchanged_except_home() || discord_message_units(&prompt.text) > 3800 {
         return None;
     }
-    prompt.down = claude;
+    prompt.down = choice_prompt.folder_trust_confirm_down;
     prompt.choices = vec![Answer::Trust, Answer::Deny];
     Some(prompt)
 }
@@ -376,9 +380,17 @@ pub(crate) fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         Some(_) => Some(Question),
         None => record.and_then(|r| r.kind),
     };
-    let claude = window.owner.provider == "claude";
+    let choice_prompt = descriptor_by_canonical_id(&window.owner.provider)
+        .map(|entry| entry.choice_prompt)
+        .unwrap_or_default();
     let (kind_name, why, action) = match kind {
-        _ if !claude && !project && choice.is_none() && kind != Some(Permission) => return None,
+        _ if !choice_prompt.supports_hosted_session_choices
+            && !project
+            && choice.is_none()
+            && kind != Some(Permission) =>
+        {
+            return None;
+        }
         Some(Question) => (
             "질문",
             "선택지를 확인하지 못했어요.",
@@ -423,7 +435,11 @@ pub(crate) fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         ..Default::default()
     };
     let request = choice.cloned().map(|(seq, id, ask)| (seq, id, ask, None));
-    let hook = || choice_request(&window.nonce, |asked| claude && asked_in(window, asked));
+    let hook = || {
+        choice_request(&window.nonce, |asked| {
+            choice_prompt.supports_hook_choice_requests && asked_in(window, asked)
+        })
+    };
     let Some((seq, id, asked, agent)) = request.or_else(hook).filter(|_| !window.first_screen)
     else {
         let mut changes = CardChanges::default();

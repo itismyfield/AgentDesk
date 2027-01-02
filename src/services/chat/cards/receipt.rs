@@ -381,7 +381,7 @@ async fn eligible(cache: &RuntimeHttpCache, channel: ChannelId, input: u64) -> O
         || queue.queue_depth() > 0
         || active.is_some_and(|id| id != input)
         || last.is_some_and(|id| id > input)
-        || model.is_some_and(|m| canonical_known_model(&ProviderKind::Claude, m).is_none())
+        || model.is_some_and(|m| canonical_known_model(&shared.provider, m).is_none())
     {
         return None;
     }

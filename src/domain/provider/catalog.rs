@@ -34,6 +34,27 @@ pub struct EffortSpec {
     pub verify_on_model_change: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChoicePromptSpec {
+    pub supports_question_forms: bool,
+    pub supports_hosted_session_choices: bool,
+    pub folder_trust_covers_repository: bool,
+    pub folder_trust_confirm_down: bool,
+    pub supports_hook_choice_requests: bool,
+    pub first_launch_consent_notice: bool,
+}
+
+impl ChoicePromptSpec {
+    pub const NONE: Self = Self {
+        supports_question_forms: false,
+        supports_hosted_session_choices: false,
+        folder_trust_covers_repository: false,
+        folder_trust_confirm_down: false,
+        supports_hook_choice_requests: false,
+        first_launch_consent_notice: false,
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SessionFile {
     Projects,
@@ -142,6 +163,8 @@ pub struct ProviderDescriptor {
     pub model_catalog_source: Option<ModelCatalogSource>,
     pub model_catalog_excludes_unknown: bool,
     pub effort_spec: EffortSpec,
+    pub choice_prompt: ChoicePromptSpec,
+    pub archives_replaced_session_threads: bool,
     pub quota_scope: QuotaScope,
     pub login_check_argv: Option<&'static [&'static str]>,
     pub doctor_check_id: &'static str,
@@ -149,6 +172,22 @@ pub struct ProviderDescriptor {
 
 pub const fn provider_catalog() -> &'static [ProviderDescriptor] {
     PROVIDER_CATALOG
+}
+
+pub fn descriptor_by_canonical_id(id: &str) -> Option<&'static ProviderDescriptor> {
+    provider_catalog().iter().find(|entry| entry.id == id)
+}
+
+pub fn provider_for_channel_suffix(suffix: &str) -> Option<ProviderKind> {
+    let normalized = suffix.trim_start_matches('-');
+    provider_catalog()
+        .iter()
+        .find(|entry| {
+            entry
+                .channel_suffix
+                .is_some_and(|value| value.trim_start_matches('-') == normalized)
+        })
+        .and_then(ProviderDescriptor::kind)
 }
 
 pub fn default_channel_provider() -> ProviderKind {
@@ -180,9 +219,7 @@ impl ProviderKind {
         if !self.is_supported() {
             return "provider_unsupported";
         }
-        provider_catalog()
-            .iter()
-            .find(|entry| entry.id == self.as_str())
+        descriptor_by_canonical_id(self.as_str())
             .map_or("provider_unsupported", |entry| entry.doctor_check_id)
     }
 }
@@ -358,6 +395,15 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
             supports_ultra_probe: true,
             verify_on_model_change: false,
         },
+        choice_prompt: ChoicePromptSpec {
+            supports_question_forms: true,
+            supports_hosted_session_choices: true,
+            folder_trust_covers_repository: true,
+            folder_trust_confirm_down: true,
+            supports_hook_choice_requests: true,
+            first_launch_consent_notice: true,
+        },
+        archives_replaced_session_threads: true,
         quota_scope: QuotaScope::PerAuthProfile,
         login_check_argv: Some(CLAUDE_AUTH_CHECK),
         doctor_check_id: "provider_claude",
@@ -419,6 +465,11 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
             supports_ultra_probe: false,
             verify_on_model_change: true,
         },
+        choice_prompt: ChoicePromptSpec {
+            supports_question_forms: true,
+            ..ChoicePromptSpec::NONE
+        },
+        archives_replaced_session_threads: false,
         quota_scope: QuotaScope::PerAuthProfile,
         login_check_argv: Some(CODEX_AUTH_CHECK),
         doctor_check_id: "provider_codex",
@@ -479,6 +530,8 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
             supports_ultra_probe: false,
             verify_on_model_change: false,
         },
+        choice_prompt: ChoicePromptSpec::NONE,
+        archives_replaced_session_threads: false,
         quota_scope: QuotaScope::PerModel,
         login_check_argv: Some(AGY_AUTH_CHECK),
         doctor_check_id: "provider_antigravity",

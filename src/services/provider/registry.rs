@@ -145,6 +145,8 @@ pub mod fixture {
                 supports_ultra_probe: false,
                 verify_on_model_change: false,
             },
+            choice_prompt: crate::domain::provider::ChoicePromptSpec::NONE,
+            archives_replaced_session_threads: false,
             quota_scope: crate::domain::provider::QuotaScope::PerAuthProfile,
             login_check_argv: None,
             doctor_check_id: "provider_limited_cli",
