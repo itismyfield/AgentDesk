@@ -549,7 +549,7 @@ async fn routine_card_terminal(
             THEN 'cancelled' ELSE rr.status END, CASE WHEN rr.status='interrupted' THEN
             (COALESCE(rr.run_spec->'one_shot'='true'::jsonb, false) OR (rr.run_spec ? 'watch_checkpoint' AND NOT rr.run_spec ? 'input_absent'))
             AND r.status='enabled' AND r.next_due_at IS NOT NULL
-          ELSE rr.next_retry_at IS NOT NULL END,
+          ELSE r.status='enabled' AND rr.next_retry_at IS NOT DISTINCT FROM r.next_due_at AND rr.next_retry_at IS NOT NULL END,
           CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,
           FLOOR(EXTRACT(EPOCH FROM COALESCE(rr.finished_at, rr.updated_at)))::bigint, rr.error,
           r.schedule IS NOT NULL, COALESCE(r.requester_channel_id=$3 AND r.requester_agent_id=r.agent_id

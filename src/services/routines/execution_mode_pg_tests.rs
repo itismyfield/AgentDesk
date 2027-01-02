@@ -26,7 +26,7 @@ use crate::services::routines::provider_choice::{
 use crate::services::routines::store::{
     NewRoutine, RoutineLifecycle, RoutinePatch, RoutineStore, bind_run_turn, run_ai_for_turn,
 };
-use crate::services::routines::test_support::run_due_tick;
+use crate::services::routines::test_support::{elapse_start_retry, run_due_tick};
 use crate::services::routines::{RoutineDiscordLogger, RoutineScriptLoader};
 
 fn store(pool: &PgPool) -> RoutineStore {
@@ -2901,6 +2901,326 @@ async fn recurring_web_thread_retry_keeps_its_thread_and_card_pg() {
         assert_eq!(bot.starts.lock().unwrap().pop().unwrap().channel_id, thread);
         assert_eq!(posted_messages(&mock, thread).len(), 1);
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn attach_start_retry(
+    store: &RoutineStore,
+    script: &str,
+    mode: RoutineExecutionMode,
+    schedule: Option<&str>,
+) -> (String, chrono::DateTime<Utc>) {
+    let mut new = routine(script, "fresh", None);
+    new.schedule = schedule.map(str::to_owned);
+    let id = store
+        .attach_routine_with_choice(
+            new,
+            Some(&ExecutionDefinition {
+                mode,
+                runner: RunnerSpec::quickjs(script),
+            }),
+            3,
+            &Default::default(),
+            None,
+            crate::services::routines::store::RoutineLifecycle {
+                one_shot: schedule.is_none(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let due = sqlx::query_scalar(
+        "UPDATE routines SET next_due_at=date_trunc('second', NOW()) - interval '2 seconds' WHERE id=$1 RETURNING next_due_at",
+    )
+    .bind(&id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    (id, due)
+}
+
+async fn start_retry_wait(pool: &PgPool, id: &str) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT ROUND(EXTRACT(EPOCH FROM r.next_due_at - rr.finished_at))::bigint
+         FROM routines r JOIN routine_runs rr ON rr.routine_id=r.id
+         WHERE r.id=$1 ORDER BY rr.started_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn attention_notices(pool: &PgPool, id: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT content FROM message_outbox WHERE session_key LIKE $1 ORDER BY id")
+        .bind(format!("routine:{id}:%"))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_one_shot_start_backs_off_three_times_then_stops_with_one_notice_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), "brief");
+    for (mode, pause) in [
+        (RoutineExecutionMode::Channel, false),
+        (RoutineExecutionMode::Thread, false),
+        (RoutineExecutionMode::Thread, true),
+    ] {
+        let thread = mode == RoutineExecutionMode::Thread;
+        let (id, due) = attach_start_retry(&store(&pool), &script, mode, None).await;
+        let mock = input_discord(None).await;
+        let bot = Arc::new(InputBotHttp::new(mock.http.clone()));
+        bot.reject_start.store(true, Ordering::SeqCst);
+        let mut waits = Vec::new();
+        for attempt in 0..6 {
+            let restarted = db.connect_and_migrate().await;
+            let current = store(&restarted);
+            let logger = RoutineDiscordLogger::new(Arc::new(restarted.clone()), Some(bot.clone()));
+            let tick = async || {
+                run_due_tick(
+                    &current,
+                    &loader,
+                    Some(bot.as_ref()),
+                    Some(&logger),
+                    1,
+                    pause,
+                )
+                .await
+                .unwrap()
+                .0
+            };
+            let claimed = tick().await;
+            assert_eq!(claimed, usize::from(attempt < 4), "attempt {attempt}");
+            if claimed == 0 {
+                restarted.close().await;
+                break;
+            }
+            let last = current
+                .latest_runs(std::slice::from_ref(&id))
+                .await
+                .unwrap();
+            assert_eq!(last[0].status, "failed");
+            assert_eq!(
+                last[0].result_json.as_ref().unwrap()["reason"],
+                "test turn start refused"
+            );
+            assert_eq!(
+                tick().await,
+                0,
+                "a failed start is not claimed again at once"
+            );
+            let notices = attention_notices(&restarted, &id).await;
+            assert_eq!(notices.len(), usize::from(attempt == 3), "{notices:?}");
+            waits.push(start_retry_wait(&restarted, &id).await);
+            elapse_start_retry(&restarted, &id).await;
+            restarted.close().await;
+        }
+        assert_eq!(waits, [Some(30), Some(60), Some(120), None]);
+        assert_eq!(bot.starts.lock().unwrap().len(), 4);
+        let opened = mock
+            .requests_for(PARENT)
+            .iter()
+            .filter(|line| line.contains(&format!("/channels/{PARENT}/threads ")))
+            .count();
+        assert_eq!(opened, usize::from(thread));
+        let room = if thread { FIRST_THREAD } else { PARENT };
+        assert_eq!(posted_messages(&mock, room).len(), 1);
+        for start in bot.starts.lock().unwrap().iter() {
+            assert_eq!(start.channel_id, room);
+            assert_eq!(start.origin_id, format!("routine:{id}:once"));
+        }
+        let runs: Vec<(i32, bool, f64)> = sqlx::query_as(
+            "SELECT retry_count, next_retry_at IS NOT NULL, (run_spec->>'scheduled_for')::float8
+             FROM routine_runs WHERE routine_id=$1 ORDER BY started_at",
+        )
+        .bind(&id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let at = due.timestamp() as f64;
+        assert_eq!(
+            runs,
+            [(0, true, at), (1, true, at), (2, true, at), (3, false, at)]
+        );
+        let ended = store(&pool).get_routine(&id).await.unwrap().unwrap();
+        assert_eq!(ended.status, if pause { "paused" } else { "enabled" });
+        assert_eq!(ended.next_due_at, None);
+        let notices = attention_notices(&pool, &id).await;
+        assert!(notices[0].contains("여러 번 다시 해 봤지만 시작하지 못했어요."));
+        assert!(notices[0].contains("예약 작업이 멈췄어요."));
+    }
+    let (id, _) =
+        attach_start_retry(&store(&pool), &script, RoutineExecutionMode::Thread, None).await;
+    let mock = MockDiscord::start_with(Arc::new(|_, path| {
+        path.ends_with("/threads").then(|| {
+            (
+                403,
+                json!({"code": 50013, "message": "Missing Permissions"}),
+            )
+        })
+    }))
+    .await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+    let (claimed, _) = run_due_tick(&store(&pool), &loader, Some(&bot), Some(&logger), 1, false)
+        .await
+        .unwrap();
+    assert_eq!(claimed, 1);
+    assert_eq!(start_retry_wait(&pool, &id).await, None);
+    assert_eq!(attention_notices(&pool, &id).await.len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn second_start_answers_once_and_recurring_failure_waits_for_the_regular_time_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script) = input_script(temp.path(), "brief");
+    let logger = crate::services::chat::status::routine_ports::build_routine_discord_logger(
+        Arc::new(pool.clone()),
+        None,
+    );
+    for schedule in [None, Some("@every 1h")] {
+        for mode in [RoutineExecutionMode::Channel, RoutineExecutionMode::Thread] {
+            let room = if mode == RoutineExecutionMode::Thread {
+                FIRST_THREAD
+            } else {
+                PARENT
+            };
+            let (id, due) = attach_start_retry(&store, &script, mode, schedule).await;
+            let mock = input_discord(None).await;
+            let bot = InputBotHttp::new(mock.http.clone());
+            let tick = async || {
+                run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, true)
+                    .await
+                    .unwrap()
+                    .1
+                    .pop()
+                    .map(|outcome| outcome.status)
+            };
+            bot.reject_start.store(true, Ordering::SeqCst);
+            assert_eq!(tick().await.as_deref(), Some("failed"));
+            assert_eq!(start_retry_wait(&pool, &id).await, Some(30));
+            elapse_start_retry(&pool, &id).await;
+            bot.reject_start.store(false, Ordering::SeqCst);
+            assert_eq!(tick().await.as_deref(), Some("succeeded"));
+            assert_eq!(tick().await, None);
+            let channels: Vec<u64> = bot
+                .starts
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|s| s.channel_id)
+                .collect();
+            assert_eq!(channels, [room, room]);
+            assert_eq!(posted_messages(&mock, room).len(), 1);
+            assert!(attention_notices(&pool, &id).await.is_empty());
+            let next = store.get_routine(&id).await.unwrap().unwrap().next_due_at;
+            assert_eq!(next, schedule.map(|_| due + Duration::hours(1)));
+            if schedule.is_none() {
+                continue;
+            }
+            elapse_start_retry(&pool, &id).await;
+            let regular = store
+                .get_routine(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .next_due_at
+                .unwrap();
+            bot.reject_start.store(true, Ordering::SeqCst);
+            for wait in [30, 60, 120] {
+                assert_eq!(tick().await.as_deref(), Some("failed"));
+                assert_eq!(start_retry_wait(&pool, &id).await, Some(wait));
+                elapse_start_retry(&pool, &id).await;
+            }
+            assert_eq!(tick().await.as_deref(), Some("failed"));
+            let ended = store.get_routine(&id).await.unwrap().unwrap();
+            assert_eq!(ended.status, "enabled");
+            let off = ended.next_due_at.unwrap() - (regular + Duration::hours(1));
+            assert!(off.num_milliseconds().abs() < 1000, "{off}");
+            let notices = attention_notices(&pool, &id).await;
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(notices[0].contains("예약은 켜져 있고 다음 시각에 다시 해요."));
+            elapse_start_retry(&pool, &id).await;
+            bot.reject_start.store(false, Ordering::SeqCst);
+            assert_eq!(tick().await.as_deref(), Some("succeeded"));
+            let opened = mock
+                .requests_for(PARENT)
+                .iter()
+                .filter(|line| line.contains(&format!("/channels/{PARENT}/threads ")))
+                .count();
+            assert_eq!(opened, if room == PARENT { 0 } else { 3 });
+        }
+    }
+    let (id, _) = attach_start_retry(
+        &store,
+        &script,
+        RoutineExecutionMode::Channel,
+        Some("@every 20s"),
+    )
+    .await;
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    bot.reject_start.store(true, Ordering::SeqCst);
+    run_due_tick(&store, &loader, Some(&bot), Some(&logger), 1, false)
+        .await
+        .unwrap();
+    assert!(start_retry_wait(&pool, &id).await.unwrap() < 20);
+    let waiting: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar("SELECT next_retry_at FROM routine_runs WHERE routine_id=$1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(waiting, None, "the regular time replaces a later retry");
+    sqlx::query("UPDATE routines SET next_due_at=NULL WHERE id=$1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (id, _) = attach_start_retry(
+        &store,
+        &script,
+        RoutineExecutionMode::Channel,
+        Some("@every 1h"),
+    )
+    .await;
+    bot.starts.lock().unwrap().clear();
+    run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
+    elapse_start_retry(&pool, &id).await;
+    bot.reject_start.store(false, Ordering::SeqCst);
+    bot.interrupt_after_accept.store(true, Ordering::SeqCst);
+    tokio::select! {
+        _ = bot.accepted.notified() => {}
+        outcome = run_due_tick(&store, &loader, Some(&bot), None, 1, false) => panic!("{outcome:?}"),
+    }
+    let origins: Vec<String> = bot
+        .starts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|start| start.origin_id.clone())
+        .collect();
+    assert_eq!(origins[0], origins[1]);
+    bind_run_turn(&pool, &origins[1], "discord:1:3")
+        .await
+        .unwrap();
+    let ai = run_ai_for_turn(&pool, "discord:1:3").await.unwrap();
+    assert!(ai.is_some(), "retried turn lost its run AI");
     pool.close().await;
     db.drop().await;
 }
