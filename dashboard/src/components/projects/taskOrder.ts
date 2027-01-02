@@ -2,7 +2,6 @@ import type { TaskState } from "../../api/projects";
 
 export type OrderedTask = { task: TaskState; needs: TaskState[]; ahead: Set<string>; behind: Set<string> };
 
-// Project snapshots replace the tasks array when dependencies change.
 const orders = new WeakMap<TaskState[], ReturnType<typeof buildTaskOrder>>();
 
 export function taskOrder(tasks: TaskState[]) {
