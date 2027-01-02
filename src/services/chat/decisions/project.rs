@@ -185,7 +185,10 @@ async fn submit_once(
                 return Err(approval(&review));
             }
             let changes = left.iter().filter_map(|edit| edit["key"].as_str());
-            let keys = changes.chain(["keep"]).map(|key| (key, None)).collect();
+            let keys = changes
+                .chain(["keep"])
+                .map(|key| (key, (None, false)))
+                .collect();
             let ask = ask_for_run(actor, id, spec, keys, owner, false)?;
             let check = (channel, ask, vec![]);
             let Some(ready) = ready else {
@@ -249,8 +252,10 @@ async fn submit_once(
             }
             let choice = hold.as_str().unwrap_or_default();
             let asked = run.input.ask.iter().flat_map(|ask| &ask.options);
-            let mut allowed: Vec<_> = asked.filter_map(|option| option.key.as_deref()).collect();
-            allowed.retain(|key| *key != "stop");
+            let allowed: Vec<_> = asked
+                .filter(|option| !option.ends_item)
+                .filter_map(|option| option.key.as_deref())
+                .collect();
             if reason.is_none() || !allowed.contains(&choice) {
                 let why = format!("{} 중 하나와 이유를 적으세요.", allowed.join(", "));
                 return Err(invalid("hold_choice_invalid", why));
@@ -276,7 +281,10 @@ async fn submit_once(
     let (mut keys, mut images) = (BTreeMap::new(), Vec::new());
     for option in &ask.options {
         let key = option.key.as_ref().unwrap_or(&option.label);
-        keys.insert(key.as_str(), option.recommendation_percent);
+        keys.insert(
+            key.as_str(),
+            (option.recommendation_percent, option.ends_item),
+        );
         let Some(draft) = draft(&open, run, key).filter(|_| images.len() < images::COUNT) else {
             continue;
         };
@@ -345,7 +353,7 @@ fn ask_for_run(
     agent: &str,
     id: Uuid,
     spec: &Value,
-    mut keys: BTreeMap<&str, Option<i16>>,
+    mut keys: BTreeMap<&str, (Option<i16>, bool)>,
     owner: &str,
     stage: bool,
 ) -> Result<Ask, ProjectError> {
@@ -378,13 +386,14 @@ fn ask_for_run(
     for row in given.ok_or_else(missing)? {
         let key = field(row, "key")?;
         let unknown = || invalid("decision_key", "받은 key를 한 번씩만 쓰세요.");
-        let recommendation_percent = keys.remove(key.as_str()).ok_or_else(unknown)?;
+        let (recommendation_percent, ends_item) = keys.remove(key.as_str()).ok_or_else(unknown)?;
         options.push(AskOption {
             label: field(row, "label")?,
             detail: field(row, "effect")?,
             key: Some(key),
             recommendation_percent,
             recommended: false,
+            ends_item,
         });
     }
     if !requester::well_formed(owner) {
@@ -755,7 +764,7 @@ fn goal_question(actor: &str, owner: &str, row: &Value) -> Result<Check, Project
     };
     let keys = choices
         .iter()
-        .filter_map(|o| Some((o["key"].as_str()?, None)))
+        .filter_map(|o| Some((o["key"].as_str()?, (None, false))))
         .collect();
     let spec = json!({"title":format!("{} 목표를 어떻게 할까요?",what.chars().take(60).collect::<String>()),
         "what":what,"state":state,"why_now":why,"recommend":recommend,"context":format!("{what}\n{state}\n{why}\n{recommend}"),"options":choices});

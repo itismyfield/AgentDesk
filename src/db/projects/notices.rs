@@ -24,7 +24,7 @@ pub struct Notice {
     pub wait_reason: Option<Json<WaitReason>>,
     pub removed: Option<Json<Vec<(String, String)>>>,
     pub returned: Option<Json<Returned>>,
-    pub failure_reason: Option<String>,
+    pub reason: Option<String>,
     pub post: bool,
     pub wake: bool,
 }
@@ -43,21 +43,13 @@ pub async fn pending(
          fresh AS (
              SELECT e.* FROM project_events e, since
              WHERE e.project_id = $1 AND (e.kind IN ('item_merged', 'run_changed')
+                   OR e.kind = 'item_status' AND e.payload->>'status' IN ('cancelled', 'failed')
                    OR e.kind IN ('item_changed', 'item_waiting') AND e.payload ? 'blocked') AND e.seq > since.seq
                AND e.created_at > NOW() - INTERVAL '7 days'),
          mine AS (
              SELECT * FROM listed WHERE project_id = $1 AND eval IS NULL
                AND (status IN ('ready', 'waiting', 'running', 'needs_decision', 'failed')
                     OR uid IN (SELECT item_uid FROM fresh))),
-         tool_limits AS (
-             SELECT n.item_uid FROM mine i JOIN stage_runs n ON n.item_uid = i.uid
-             JOIN project_pipeline_revisions v ON v.id = n.pipeline_revision_id
-             CROSS JOIN LATERAL jsonb_array_elements(v.definition->'stages') s
-             WHERE n.kind = 'limit' AND n.state <> 'settled' AND n.revoked_at IS NULL
-               AND n.executor->>'type' = 'decision' AND jsonb_typeof(n.input->'ask') = 'object'
-               AND n.input->'ask'->>'targets' IS NULL
-               AND COALESCE(n.input->'ask'->'caps', '{}'::jsonb) = '{}'::jsonb
-               AND s->>'id' = n.stage_id AND s->'run' ? 'tool'),
          tool_errors AS (
              SELECT r.id AS run FROM mine i JOIN stage_runs n ON n.item_uid = i.uid
              JOIN stage_runs r ON r.id = n.target_run_id
@@ -68,6 +60,13 @@ pub async fn pending(
              SELECT 'merged' AS what, 'merged:' || (e.payload->>'url') AS key, i.title, i.uid,
                  NULL::uuid AS run, NULL AS stage_id, e.payload->>'url' AS place, e.created_at AS since
              FROM fresh e JOIN mine i ON i.uid = e.item_uid WHERE e.kind = 'item_merged'
+             UNION ALL
+             (SELECT DISTINCT ON (i.uid) 'stopped', 'stopped:' || e.seq, i.title, i.uid,
+                 NULL::uuid, NULL, NULL, e.created_at
+              FROM fresh e JOIN mine i ON i.uid = e.item_uid
+              WHERE e.kind = 'item_status' AND e.payload->>'status' = i.status
+                AND i.pause IN ('cancelled', 'user_stopped')
+              ORDER BY i.uid, e.seq DESC)
              UNION ALL
              SELECT next.what, 'failed:' || r.id, i.title, i.uid, r.id, r.stage_id, NULL,
                  COALESCE(r.started_at, r.reserved_at)
@@ -88,6 +87,7 @@ pub async fn pending(
                AND e.payload->'was'->>0 IS DISTINCT FROM 'settled'
                AND (e.payload->>'outcome' IN ('failed', 'errored')
                     OR e.payload->>'outcome' = 'stopped' AND r.verdict->>'choice' IS NULL)
+               AND i.status <> 'cancelled' AND i.pause IS DISTINCT FROM 'user_stopped'
                AND r.kind = 'work' AND r.executor->>'type' <> 'decision' AND r.revoked_at IS NULL
                AND (next.what <> 'failed' OR r.settled_at < NOW() - INTERVAL '1 minute')
              UNION ALL
@@ -190,16 +190,20 @@ pub async fn pending(
                       THEN r.evidence->'hold_review'->'needs' END) n
                   LEFT JOIN project_items d ON d.project_id = p.id AND d.id = n.key) AS removed,
                  CASE WHEN f.what = 'returned' THEN r.evidence->'returned' END AS returned,
-                 CASE WHEN f.what = 'gave_up' AND (EXISTS (SELECT FROM tool_limits t WHERE t.item_uid = f.uid)
-                     OR EXISTS (SELECT FROM tool_errors t WHERE t.run = f.run)) THEN COALESCE((
+                 CASE WHEN f.what = 'stopped' THEN COALESCE(
+                     NULLIF(btrim(item.status_reason->>'cancelled'), ''),
+                     NULLIF(btrim(item.status_reason->>'stopped'), ''), '중단 이유가 기록되지 않았어요')
+                 WHEN f.what IN ('failed', 'gave_up', 'stuck') THEN COALESCE((
                      SELECT string_agg(NULLIF(btrim(why.reason), ''), '; ' ORDER BY fail.ord, why.ord)
-                     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.failures) = 'array'
-                         THEN r.failures ELSE '[]'::jsonb END) WITH ORDINALITY fail(value, ord)
+                     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(COALESCE(cause.failures, r.failures)) = 'array'
+                         THEN COALESCE(cause.failures, r.failures) ELSE '[]'::jsonb END) WITH ORDINALITY fail(value, ord)
                      CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(fail.value->'reasons') = 'array'
                          THEN fail.value->'reasons' ELSE '[]'::jsonb END) WITH ORDINALITY why(reason, ord)),
-                     NULLIF(btrim(r.evidence->>'error'), ''), '실패 이유가 기록되지 않았어요') END AS failure_reason,
+                     NULLIF(btrim(COALESCE(cause.verdict, r.verdict)->'report'->>'reason'), ''),
+                     NULLIF(btrim(COALESCE(cause.evidence, r.evidence)->>'error'), ''),
+                     '실패 이유가 기록되지 않았어요') END AS reason,
                  NOT told.already AND CASE
-                     WHEN f.what IN ('person', 'merged') THEN true WHEN f.what IN ('retrying', 'stuck') THEN false
+                     WHEN f.what IN ('person', 'merged', 'stopped') THEN true WHEN f.what IN ('retrying', 'stuck') THEN false
                      WHEN NOT p.wake_owner THEN true
                      WHEN f.what = 'gave_up' AND item.pause IS DISTINCT FROM 'failed' AND NOT EXISTS (
                          SELECT FROM stage_runs n WHERE n.item_uid = f.uid AND n.state <> 'settled' AND n.revoked_at IS NULL
@@ -216,6 +220,13 @@ pub async fn pending(
                      WHEN f.what = 'gave_up' THEN item.pause IS NOT DISTINCT FROM 'failed' AND NOT told.already
                      ELSE f.what IN ('failed', 'released', 'unordered') AND NOT told.already END AS wake
              FROM facts f JOIN projects p ON p.id = $1 JOIN mine item ON item.uid = f.uid LEFT JOIN stage_runs r ON r.id = f.run
+             LEFT JOIN LATERAL (
+                 SELECT n.failures, n.verdict, n.evidence FROM stage_runs n
+                 WHERE f.what = 'stuck' AND r.kind IN ('limit', 'triage') AND n.item_uid = f.uid
+                   AND n.revoked_at IS NULL AND (n.id = r.target_run_id OR r.target_run_id IS NULL
+                       AND n.stage_id = r.stage_id AND n.instance_key = r.instance_key
+                       AND n.outcome IN ('failed', 'rejected', 'errored'))
+                 ORDER BY n.settled_at DESC LIMIT 1) cause ON true
              CROSS JOIN LATERAL (SELECT 'project:' || $1 || ':' || f.key AS key,
                  'project:' || $1 || ':stalled:' || f.run || ':' AS stall) k
              LEFT JOIN LATERAL (

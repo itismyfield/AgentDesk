@@ -1729,7 +1729,7 @@ async fn a_failed_split_item_asks_once_while_the_others_go_on_pg() {
     site.split(items).await;
     let solo = "/projects/code/items/big-solo";
     let ask = json!({"stage": "implement", "question": "이어서 할까요?", "options": [
-        {"key": "go", "label": "진행"}, {"key": "stop", "label": "중단"}]});
+        {"key": "go", "label": "진행"}, {"key": "stop", "label": "중단","ends_item":true}]});
     site.done("POST", &format!("{solo}/ask"), ask).await;
     let big = site.item("big").await["uid"].take();
     let asks = async |uid: &Value| {

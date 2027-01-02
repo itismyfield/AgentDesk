@@ -52,7 +52,9 @@ enum ProjectCommand {
         key: String,
         #[arg(long, help = "Your agent ID")]
         agent: String,
-        #[arg(help = "JSON path or - for stdin: {question, options: [{key, label}]}")]
+        #[arg(
+            help = "JSON path or - for stdin: {question, options: [{key, label, detail?, ends_item?}]}. Only ends_item: true ends the item"
+        )]
         file: String,
     },
 }

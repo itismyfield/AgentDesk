@@ -375,8 +375,10 @@ fn trouble(flow: &mut Flow, id: Uuid, left: &mut usize) -> Option<Value> {
     let calm = *left == 0 || roll < 50;
     if run.executor == Executor::Decision {
         let options = run.input.ask.clone().unwrap().options.into_iter();
-        let mut keys: Vec<_> = options.filter_map(|option| option.key).collect();
-        keys.retain(|key| key != "stop" || !calm && roll > 95);
+        let keys: Vec<_> = options
+            .filter(|option| !option.ends_item || !calm && roll > 95)
+            .filter_map(|option| option.key)
+            .collect();
         let last = if *left == 0 && run.kind == Kind::Work {
             1
         } else {

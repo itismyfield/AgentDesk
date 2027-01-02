@@ -36,7 +36,7 @@ async fn targets(world: &World) -> Vec<String> {
 fn question() -> Value {
     json!({"status":"needs_decision", "question":"기기 잠금을 풀었나요?", "options":[
         {"key":"go","label":"풀었어요","detail":"기기에서 확인을 이어갑니다."},
-        {"key":"stop","label":"그만","detail":"확인을 멈춥니다."}
+        {"key":"stop","label":"그만","ends_item":true,"detail":"확인을 멈춥니다."}
     ]})
 }
 

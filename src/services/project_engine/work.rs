@@ -10,7 +10,7 @@ use crate::domain::pipeline::{
 const TITLE_CHARS: usize = 100;
 const TRIAGE: &str = "멈춘 실행입니다. 기록을 읽고 할 일을 하나만 고르세요. \
     retry_stage는 이 단계를 다시, return_to는 앞 단계(stage, key)부터 다시, wait는 그대로 기다리기입니다. \
-    규칙으로 정할 수 없으면 needs_decision과 질문, 선택지(고르면 일어나는 일을 detail에)로 사람에게 물으세요.";
+    규칙으로 정할 수 없으면 needs_decision과 질문, 선택지(고르면 일어나는 일을 detail에, 일감을 끝내는 선택지에는 ends_item: true)로 사람에게 물으세요.";
 
 pub(super) fn title(open: &Open, run: &Run) -> String {
     let number = open.item.issue_number.map(|by| format!("#{by} "));
@@ -341,10 +341,10 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
         {"status": "pending", "check_after_s": 600, "reason": "자동으로 다시 확인할 때까지 기다리는 이유"},
         {"status": "needs_decision", "question": "사람에게 물을 것",
          "options": [{"key": "a", "label": "첫째", "detail": "첫째를 고르면 일어나는 일"},
-            {"key": "b", "label": "둘째", "detail": "둘째를 고르면 일어나는 일"}]},
+            {"key": "drop", "label": "여기서 끝내기", "detail": "이 일감을 다시 실행하지 않아요.", "ends_item": true}]},
     ]);
     brief["submit_waiting"] = json!(
-        "사람의 답변, 승인, 기기 연결이나 사람이 처리할 시각을 기다릴 때는 needs_decision으로 묻고 pending으로 미루지 마세요. 기기 잠금 해제 요청은 owner_device를 true로 적고, 잠금을 풀고 계속하는 선택지의 key는 go로 쓰세요."
+        "사람의 답변, 승인, 기기 연결이나 사람이 처리할 시각을 기다릴 때는 needs_decision으로 묻고 pending으로 미루지 마세요. 일감을 끝내는 선택지에만 ends_item을 true로 적으세요. 생략하면 어떤 key를 골라도 작업을 이어갑니다. 기기 잠금 해제 요청은 owner_device를 true로 적고, 잠금을 풀고 계속하는 선택지의 key는 go로 쓰세요."
     );
     if stage.is_some_and(|stage| verifies(stage, run)) {
         brief["verification"] = json!({

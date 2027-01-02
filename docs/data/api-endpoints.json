@@ -8740,7 +8740,7 @@
         "type": "string"
       },
       "options": {
-        "description": "`{key, label}` choices, two or more.",
+        "description": "`{key, label, detail?, ends_item?}` choices. Set ends_item to true only for choices that end the item. It defaults to false regardless of key.",
         "location": "body",
         "required": true,
         "type": "array"
@@ -8994,7 +8994,7 @@
   },
   {
     "category": "queue",
-    "description": "For a pipeline stage, read work.submit from GET /api/project-runs/{run}. Use the object as the CLI report file. In HTTP JSON put it under report and include the claim token. Replace sample values with actual results. For a successful check with just one criterion named proof the report is {\"status\":\"ok\",\"criteria\":[{\"id\":\"proof\",\"pass\":true}]}. Submit a run result. Use needs_decision with question and options rather than pending when waiting for human input (422 waiting_decision_required unless the run already has an open provider question card). A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "For a pipeline stage, read work.submit from GET /api/project-runs/{run}. Use the object as the CLI report file. In HTTP JSON put it under report and include the claim token. Replace sample values with actual results. For a successful check with just one criterion named proof the report is {\"status\":\"ok\",\"criteria\":[{\"id\":\"proof\",\"pass\":true}]}. Submit a run result. Each needs_decision option takes a label and optional key, detail and ends_item. Only ends_item: true stops the item, regardless of key. Use needs_decision with question and options rather than pending when waiting for human input (422 waiting_decision_required unless the run already has an open provider question card). A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "report": {

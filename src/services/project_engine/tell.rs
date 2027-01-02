@@ -80,7 +80,10 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
     let shown = |why: &str| work::shown(why).unwrap_or_else(|| "이유 표시 생략".into());
     let returned =
         |by: &Json<Returned>| format!("마지막으로 되돌아온 이유: {}", shown(&by.0.reason));
-    let failure = |why: &str| format!("마지막 실패 이유: {}", shown(why));
+    let reason = |why: &str| match notice.what.as_str() {
+        "stopped" => shown(why),
+        _ => format!("마지막 실패 이유: {}", shown(why)),
+    };
     CardNotice {
         stage: notice.stage.clone(),
         count: match &*notice.what {
@@ -91,7 +94,7 @@ fn card(config: &Config, project: &Project, notice: &Notice) -> CardNotice {
         reason: (notice.removed.as_ref().map(|_| removed()))
             .or_else(|| notice.wait_reason.as_ref().map(|by| by.0.label().into()))
             .or_else(|| notice.returned.as_ref().map(returned))
-            .or_else(|| notice.failure_reason.as_deref().map(failure)),
+            .or_else(|| notice.reason.as_deref().map(reason)),
         body: (!body.is_empty()).then(|| body.join(" · ")),
         ..CardNotice::new(&notice.what, title, Some(&project.name), button)
     }
@@ -131,7 +134,7 @@ impl Engine {
         }
         for notice in posts {
             let mut card = card(config, project, notice);
-            if project.wake_owner && notice.what != "person" {
+            if project.wake_owner && !matches!(notice.what.as_str(), "person" | "stopped") {
                 card = blocked(card);
             }
             let mut conn = self.pool.acquire().await?;

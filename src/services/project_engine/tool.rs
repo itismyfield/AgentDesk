@@ -62,7 +62,7 @@ fn lost() -> Value {
             정말로 실행됐는지 확인하고 고르세요.",
         "options": [
             {"key": "retry", "label": "다시 실행", "detail": "실행된 흔적이 없는 것을 확인했어요. 다시 실행해요."},
-            {"key": "stop", "label": "중단", "detail": "이 일감을 여기서 멈춰요."},
+            {"key": "stop", "ends_item": true, "label": "중단", "detail": "이 일감을 여기서 멈춰요."},
         ],
     })
 }

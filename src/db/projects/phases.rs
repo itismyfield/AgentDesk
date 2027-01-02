@@ -35,7 +35,7 @@ macro_rules! latest_stop {
     () => {
         "LEFT JOIN LATERAL (
                      SELECT NULLIF(r.stage_id, '$budget') AS stage_id,
-                         r.verdict->>'choice' = 'stop' AS user_stopped,
+                         r.verdict->>'choice' IS NOT NULL AS user_stopped,
                          COALESCE(r.evidence->>'error', r.verdict->>'comment') AS text
                      FROM stage_runs r
                      WHERE i.status = 'failed' AND r.item_uid = i.uid AND r.outcome = 'stopped'

@@ -13,6 +13,9 @@ pub struct AskOption {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "dashboard-ts", ts(type = "true"))]
     pub recommended: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "dashboard-ts", ts(type = "true"))]
+    pub ends_item: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]

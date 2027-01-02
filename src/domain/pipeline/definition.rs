@@ -157,6 +157,7 @@ pub struct Choice {
 pub enum ChoiceResult {
     Pass,
     Fail,
+    Stop,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -580,13 +581,17 @@ pub(super) fn option(key: &str, label: impl Into<String>, detail: impl Into<Stri
         detail: detail.into(),
         recommendation_percent: None,
         recommended: false,
+        ends_item: false,
     }
 }
 
 pub(super) fn stop() -> AskOption {
-    let detail = "이 일감을 실패로 끝내고, 이 일감을 기다리는 일감도 시작하지 않아요. \
+    let detail = "이 일감을 여기서 끝내고, 이 일감을 기다리는 일감도 시작하지 않아요. \
     나중에 다시 열 수 있어요.";
-    option("stop", "중단", detail)
+    AskOption {
+        ends_item: true,
+        ..option("stop", "중단", detail)
+    }
 }
 
 pub(super) fn refused(question: &str, options: &[AskOption]) -> Option<&'static str> {
@@ -673,8 +678,12 @@ impl Question {
             let detail = match by.result {
                 ChoiceResult::Pass => "이 단계를 통과시키고 다음 단계로 넘어가요.",
                 ChoiceResult::Fail => "이 단계를 떨어뜨리고 정해진 단계로 되돌려요.",
+                ChoiceResult::Stop => "이 일감을 여기서 끝내요.",
             };
-            option(&by.key, &by.label, by.detail.as_deref().unwrap_or(detail))
+            AskOption {
+                ends_item: by.result == ChoiceResult::Stop,
+                ..option(&by.key, &by.label, by.detail.as_deref().unwrap_or(detail))
+            }
         });
         picks.chain(written).collect()
     }

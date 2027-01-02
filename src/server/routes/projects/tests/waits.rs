@@ -973,7 +973,7 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
         world.add("code", id, "초안").await;
         let ask = json!({"stage":"make", "question":"고르세요", "options":[
             {"key":"go", "label":"진행", "recommendation_percent":50},
-            {"key":"stop", "label":"중단", "recommendation_percent":50}]});
+            {"key":"stop", "label":"중단","ends_item":true, "recommendation_percent":50}]});
         world
             .site
             .done("POST", &format!("/projects/code/items/{id}/ask"), ask)
@@ -1898,7 +1898,10 @@ async fn verifier_without_a_test_situation_asks_then_checks_the_same_work_pg() {
 }
 
 async fn assert_item_card(world: &World, tone: &str, headline: &str, why: &str) {
+    use crate::domain::ids::ChannelId;
     use crate::domain::outbound::outbox::CardNotice;
+    use crate::services::chat::delegation_card::send_notice;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
 
     let lines = item_lines(world).await;
     let cards: Vec<Value> = sqlx::query_scalar(
@@ -1919,6 +1922,33 @@ async fn assert_item_card(world: &World, tone: &str, headline: &str, why: &str) 
         "{card:?}"
     );
     assert!(lines.contains(&card.plain()), "{lines:?}");
+
+    let discord = MockDiscord::channel(4242).await;
+    send_notice(
+        &discord.http,
+        ChannelId::new(4242),
+        &card,
+        12,
+        "project-test",
+    )
+    .await
+    .unwrap();
+    let sent = discord.successful_requests_for(4242);
+    let payload: Value = serde_json::from_str(sent[0].splitn(3, ' ').nth(2).unwrap()).unwrap();
+    let panel = &payload["components"][0];
+    let text = panel["components"][0]["content"].as_str().unwrap();
+    assert!(
+        text.contains(headline) && text.lines().any(|line| line.contains(why)),
+        "{text}"
+    );
+    assert_eq!(
+        panel["accent_color"],
+        if tone == "실패" {
+            0xE74C3C
+        } else {
+            16_705_372
+        }
+    );
 }
 
 #[tokio::test]
@@ -4308,7 +4338,7 @@ async fn predecessor_order_survives_until_that_predecessor_fails_pg() {
     };
     let orders = async |world: &World| {
         let mut lines = item_lines(world).await;
-        lines.retain(|line| line.contains("앞 일감"));
+        lines.retain(|line| line.contains("담당이 순서에서 뺀 앞 일감"));
         lines
     };
     let check = format!("{items}/check");
@@ -4712,13 +4742,23 @@ async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
         let rounds = if reason == "repo_unmapped" { 2 } else { 1 };
         for episode in 1..=rounds {
             age(&world, reason, 14).await;
-            assert_eq!(item_lines(&world).await.len(), (episode - 1) * expected);
+            assert_eq!(
+                item_lines(&world).await.len(),
+                (episode - 1) * (expected + 1)
+            );
             assert!(world.quiet());
 
             age(&world, reason, 16).await;
             let lines = item_lines(&world).await;
-            assert_eq!(lines.len(), episode * expected, "{reason}: {lines:?}");
-            assert!(lines.iter().all(|line| {
+            let mut waits_only = lines
+                .iter()
+                .filter(|line| !line.contains("하지 않기로 했어요"));
+            assert_eq!(
+                waits_only.clone().count(),
+                episode * expected,
+                "{reason}: {lines:?}"
+            );
+            assert!(waits_only.all(|line| {
                 line.contains("구현")
                     && line.contains("15분")
                     && line.contains(label)
@@ -4742,11 +4782,12 @@ async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
                 assert!(turn.prompt.contains(label));
                 world.leave(&turn).await;
                 if episode == rounds {
-                    assert!(item_lines(&world).await.is_empty());
+                    assert_eq!(item_lines(&world).await, lines);
                     long_ended(&world).await;
                     let blocked = item_lines(&world).await;
-                    assert_eq!(blocked.len(), 1, "{blocked:?}");
-                    assert!(blocked[0].contains("풀어 주세요") && blocked[0].contains(label));
+                    assert_eq!(blocked.len(), lines.len() + 1, "{blocked:?}");
+                    let last = blocked.last().unwrap();
+                    assert!(last.contains("풀어 주세요") && last.contains(label));
                     assert_eq!(item_lines(&world).await, blocked);
                     assert!(world.quiet());
                     break;
@@ -4758,11 +4799,13 @@ async fn an_item_that_cannot_start_is_told_once_per_wait_pg() {
 
             if episode < rounds {
                 item_action(&world, "old", "cancel").await;
-                assert_eq!(item_lines(&world).await, lines);
+                let cancelled = item_lines(&world).await;
+                assert_eq!(cancelled.len(), lines.len() + 1);
+                assert!(cancelled.last().unwrap().contains("하지 않기로 했어요"));
                 let stopped = world.status("code", "old", "cancelled").await;
                 assert!(stopped["status_reason"]["waiting"].is_null());
                 item_action(&world, "old", "reopen").await;
-                assert_eq!(item_lines(&world).await, lines);
+                assert_eq!(item_lines(&world).await, cancelled);
                 world.waits("code", "old", reason).await;
                 assert!(world.quiet());
             }
@@ -4931,7 +4974,9 @@ async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_p
         assert_eq!(lines.len(), 1 + gave_up, "{lines:?}");
         let woken = if wake { Some(world.turn().await) } else { None };
         world.decide(&question, Some("stop")).await;
-        assert_eq!(item_lines(&world).await, lines);
+        let stopped = item_lines(&world).await;
+        assert_eq!(stopped.len(), lines.len() + 1, "{stopped:?}");
+        assert!(stopped.last().unwrap().contains("하지 않기로 했어요"));
         world.status("code", "stuck", "failed").await;
         assert!(world.quiet());
         if let Some(turn) = woken {
@@ -4944,11 +4989,14 @@ async fn an_item_out_of_retries_is_told_once_and_wakes_only_an_owner_who_asked_p
             .await
             .unwrap();
             world.leave(&turn).await;
-            assert_eq!(item_lines(&world).await, lines);
+            assert_eq!(item_lines(&world).await, stopped);
             long_ended(&world).await;
             let blocked = item_lines(&world).await;
-            assert_eq!(blocked.len(), 2, "{blocked:?}");
-            assert!(blocked[1].contains("풀어 주세요"), "{blocked:?}");
+            assert_eq!(blocked.len(), stopped.len() + 1, "{blocked:?}");
+            assert!(
+                blocked.last().unwrap().contains("풀어 주세요"),
+                "{blocked:?}"
+            );
             assert_eq!(item_lines(&world).await, blocked);
             assert!(world.quiet(), "the failure and the stop share one wake");
         }

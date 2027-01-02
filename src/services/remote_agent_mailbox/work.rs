@@ -124,6 +124,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         detail: String::new(),
         recommendation_percent: None,
         recommended: false,
+        ends_item: false,
     });
     let display = display(&text);
     static HIDDEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {

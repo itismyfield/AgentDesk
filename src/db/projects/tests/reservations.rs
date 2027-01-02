@@ -770,7 +770,7 @@ async fn request_for_owner_device(lab: &Lab, id: &str) -> (Uuid, Uuid) {
         .unwrap();
     let asked: runs::Asked = serde_json::from_value(json!({
         "stage":"make","question":"기기를 연결한 뒤 진행할까요?",
-        "options":[{"key":"go","label":"진행"},{"key":"stop","label":"중단"}]
+        "options":[{"key":"go","label":"진행"},{"key":"stop","label":"중단","ends_item":true}]
     }))
     .unwrap();
     let options = asked.options.clone();
@@ -1260,7 +1260,7 @@ async fn answering_a_question_does_not_start_a_repeat_fix_pg() {
     assert_eq!(held(&lab, again).await, [json!("repeat_reason")]);
     let asked: runs::Asked = serde_json::from_value(json!({
         "stage":"design", "question":"선행 작업이 끝났나요?",
-        "options":[{"key":"go","label":"진행"},{"key":"stop","label":"중단"}]
+        "options":[{"key":"go","label":"진행"},{"key":"stop","label":"중단","ends_item":true}]
     }))
     .unwrap();
     let ask = runs::ask(&lab.pool, &lab.workspaces, again, asked, ME)

@@ -260,6 +260,7 @@ impl Case {
         });
         let stage = self.definition.stage(&run.stage_id);
         let outcome = match (run.kind, stage.map(|stage| (stage, &stage.run))) {
+            _ if option.ends_item => Outcome::Stopped,
             (Kind::Work, Some((stage, Work::Decision { decision }))) => {
                 let mut fails = decision.options.iter();
                 if fails.any(|by| by.key == *key && by.result == ChoiceResult::Fail) {
@@ -271,7 +272,6 @@ impl Case {
                     Outcome::Passed
                 }
             }
-            _ if key == "stop" => Outcome::Stopped,
             _ => Outcome::Granted,
         };
         self.runs[index] = run;

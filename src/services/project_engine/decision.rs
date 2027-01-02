@@ -194,12 +194,12 @@ impl Engine {
         } else if matches!(mode, Review::Forward) {
             (
                 "결과는 대화에 쓰지 말고",
-                r#"담당이 결정할 수 있으면 {"choice":"선택지 key"}를 제출하세요. key가 없으면 label을 쓰세요. 사용자만 정할 일은 {"forward":true}로 원문 그대로 포럼에 올리세요."#,
+                r#"담당이 결정할 수 있으면 {"choice":"선택지 key"}를 제출하세요. key가 없으면 label을 쓰세요. ends_item이 true인 선택지를 고르면 이 일감이 끝납니다. 사용자만 정할 일은 {"forward":true}로 원문 그대로 포럼에 올리세요."#,
             )
         } else if matches!(mode, Review::Escalate) {
             (
                 "결과는 대화에 쓰지 말고",
-                r#"사용자만 정할 일은 decision-forum처럼 쉬운 말로 쓰세요. 각 선택지에 받은 key를 그대로 한 번씩 적으세요. key가 없으면 원래 label을 key로 쓰세요. 이름에는 내부 번호를 쓰지 마세요. 이 글이 그대로 올라갑니다. 빠지거나 길면 이유를 보고 고쳐서 다시 내세요. 서버가 선택을 처리하고 결과를 남깁니다. 선택 전에 물음을 거둘 때만 agentdesk decision close <request_id> "결론"으로 닫으세요.
+                r#"사용자만 정할 일은 decision-forum처럼 쉬운 말로 쓰세요. 각 선택지에 받은 key를 그대로 한 번씩 적으세요. key가 없으면 원래 label을 key로 쓰세요. ends_item이 true인 선택지는 일감이 끝난다고 effect에 적으세요. 이름에는 내부 번호를 쓰지 마세요. 이 글이 그대로 올라갑니다. 빠지거나 길면 이유를 보고 고쳐서 다시 내세요. 서버가 선택을 처리하고 결과를 남깁니다. 선택 전에 물음을 거둘 때만 agentdesk decision close <request_id> "결론"으로 닫으세요.
 {"decision":{"title":"제목","what":"무슨 일인가","state":"지금 상태","why_now":"왜 지금 묻는가","recommend":"추천과 이유","options":[{"key":"받은 key","label":"선택지 이름","effect":"고르면 달라지는 점"}]}}"#,
             )
         } else {

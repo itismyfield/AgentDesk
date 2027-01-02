@@ -61,6 +61,7 @@ impl CardNotice {
     pub fn headline(&self) -> (&'static str, String) {
         let (tone, text) = match &*self.kind {
             "alarm" => ("실패", "{단계}"),
+            "stopped" => ("멈춤", "하지 않기로 했어요"),
             "paused" => ("멈춤", "{단계}"),
             "merges" => ("머지", "{단계}에 {수}개 머지됐어요"),
             "person" => ("멈춤", "{단계}에 답해 주세요"),

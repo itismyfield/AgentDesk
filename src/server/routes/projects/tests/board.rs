@@ -379,7 +379,7 @@ async fn pending_report_cannot_create_a_person_wait_without_a_decision_pg() {
     site.settle(
         &run["id"],
         json!({"status":"needs_decision","question":"기기를 연결할까요?",
-        "options":[{"key":"go","label":"연결 뒤 진행"},{"key":"stop","label":"중단"}]}),
+        "options":[{"key":"go","label":"연결 뒤 진행"},{"key":"stop","label":"중단","ends_item":true}]}),
     )
     .await;
     let item = site.item("issue-7").await;
@@ -1403,7 +1403,7 @@ async fn a_failed_item_stays_open_at_the_stage_where_it_stopped_pg() {
         site.add(id).await;
     }
     let ask = json!({"stage": "make", "question": "이어서 할까요?", "options": [
-        {"key": "go", "label": "진행"}, {"key": "stop", "label": "중단"}]});
+        {"key": "go", "label": "진행"}, {"key": "stop", "label": "중단","ends_item":true}]});
     site.done("POST", "/projects/code/items/broken/ask", ask)
         .await;
     site.sql(
