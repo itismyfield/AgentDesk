@@ -2412,8 +2412,20 @@ async fn a_tool_that_breaks_leaves_its_last_words_and_is_tried_again_pg() {
     let broken = world.runs(&item).await.pop().unwrap();
     let why = broken["evidence"]["error"].as_str().unwrap();
     assert!(why.ends_with("disk is full"), "{why}");
-    let later = "UPDATE stage_runs SET settled_at = settled_at - INTERVAL '1 hour' WHERE id = $1";
-    world.sql(later, &broken).await;
+    let advance = async |minutes: i32| {
+        sqlx::query(
+            "UPDATE stage_runs SET reserved_at = reserved_at - make_interval(mins => $1),
+                 started_at = started_at - make_interval(mins => $1),
+                 settled_at = settled_at - make_interval(mins => $1)
+             WHERE item_uid = $2",
+        )
+        .bind(minutes)
+        .bind(item["uid"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    };
+    advance(2).await;
     let calls = world.called("land-fix", 2).await;
     let id = calls.last().unwrap()["runs"][0]["run_id"].as_str().unwrap();
     let again = world
@@ -2422,12 +2434,7 @@ async fn a_tool_that_breaks_leaves_its_last_words_and_is_tried_again_pg() {
         })
         .await;
     drop(server);
-    world
-        .sql(
-            "UPDATE stage_runs SET settled_at = settled_at - INTERVAL '2 minutes' WHERE id = $1",
-            &again,
-        )
-        .await;
+    advance(2).await;
     let lines = item_lines(&world).await;
     let waiting = world.waits("code", "fix", "retry_after").await;
     let last = world.runs(&waiting).await.pop().unwrap();
@@ -2443,7 +2450,7 @@ async fn a_tool_that_breaks_leaves_its_last_words_and_is_tried_again_pg() {
         "자동 재시도 대기 중에 채널에 알렸어요. {lines:?}"
     );
     world.lift("land-fix.broken");
-    world.sql(later, &again).await;
+    advance(4).await;
     let server = world.serve(SOON);
     let steps = world.steps("code", "fix").await;
     let whole = [&PASSED[..2], &["land errored"; 2], &PASSED[2..]].concat();
