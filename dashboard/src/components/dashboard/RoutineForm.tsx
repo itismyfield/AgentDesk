@@ -86,31 +86,31 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
     const raw = (key: string) => String(data.get(key) ?? "");
     const text = (key: string) => raw(key).trim();
     const name = text("name"), description = text("description"), is_test = data.has("is_test"), execution_mode = text("execution_mode");
+    const form = event.currentTarget;
+    const refuse = (name: string, reason: string) => {
+      setError(reason);
+      const wrong = form.elements.namedItem(name) as HTMLInputElement;
+      wrong.setCustomValidity(reason);
+      wrong.reportValidity();
+    };
     const nextSchedule = schedule.trim(), prompt = text("prompt");
     if ((creating === "prompt" ? name !== "" : !routine || name !== initial.name) && (!name || !fitsLanguage(name))) {
-      setError(m("이름을 한국어로 입력해 주세요.", "Enter a name."));
-      return;
+      return refuse("name", m("이름을 한국어로 입력해 주세요.", "Enter a name."));
     }
     const checkDescription = creating === "watch" || creating === "script" || (description !== "" && description !== initial.description);
     if (checkDescription && (!description || !fitsLanguage(description) || /[\r\n\u2028\u2029]/.test(description))) {
-      setError(m("언제 무엇을 해 주는지 한국어 한 줄로 입력해 주세요.", "Describe what happens and when in one line."));
-      return;
+      return refuse("description", m("언제 무엇을 해 주는지 한국어 한 줄로 입력해 주세요.", "Describe what happens and when in one line."));
     }
     if (routine && needsSchedule && initial.schedule && !nextSchedule) {
-      setError(m("예약식을 비우면 다시 실행되지 않아요. 예약식을 입력해 주세요.", "Without a schedule this routine never runs again. Enter a schedule."));
-      return;
+      return refuse("schedule", m("예약식을 비우면 다시 실행되지 않아요. 예약식을 입력해 주세요.", "Without a schedule this routine never runs again. Enter a schedule."));
     }
-    if (Array.from(event.currentTarget.querySelectorAll<HTMLInputElement>("[required][name]")).some(input => !input.value.trim())) {
-      setError(m("비어 있는 칸을 채워 주세요.", "Fill in the empty fields."));
-      return;
-    }
+    const blank = Array.from(form.querySelectorAll<HTMLInputElement>("[required][name]")).find(input => !input.value.trim());
+    if (blank) return refuse(blank.name, m("이 칸을 채워 주세요.", "Fill in this field."));
     if (new TextEncoder().encode(prompt).length > PROMPT_LIMIT) {
-      setError(m("지시문이 너무 길어요. 8 KiB(한글 약 2,700자)까지 쓸 수 있어요.", "The prompt is too long. The limit is 8 KiB."));
-      return;
+      return refuse("prompt", m("지시문이 너무 길어요. 8 KiB(한글 약 2,700자)까지 쓸 수 있어요.", "The prompt is too long. The limit is 8 KiB."));
     }
     if (creating === "watch" && target === "web" && !/^https:\/\//i.test(text("url"))) {
-      setError(m("https://로 시작하는 주소를 입력해 주세요.", "Enter an address that starts with https://."));
-      return;
+      return refuse("url", m("https://로 시작하는 주소를 입력해 주세요.", "Enter an address that starts with https://."));
     }
     const chosenAi = mode === "script" ? savedAi : {
       provider: ai || null,
@@ -169,7 +169,7 @@ export function RoutineForm({ routine, t, language, onCancel, onSaved }: Props) 
   );
 
   return (
-    <form onSubmit={save} className="min-w-0 text-sm text-[var(--fg)]">
+    <form onSubmit={save} onInput={event => Array.from(event.currentTarget.elements).forEach(field => (field as HTMLInputElement).setCustomValidity(""))} className="min-w-0 text-sm text-[var(--fg)]">
       <fieldset disabled={saving} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
         {creating && choice("kind", m("무엇을 할까요?", "What should it do?"), kind, [
           ["prompt", m("지시문 보내기", "Send a prompt")],

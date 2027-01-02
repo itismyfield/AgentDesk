@@ -12,7 +12,7 @@ import EmojiPicker from "./EmojiPicker";
 import AgentPromptEditor, { hasMaskedPromptValue } from "./AgentPromptEditor";
 import { AgentDetailGate, AgentOverlay, AgentOverlayClose, type DetailPending } from "./AgentOverlay";
 import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
-import { DiscardEditsDialog } from "./DiscardEditsDialog";
+import { DiscardEditsDialog } from "../common/DiscardEditsDialog";
 import type { FormData } from "./types";
 
 const agentFormSchema = z.object({

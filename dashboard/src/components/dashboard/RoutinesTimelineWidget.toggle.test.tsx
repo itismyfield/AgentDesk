@@ -251,6 +251,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(document.querySelector("form [role=alert]")?.textContent).toContain("한국어");
     expect(post).not.toHaveBeenCalled();
     name.value = created.name;
+    await act(async () => { kind.dispatchEvent(new Event("input", { bubbles: true })); });
     await click("저장");
     expect(post).toHaveBeenCalledTimes(1);
     expect(post.mock.calls[0][0]).toBe("/api/routines");
