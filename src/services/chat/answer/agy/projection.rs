@@ -351,9 +351,10 @@ impl Projection for AgyProjection {
             TranscriptMetadata<'_>,
         ),
     ) -> Result<(), String> {
+        use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
         use crate::db::session_transcripts::{
             NativeTranscriptWrite, PersistSessionTranscript, capture_native_transcript_revision,
-            discord_message_started_at_millis, persist_native_completion_cas_db,
+            discord_message_started_at_millis, persist_native_completion_cas_tx,
         };
         use crate::domain::ids::MessageId;
         use crate::services::chat::finish::terminal_handler::writer_completion::{
@@ -407,22 +408,8 @@ impl Projection for AgyProjection {
         let confirmed_at = chrono::Utc::now();
         let started = started.unwrap_or_else(|| confirmed_at.to_rfc3339());
         let logical = logical.to_string();
+        let channel_text = channel.to_string();
         let turn = crate::db::turns::discord_turn_id(channel, id);
-        let receipt = crate::db::turns::TurnReceipt {
-            turn_id: &turn,
-            channel_id: &logical,
-            agent_id: None,
-            provider,
-            session_key: session_key.as_deref(),
-            started_at: Some(&started),
-            consumed_origin_ids: &crate::db::turns::recorded_origins(
-                &turn,
-                inputs,
-                source.is_some_and(|source| source.person_wrote),
-            ),
-            outcome,
-            confirmed_at,
-        };
         let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
         let answered_inputs = metadata.answered_inputs;
         let events = metadata.events(provider, outcome, body);
@@ -437,39 +424,36 @@ impl Projection for AgyProjection {
             }
             None => None,
         };
-        if let Some((row, role)) = &sourced
-            && let Some(events) = &events
-        {
-            let channel_text = channel.to_string();
-            let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
+        let agent_id = sourced.as_ref().and_then(|(_, role)| role.agent_id.clone());
+        let transcript_agent = match &sourced {
+            Some((row, role)) if events.is_some() => {
+                resolve_session_agent_pg(
+                    pool,
+                    SessionAgentEvidence {
+                        explicit_agent_id: role.agent_id.as_deref(),
+                        session_key: Some(row.session_key.as_str()),
+                        ..Default::default()
+                    },
+                )
                 .await
-                .map_err(|error| error.to_string())?;
-            let stored = persist_native_completion_cas_db(
-                Some(pool),
-                PersistSessionTranscript {
-                    turn_id: &turn,
-                    session_key: Some(&row.session_key),
-                    channel_id: Some(&channel_text),
-                    agent_id: role.agent_id.as_deref(),
-                    provider: Some(provider),
-                    user_message: &row.user_text,
-                    assistant_message: body.unwrap_or_default(),
-                    events,
-                    duration_ms: None,
-                    turn_started_at_millis: discord_message_started_at_millis(Some(
-                        MessageId::new(id),
-                    )),
-                },
-                &[],
-                row.channel_context,
-                &expected,
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-            if stored != NativeTranscriptWrite::Committed {
-                return Err("agy completion transcript was not stored".into());
             }
-        }
+            _ => None,
+        };
+        let receipt = crate::db::turns::TurnReceipt {
+            turn_id: &turn,
+            channel_id: &logical,
+            agent_id: agent_id.as_deref(),
+            provider,
+            session_key: session_key.as_deref(),
+            started_at: Some(&started),
+            consumed_origin_ids: &crate::db::turns::recorded_origins(
+                &turn,
+                inputs,
+                source.is_some_and(|source| source.person_wrote),
+            ),
+            outcome,
+            confirmed_at,
+        };
         let resumed = source
             .filter(|_| stopped && answered_inputs.binary_search(&id).is_err())
             .map_or(&[][..], |s| s.resumed.as_slice());
@@ -566,6 +550,72 @@ impl Projection for AgyProjection {
             None => None,
         };
         let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+        steering::input_fence(&mut tx, &channel_text)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(row) = source
+            && let Some(events) = &events
+        {
+            let expected = capture_native_transcript_revision(&mut *tx, &turn, &channel_text)
+                .await
+                .map_err(|error| error.to_string())?;
+            let steered_frames: BTreeMap<u64, String> = if !steered.is_empty() {
+                steering::screen_inputs(&mut *tx, lease.key, execution)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .filter(|(message, saved)| {
+                        steered.contains(message) && saved.as_str() != steering::LANE_INPUT
+                    })
+                    .map(|(message, saved)| (message, original(saved).0))
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
+            let user_message = if !steered_frames.is_empty() {
+                super::live::transcript_user_message(
+                    &row.user_text,
+                    steered_frames.values().map(String::as_str),
+                )
+            } else if !steered.is_empty() {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT user_message FROM transcript_records WHERE turn_id = $1 AND channel_id = $2",
+                )
+                .bind(&turn)
+                .bind(&channel_text)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?
+                .unwrap_or_else(|| row.user_text.clone())
+            } else {
+                row.user_text.clone()
+            };
+            let stored = persist_native_completion_cas_tx(
+                &mut tx,
+                PersistSessionTranscript {
+                    turn_id: &turn,
+                    session_key: Some(&row.session_key),
+                    channel_id: Some(&channel_text),
+                    agent_id: transcript_agent.as_deref(),
+                    provider: Some(provider),
+                    user_message: &user_message,
+                    assistant_message: body.unwrap_or_default(),
+                    events,
+                    duration_ms: None,
+                    turn_started_at_millis: discord_message_started_at_millis(Some(
+                        MessageId::new(id),
+                    )),
+                },
+                &[],
+                row.channel_context,
+                &expected,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            if stored != NativeTranscriptWrite::Committed {
+                return Err("agy completion transcript was not stored".into());
+            }
+        }
         steering::delivered(&mut tx, lease.key, execution, &receipt, usage)
             .await
             .map_err(|error| error.to_string())?;
