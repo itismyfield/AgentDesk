@@ -323,13 +323,14 @@ struct SteerPeer {
 impl SteerPeer {
     async fn start(
         root: &std::path::Path,
+        relay_dir: &std::path::Path,
         dialect: crate::services::agy_acp::dialect::Dialect,
         channel: u64,
         parent: u64,
     ) -> (TestRelay, Self) {
         use crate::services::agy_acp::dialect::Dialect;
         const PIPE: &str = "import socket,sys,threading\ns=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\ns.connect('fake-acp')\ndef f():\n for l in sys.stdin.buffer:s.sendall(l)\n s.shutdown(socket.SHUT_WR)\nthreading.Thread(target=f,daemon=True).start()\nfor r in s.makefile('rb'):sys.stdout.buffer.write(r);sys.stdout.buffer.flush()\n";
-        let listener = tokio::net::UnixListener::bind(root.join("fake-acp")).unwrap();
+        let listener = tokio::net::UnixListener::bind(relay_dir.join("fake-acp")).unwrap();
         let mut plan = TestRelay::plan();
         plan.logical_channel = parent;
         plan.owner.channel_id = channel.to_string();
@@ -337,12 +338,12 @@ impl SteerPeer {
         plan.owner.logical_key = format!("AgentDesk-{}-{channel}", dialect.id());
         plan.owner.runtime_root = root.display().to_string();
         let mut relay = TestRelay::start_approved(
-            root,
+            relay_dir,
             &crate::services::agy_acp::Launch {
                 program: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), PIPE.into()],
                 resolution: None,
-                cwd: root.into(),
+                cwd: relay_dir.into(),
                 env: Vec::new(),
                 unset_env: Vec::new(),
             },
@@ -522,7 +523,7 @@ async fn wait_write_results(relay: &TestRelay, min_accepted: usize) {
 #[cfg(unix)]
 async fn verify_steered_transcript_case(
     pool: &sqlx::PgPool,
-    runtime_root: &std::path::Path,
+    root: &std::path::Path,
     dialect: crate::services::agy_acp::dialect::Dialect,
     channel: u64,
     thread: bool,
@@ -549,12 +550,12 @@ async fn verify_steered_transcript_case(
     };
     use std::sync::Arc;
 
-    let runtime = tempfile::tempdir_in(runtime_root).unwrap();
+    let relay_dir = tempfile::tempdir_in(root).unwrap();
     let _agy_steering =
         (!dialect.streams()).then(crate::services::agy_acp::relay::steering_tests::enable);
-    let root = runtime.path();
     let parent = if thread { channel - 1 } else { channel };
-    let (relay, mut peer) = SteerPeer::start(root, dialect, channel, parent).await;
+    let (relay, mut peer) =
+        SteerPeer::start(root, relay_dir.path(), dialect, channel, parent).await;
     let owner = &relay.launch.plan().owner;
     let header = relay.launch.header();
     let session = format!(
