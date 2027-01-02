@@ -74,7 +74,7 @@ function RunRow({ run, routine, t, time, onOpen }: {
   const [expanded, setExpanded] = useState(false);
   const result = summarizeRoutineRunResult(run.result_json);
   const summary = run.status === "skipped" || runInputQueued(run) || run.error === "routine_answer_failed" ? null : result.summary ?? result.assistantPreview ?? result.notes[0]?.value ?? result.rawPreview;
-  const error = run.status === "skipped" ? "" : compactResultText(run.error === "routine_answer_failed" ? runFailureReason(run.error, t) : run.error ?? "");
+  const error = run.status === "skipped" ? "" : compactResultText(run.error === "routine_answer_failed" ? runFailureReason(run.error, t, run.result_json) : run.error ?? "");
   const { title, description } = routineDisplay(routine, t);
   const tone = DOT_TONE[runStatusTone(run.status)];
 

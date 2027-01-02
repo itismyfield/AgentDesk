@@ -3642,6 +3642,14 @@ async fn routine_answer_retry_and_prestart_retained_and_oneshot_settle_pg() {
             TerminalOutcome::Completed,
         ),
         (
+            "retry-cancel",
+            false,
+            true,
+            false,
+            false,
+            TerminalOutcome::Cancelled,
+        ),
+        (
             "retry-fail",
             false,
             true,
@@ -3765,7 +3773,9 @@ async fn routine_answer_retry_and_prestart_retained_and_oneshot_settle_pg() {
             "{case}"
         );
         let result = settled.result_json.as_ref().unwrap();
-        let expected_state = if retained {
+        let expected_state = if outcome == TerminalOutcome::Cancelled {
+            "cancelled"
+        } else if retained {
             "retained"
         } else if before_start {
             "prestart_failed"
@@ -3784,7 +3794,12 @@ async fn routine_answer_retry_and_prestart_retained_and_oneshot_settle_pg() {
             let last = attempts.last().unwrap();
             assert_eq!(last["event"], "answer_retry", "{case} {attempts:?}");
             assert_eq!(last["kind"], "answer_retry", "{case} {attempts:?}");
-            assert_eq!(last["outcome"], settled.status, "{case} {attempts:?}");
+            let expected = if outcome == TerminalOutcome::Cancelled {
+                "cancelled"
+            } else {
+                settled.status.as_str()
+            };
+            assert_eq!(last["outcome"], expected, "{case} {attempts:?}");
         }
         let current = restarted.get_routine(&row.id).await.unwrap().unwrap();
         if failed {

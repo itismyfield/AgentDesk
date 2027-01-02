@@ -36,7 +36,7 @@ const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-
 
 function RoutineRunResultPayload({ error, result, t }: { error: string | null; result: unknown | null; t: TFunction }) {
   const hasError = Boolean(error?.trim());
-  const errorText = hasError ? compactResultText(runFailureReason(error ?? "", t), 520) : null;
+  const errorText = hasError ? compactResultText(runFailureReason(error ?? "", t, result), 520) : null;
   const summary = result === null || result === undefined ? null : summarizeRoutineRunResult(result);
   const visibleSummary = summary?.summary && summary.summary !== compactResultText(error ?? "", 280) ? summary.summary : null;
   if (!hasError && !summary?.structured) return null;
@@ -89,7 +89,7 @@ function RunDetails({ run, language, t }: { run: RoutineRunRecord; language: str
   const started = parseTime(run.started_at), finished = parseTime(run.finished_at);
   const error = run.error?.trim();
   const failed = runStatusTone(run.status) === "danger";
-  const reason = error ? runFailureReason(error, t) : failed && m("기록된 이유가 없어요.", "No reason was recorded.");
+  const reason = error ? runFailureReason(error, t, run.result_json) : failed && m("기록된 이유가 없어요.", "No reason was recorded.");
   const output = typeof run.result_json === "string" ? run.result_json : run.result_json == null ? "" : JSON.stringify(run.result_json, null, 2);
   const fromScript = ["complete", "skip", "pause"].includes(run.action ?? "");
   const sections = Object(run.discord_log_sections) as Record<string, unknown>;
@@ -183,7 +183,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
   const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
   const { description } = routineDisplay(routine, t);
   const lastResult = routine.last_run?.status === "skipped" || runInputQueued(routine.last_run) ? null : routine.last_result?.trim();
-  const lastResultText = lastResult === "routine_answer_failed" ? runFailureReason(lastResult, t) : lastResult;
+  const lastResultText = lastResult === "routine_answer_failed" ? runFailureReason(lastResult, t, routine.last_run?.result_json) : lastResult;
   const mode = routine.effective_execution_mode;
   const modes: Record<string, string> = { channel: "채널", thread: "스레드", script: "스크립트", headless: "백그라운드 실행" };
   const reasons: Record<string, string> = { manual: "직접 멈춤", failure: "실행 실패", screen: "화면 대기", decision: "결정 대기", completed: "완료", expired: "만료" };

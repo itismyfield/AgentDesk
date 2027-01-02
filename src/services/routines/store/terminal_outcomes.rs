@@ -245,7 +245,10 @@ impl RoutineStore {
                             'event', 'answer_retry',
                             'agent_id', rr.result_json->'answer_tracking'->>'agent',
                             'kind', 'answer_retry',
-                            'outcome', CASE WHEN ready.failed THEN 'failed' ELSE 'succeeded' END,
+                            'outcome', CASE ready.answer_state
+                                WHEN 'completed' THEN 'succeeded'
+                                WHEN 'cancelled' THEN 'cancelled'
+                                ELSE 'failed' END,
                             'error', CASE WHEN ready.failed THEN 'routine_answer_failed' ELSE NULL END,
                             'at', ready.terminal_confirmed_at
                         )) ELSE '[]'::jsonb END,

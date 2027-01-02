@@ -1759,6 +1759,14 @@ async fn send_stop(
     .await
 }
 
+fn prompt_control_key(key: TurnKey, answer_retry: bool) -> String {
+    let mut action = output::prompt_action(key);
+    if answer_retry {
+        action.push_str(":answer-retry");
+    }
+    action
+}
+
 async fn drive(
     (launch, dialect): (&RelayLaunch, Dialect),
     request: RecordedRequest<'_>,
@@ -2033,10 +2041,9 @@ async fn drive(
                 wire::foreground_prompt(&id, request.prompt, system, applied.take())
             };
             let message = rpc::request(prompt_id, "session/prompt", params);
-            let mut action = output::prompt_action(request.key);
-            if answer_retry {
-                action.push_str(":answer-retry");
-            } else if recover {
+            let control_key = prompt_control_key(request.key, answer_retry);
+            let mut action = control_key.clone();
+            if recover && !answer_retry {
                 action.push_str(":media");
             }
             let mut intent = if answer_retry {
@@ -2059,7 +2066,7 @@ async fn drive(
             let control =
                 driver
                     .controller
-                    .prompt_control(launch.header(), prompt_id, action.clone());
+                    .prompt_control(launch.header(), prompt_id, control_key);
             let mut disconnected = false;
             let forward = async {
                 driver
@@ -2347,11 +2354,8 @@ async fn reattach_prompt(
     let rpc_id = current.rpc_id;
     let session = current.session.clone();
     let dialect = current.output.dialect;
-    let mut action = output::prompt_action(key);
-    if answer_retry {
-        action.push_str(":answer-retry");
-    }
-    let control = controller.prompt_control(relay.1, rpc_id, action);
+    let control_key = prompt_control_key(key, answer_retry);
+    let control = controller.prompt_control(relay.1, rpc_id, control_key);
     let mut driver = Driver {
         header: header.clone(),
         controller,
@@ -3096,11 +3100,8 @@ impl Driver<'_> {
             && (self.header.lane_review.is_some() && prompt.permission_timeout
                 || self.answer_retry && prompt.retry_tool_attempted)
         {
-            let mut action = output::prompt_action(relay.2);
-            if self.answer_retry {
-                action.push_str(":answer-retry");
-            }
-            let control = (self.controller).prompt_control(relay.1, prompt.rpc_id, action);
+            let key = prompt_control_key(relay.2, self.answer_retry);
+            let control = self.controller.prompt_control(relay.1, prompt.rpc_id, key);
             send_stop(relay.0, &control, false, (false, false), self.authority).await?;
             self.cancelling = true;
         }

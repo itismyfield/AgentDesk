@@ -42,7 +42,7 @@ static SAFETY_BLOCKED: LazyLock<Regex> =
     LazyLock::new(|| re(r"response attempt was blocked by content safety filters"));
 static GENERATION_ERROR_BODY: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"(?i-u:^(?:(?:api\s+)?error\s*[:\-]\s*)?(?:the\s+)?(?:response\s+encountered\s+a\s+generation\s+error|output\s+retries\s+exhausted(?:\s+after\s+\d+\s+attempts?)?|failed\s+to\s+generate(?:\s+a)?\s+response)(?:[.!:]|\s*\([^)]*\)|\s*:[^\n]*)?$)",
+        r"(?i:^(?:(?:api\s+)?error\s*[:\-]\s*)?(?:the\s+)?(?:response\s+encountered\s+a\s+generation\s+error|output\s+retries\s+exhausted(?:\s+after\s+\d+\s+attempts?)?|failed\s+to\s+generate(?:\s+a)?\s+response)(?:[.!:]|\s*\([^)]*\)|\s*:[^\n]*)?$)",
     )
 });
 static GENERATION_ERROR_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {

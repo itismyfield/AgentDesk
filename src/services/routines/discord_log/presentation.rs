@@ -41,8 +41,9 @@ pub(super) fn resume_hint(routine: &RoutineRecord, target: &str) -> String {
 impl RoutineDiscordLogger {
     pub async fn settle_answer_failures(&self, store: &RoutineStore) -> Result<u64> {
         use crate::db::postgres::PooledAdvisoryLock;
-        let candidates: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT rr.id, rr.routine_id, rr.result_json->'answer_tracking'->>'origin'
+        let candidates: Vec<(String, String, String, bool)> = sqlx::query_as(
+            "SELECT rr.id, rr.routine_id, rr.result_json->'answer_tracking'->>'origin',
+                    COALESCE(rr.result_json->'answer_retry_count' = '1'::jsonb, false)
                FROM routine_runs rr
               WHERE rr.status = 'failed' AND rr.error = 'routine_answer_failed'
                 AND rr.discord_log_status IS NULL
@@ -59,7 +60,7 @@ impl RoutineDiscordLogger {
         .fetch_all(&*self.pool)
         .await?;
         let mut count = 0;
-        for (id, routine_id, origin) in candidates {
+        for (id, routine_id, origin, retried) in candidates {
             let lock = match tokio::time::timeout(
                 std::time::Duration::from_secs(1),
                 PooledAdvisoryLock::acquire(&self.pool, "routine_card", &origin),
@@ -109,7 +110,8 @@ impl RoutineDiscordLogger {
                                     let mut subject =
                                         RoutineLogSubject::new(store, routine, attention);
                                     subject.pinned_target = Some(target);
-                                    let summary = failure_reason(Some("routine_answer_failed"), "");
+                                    let summary =
+                                        failure_reason(Some("routine_answer_failed"), "", retried);
                                     let message = attention_message(routine, summary);
                                     let key =
                                         format!("routine:{routine_id}:answer:{origin}:attention");
@@ -246,7 +248,7 @@ impl RoutineDiscordLogger {
                 } else {
                     "알 수 없어요."
                 };
-                let reason = failure_reason(error, unknown);
+                let reason = failure_reason(error, unknown, false);
                 let name = super::super::text::compact_multiline(public_name(routine), 80);
                 format!("### {name}\n{summary}{reason}{next}")
             }

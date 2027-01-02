@@ -843,7 +843,7 @@ async fn routine_card_terminal(
     state: &Value,
 ) -> anyhow::Result<Option<Value>> {
     use crate::services::routines::discord_log::{failure_reason, resume_guidance};
-    type RoutineRunRow = (String, bool, Option<i64>, i64, Option<String>, bool, bool);
+    type RoutineRunRow = (String, bool, Option<i64>, i64, Option<String>, bool, bool, bool);
 
     let Some(channel) = state["channel"].as_u64() else {
         return Ok(None);
@@ -868,8 +868,10 @@ async fn routine_card_terminal(
             || receipt.terminal_outcome == "retained"
             || receipt.retained_reason.is_some()
         {
-            let tracked: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT rr.status,rr.result_json->>'answer_state',rr.error
+            type Tracked = (String, Option<String>, Option<String>, bool);
+            let tracked: Option<Tracked> = sqlx::query_as(
+                "SELECT rr.status,rr.result_json->>'answer_state',rr.error,
+                        COALESCE(rr.result_json->'answer_retry_count' = '1'::jsonb, false)
                  FROM routine_runs rr
                  CROSS JOIN LATERAL (SELECT COALESCE(rr.result_json->'answer_tracking',
                      rr.run_spec->'answer_tracking') AS value) tracking
@@ -885,13 +887,13 @@ async fn routine_card_terminal(
             .bind(channel.to_string())
             .fetch_optional(pool)
             .await?;
-            if let Some((status, answer_state, error)) = tracked {
+            if let Some((status, answer_state, error, retried)) = tracked {
                 if status == "running" || answer_state.as_deref() == Some("pending") {
                     return Ok(None);
                 }
                 if status == "failed" && error.as_deref() == Some("routine_answer_failed") {
                     return Ok(Some(json!({"phase":"failed","done":done,"failure_reason":
-                        failure_reason(error.as_deref(),"AI 실행을 마치지 못했어요.")})));
+                        failure_reason(error.as_deref(),"AI 실행을 마치지 못했어요.",retried)})));
                 }
             }
         }
@@ -915,7 +917,8 @@ async fn routine_card_terminal(
           CASE WHEN rr.status='failed' AND r.status='paused' AND r.pause_reason='failure' THEN FLOOR(EXTRACT(EPOCH FROM r.updated_at))::bigint END,
           FLOOR(EXTRACT(EPOCH FROM COALESCE(rr.finished_at, rr.updated_at)))::bigint, rr.error,
           r.schedule IS NOT NULL, COALESCE(r.requester_channel_id=$3 AND r.requester_agent_id=r.agent_id
-            AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()), false)
+            AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()), false),
+          COALESCE(rr.result_json->'answer_retry_count' = '1'::jsonb, false)
          FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id
          WHERE rr.id=$1 OR (rr.routine_id=(SELECT routine_id FROM routine_runs WHERE id=$1)
             AND rr.run_spec->>'input_origin'=$2) ORDER BY rr.started_at DESC LIMIT 1",
@@ -927,11 +930,14 @@ async fn routine_card_terminal(
     .await?;
     Ok(match run {
         Some((status, false, _, done, ..)) if status == "cancelled" => Some(cancelled(done)),
-        Some((status, false, paused_at, done, error, scheduled, in_channel))
+        Some((status, false, paused_at, done, error, scheduled, in_channel, retried))
             if matches!(status.as_str(), "failed" | "interrupted" | "skipped") =>
         {
-            let failure =
-                failure_reason(error.as_deref(), "예약 실행을 시작하거나 마치지 못했어요.");
+            let failure = failure_reason(
+                error.as_deref(),
+                "예약 실행을 시작하거나 마치지 못했어요.",
+                retried,
+            );
             let reason = if let Some(paused_at) = paused_at {
                 let seconds = crate::config::snapshot()
                     .map_or(0, |config| config.routines.failure_pause_auto_resume_secs);

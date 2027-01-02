@@ -329,10 +329,11 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   });
 
   it.each([
-    ["wake check timeout (15s)", "조건 확인 시간이 15초를 넘었어요."],
-    ["routine_answer_failed", "답을 만드는 중 오류가 나 같은 대화에서 한 번 다시 시도했지만 끝내지 못했어요."],
-  ])("shows the same failure in the list and run details (%s)", async (reason, message) => {
-    const last_run = { id: "run", status: "failed", result_json: { reason } };
+    ["wake check timeout (15s)", "조건 확인 시간이 15초를 넘었어요.", undefined],
+    ["routine_answer_failed", "답을 끝내지 못했어요.", undefined],
+    ["routine_answer_failed", "답을 만드는 중 오류가 나 같은 대화에서 한 번 다시 시도했지만 끝내지 못했어요.", 1],
+  ] as const)("shows the same failure in the list and run details (%s, %s)", async (reason, message, answer_retry_count) => {
+    const last_run = { id: "run", status: "failed", result_json: { reason, answer_retry_count } };
     api.getRoutines.mockResolvedValue([{ ...routine("watch", "enabled"), last_result: reason, last_run }]);
     api.getRoutineRuns.mockResolvedValue([{
       ...last_run, routine_id: "watch", error: reason,

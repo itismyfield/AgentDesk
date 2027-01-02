@@ -172,12 +172,10 @@ impl State {
             return Ok(false);
         }
         let key = format!("foreground-prompt:{}", target.turn_nonce);
-        let Some(prompt) = self
-            .prompts
-            .foreground
-            .as_ref()
-            .filter(|prompt| prompt.key == key)
-        else {
+        let Some(prompt) = self.prompts.foreground.as_ref().filter(|prompt| {
+            let turn = prompt.key.strip_suffix(":answer-retry");
+            turn.unwrap_or(&prompt.key) == key
+        }) else {
             return Ok(false);
         };
         let epoch = *self.seat.borrow();
@@ -185,7 +183,7 @@ impl State {
             header: header.clone(),
             epoch,
             id: prompt.id,
-            key,
+            key: prompt.key.clone(),
             force: false,
             explicit: true,
             clear: false,

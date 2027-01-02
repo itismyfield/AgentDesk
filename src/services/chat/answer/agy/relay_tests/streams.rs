@@ -5572,6 +5572,64 @@ async fn provider_generation_error_body_fails_without_raw_english_across_all_dia
 }
 
 #[tokio::test]
+async fn stop_reaches_the_active_media_recovery_or_answer_retry() {
+    use crate::services::agy_acp::relay::{CancelExecution, cancel_execution};
+
+    for media in [true, false] {
+        within(async {
+            let mut stream = Stream::start(Dialect::Agy).await;
+            let relay = &stream.relay;
+            let token = CancelToken::from_persisted_turn_nonce(Some(relay.key.nonce.to_string()));
+            let mut request = relay.request(media.then_some(&token));
+            request.resume = media.then_some("7c9e6679-7425-40de-944b-e07fc1f90ae8");
+            let mut seen = Observation {
+                recover: media,
+                routine_retry: !media,
+                ..Default::default()
+            };
+            let authority = (stream.gate.as_ref(), stream.epoch);
+            let drive = prompt_recorded(&relay.launch, request, authority, &mut seen);
+            let agent = &mut stream.agent;
+            let provider = async {
+                if media {
+                    agent.greet().await;
+                    let resume = agent.peer.request("session/resume").await;
+                    agent.reply(resume, json!({})).await;
+                    let id = agent.peer.request("session/prompt").await;
+                    let error =
+                        json!({"code":-32000,"message":"request inline media budget exceeded"});
+                    agent.refuse(id, error).await;
+                    let new = agent.peer.request("session/new").await;
+                    agent.reply(new, agent.opened()).await;
+                } else {
+                    let id = agent.open().await;
+                    agent.update(tool()).await;
+                    agent.end(id).await;
+                }
+                let id = agent.peer.request("session/prompt").await;
+                if media {
+                    token.publish_cancel("explicit_stop");
+                } else {
+                    let header = relay.launch.header();
+                    let target = CancelExecution {
+                        destination: header.destination,
+                        execution_nonce: header.execution_nonce,
+                        log_id: header.log_id,
+                        owner_node: header.owner_node.clone().unwrap(),
+                        turn_nonce: relay.key.nonce,
+                    };
+                    assert!(cancel_execution(relay.launch.dir(), target).await.unwrap());
+                }
+                assert_eq!(agent.frame().await["method"], "session/cancel");
+                agent.reply(id, json!({"stopReason":"cancelled"})).await;
+            };
+            let (_, ()) = tokio::join!(drive, provider);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn routine_answer_retries_once_in_same_session_and_aborts_on_tool_call() {
     use crate::services::chat::agy_delivery::recovery_tests::seal_with_inputs;
 
