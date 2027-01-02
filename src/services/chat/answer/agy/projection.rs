@@ -470,13 +470,14 @@ impl Projection for AgyProjection {
                 return Err("agy completion transcript was not stored".into());
             }
         }
+        let failed = outcome == crate::db::turns::TerminalOutcome::Failed;
         let resumed = source
-            .filter(|_| stopped && answered_inputs.binary_search(&id).is_err())
+            .filter(|_| {
+                (stopped || failed && (!steered.is_empty() || body.is_some()))
+                    && answered_inputs.binary_search(&id).is_err()
+            })
             .map_or(&[][..], |s| s.resumed.as_slice());
-        if !resumed.is_empty()
-            || !steered.is_empty()
-                && (stopped || outcome == crate::db::turns::TerminalOutcome::Failed)
-        {
+        if !resumed.is_empty() || !steered.is_empty() && (stopped || failed) {
             use crate::services::chat::queue::retained_notice::{ResendInput, excerpt};
             use crate::services::tui_input::human_frame::author_and_body;
             let originals = steering::screen_inputs(pool, lease.key, execution)

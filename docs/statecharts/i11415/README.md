@@ -46,9 +46,9 @@
 | LoseAuthority, Crash, Adopt | `prompt_on`, `adopt_restarted_turns`, `ResumedTurn::observed`, `AgyProjection::resume_turn` | 권한 변경으로 정산이 끊긴 턴도 재시작한 턴과 같은 복구를 거친다. `NoRevival`은 기록을 읽기 전에 메일함을 활성화하면 깨진다. |
 | Crash, Adopt, LoseOwner, Expire | `ScreenRecovery::read`, `HostedExecution::claim_turn_pg`, `ResumedTurn::heartbeat`, `Screen::follow` | `OwnerKept`와 `FinishedCloses`는 복구가 비어 있는 턴 번호를 되찾지 않으면 깨진다. 번호 없이 따라가면 소유 확인에서 복구가 끊겨, 답이 끝났고 읽히지 않은 합류 글이 남은 턴을 닫지 못한다. |
 | WakeUnowned, Read | `Screen::answered_end`, `ResumedTurn::published_within`, `ScreenTurn::apply` | `EndedSeals`는 답이 끝난 뒤 시작한 일을 앞 턴의 진행으로 읽으면 깨진다. |
-| Read, Crash, Deliver | `LiveReplay::save_seal`, `Plan::restore`, `AgyProjection::confirm_delivery` | `OnlyUnanswered`는 취소 안내의 대상이 합류 글과 턴을 연 글 가운데 미응답 글과 정확히 일치하는지 검사한다. `Settles`와 `QueueReleased`는 전달이 계속 가능할 때 정산 뒤 대기열과 입력 표시가 풀리는지 검사한다. |
+| Read, Crash, BeginStop, ForceKill, Deliver | `ScreenTurn::apply`, `ScreenTurn::consume`, `LiveReplay::seal_with_display`, `LiveReplay::save_seal`, `Plan::restore`, `AgyProjection::confirm_delivery` | `OnlyUnanswered`는 중지 진행 중 도착한 답과 강제 종료·재시작 후 취소 경로에서도 안내 대상이 합류 글과 턴을 연 글 가운데 미응답 글과 정확히 일치하는지 검사한다. `Settles`와 `QueueReleased`는 전달이 계속 가능할 때 정산 뒤 대기열과 입력 표시가 풀리는지 검사한다. |
 
-`Fixed = FALSE`로 바꾸면 위임 턴의 명령 대기, 읽기 전 메일함 재활성화, 턴 번호를 잃은 복구의 반복 중단, 답 뒤의 일이 끝난 턴에 합쳐지는 문제, 취소 시 전체 글 안내가 재현된다. 실제 전송 실패, 불완전한 파일과 강제 중단의 타이밍은 이 모델에서 제외한다.
+`Fixed = FALSE`로 바꾸면 위임 턴의 명령 대기, 읽기 전 메일함 재활성화, 턴 번호를 잃은 복구의 반복 중단, 답 뒤의 일이 끝난 턴에 합쳐지는 문제, 중지 진행 중 답이나 강제 종료·취소 시 기응답 글 안내 및 미소비 글 누락이 재현된다. 실제 전송 실패와 불완전한 파일은 이 모델에서 제외한다.
 
 ## 모델 전이와 구현
 

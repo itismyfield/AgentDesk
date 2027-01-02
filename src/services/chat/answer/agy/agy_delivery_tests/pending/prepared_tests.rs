@@ -3771,6 +3771,7 @@ enum ScreenEnd {
     NonceLost,
     AuthorityLost,
     Cancel,
+    ForceKillAfterRestart,
 }
 
 #[test]
@@ -3799,6 +3800,11 @@ fn stopping_a_screen_only_posts_a_failure_for_the_unanswered_input_pg() {
     screen_with_people(Busy::Subagents, ScreenEnd::Cancel);
 }
 
+#[test]
+fn force_killing_a_restarted_screen_only_posts_a_failure_for_the_unanswered_input_pg() {
+    screen_with_people(Busy::Subagents, ScreenEnd::ForceKillAfterRestart);
+}
+
 fn screen_with_people(busy: Busy, end: ScreenEnd) {
     use crate::db::agents::can_join_turn;
     use crate::services::agy_acp::recorded_steering::active;
@@ -3818,6 +3824,7 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
         let _home =
             crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &rig.root);
         let cut_off = matches!(end, ScreenEnd::NonceLost | ScreenEnd::AuthorityLost);
+        let force_kill = end == ScreenEnd::ForceKillAfterRestart;
         let background = cut_off || matches!(end, ScreenEnd::Background | ScreenEnd::Restart);
         if background {
             rig.inputs = vec![format!("dlg:{parent}:0123456789abcdef:worker")];
@@ -3879,15 +3886,16 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
         if matches!(end, ScreenEnd::Background | ScreenEnd::Cancel) {
             crate::services::chat::finish::native_prepare::fixtures::activate(&shared, &rig.root);
         }
-        let discord = if cut_off || end == ScreenEnd::Cancel {
-            MockDiscord::channel(CHANNEL).await
-        } else {
-            MockDiscord::start_with(Arc::new(|_, path| {
-                path.ends_with("/messages")
-                    .then(|| (200, serde_json::json!([])))
-            }))
-            .await
-        };
+        let discord =
+            if cut_off || matches!(end, ScreenEnd::Cancel | ScreenEnd::ForceKillAfterRestart) {
+                MockDiscord::channel(CHANNEL).await
+            } else {
+                MockDiscord::start_with(Arc::new(|_, path| {
+                    path.ends_with("/messages")
+                        .then(|| (200, serde_json::json!([])))
+                }))
+                .await
+            };
         let _http = test_rest::install(discord.http.clone());
         crate::config_live_reload::install(crate::config::Config::default());
         let _switch = crate::config_live_reload::enable_channel_ai_switch_for_test();
@@ -3901,11 +3909,12 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
         };
         let projection = AgyProjection(shared.clone());
         let lease = turn_lease(CHANNEL, first);
-        let cancel = (end == ScreenEnd::Cancel).then(|| {
-            Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-                lease.key.nonce.to_string(),
-            )))
-        });
+        let cancel =
+            matches!(end, ScreenEnd::Cancel | ScreenEnd::ForceKillAfterRestart).then(|| {
+                Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+                    lease.key.nonce.to_string(),
+                )))
+            });
         let mut run = Box::pin(async {
             if end == ScreenEnd::Normal {
                 rig.produce_with(&request, screen, first, &projection).await
@@ -3918,35 +3927,38 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
             result = &mut run => panic!("{result:?}"),
             () = rig.posted("first card") => {}
         }
-        let (waits, mut people) = if end == ScreenEnd::Restart {
-            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
-            hydrate(&shared.mailbox(target), persistence, target).await;
-            (
-                Vec::new(),
-                send_people(&shared, CHANNEL, first + 4..first + 5).await,
-            )
-        } else if cut_off {
-            use crate::services::chat::queue::input_owner::origin::InputOrigin;
-            use crate::services::turn_orchestrator::test_support::queue_item;
-            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
-            hydrate(&shared.mailbox(target), persistence, target).await;
-            let origin = format!("decision:{}", Uuid::new_v4());
-            let context = serde_json::json!({"origin":"headless","source":"decision",
+        let (waits, mut people) =
+            if matches!(end, ScreenEnd::Restart | ScreenEnd::ForceKillAfterRestart) {
+                let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+                hydrate(&shared.mailbox(target), persistence, target).await;
+                let ids = if force_kill {
+                    first + 3..first + 9
+                } else {
+                    first + 4..first + 5
+                };
+                (Vec::new(), send_people(&shared, CHANNEL, ids).await)
+            } else if cut_off {
+                use crate::services::chat::queue::input_owner::origin::InputOrigin;
+                use crate::services::turn_orchestrator::test_support::queue_item;
+                let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+                hydrate(&shared.mailbox(target), persistence, target).await;
+                let origin = format!("decision:{}", Uuid::new_v4());
+                let context = serde_json::json!({"origin":"headless","source":"decision",
                 "metadata":{"human_input":{"source":"decision","origin_id":origin}}});
-            assert_eq!(
-                InputOrigin::from_context(Some(&context)),
-                InputOrigin::Decision
-            );
-            let mut decision = queue_item(CHANNEL, first + 1, 1, 5, "decision".to_owned());
-            decision.author_is_bot = false;
-            let mailbox = shared.mailbox(target);
-            let ticket = "decision".to_owned();
-            let admitted = mailbox.v2_admit_ticket_with_context(decision, ticket, context);
-            admitted.await.unwrap();
-            (vec![(first + 1, "decision".to_owned())], Vec::new())
-        } else {
-            wait_behind(&shared, CHANNEL, first, busy).await
-        };
+                assert_eq!(
+                    InputOrigin::from_context(Some(&context)),
+                    InputOrigin::Decision
+                );
+                let mut decision = queue_item(CHANNEL, first + 1, 1, 5, "decision".to_owned());
+                decision.author_is_bot = false;
+                let mailbox = shared.mailbox(target);
+                let ticket = "decision".to_owned();
+                let admitted = mailbox.v2_admit_ticket_with_context(decision, ticket, context);
+                admitted.await.unwrap();
+                (vec![(first + 1, "decision".to_owned())], Vec::new())
+            } else {
+                wait_behind(&shared, CHANNEL, first, busy).await
+            };
         assert!(can_join_turn(&rig.pool, CHANNEL, provider.as_str()).await);
         let join = async |shared: &Arc<crate::services::chat::SharedData>,
                           people: &[(u64, String)]| {
@@ -3969,7 +3981,7 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
             )
             .await
             .unwrap();
-            if end == ScreenEnd::AuthorityLost {
+            if end == ScreenEnd::AuthorityLost || force_kill {
                 return;
             }
             if busy == Busy::Subagents {
@@ -4104,6 +4116,65 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
             let posts = discord.successful_requests_for(CHANNEL);
             let failed = |post: &&String| post.contains("이 글에 대한 답을 마치지 못했어요");
             assert_eq!(posts.iter().filter(failed).count(), 0, "{posts:?}");
+        } else if force_kill {
+            use crate::services::chat::outbound::answer_port::agy::recovery::adopt_restarted_turns;
+            tokio::select! {
+                result = &mut run => panic!("the turn ended before the people joined: {result:?}"),
+                () = join(&shared, &people) => {}
+            }
+            drop(run);
+            rig.gate.lost();
+            let s = typed();
+            let b1 = format!("<USER_REQUEST>\n{}\n{}\n</USER_REQUEST>", s[2], s[1]);
+            let b2 = format!(
+                "<USER_REQUEST>\n{}\n{}\n{}\n</USER_REQUEST>",
+                s[5], s[4], s[3]
+            );
+            let ended = "<SYSTEM_MESSAGE>\n[Message] sender=child content=Task id \"child\" has completed:\nCommand exited with code 7.\n</SYSTEM_MESSAGE>";
+            step(3, "SYSTEM_MESSAGE", ended, None);
+            step(4, "USER_INPUT", &b1, None);
+            step(5, "USER_INPUT", &b2, None);
+            step(6, "PLANNER_RESPONSE", "joined answer", None);
+            step(7, "PLANNER_RESPONSE", "still working", Some("run_command"));
+            drop(projection);
+            let _boot = test_override::force_boot(typed_boot(CHANNEL));
+            rig.gate.acquired();
+            shared = open();
+            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+            hydrate(&shared.mailbox(target), persistence, target).await;
+            assert_eq!(adopt_restarted_turns(&shared, None).await, [CHANNEL]);
+            crate::services::chat::finish::native_prepare::fixtures::activate(&shared, &rig.root);
+            let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
+            let recover = Box::pin(recovery_ports::recover_channels(
+                &shared,
+                Some(CHANNEL),
+                connect,
+            ));
+            tokio::join!(recover, async {
+                while active(CHANNEL).is_none()
+                    || !shared.mailbox(target).has_active_turn().await.unwrap()
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                rig.world
+                    .lock()
+                    .unwrap()
+                    .sessions
+                    .last_mut()
+                    .unwrap()
+                    .end(None);
+            });
+            assert!(!shared.mailbox(target).has_active_turn().await.unwrap());
+            let posts = discord.successful_requests_for(CHANNEL);
+            let failed: Vec<_> = posts
+                .iter()
+                .filter(|s| s.contains("이 글에 대한 답을 마치지 못했어요"))
+                .collect();
+            assert_eq!(failed.len(), 1, "{failed:?}");
+            assert!(
+                failed[0].contains(&people.last().unwrap().0.to_string()),
+                "{failed:?}"
+            );
         } else {
             tokio::select! {
                 result = &mut run => panic!("the turn ended before the people joined: {result:?}"),
@@ -4580,6 +4651,79 @@ async fn recovered_screen_accounts_for_recorded_commands_and_paired_inputs() {
         }
     }
     assert!(unfinished.is_empty(), "{unfinished:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_screen_records_answered_inputs_for_reply_emitted_before_force_kill() {
+    use crate::services::provider::CancelSource;
+    use std::io::Write;
+
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        let (root, id, nonce) = (
+            tempfile::tempdir().unwrap(),
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4(),
+        );
+        let logs = root
+            .path()
+            .join(format!("brain/{id}/.system_generated/logs"));
+        std::fs::create_dir_all(&logs).unwrap();
+        let mut log = std::fs::File::create(logs.join("transcript_full.jsonl")).unwrap();
+        writeln!(log, "{}", serde_json::json!({"step_index":0,"type":"USER_INPUT","created_at":1,"content":"<USER_REQUEST>\nstart\n</USER_REQUEST>"})).unwrap();
+        writeln!(log, "{}", serde_json::json!({"step_index":1,"type":"USER_INPUT","created_at":2,"content":"<USER_REQUEST>\nsecond steered\nfirst steered\n</USER_REQUEST>"})).unwrap();
+        let gate = Arc::new(OwnershipGate::default());
+        let (host, _config, screen) = screen_host(kind, &gate, nonce);
+        host.world().sessions[0].report("working");
+        host.world().interrupt_outcome = Some("still_working");
+        let (mut reply_log, mut wrote) = (log.try_clone().unwrap(), false);
+        host.world().on_key = Some(Box::new(move |screen, _| {
+            if !wrote {
+                wrote = true;
+                writeln!(reply_log, "{}", serde_json::json!({"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":3,"content":"answered first and second"})).unwrap();
+            }
+            screen.end(None);
+        }));
+        let (cancel, mut triggered) = (Arc::new(CancelToken::new()), false);
+        let trigger = cancel.clone();
+        let mut seen = Seen(move |_: &RecordedPrompt| {
+            if !triggered {
+                triggered = true;
+                trigger.set_cancel_source_kind(CancelSource::SessionTeardown);
+                trigger.publish_cancel("session_teardown");
+            }
+        });
+        let header = Header::new(CHANNEL, nonce, "core".into());
+        let inputs = vec![
+            (11, "first steered".into()),
+            (12, "second steered".into()),
+            (13, "unanswered steered".into()),
+        ];
+        let result = await_within(
+            screen.recover(
+                (&header, turn_lease(CHANNEL, CHANNEL + 1).key),
+                (root.path(), &id, "start", 1),
+                inputs,
+                vec![],
+                ((&gate, gate.acquired()), Some(&cancel)),
+                &mut seen,
+            ),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            result.terminal.as_ref().map(|(_, end)| end),
+            Some(&RecordedTerminal::Stop(StopReason::Cancelled)),
+            "{kind:?}"
+        );
+        assert!(result.output.opening_answered, "{kind:?}");
+        assert!(
+            result.output.answered_inputs.iter().copied().eq([11, 12]),
+            "{kind:?}"
+        );
+        assert_eq!(result.screen_pending, Some(vec![13]), "{kind:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

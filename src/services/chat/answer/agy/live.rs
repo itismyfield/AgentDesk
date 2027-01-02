@@ -1023,7 +1023,9 @@ impl<'a> LiveReplay<'a> {
         let done = matches!(&terminal, Terminal::Done { .. });
         let restored = !silent && prompt.recovery_pairs > 0 && (done || !prompt.context_lost);
         let mut members = steering.joined;
-        if cancelled && let Some(pending) = &prompt.screen_pending {
+        if outcome != Outcome::Completed
+            && let Some(pending) = &prompt.screen_pending
+        {
             members.extend(pending);
         }
         let seal = Seal {
