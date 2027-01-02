@@ -660,7 +660,6 @@ mod fake_discord {
             })];
             if restart.is_some() {
                 bindings[0]["publication"] = json!({"guild_id":GUILD_ID,"reply_bot_user_id":bot});
-                // Keep pickup receipts out of the interrupted ordinary reply batches.
                 bindings.push(json!({
                     "channel_id":reply_channel,"ingress_bot_user_id":BOT_ID,
                     "reply_bot":service,"service":"mailbox"
