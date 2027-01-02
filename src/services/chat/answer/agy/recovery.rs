@@ -571,6 +571,13 @@ impl<F: std::future::Future<Output = bool> + Send> RecordedObserver for ResumedT
         self.follow
     }
 
+    fn published_within(&mut self, prompt: &RecordedPrompt) -> bool {
+        self.screen.is_some_and(|(_, cards)| {
+            let verify = (self.changes).verify_screen(self.root, self.channel, prompt, cards);
+            verify.is_ok()
+        })
+    }
+
     #[cfg(unix)]
     fn screen_permission(&self) -> Option<String> {
         use crate::services::chat::watch::activity::choice_window::trust_window_text;

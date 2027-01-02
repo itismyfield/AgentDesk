@@ -35,6 +35,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.bots.*.agent` | restart | `src/services/chat/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.auth` | restart | `src/services/chat/settings/read.rs` load_bot_settings (channel access and mention lists update live in owner_cleanup) |
 | `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
+| `discord.auto_models` | live | `src/services/chat/models/auto.rs` choose and `src/services/chat/models.rs` auto_first_companies (validated snapshot per new conversation) |
 | `discord.auto_reads_owner_text` | live | `src/services/chat/models/auto.rs` choose (agent IDs whose owner-written first text may be judged) |
 | `discord.channel_ai_switch` | live | `src/db/agents/channel_common.rs` channel_switchable |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
