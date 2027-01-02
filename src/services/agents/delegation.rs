@@ -27,6 +27,7 @@ const CUSTOM_ID_MAX: usize = 100;
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 
 const RECHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+const NETWORK_LEASE_SECS: i64 = 35;
 const LISTED_DAYS: i32 = 7;
 const TARGET_AUDIT_TYPE: &str = "delegation_target";
 const TARGET_PREFIX: &str = "channel=";
@@ -1093,6 +1094,65 @@ pub(super) fn lease_ttl() -> u64 {
     })
 }
 
+struct DetailLeaseGuard {
+    pool: PgPool,
+    id: i64,
+    lease_key: &'static str,
+    until_key: &'static str,
+    lease: String,
+    active: bool,
+}
+
+impl DetailLeaseGuard {
+    fn new(
+        pool: PgPool,
+        id: i64,
+        lease_key: &'static str,
+        until_key: &'static str,
+        lease: String,
+    ) -> Self {
+        Self {
+            pool,
+            id,
+            lease_key,
+            until_key,
+            lease,
+            active: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for DetailLeaseGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let pool = self.pool.clone();
+        let id = self.id;
+        let lease_key = self.lease_key;
+        let until_key = self.until_key;
+        let lease = self.lease.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = sqlx::query(
+                    "UPDATE audit_logs SET detail=detail-$2::text-$3::text
+                     WHERE id=$1 AND detail->>($2::text)=$4",
+                )
+                .bind(id)
+                .bind(lease_key)
+                .bind(until_key)
+                .bind(&lease)
+                .execute(&pool)
+                .await;
+            });
+        }
+    }
+}
+
 async fn wake_requester(
     pool: &PgPool,
     waker: &dyn RequesterWaker,
@@ -1105,131 +1165,223 @@ async fn wake_requester(
         key.push_str(":late")
     }
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let provider = state["requester_provider"].as_str().unwrap_or_default();
+    let late = state["late"] == true;
+    let lease = uuid::Uuid::new_v4().simple().to_string();
+    let confirmed = "SELECT EXISTS(
+         SELECT FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::text[]
+         UNION ALL SELECT FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::text[])";
+
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('delegation_wake'), hashtext($1))")
         .bind(&key)
         .execute(&mut *tx)
         .await?;
-    let provider = state["requester_provider"].as_str().unwrap_or_default();
-    let pending: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM (SELECT id,detail FROM audit_logs WHERE entity_type='delegation_target'
+    let pending: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT id, detail->>'user_stopped_at' IS NOT NULL
+         FROM (SELECT id, detail FROM audit_logs WHERE entity_type='delegation_target'
             AND entity_id=$1 ORDER BY id LIMIT 1) a
          WHERE (detail ? 'late')=$2 AND detail->>'woken' IS DISTINCT FROM 'true'
          AND NOT detail ? 'wake_rejected'
          AND COALESCE((detail->>'wake_after')::bigint,0)<=extract(epoch FROM now())
+         AND COALESCE((detail->>'wake_lease_until')::bigint,0)<=floor(extract(epoch FROM clock_timestamp()))::bigint
          AND NOT EXISTS (SELECT FROM global_stop)
          AND COALESCE((SELECT status='active' AND owner_instance_id=$3 FROM intake_session_owners
            WHERE provider=a.detail->>'requester_provider' AND raw_channel_id=a.detail->>'requester_channel'
            ORDER BY generation DESC LIMIT 1 FOR SHARE),true)",
     )
     .bind(origin.reference())
-    .bind(state["late"] == true)
+    .bind(late)
     .bind(&local)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(id) = pending else { return Ok(()) };
-    let confirmed = "SELECT EXISTS(
-         SELECT FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::text[]
-         UNION ALL SELECT FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::text[])";
-    let seen = || sqlx::query_scalar::<_, bool>(confirmed).bind(&key);
-    let mut rejected = false;
-    if !seen().fetch_one(&mut *tx).await? {
-        use crate::services::cluster::intake_router_hook::SessionOwnerResolution;
-        let requester_agent = requester_agent(pool, &origin.id())
-            .await
-            .map_err(anyhow::Error::msg)?;
-        match SessionOwnerResolution::handoff_owner(
+    let Some((id, marked)) = pending else {
+        return Ok(());
+    };
+    let already_seen: bool = sqlx::query_scalar(confirmed)
+        .bind(&key)
+        .fetch_one(&mut *tx)
+        .await?;
+    if already_seen {
+        sqlx::query(
+            "UPDATE audit_logs SET detail=detail-'wake_error'-'wake_after'-'wake_lease'-'wake_lease_until'
+             || jsonb_build_object('woken',true)
+             WHERE id=$1 AND (detail ? 'late')=$2",
+        )
+        .bind(id)
+        .bind(late)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object(
+            'wake_lease',$2::text,
+            'wake_lease_until',ceil(extract(epoch FROM clock_timestamp()))::bigint+$3)
+         WHERE id=$1 AND (detail ? 'late')=$4",
+    )
+    .bind(id)
+    .bind(&lease)
+    .bind(NETWORK_LEASE_SECS)
+    .bind(late)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let mut guard = DetailLeaseGuard::new(
+        pool.clone(),
+        id,
+        "wake_lease",
+        "wake_lease_until",
+        lease.clone(),
+    );
+    let clear_lease = async || {
+        let _ = sqlx::query(
+            "UPDATE audit_logs SET detail=detail-'wake_lease'-'wake_lease_until'
+             WHERE id=$1 AND detail->>'wake_lease'=$2",
+        )
+        .bind(id)
+        .bind(&lease)
+        .execute(pool)
+        .await;
+    };
+
+    let requester_agent = match requester_agent(pool, &origin.id()).await {
+        Ok(agent) => agent,
+        Err(error) => {
+            clear_lease().await;
+            guard.disarm();
+            return Err(anyhow::Error::msg(error));
+        }
+    };
+    use crate::services::cluster::intake_router_hook::SessionOwnerResolution;
+    match SessionOwnerResolution::handoff_owner(
+        pool,
+        &requester_agent,
+        provider,
+        &origin.requester_channel.to_string(),
+        &local,
+        crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl()),
+    )
+    .await
+    {
+        Ok(Some(owner)) if owner != local => {
+            clear_lease().await;
+            guard.disarm();
+            return Ok(());
+        }
+        Err(error) => {
+            let mut tx = pool.begin().await?;
+            sqlx::query(
+                "UPDATE audit_logs SET detail=detail-'wake_lease'-'wake_lease_until'
+                 WHERE id=$1 AND detail->>'wake_lease'=$2",
+            )
+            .bind(id)
+            .bind(&lease)
+            .execute(&mut *tx)
+            .await?;
+            warn_deferred(&mut *tx, id, state, "wake_error", &error).await?;
+            tx.commit().await?;
+            guard.disarm();
+            return Ok(());
+        }
+        _ => {}
+    }
+    let request = state
+        .get("request")
+        .unwrap_or(&state["title"])
+        .as_str()
+        .unwrap_or_default();
+    let stopped = if marked && matches!(state["phase"].as_str(), Some("cancelled" | "partial")) {
+        match find_agent_input_receipt(
             pool,
-            &requester_agent,
-            provider,
-            &origin.requester_channel.to_string(),
-            &local,
-            crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl()),
+            &origin.reference(),
+            &origin.worker_agent,
+            &[worker.to_string()],
         )
         .await
         {
-            Ok(Some(owner)) if owner != local => return Ok(()),
-            Err(error) => {
-                warn_deferred(&mut *tx, id, state, "wake_error", &error).await?;
-                tx.commit().await?;
-                return Ok(());
-            }
-            _ => {}
-        }
-        let request = state
-            .get("request")
-            .unwrap_or(&state["title"])
-            .as_str()
-            .unwrap_or_default();
-        let marked: bool = sqlx::query_scalar(
-            "SELECT detail->>'user_stopped_at' IS NOT NULL FROM audit_logs WHERE id=$1",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let stopped = marked
-            && matches!(state["phase"].as_str(), Some("cancelled" | "partial"))
-            && find_agent_input_receipt(
-                pool,
-                &origin.reference(),
-                &origin.worker_agent,
-                &[worker.to_string()],
-            )
-            .await?
-            .is_some_and(|receipt| {
+            Ok(receipt) => receipt.is_some_and(|receipt| {
                 receipt.terminal_outcome == "cancelled" && receipt.retained_reason.is_none()
-            });
-        let (notice, title) = if stopped {
-            (
-                "사용자가 이 일을 멈췄어요. 다시 하지 말고, 사용자가 시키면 그때 하세요.\n",
-                "멈춘 일",
+            }),
+            Err(error) => {
+                clear_lease().await;
+                guard.disarm();
+                return Err(error.into());
+            }
+        }
+    } else {
+        false
+    };
+    let (notice, title) = if stopped {
+        (
+            "사용자가 이 일을 멈췄어요. 다시 하지 말고, 사용자가 시키면 그때 하세요.\n",
+            "멈춘 일",
+        )
+    } else {
+        ("", "맡긴 내용")
+    };
+    let assignment = format!(
+        "{notice}담당 에이전트 · {}\n{title}\n{request}",
+        origin.worker_agent
+    );
+    let wake = RequesterWake {
+        requester_agent,
+        channel: origin.requester_channel,
+        origin_id: key.clone(),
+        prompt: if state["mixed"] == true {
+            format!(
+                "{assignment}\n위임 결과를 <#{worker}>에서 직접 확인하도록 요청자에게 알려 주세요."
             )
         } else {
-            ("", "맡긴 내용")
-        };
-        let assignment = format!(
-            "{notice}담당 에이전트 · {}\n{title}\n{request}",
-            origin.worker_agent
-        );
-        let wake = RequesterWake {
-            requester_agent,
-            channel: origin.requester_channel,
-            origin_id: key.clone(),
-            prompt: if state["mixed"] == true {
-                format!(
-                    "{assignment}\n위임 결과를 <#{worker}>에서 직접 확인하도록 요청자에게 알려 주세요."
-                )
-            } else {
-                let mut result = state["result"]
-                    .as_str()
-                    .filter(|text| !text.is_empty())
-                    .or_else(|| state["preview"].as_str())
-                    .unwrap_or_default()
-                    .split('\n')
-                    .filter(|line| markdown_fence_marker(line).is_none())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if state["result_clipped"] == true {
-                    result.push_str(&format!(
-                        "\n결과가 길어 여기까지만 보냈어요. 전체는 <#{worker}>에서 확인하세요."
-                    ));
-                }
-                format!(
-                    "{assignment}\n위임 결과 ({}). 요청자에게 알려 주세요.\n{result}\n{}",
-                    state["phase"].as_str().unwrap_or_default(),
-                    state["action"].as_str().unwrap_or_default()
-                )
-            },
-        };
-        let start =
-            tokio::time::timeout(std::time::Duration::from_secs(30), waker.wake(pool, wake));
-        match start.await.unwrap_or_else(|_| Err("wake timeout".into())) {
-            Ok(WakeOutcome::TargetUnavailable) => rejected = true,
-            Ok(WakeOutcome::Submitted) => {}
-            Err(error) => warn_deferred(&mut *tx, id, state, "wake_error", &error).await?,
-        }
+            let mut result = state["result"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .or_else(|| state["preview"].as_str())
+                .unwrap_or_default()
+                .split('\n')
+                .filter(|line| markdown_fence_marker(line).is_none())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if state["result_clipped"] == true {
+                result.push_str(&format!(
+                    "\n결과가 길어 여기까지만 보냈어요. 전체는 <#{worker}>에서 확인하세요."
+                ));
+            }
+            format!(
+                "{assignment}\n위임 결과 ({}). 요청자에게 알려 주세요.\n{result}\n{}",
+                state["phase"].as_str().unwrap_or_default(),
+                state["action"].as_str().unwrap_or_default()
+            )
+        },
+    };
+    let start = tokio::time::timeout(std::time::Duration::from_secs(30), waker.wake(pool, wake));
+    let outcome = start.await.unwrap_or_else(|_| Err("wake timeout".into()));
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('delegation_wake'), hashtext($1))")
+        .bind(&key)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE audit_logs SET detail=detail-'wake_lease'-'wake_lease_until'
+         WHERE id=$1 AND detail->>'wake_lease'=$2",
+    )
+    .bind(id)
+    .bind(&lease)
+    .execute(&mut *tx)
+    .await?;
+    let mut rejected = false;
+    match outcome {
+        Ok(WakeOutcome::TargetUnavailable) => rejected = true,
+        Ok(WakeOutcome::Submitted) => {}
+        Err(error) => warn_deferred(&mut *tx, id, state, "wake_error", &error).await?,
     }
-    let accepted = seen().fetch_one(&mut *tx).await?
+    let accepted = sqlx::query_scalar::<_, bool>(confirmed)
+        .bind(&key)
+        .fetch_one(&mut *tx)
+        .await?
         || !provider.is_empty()
             && crate::services::turn_orchestrator::waiting_origin(
                 provider,
@@ -1244,12 +1396,13 @@ async fn wake_requester(
              WHERE id=$1 AND (detail ? 'late')=$2",
         )
         .bind(id)
-        .bind(state["late"] == true)
+        .bind(late)
         .bind(if accepted { "woken" } else { "wake_rejected" })
         .execute(&mut *tx)
         .await?;
     }
     tx.commit().await?;
+    guard.disarm();
     Ok(())
 }
 
@@ -1825,7 +1978,8 @@ async fn check_delegations(
            ORDER BY generation DESC LIMIT 1
          ) o ON true CROSS JOIN LATERAL (
            SELECT NOT detail ? 'wake_rejected'
-             AND COALESCE((detail->>'wake_after')::bigint,0)<=extract(epoch FROM now()) AS due
+             AND COALESCE((detail->>'wake_after')::bigint,0)<=extract(epoch FROM now())
+             AND COALESCE((detail->>'wake_lease_until')::bigint,0)<=floor(extract(epoch FROM clock_timestamp()))::bigint AS due
          ) wake WHERE entity_type='delegation_target' AND detail ? 'original'
           AND NOT EXISTS (SELECT FROM audit_logs first WHERE first.entity_type=a.entity_type
               AND first.entity_id=a.entity_id AND first.id<a.id)
@@ -1983,41 +2137,123 @@ async fn check_delegations(
             pending = true;
             continue;
         }
-        let lock =
-            crate::db::postgres::PooledAdvisoryLock::acquire(pool, "delegation_edit", &key).await?;
-        let delivery = &["woken", "wake_error", "wake_after", "wake_rejected"][..];
-        let select = "SELECT id FROM audit_logs WHERE entity_type='delegation_target'
-            AND entity_id=$1 AND detail-$3::text[]=$2::jsonb-'start'-$3::text[] ORDER BY id LIMIT 1";
-        let find = sqlx::query_scalar(select)
+        let delivery = &[
+            "woken",
+            "wake_error",
+            "wake_after",
+            "wake_rejected",
+            "wake_lease",
+            "wake_lease_until",
+            "edit_lease",
+            "edit_lease_until",
+        ][..];
+        let current: Option<i64> = if unchanged {
+            sqlx::query_scalar(
+                "UPDATE audit_logs SET detail=detail-'dirty'-'edit_error'
+                 WHERE id=(SELECT id FROM audit_logs WHERE entity_type='delegation_target'
+                   AND entity_id=$1 ORDER BY id LIMIT 1)
+                   AND detail-$3::text[]=$2::jsonb-'start'-$3::text[]
+                 RETURNING id",
+            )
             .bind(&key)
             .bind(&state)
-            .bind(delivery);
-        let current: Option<i64> = find.fetch_optional(pool).await?;
-        if let Some(id) = current {
-            let edit = if unchanged {
-                Ok(())
-            } else {
-                tokio::time::timeout(
+            .bind(delivery)
+            .fetch_optional(pool)
+            .await?
+        } else {
+            let lease = uuid::Uuid::new_v4().simple().to_string();
+            let claimed: Option<i64> = sqlx::query_scalar(
+                "UPDATE audit_logs SET detail=detail || jsonb_build_object(
+                    'edit_lease',$4::text,
+                    'edit_lease_until',ceil(extract(epoch FROM clock_timestamp()))::bigint+$5)
+                 WHERE id=(SELECT id FROM audit_logs WHERE entity_type='delegation_target'
+                   AND entity_id=$1 ORDER BY id LIMIT 1)
+                   AND detail-$3::text[]=$2::jsonb-'start'-$3::text[]
+                   AND COALESCE((detail->>'edit_lease_until')::bigint,0)<=floor(extract(epoch FROM clock_timestamp()))::bigint
+                 RETURNING id",
+            )
+            .bind(&key)
+            .bind(&state)
+            .bind(delivery)
+            .bind(&lease)
+            .bind(NETWORK_LEASE_SECS)
+            .fetch_optional(pool)
+            .await?;
+            if let Some(id) = claimed {
+                let mut guard = DetailLeaseGuard::new(
+                    pool.clone(),
+                    id,
+                    "edit_lease",
+                    "edit_lease_until",
+                    lease.clone(),
+                );
+                let edit = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     waker.edit(&origin, worker, &state),
                 )
                 .await
-                .unwrap_or_else(|_| Err("edit timeout".into()))
-            };
-            match edit {
-                Ok(()) => {
-                    sqlx::query("UPDATE audit_logs SET detail=(CASE WHEN detail-$3::text[]=$2::jsonb-'start'-$3::text[]
-                   THEN detail-'dirty'-'edit_error' ELSE detail END) || CASE WHEN $4::text IS NULL THEN '{}'::jsonb
-                   ELSE jsonb_build_object('shown',$4::text,'last',(extract(epoch FROM clock_timestamp())*1000)::bigint) END WHERE id=$1")
-                   .bind(id).bind(&state).bind(delivery).bind((!unchanged).then_some(shown)).execute(pool).await?;
+                .unwrap_or_else(|_| Err("edit timeout".into()));
+                match edit {
+                    Ok(()) => {
+                        let mut tx = pool.begin().await?;
+                        let still_dirty: Option<bool> = sqlx::query_scalar(
+                            "UPDATE audit_logs SET detail=(CASE WHEN detail-$3::text[]=$2::jsonb-'start'-$3::text[]
+                             THEN detail-'dirty'-'edit_error' ELSE detail END)
+                             - 'edit_lease' - 'edit_lease_until'
+                             || jsonb_build_object('shown',$4::text,'last',(extract(epoch FROM clock_timestamp())*1000)::bigint)
+                             WHERE id=$1 AND detail->>'edit_lease'=$5
+                             RETURNING detail ? 'dirty'",
+                        )
+                        .bind(id)
+                        .bind(&state)
+                        .bind(delivery)
+                        .bind(&shown)
+                        .bind(&lease)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                        if still_dirty == Some(true) {
+                            sqlx::query("SELECT pg_notify('adk_delegation_result','')")
+                                .execute(&mut *tx)
+                                .await?;
+                            pending = true;
+                        } else if still_dirty.is_none() {
+                            pending = true;
+                        }
+                        tx.commit().await?;
+                        guard.disarm();
+                    }
+                    Err(error) => {
+                        let mut tx = pool.begin().await?;
+                        sqlx::query(
+                            "UPDATE audit_logs SET detail=detail-'edit_lease'-'edit_lease_until'
+                             WHERE id=$1 AND detail->>'edit_lease'=$2",
+                        )
+                        .bind(id)
+                        .bind(&lease)
+                        .execute(&mut *tx)
+                        .await?;
+                        warn_deferred(&mut *tx, id, &state, "edit_error", &error).await?;
+                        tx.commit().await?;
+                        guard.disarm();
+                        pending = true;
+                    }
                 }
-                Err(error) => {
-                    warn_deferred(pool, id, &state, "edit_error", &error).await?;
-                    pending = true
+                Some(id)
+            } else {
+                let active_lease: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM audit_logs WHERE entity_type='delegation_target'
+                     AND entity_id=$1
+                     AND COALESCE((detail->>'edit_lease_until')::bigint,0)>floor(extract(epoch FROM clock_timestamp()))::bigint)",
+                )
+                .bind(&key)
+                .fetch_one(pool)
+                .await?;
+                if active_lease {
+                    pending = true;
                 }
+                None
             }
-        }
-        lock.unlock().await?;
+        };
         if current.is_some() {
             publish()
         }

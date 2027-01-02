@@ -543,11 +543,7 @@ pub(super) async fn dispatch_channel_files<T: serde::de::DeserializeOwned>(
         tracing::warn!(status = status.as_u16(), "Discord file upload failed");
         Code::BAD_GATEWAY
     };
-    let post = reqwest::Client::builder()
-        .timeout(adk_runtime::services::discord_http::REQUEST_LIMIT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(failed)?
+    let post = adk_runtime::services::discord_http::build_discord_no_redirect_reqwest_client()
         .post(route.replacen("https://discord.com", base, 1))
         .header(reqwest::header::AUTHORIZATION, http.token())
         .header(reqwest::header::USER_AGENT, serenity::USER_AGENT)

@@ -45,29 +45,46 @@ fn load(path: &Path) -> Vec<u64> {
     })
 }
 
-pub async fn record(provider: &ProviderKind, channel_id: ChannelId, message_id: MessageId) {
-    let Some(path) = record_path(provider, channel_id) else {
-        return;
-    };
-    let lock = channel_lock(provider, channel_id);
-    let _held = lock.lock().await;
-    let mut ids = load(&path);
-    if ids.contains(&message_id.get()) {
+fn record_blocking(path: &Path, channel_id: u64, message_id: u64) {
+    let mut ids = load(path);
+    if ids.contains(&message_id) {
         return;
     }
-    ids.push(message_id.get());
+    ids.push(message_id);
     let overflow = ids.len().saturating_sub(MAX_CONSUMED_PER_CHANNEL);
     if overflow > 0 {
         let dropped: Vec<u64> = ids.drain(..overflow).collect();
         tracing::warn!(
-            channel_id = channel_id.get(),
+            channel_id,
             ?dropped,
             "consumed-command record full; oldest commands dropped and may replay"
         );
     }
     let raw = serde_json::to_string(&ids).expect("u64 ids serialize");
-    if let Err(error) = runtime_store::atomic_write(&path, &raw) {
+    if let Err(error) = runtime_store::atomic_write(path, &raw) {
         tracing::warn!(path = %path.display(), %error, "consumed-command record not saved");
+    }
+}
+
+pub async fn record(provider: &ProviderKind, channel_id: ChannelId, message_id: MessageId) {
+    let Some(path) = record_path(provider, channel_id) else {
+        return;
+    };
+    let lock = channel_lock(provider, channel_id);
+    let held = lock.lock_owned().await;
+    let channel_raw = channel_id.get();
+    let message_raw = message_id.get();
+    if let Err(error) = tokio::task::spawn_blocking(move || {
+        let _held = held;
+        record_blocking(&path, channel_raw, message_raw);
+    })
+    .await
+    {
+        tracing::warn!(
+            channel_id = channel_raw,
+            %error,
+            "consumed-command record task failed"
+        );
     }
 }
 
@@ -77,8 +94,21 @@ pub(super) struct ConsumedCommands {
     ids: HashSet<u64>,
 }
 
-pub(super) fn read(provider: &ProviderKind, channel_id: ChannelId) -> ConsumedCommands {
-    let ids = record_path(provider, channel_id).map_or_else(Vec::new, |path| load(&path));
+pub(super) async fn read(provider: &ProviderKind, channel_id: ChannelId) -> ConsumedCommands {
+    let ids = match record_path(provider, channel_id) {
+        Some(path) => match tokio::task::spawn_blocking(move || load(&path)).await {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(
+                    channel_id = channel_id.get(),
+                    %error,
+                    "consumed-command read task failed"
+                );
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
     ConsumedCommands {
         provider: provider.clone(),
         channel_id,
@@ -132,11 +162,34 @@ impl ConsumedCommands {
         #[cfg(any(test, feature = "test-support"))]
         test_gate::pause(test_gate::Stage::BeforeLock, message_id).await;
         let lock = channel_lock(&self.provider, self.channel_id);
-        let _held = lock.lock().await;
-        if read(&self.provider, self.channel_id)
-            .ids
-            .contains(&message_id.get())
-        {
+        let held = lock.lock_owned().await;
+        let (held, claimed) = match record_path(&self.provider, self.channel_id) {
+            Some(path) => {
+                let target = message_id.get();
+                match tokio::task::spawn_blocking(move || {
+                    let claimed = load(&path).contains(&target);
+                    (held, claimed)
+                })
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        tracing::warn!(
+                            channel_id = self.channel_id.get(),
+                            %error,
+                            "consumed-command guard read task failed"
+                        );
+                        return MailboxEnqueueOutcome {
+                            refusal_reason: Some(EnqueueRefusalReason::ClaimedSinceObservation),
+                            ..Default::default()
+                        };
+                    }
+                }
+            }
+            None => (held, false),
+        };
+        let _held = held;
+        if claimed {
             return MailboxEnqueueOutcome {
                 refusal_reason: Some(EnqueueRefusalReason::ClaimedSinceObservation),
                 ..Default::default()
@@ -229,7 +282,8 @@ mod tests {
             let mut max_poll = 0u128;
             let mut total_poll = 0u128;
             for message_id in [1001u64, 1002u64] {
-                let mut fut = std::pin::pin!(record(&provider, channel, MessageId::new(message_id)));
+                let mut fut =
+                    std::pin::pin!(record(&provider, channel, MessageId::new(message_id)));
                 std::future::poll_fn(|cx| {
                     let started = std::time::Instant::now();
                     let ready = fut.as_mut().poll(cx);

@@ -1202,61 +1202,59 @@ async fn routine_card_post_and_refresh_do_not_hold_pg_advisory_locks_during_http
     let pr = Arc::clone(&post_release);
     let pae = Arc::clone(&patch_entered);
     let par = Arc::clone(&patch_release);
-    let app = axum::Router::new().fallback(axum::routing::any(
-        move |method: Method, uri: Uri| {
-            let (pe, pr, pae, par) = (
-                Arc::clone(&pe),
-                Arc::clone(&pr),
-                Arc::clone(&pae),
-                Arc::clone(&par),
-            );
-            async move {
-                let path = uri.path();
-                if method == Method::GET {
-                    if path == "/api/v10/users/@me" {
-                        return axum::Json(
-                            message_json(1, PARENT, OWNER, "", "2026-10-02T00:00:00Z")["author"]
-                                .clone(),
-                        )
-                        .into_response();
-                    }
-                    return axum::Json(json!({
-                        "id": PARENT.to_string(),
-                        "type": 0,
-                        "name": "fixture",
-                        "guild_id": "1234",
-                        "parent_id": null
-                    }))
+    let app = axum::Router::new().fallback(axum::routing::any(move |method: Method, uri: Uri| {
+        let (pe, pr, pae, par) = (
+            Arc::clone(&pe),
+            Arc::clone(&pr),
+            Arc::clone(&pae),
+            Arc::clone(&par),
+        );
+        async move {
+            let path = uri.path();
+            if method == Method::GET {
+                if path == "/api/v10/users/@me" {
+                    return axum::Json(
+                        message_json(1, PARENT, OWNER, "", "2026-10-02T00:00:00Z")["author"]
+                            .clone(),
+                    )
                     .into_response();
                 }
-                if method == Method::POST {
-                    pe.notify_one();
-                    pr.notified().await;
-                    return axum::Json(message_json(
-                        900001,
-                        PARENT,
-                        OWNER,
-                        "",
-                        &Utc::now().to_rfc3339(),
-                    ))
-                    .into_response();
-                }
-                if method == Method::PATCH {
-                    pae.notify_one();
-                    par.notified().await;
-                    return axum::Json(message_json(
-                        900001,
-                        PARENT,
-                        OWNER,
-                        "",
-                        &Utc::now().to_rfc3339(),
-                    ))
-                    .into_response();
-                }
-                axum::http::StatusCode::NOT_FOUND.into_response()
+                return axum::Json(json!({
+                    "id": PARENT.to_string(),
+                    "type": 0,
+                    "name": "fixture",
+                    "guild_id": "1234",
+                    "parent_id": null
+                }))
+                .into_response();
             }
-        },
-    ));
+            if method == Method::POST {
+                pe.notify_one();
+                pr.notified().await;
+                return axum::Json(message_json(
+                    900001,
+                    PARENT,
+                    OWNER,
+                    "",
+                    &Utc::now().to_rfc3339(),
+                ))
+                .into_response();
+            }
+            if method == Method::PATCH {
+                pae.notify_one();
+                par.notified().await;
+                return axum::Json(message_json(
+                    900001,
+                    PARENT,
+                    OWNER,
+                    "",
+                    &Utc::now().to_rfc3339(),
+                ))
+                .into_response();
+            }
+            axum::http::StatusCode::NOT_FOUND.into_response()
+        }
+    }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1297,20 +1295,15 @@ async fn routine_card_post_and_refresh_do_not_hold_pg_advisory_locks_during_http
         scheduled_for: None,
     };
 
-    let (post_res, (post_locks, post_checked_out)) = tokio::join!(
-        post_routine_card(&http, PARENT, notice),
-        async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                post_entered.notified(),
-            )
-            .await
-            .expect("routine card POST entered");
+    let (post_res, (post_locks, post_checked_out)) =
+        tokio::join!(post_routine_card(&http, PARENT, notice), async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), post_entered.notified())
+                .await
+                .expect("routine card POST entered");
             let stats = sample_pg(&observer, &pool).await;
             post_release.notify_one();
             stats
-        }
-    );
+        });
     assert_eq!(post_res.unwrap(), 900001);
 
     let registry = crate::services::chat::outbound::registry::new_registry();
@@ -1335,20 +1328,15 @@ async fn routine_card_post_and_refresh_do_not_hold_pg_advisory_locks_during_http
     .await
     .unwrap();
 
-    let (refresh_res, (refresh_locks, refresh_checked_out)) = tokio::join!(
-        refresh_routine_cards(&registry, &pool),
-        async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                patch_entered.notified(),
-            )
-            .await
-            .expect("routine card PATCH entered");
+    let (refresh_res, (refresh_locks, refresh_checked_out)) =
+        tokio::join!(refresh_routine_cards(&registry, &pool), async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), patch_entered.notified())
+                .await
+                .expect("routine card PATCH entered");
             let stats = sample_pg(&observer, &pool).await;
             patch_release.notify_one();
             stats
-        }
-    );
+        });
     assert!(!refresh_res.unwrap());
 
     server.abort();

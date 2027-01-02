@@ -1,6 +1,6 @@
 use futures::future::BoxFuture;
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
@@ -107,15 +107,40 @@ pub fn discord_api_base_url() -> String {
 }
 
 pub fn build_discord_reqwest_client() -> reqwest::Client {
-    let builder = reqwest::Client::builder().timeout(REQUEST_LIMIT);
-    let builder = if discord_proxy().is_some() {
-        builder
+    static DIRECT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(REQUEST_LIMIT)
+            .build()
+            .expect("Discord HTTP client")
+    });
+    static PROXY: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(REQUEST_LIMIT)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("Discord HTTP client")
+    });
+    if discord_proxy().is_some() {
+        PROXY.clone()
     } else {
-        builder
-    };
-    builder.build().expect("Discord HTTP client")
+        DIRECT.clone()
+    }
+}
+
+pub fn build_discord_no_redirect_reqwest_client() -> reqwest::Client {
+    static DIRECT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(REQUEST_LIMIT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("Discord HTTP client")
+    });
+    if discord_proxy().is_some() {
+        build_discord_reqwest_client()
+    } else {
+        DIRECT.clone()
+    }
 }
 
 pub fn validated_gateway_url(value: &str) -> Result<String, &'static str> {
