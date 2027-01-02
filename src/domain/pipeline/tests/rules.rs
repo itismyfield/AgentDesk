@@ -939,9 +939,14 @@ fn picked_model_and_effort_apply_when_provider_matches_and_skip_on_fallback() {
         ("antigravity", Some("gemini-4-carbon"), Some("xhigh"))
     );
 
-    impl_flow.settle(picked_run, unstarted()).unwrap();
+    withdraw(&mut impl_flow, "implement");
     impl_flow.case.plan(&impl_desk);
+    assert_ne!(impl_flow.only("implement"), picked_run);
     assert_eq!(summary(&impl_flow, "implement"), ("claude", None, None));
+    assert_eq!(
+        impl_flow.run(impl_flow.only("implement")).evidence["assignment_reason"],
+        "배정 규칙은 Antigravity였지만 한도가 차서 Claude가 맡았어요"
+    );
 
     let mut fallback_flow = flow_for(source, true);
     let blocked = |_: &Stage, _: &str, by: &Candidate| {

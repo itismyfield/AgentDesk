@@ -353,11 +353,28 @@ else:
             run["executor"]["effort"].as_str(),
         )
     }
+    fn fallback_provider(id: &str, run: &Value) -> &'static str {
+        let claude = format!("claude-{id}");
+        let gemini = format!("gemini-{id}");
+        match exec(run) {
+            (Some("claude"), Some(model), None) if model == claude.as_str() => "Claude",
+            (Some("antigravity"), Some(model), Some("high")) if model == gemini.as_str() => {
+                "Antigravity"
+            }
+            other => panic!("unexpected fallback executor for {id}: {other:?}"),
+        }
+    }
+    let (mut claude_runs, mut agy_runs) = (0usize, 0usize);
     for id in ids {
         let item = world.site.get(&format!("/projects/{id}/items/{id}")).await["item"].take();
         let runs = world.runs(&item).await;
         assert_eq!(runs.len(), 1, "{id}");
         let run = &runs[0];
+        match run["executor"]["provider"].as_str() {
+            Some("claude") => claude_runs += 1,
+            Some("antigravity") => agy_runs += 1,
+            other => panic!("unexpected provider for {id}: {other:?}"),
+        }
         if id == "chosen" {
             assert_eq!(
                 exec(run),
@@ -393,24 +410,33 @@ else:
                 exec(run),
                 (Some("antigravity"), Some("gemini-bad-token"), Some("high"))
             );
-        } else if id == "missing" {
-            assert_eq!(exec(run), (Some("claude"), Some("claude-missing"), None));
             assert_eq!(
                 run["evidence"]["assignment_reason"],
-                "배정 규칙의 Codex가 후보에 없어 목록 순서대로 Claude가 맡았어요"
+                "배정 규칙이 Antigravity를 골랐어요"
+            );
+        } else if id == "missing" {
+            let actual = fallback_provider(id, run);
+            assert_eq!(
+                run["evidence"]["assignment_reason"],
+                format!("배정 규칙의 Codex가 후보에 없어 목록 순서대로 {actual}가 맡았어요")
             );
             assert!(run["evidence"]["pick_reason"].is_null());
         } else if id == "single" {
             assert_eq!(run["executor"]["provider"], "claude");
             assert!(run["evidence"]["assignment_reason"].is_null());
         } else {
-            assert_eq!(run["executor"]["provider"], "claude");
+            let actual = fallback_provider(id, run);
             assert_eq!(
                 run["evidence"]["assignment_reason"],
-                "배정 규칙의 답이 없어 담당 목록 순서대로 Claude가 맡았어요"
+                format!("배정 규칙의 답이 없어 담당 목록 순서대로 {actual}가 맡았어요")
             );
+            assert!(run["evidence"]["pick_reason"].is_null());
         }
     }
+    assert!(
+        claude_runs > 1 && agy_runs > 3 && claude_runs + agy_runs == ids.len(),
+        "claude={claude_runs} agy={agy_runs}"
+    );
     tick_engine(&world, Some(world.bots()))
         .tick(&config)
         .await
