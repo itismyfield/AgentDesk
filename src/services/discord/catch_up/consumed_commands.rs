@@ -308,5 +308,8 @@ mod tests {
             spawned >= 1 && polls >= 4,
             "consumed_commands sync I/O blocked worker thread: blocking_threads={spawned} polls={polls} max_poll_us={max_poll_us} total_poll_us={total_poll_us}"
         );
+        panic!(
+            "AFTER_MEASURED[consumed_commands] blocking_threads={spawned} polls={polls} max_poll_us={max_poll_us} total_poll_us={total_poll_us}"
+        );
     }
 }

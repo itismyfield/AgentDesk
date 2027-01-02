@@ -302,5 +302,8 @@ mod attachment_tests {
             spawned >= 1 && polls >= 2,
             "attachment disk I/O blocked worker thread: blocking_threads={spawned} polls={polls} max_poll_us={max_poll_us} total_poll_us={total_poll_us}"
         );
+        panic!(
+            "AFTER_MEASURED[attachments] blocking_threads={spawned} polls={polls} max_poll_us={max_poll_us} total_poll_us={total_poll_us}"
+        );
     }
 }
