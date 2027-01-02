@@ -630,7 +630,6 @@ fn env_change_deferrable(old: &[(String, String)], new: &[(String, String)]) -> 
                     | "CLAUDE_CODE_THINKING_DISPLAY"
                     | "CLAUDE_CODE_RESUME_PROMPT"
                     | "CLAUDE_CODE_RESUME_INTERRUPTED_TURN"
-                    | crate::services::agent_protocol::choice::CLAUDE_RM_WAIT
             )
             || (Dialect::ALL
                 .into_iter()

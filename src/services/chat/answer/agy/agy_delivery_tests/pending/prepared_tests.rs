@@ -4977,6 +4977,18 @@ fn streaming_launch_change_defers_during_background_and_blocks_security_changes_
                         "{dialect:?} direct={direct} lane_err={lane_err:?}"
                     );
 
+                    let mut approval_req = rig.request("approval-wait");
+                    approval_req
+                        .env
+                        .extend(crate::services::claude_tui::session::official_env());
+                    let approval = rig.prepare(&approval_req).await;
+                    assert!(
+                        matches!(&approval, Err(ProduceFailure::Unsent(r)) if r == REPLACE_REQUIRED_WAIT),
+                        "{dialect:?} direct={direct} approval wait entered the old session"
+                    );
+                    assert!(!log.sealed());
+                    assert_eq!(stored(&rig.pool, &rig.owner).await, original);
+
                     let mut readonly_req = rig.request("readonly-tools");
                     readonly_req.tool_policy = ToolPolicy::ReadOnly;
                     assert!(matches!(
