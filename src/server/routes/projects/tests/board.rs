@@ -721,7 +721,12 @@ async fn an_issue_belongs_to_one_project_by_request_and_by_constraint_pg() {
     let known: Vec<String> = known.fetch_all(&site.pool).await.unwrap();
     assert_eq!(known, ["Owner/Listed", "Owner/Mapped", "Owner/Repo"]);
     assert_eq!(make("docs", "Owner/Repo", 3).await.status.as_u16(), 201);
-    let closing = |id: &str, issue: i64| json!({"id": id, "title": id, "repo": "Owner/Repo", "issue_number": issue, "closes_issue": true});
+    let closing = |id: &str, issue: i64| {
+        json!({
+            "id": id, "title": id, "repo": "Owner/Repo", "issue_number": issue,
+            "closes_issue": true, "acceptance": [{"id": "done", "text": "된다"}]
+        })
+    };
     let add = async |project: &str, item: Value| {
         let path = format!("/projects/{project}/items");
         site.send("POST", &path, item).await
@@ -827,7 +832,10 @@ async fn a_sub_issue_taken_off_the_umbrella_leaves_only_what_never_began_pg() {
     let site = Site::open().await;
     site.umbrella().await;
     site.synced(&[child(2), child(3)]).await;
-    let mine = json!({"id": "issue-4", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4, "closes_issue": true});
+    let mine = json!({
+        "id": "issue-4", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4,
+        "closes_issue": true, "acceptance": [{"id": "done", "text": "된다"}]
+    });
     site.done("POST", "/projects/code/items", mine).await;
     site.synced(&[child(2), child(3), child(4)]).await;
     let made = json!({"status": "ok", "outputs": {"doc": 1}});
@@ -1614,7 +1622,10 @@ async fn periodic_sync_leaves_disabled_repositories_alone_pg() {
         .await;
     site.synced(&[child(2)]).await;
     assert!(site.pages("limit=50").await.is_empty());
-    let mine = json!({"id": "mine", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4});
+    let mine = json!({
+        "id": "mine", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4,
+        "acceptance": [{"id": "done", "text": "된다"}]
+    });
     site.done("POST", "/projects/code/items", mine).await;
     site.sql("UPDATE projects SET repo = NULL, umbrella_issue = NULL")
         .await;
@@ -1693,7 +1704,11 @@ async fn project_controls_track_only_related_live_sessions_through_both_stops_pg
         assert!(facts["edit_denied"].is_null());
         let items = "/projects/code/items";
         let draft = site
-            .done("POST", items, json!({"id":"c","title":"새 일감"}))
+            .done(
+                "POST",
+                items,
+                json!({"id":"c","title":"새 일감","acceptance":[{"id":"done","text":"된다"}]}),
+            )
             .await;
         assert_eq!(draft["item"]["status"], "draft");
         let patch =
@@ -1711,7 +1726,11 @@ async fn project_controls_track_only_related_live_sessions_through_both_stops_pg
         site.done(
             "POST",
             items,
-            json!({"id":"d","title":"후속","depends_on":["c"],"required_results":{"c":"구현 결과"}}),
+            json!({
+                "id":"d","title":"후속","depends_on":["c"],
+                "required_results":{"c":"구현 결과"},
+                "acceptance":[{"id":"done","text":"된다"}]
+            }),
         )
         .await;
         edge("c", "d").await.refused(422, "dependency_cycle");
@@ -1936,7 +1955,14 @@ async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
             let site = &world.site;
             let items = "/projects/code/items";
             let next = site
-                .done("POST", items, json!({"id":"next","title":"새 일감"}))
+                .done(
+                    "POST",
+                    items,
+                    json!({
+                        "id":"next","title":"새 일감",
+                        "acceptance":[{"id":"done","text":"된다"}]
+                    }),
+                )
                 .await;
             let edge = json!({"expected_revision":next["item"]["revision"],"depends_on":["fix"],"required_results":{"fix":"수정본"}});
             site.done("PATCH", "/projects/code/items/next", edge).await;
@@ -1944,7 +1970,11 @@ async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
             site.done(
                 "POST",
                 items,
-                json!({"id":"later","title":"후속","depends_on":["next"],"required_results":{"next":"후속 결과"}}),
+                json!({
+                    "id":"later","title":"후속","depends_on":["next"],
+                    "required_results":{"next":"후속 결과"},
+                    "acceptance":[{"id":"done","text":"된다"}]
+                }),
             )
             .await;
             assert_eq!(site.item("later").await["depends_on"], json!(["next"]));
@@ -1962,7 +1992,7 @@ async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
             site.send(
                 "POST",
                 "/projects/code/items",
-                json!({"id":"b","title":"대기"}),
+                json!({"id":"b","title":"대기","acceptance":[{"id":"done","text":"된다"}]}),
             )
             .await
             .refused(409, "project_stopping");
