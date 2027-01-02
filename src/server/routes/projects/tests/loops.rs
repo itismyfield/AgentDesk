@@ -346,13 +346,13 @@ else:
         .await
         .unwrap();
     assert!(start.elapsed() < std::time::Duration::from_secs(12));
-    let exec = |run: &Value| {
+    fn exec(run: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
         (
             run["executor"]["provider"].as_str(),
             run["executor"]["model"].as_str(),
             run["executor"]["effort"].as_str(),
         )
-    };
+    }
     for id in ids {
         let item = world.site.get(&format!("/projects/{id}/items/{id}")).await["item"].take();
         let runs = world.runs(&item).await;
