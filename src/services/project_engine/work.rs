@@ -216,7 +216,7 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
             "failures": old.failures, "handle": old.handle, "judged": earlier.len(),
         })
     });
-    json!({
+    let mut entry = json!({
         "run_id": run.id, "handle": run.handle,
         "item": {
             "project": item.project_id, "id": item.id, "title": item.title, "repo": item.repo,
@@ -226,7 +226,17 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
         "instance": {"key": run.instance_key, "element": run.input.element},
         "inputs": inputs(case, run, api),
         "feedback": feedback(case, run), "previous": previous, "earlier": earlier,
-    })
+    });
+    if case.definition.screen_check.as_ref().is_some_and(|gate| gate.check == run.stage_id || gate.confirm == run.stage_id)
+        && let Some(request) = run.evidence.get("screen_request")
+    {
+        let mut request = request.clone();
+        request["repo"] = json!(item.repo);
+        if let Some(fields) = request.as_object_mut() { fields.remove("tool_digest"); }
+        if let Some(target) = request["target"].as_object_mut() { target.remove("reference"); }
+        entry["screen_check"] = request;
+    }
+    entry
 }
 
 fn split_example() -> Value {
@@ -327,6 +337,24 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
     brief["criteria"] = json!(stage.map(|_| criteria));
     brief["verdicts"] = json!(verdicts(case, run));
     brief["submit"] = stage.map_or(Value::Null, |stage| form(case, stage, run, criteria));
+    if run.kind == Kind::Work && let Some(gate) = &case.definition.screen_check {
+        if gate.review == run.stage_id {
+            brief["submit"]["screen_check"] = json!([{"id":"projects-board", "check":"실제 확인할 화면과 볼 것"}]);
+            brief["screen_guide"] = json!("docs/dev-instance-scenarios.md의 SCREEN_CHECK 목록에서 바뀐 화면과 볼 것을 각각 고르세요. 확인 대상이 정말 없을 때만 screen_check에 []를 내세요. 새 화면의 ID는 new-로 시작합니다.");
+        } else if gate.confirm == run.stage_id {
+            let request = &brief["screen_check"];
+            let items: Vec<_> = request["items"].as_array().into_iter().flatten().map(|item| json!({
+                "id": item["id"], "status": "unverified", "observed_at": case.now,
+                "observation": "시험 서버에서 실제로 본 것을 적으세요.", "evidence": {"kind":"none"}
+            })).collect();
+            let result = json!({"version":1, "review_run":request["review_run"], "manifest":request["manifest"],
+                "repo":request["repo"], "land_run":request["target"]["land_run"], "pr":request["target"]["pr"],
+                "head":request["target"]["head"], "check_run":request["check_run"], "instance":"실제 시험 인스턴스",
+                "source":request["source"], "items":items});
+            brief["submit"]["screen_results"] = result;
+            brief["screen_guide"] = json!("정확한 착지 시험 결과를 확인하세요. 직접 확인한 항목만 passed로 제출하고 근거는 text 또는 artifact 해시로 적으세요. 확인하지 못했다면 기존 pending/needs_decision을 쓰세요.");
+        }
+    }
     let maker = stage.and_then(|stage| match &stage.part {
         Part::Maker(maker) => Some(maker),
         Part::Judge(_) => None,

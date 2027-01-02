@@ -444,3 +444,29 @@ fn use_expand_refuses_unbound_external_reference_and_unused_bind_key() {
     let unused = refused(json!({"make": "write", "lint": "ed", "ghost": "x"}));
     assert!(unused.contains("ghost"), "{unused}");
 }
+
+#[test]
+fn screen_gate_refuses_definitions_that_can_bypass_verification() {
+    let source = screen_code_source();
+    assert!(refusals(&source, "agentdesk").is_empty(), "{:?}", refusals(&source, "agentdesk"));
+    for (stage, patch) in [
+        ("devverify", json!({"needs": ["pre_devverify"]})),
+        ("screen_confirm", json!({"needs": ["review"]})),
+        ("screen_confirm", json!({"judges":"implement"})),
+        ("land", json!({"optional":true})),
+    ] {
+        let mut bad = source.clone();
+        let target = bad["stages"].as_array_mut().unwrap().iter_mut().find(|by| by["id"] == stage).unwrap();
+        merge(target, patch);
+        assert!(refusals(&bad, "agentdesk").iter().any(|p| p.code == "screen_gate_invalid"), "{stage}");
+    }
+    let rules: LandingRules = serde_json::from_value(json!({"tools":["merge_pr"],"verifier":"devverify","input":"land.pr","screen_check":true})).unwrap();
+    assert!(Definition::parse(&source).unwrap().screen_landing_rules(&rules));
+    for patch in [json!({"verifier":"ci_status"}), json!({"input":"land.other"})] {
+        let mut written = serde_json::to_value(&rules).unwrap();
+        merge(&mut written, patch);
+        let wrong = serde_json::from_value(written).unwrap();
+        assert!(!Definition::parse(&source).unwrap().screen_landing_rules(&wrong));
+    }
+    assert!(!Definition::parse(&yaml(FLOWS[0].2)).unwrap().screen_landing_rules(&rules));
+}

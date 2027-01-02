@@ -30,6 +30,24 @@ const FLOWS: [(&str, &str, &str); 3] = [
     ),
 ];
 
+fn screen_code_source() -> Value {
+    let mut source = yaml(FLOWS[0].2);
+    source["screen_check"] = json!({"review":"review", "check":"devverify", "confirm":"screen_confirm"});
+    let stages = source["stages"].as_array_mut().unwrap();
+    for stage in stages.iter_mut() {
+        if matches!(stage["id"].as_str(), Some("implement" | "land" | "merge")) {
+            stage["optional"] = json!(false);
+        }
+        if stage["id"] == "devverify" {
+            stage["needs"] = json!(["pre_devverify", "review"]);
+        }
+    }
+    stages.push(json!({"id":"screen_confirm", "name":"화면 검증", "judges":"land",
+        "needs":["review","devverify"], "run":{"agent":"verifier","brief":"실제 화면 근거를 확인한다"},
+        "criteria":[{"id":"observed","text":"화면을 확인했다"}], "on_fail":"implement"}));
+    source
+}
+
 fn yaml(text: &str) -> Value {
     serde_yaml::from_str(text).unwrap()
 }
@@ -489,7 +507,11 @@ impl Flow {
                         };
                         run.outcome == Some(Outcome::Passed) && run.input.refs.iter().any(same)
                     });
-                    assert!(passed, "I14 {need} {judge} {trace:#?}");
+                    let exempt = self.case.definition.screen_check.as_ref().is_some_and(|gate| {
+                        gate.confirm == *judge
+                            && self.case.board().slot(judge, &r.key).is_some_and(|slot| slot.exempt)
+                    });
+                    assert!(passed || exempt, "I14 {need} {judge} {trace:#?}");
                 }
             }
         }

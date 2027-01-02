@@ -29,6 +29,10 @@ pub(super) enum Status {
 pub(super) struct Report {
     pub status: Status,
     #[serde(default)]
+    pub screen_check: Value,
+    #[serde(default)]
+    pub screen_results: Value,
+    #[serde(default)]
     pub outputs: BTreeMap<String, Value>,
     pub candidates: Option<Candidates>,
     #[serde(default)]
@@ -165,12 +169,12 @@ impl Gate {
 }
 
 impl Case {
-    pub(super) fn read(&self, run: &mut Run, report: &Report) -> Result<Outcome, Refusal> {
+    pub(super) fn read(&self, run: &mut Run, report: &Report, screen_missed: Vec<String>) -> Result<Outcome, Refusal> {
         let Some(stage) = self.definition.stage(&run.stage_id) else {
             return Ok(Outcome::Superseded);
         };
         let ok = report.status == Status::Ok;
-        let missed = match &stage.part {
+        let mut missed = match &stage.part {
             Part::Maker(maker) if ok => {
                 run.outputs = Some(self.drafts(stage, maker, report)?);
                 Vec::new()
@@ -180,6 +184,7 @@ impl Case {
             }
             _ => vec![report.reason.clone()],
         };
+        missed.extend(screen_missed);
         if !missed.is_empty() {
             let mut failures = report.failures.clone();
             let ci = stage.tool().is_some_and(|by| by.tool == "ci_status")

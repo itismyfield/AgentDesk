@@ -115,6 +115,55 @@ pub struct Ref {
     pub run_id: Uuid,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScreenItem {
+    pub(super) id: String,
+    pub(super) check: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScreenSource {
+    pub(super) check_run: Uuid,
+    pub(super) confirm_run: Uuid,
+    pub(super) head: String,
+    pub(super) repo: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScreenTarget {
+    pub(super) land_run: Uuid,
+    pub(super) pr: u64,
+    pub(super) head: String,
+    pub(super) reference: Ref,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ScreenMode {
+    Observe,
+    None,
+    Inherit,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScreenRequest {
+    pub(super) version: u8,
+    pub(super) mode: ScreenMode,
+    pub(super) review_run: Uuid,
+    pub(super) root_review_run: Uuid,
+    pub(super) manifest: String,
+    pub(super) target: ScreenTarget,
+    pub(super) items: Vec<ScreenItem>,
+    pub(super) source: Option<ScreenSource>,
+    pub(super) tool_digest: String,
+    pub(super) check_run: Option<Uuid>,
+    pub(super) confirm_run: Option<Uuid>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]

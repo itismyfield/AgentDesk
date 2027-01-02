@@ -17,12 +17,21 @@ const UNKNOWN: &str = "unknown_name";
 const NOT_HERE: &str = "not_allowed_here";
 pub(super) static RETRY_OR_STOP: [LimitChoice; 2] = [LimitChoice::Retry, LimitChoice::Stop];
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenCheckConfig {
+    pub review: String,
+    pub check: String,
+    pub confirm: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub pipeline: String,
     pub release_after: Option<String>,
     pub budget_usd: Option<f64>,
+    pub screen_check: Option<ScreenCheckConfig>,
     #[serde(default)]
     pub roles: BTreeMap<String, Vec<Candidate>>,
     #[serde(deserialize_with = "stages")]
@@ -286,6 +295,8 @@ pub struct LandingRules {
     pub tools: BTreeSet<String>,
     pub verifier: String,
     pub input: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen_check: bool,
 }
 
 impl WorkspaceConfig {
@@ -1089,6 +1100,7 @@ impl Definition {
             problems: Vec::new(),
         };
         check.whole();
+        check.flag(!self.valid_screen_check(), ".screen_check", "screen_gate_invalid", "화면 확인에 필요한 필수 리뷰, 시험, 확인 단계와 연결을 지정해 주세요.");
         for stage in &self.stages {
             check.at = format!("stages.{}", stage.id);
             check.stage(stage);

@@ -317,12 +317,13 @@ impl Case {
         let Some(stage) = stage.filter(|_| !self.runs.iter().any(acted)) else {
             return true;
         };
+        let screen = self.definition.screen_judge(stage) || self.screen_needed(stage);
         let Some(slots) = board.slots(&stage.id) else {
-            return false;
+            return screen;
         };
         let targets = run.input.ask.as_ref().and_then(|ask| ask.targets.as_ref());
         slots.get(&run.instance_key).is_none_or(|slot| {
-            let moved = slot.input.is_some() && !run.fits(&slot.digest);
+            let moved = slot.input.is_some() && !run.fits(&slot.digest) || screen && slot.input.is_none();
             let spare = slot.made.is_some() && slot.appeal.is_none();
             moved || slot.exempt || spare || targets.is_some() && targets != slot.appeal.as_ref()
         })
@@ -659,6 +660,7 @@ impl Case {
         let implements = step.kind == Kind::Work && !asks && stage.implements();
         let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
         let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
+        self.reserve_screen(&mut run, slot.screen.as_ref());
         if let Some((note, answered)) = assignment {
             run.evidence["assignment_reason"] = json!(note);
             if let Some(reason) = answered {

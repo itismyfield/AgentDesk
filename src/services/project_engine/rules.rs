@@ -21,6 +21,10 @@ pub async fn check(
     src: &Value,
 ) -> Result<(), ProjectError> {
     let def = pipelines::parse(src)?;
+    let screens = ws.landing_rules.as_ref().map_or(def.screen_check.is_none(), |rules| def.screen_landing_rules(rules));
+    if !screens {
+        return Err(invalid("screen_gate_missing", "착지 도구에 지정된 화면 확인 단계 연결이 필요해요."));
+    }
     let agents = crate::db::agents::load_all_agent_channel_bindings_pg(pool).await?;
     let agents = agents.into_iter().map(|(id, by)| (id, by.into()));
     let agents: BTreeMap<String, AgentProviderChannels> = agents.collect();
