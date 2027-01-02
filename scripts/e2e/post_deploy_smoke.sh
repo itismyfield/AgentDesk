@@ -385,7 +385,8 @@ post_deploy_smoke_run_driver() (
         --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
         --filter "$scenario" "$@" \
         --output "$output" --queue-runtime-root "$ADK_REL/runtime" \
-        --required-agent-mode real_live --required-coverage-class live
+        --required-agent-mode real_live --required-coverage-class live \
+        --health-ready-deadline-s "$POST_DEPLOY_SMOKE_GATEWAY_READY_S"
 )
 
 _post_deploy_smoke_cell_result() {
@@ -625,7 +626,7 @@ _post_deploy_smoke_turn_attempt() {
     config_path="$(_release_config_path)" || return 1
     idle=$(cd "$REPO" && AGENTDESK_CONFIG="$config_path" python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1) || rc=$?
+        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --deadline-s "$POST_DEPLOY_SMOKE_GATEWAY_READY_S" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1) || rc=$?
     if [ "$rc" -eq 3 ]; then
         "${result[@]}" skipped "$idle" "$idle" "채널 점유"
         return $?

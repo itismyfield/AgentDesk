@@ -2088,7 +2088,7 @@ class _OutcomeFixture:
         output = io.StringIO()
         with patch.object(driver, "load_scenarios", return_value=list(scenarios)), contextlib.redirect_stdout(output):
             rc = driver.main()
-        report = json.loads((self.root / "run/report.antigravity-acp.json").read_text())
+        report = json.loads((self.root / f"run/report.{self.args.cell}.json").read_text())
         self.blocked.assert_not_called()
         return rc, report, output.getvalue()
 

@@ -163,6 +163,10 @@ class PhaseDeadlineExpired(BaseException):
 class HarnessEvidenceError(assertions.AssertionError):
     """Required evidence could not be read; not a product root-cause verdict."""
 
+    def __init__(self, message: str, *, http_status: int | None = None):
+        super().__init__(message)
+        self.http_status = http_status
+
 
 class ChannelResetError(HarnessEvidenceError):
     def __init__(self, message: str, *, summary: dict[str, Any]):
@@ -324,6 +328,12 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=None,
         help="Phase deadline per send_discord_prompt step of the selected scenarios.",
+    )
+    parser.add_argument(
+        "--health-ready-deadline-s",
+        type=float,
+        default=0.0,
+        help="How long to retry transient HTTP 503 responses from /api/health/detail before failing.",
     )
     parser.add_argument(
         "--required-agent-mode",
@@ -1558,27 +1568,32 @@ def _read_api_json(base_url: str, path: str, *, timeout: float = 5.0) -> tuple[i
     except (OSError, http.client.HTTPException) as error:
         raise HarnessEvidenceError(f"unable to read {path}: {type(error).__name__}: {error}") from error
     if not raw.strip():
-        raise HarnessEvidenceError(f"{path} returned empty HTTP {status} body")
+        raise HarnessEvidenceError(f"{path} returned empty HTTP {status} body", http_status=status)
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as error:
         raise HarnessEvidenceError(
-            f"{path} returned non-JSON HTTP {status}: {raw[:240]!r}"
+            f"{path} returned non-JSON HTTP {status}: {raw[:240]!r}",
+            http_status=status,
         ) from error
-    # These health routes use 503 for readable degradation; their existing
-    # consumers must still evaluate busy/counter/recovery predicates.
     readable_health_503 = (
         status == 503 and isinstance(payload, dict)
         and isinstance(payload.get("status"), str)
         and payload.get("status") in {"healthy", "degraded", "unhealthy"}
-        and all(type(payload.get(key)) is bool for key in ("ok", "fully_recovered"))
-        and (path == "/api/health" or (path == "/api/health/detail"
-             and isinstance(payload.get("mailboxes"), list)
-             and all(isinstance(row, dict) for row in payload["mailboxes"])
-             and all(type(payload.get(key)) is int for key in ("global_active", "global_finalizing"))))
+        and type(payload.get("fully_recovered")) is bool
+        and (
+            (path == "/api/health" and type(payload.get("ok")) is bool)
+            or (
+                path == "/api/health/detail"
+                and ("ok" not in payload or type(payload.get("ok")) is bool)
+                and isinstance(payload.get("mailboxes"), list)
+                and all(isinstance(row, dict) for row in payload["mailboxes"])
+                and all(type(payload.get(key)) is int for key in ("global_active", "global_finalizing"))
+            )
+        )
     )
     if not 200 <= status < 300 and not readable_health_503:
-        raise HarnessEvidenceError(f"{path} unavailable HTTP {status}: {raw[:240]!r}")
+        raise HarnessEvidenceError(f"{path} unavailable HTTP {status}: {raw[:240]!r}", http_status=status)
     return status, payload
 
 
@@ -1592,22 +1607,60 @@ def _payload_summary(payload: Any, *, max_chars: int = 500) -> str:
     return text
 
 
-def _read_health_detail(base_url: str, *, timeout: float = 5.0, restart_guard: bool = False) -> dict[str, Any]:
-    status, payload = _read_api_json(base_url, "/api/health/detail", timeout=timeout)
-    if not isinstance(payload, dict):
-        raise assertions.AssertionError(
-            f"/api/health/detail returned non-object HTTP {status}: {payload!r}"
-        )
-    if status != 200 and not (restart_guard and status == 503):
-        raise HarnessEvidenceError(
-            f"/api/health/detail unavailable HTTP {status}"
-        )
-    if "mailboxes" not in payload:
-        raise assertions.AssertionError(
-            "/api/health/detail missing mailboxes "
-            f"(HTTP {status}, payload={_payload_summary(payload)})"
-        )
-    return payload
+def _read_health_detail(
+    base_url: str,
+    *,
+    timeout: float = 5.0,
+    restart_guard: bool = False,
+    ready_deadline_s: float = 0.0,
+    poll_interval_s: float = 1.0,
+) -> dict[str, Any]:
+    retry_503 = not restart_guard and ready_deadline_s > 0
+    started = now = time.monotonic() if retry_503 else 0.0
+    deadline = started + ready_deadline_s if retry_503 else 0.0
+    while True:
+        req_timeout = min(timeout, max(0.1, deadline - now)) if retry_503 else timeout
+        try:
+            status, payload = _read_api_json(base_url, "/api/health/detail", timeout=req_timeout)
+        except HarnessEvidenceError as error:
+            if retry_503 and error.http_status == 503:
+                now = time.monotonic()
+                remaining = deadline - now
+                if remaining > 0:
+                    time.sleep(min(poll_interval_s, remaining))
+                    continue
+                raise HarnessEvidenceError(
+                    f"/api/health/detail remained HTTP 503 after {now - started:.1f}s (transient 503 did not clear): {error}",
+                    http_status=503,
+                ) from error
+            raise
+        if not isinstance(payload, dict):
+            raise assertions.AssertionError(
+                f"/api/health/detail returned non-object HTTP {status}: {payload!r}"
+            )
+        if status == 503 and retry_503:
+            now = time.monotonic()
+            remaining = deadline - now
+            if remaining > 0:
+                time.sleep(min(poll_interval_s, remaining))
+                continue
+            reasons = payload.get("degraded_reasons")
+            detail = f" degraded_reasons={reasons!r}" if isinstance(reasons, list) and reasons else ""
+            raise HarnessEvidenceError(
+                f"/api/health/detail remained HTTP 503 after {now - started:.1f}s (transient 503 did not clear){detail}",
+                http_status=503,
+            )
+        if status != 200 and not (restart_guard and status == 503):
+            raise HarnessEvidenceError(
+                f"/api/health/detail unavailable HTTP {status}",
+                http_status=status,
+            )
+        if "mailboxes" not in payload:
+            raise assertions.AssertionError(
+                "/api/health/detail missing mailboxes "
+                f"(HTTP {status}, payload={_payload_summary(payload)})"
+            )
+        return payload
 
 
 def assert_health(
@@ -3863,7 +3916,12 @@ def main() -> int:
     try:
         with lease.acquire(lease_token, cell=cell) if not args.dry_run else _null_lease(run_id):
             if cell in SMOKE_CELLS and not args.dry_run:
-                channel_reset.hc_endpoint(_read_health_detail(args.base_url), cell_provider(cell), args.channel_id)
+                ready_deadline_s = max(0.0, float(getattr(args, "health_ready_deadline_s", 0.0) or 0.0))
+                channel_reset.hc_endpoint(
+                    _read_health_detail(args.base_url, ready_deadline_s=ready_deadline_s),
+                    cell_provider(cell),
+                    args.channel_id,
+                )
             for scenario in scenarios:
                 active_scenario, partial_result_sink = scenario, {}
                 print(f"[e2e] running {scenario.get('id')} cell={cell}")
