@@ -15,7 +15,7 @@ is history, not a runbook.
 
 | State | Kept in | Restored by |
 |---|---|---|
-| Which host and pane run a channel's session | the session's `hosted_execution` record in PostgreSQL | `src/services/chat/recovery/herdr_reader.rs` |
+| Which host and pane run a channel's session | the session's `hosted_execution` record in PostgreSQL | `src/services/chat/recovery/session_reader.rs` |
 | Queued input, and input already handed to a provider | the input owner's file and the native settlement of its channel (`src/services/turn_orchestrator/queued_head/`, `src/services/turn_orchestrator/native_settlement/`) | `src/services/chat/input/boot_native.rs`, `src/services/chat/recovery/boot/queued.rs` |
 | What was posted for each piece of an answer | the writer's ledger under `o_store` (`src/services/tui_o/store/`) | the writer itself, see I24 in [`relay-state-contract.md`](relay-state-contract.md) |
 | What an agy recorded turn still owes | its journal and spool | `src/services/discord/answer_port/agy/recovery.rs` |
@@ -35,9 +35,9 @@ turn.
    Codex and agy. State it cannot confirm yet is held: the step repeats before
    intake opens, and health shows `native_boot_restore_held`. State it must refuse
    stops this runtime with `native_boot_refused`. When it is ready, Claude and Codex
-   run one pass over this node's Herdr rows (`recovery_engine/herdr_reader.rs`).
+   run one pass over this node's session-host rows (`session_reader::reconnect_restarted_sessions_forced`).
 3. The channels that use the TUI relay are confirmed, and the relay starts. It
-   repeats the Herdr pass every five seconds, so a host that answers late is found
+   repeats the session-host pass every five seconds, so a host that answers late is found
    without a restart.
 4. The rest depends on the role:
    - **Runner without a gateway:** starts the writers, restores the stored queues,
@@ -50,21 +50,22 @@ turn.
 
 `src/services/discord/connect/recovery_flush.rs`, in this order:
 
-1. `boot_catch_up` restores the stored queues, then reads the Discord history of each
+1. `adopt_restarted_turns` adopts recorded executions still present after restart; on Unix, `drain_agy_at_boot` follows.
+2. For agent bots, `boot_catch_up` restores the stored queues, then reads the Discord history of each
    channel for messages that arrived while no process was listening
    (`src/services/discord/catch_up.rs`). Only a gateway whose tenure is settled may
    read history. A channel or active thread is not read when the gateway's
    `last_message_id` equals the id its last scan reached; a missing or different id,
    or an owed retry, is read. `boot catch-up channel scans` logs both counts.
-2. `kickoff_idle_queues` starts channels that have queued input and no turn.
-3. `complete_active_reconcile` opens intake.
-4. `recover_pending` delivers what recorded agy turns still owe.
-5. `kickoff_idle_queues` runs again for messages queued during steps 1 to 3.
-6. Restart reports are retired in a loop. Terminal reports are logged, not posted.
+3. `kickoff_idle_queues` starts channels that have queued input and no turn.
+4. `complete_active_reconcile` opens intake. Utility bots skip steps 2–4 and mark reconciliation complete directly.
+5. `recover_pending` delivers what recorded turns still owe.
+6. `kickoff_idle_queues` runs again for messages queued during reconciliation.
+7. Restart reports are retired in a loop. Terminal reports are logged, not posted.
 
 ## What the steps may do
 
-- The Herdr pass reads panes and never types into one. It can retire an execution
+- The session-host reconnect pass reads execution records and host state; it never types into a pane. It can retire an execution
   whose host was replaced, close the pane of a launch that was never recorded, and
   then let that channel's queue start.
 - The queue steps start turns only through the input owner of the channel, so an
@@ -122,5 +123,3 @@ settlement change only through their actor. Adapters call the `pub(super)` or
 
 The high-risk recovery lane tests this boundary indirectly
 (`docs/high-risk-recovery-lane.md`).
-
-<!-- doc-path-refs: removed recovery_engine/herdr_reader.rs -->

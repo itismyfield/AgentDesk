@@ -123,7 +123,7 @@ impl DiscordHealthSnapshot {
                     | "unpaired_active_token"
             ) || (mailbox.queued_message
                 && (mailbox.relay_stall_state.as_str() == "queue_blocked"
-                    || (mailbox.provider == ProviderKind::Antigravity.as_str()
+                    || (ProviderKind::stream_only_canonical_id(&mailbox.provider)
                         && mailbox.relay_stall_state == RelayStallState::ExplicitBackgroundWork)));
             if id == recipient {
                 sample.recipient_busy |= stalled

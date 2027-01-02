@@ -451,15 +451,15 @@ else:
     assert_eq!(
         calls,
         [
-            "impl 상 --key bad-token",
-            "impl 상 --key chosen",
-            "impl 상 --key failed",
-            "impl 상 --key missing",
-            "impl 상 --key slow-a",
-            "impl 상 --key slow-b",
-            "impl 상 --key slow-c",
-            "impl 상 --key unfixed",
-            "impl 상 --key unknown"
+            "impl 중 --key bad-token",
+            "impl 중 --key chosen",
+            "impl 중 --key failed",
+            "impl 중 --key missing",
+            "impl 중 --key slow-a",
+            "impl 중 --key slow-b",
+            "impl 중 --key slow-c",
+            "impl 중 --key unfixed",
+            "impl 중 --key unknown"
         ]
     );
     world.site.close().await;
@@ -4923,6 +4923,7 @@ async fn cloud_result_and_deadline_survive_runner_restart_pg() {
         ("codex", true, "published"),
         ("claude", true, "wrong_branch"),
         ("claude", true, "wrong_base"),
+        ("codex", true, "secret_in_message"),
         ("codex", false, "registered_marker"),
         ("claude", false, "failed"),
         ("codex", false, "timeout"),
@@ -5136,6 +5137,11 @@ json.dump({"results":results}, sys.stdout)
             std::fs::write(local.join("result.txt"), "result\n").unwrap();
             world::git(&local, "add result.txt");
             let marker = format!("ADK_CLOUD_RESULT {id} {{\"status\":\"ok\"}}");
+            let marker = if scenario == "secret_in_message" {
+                format!("token={base}\n\n{marker}")
+            } else {
+                marker
+            };
             crate::services::git::GitCommand::new()
                 .repo(&local)
                 .args(["commit", "-m", &marker])

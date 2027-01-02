@@ -14,7 +14,7 @@ This ADR fixes the policy gap that #2193 opened: AgentDesk's
 disabled stubs that returned errors, and #2175 classified them as
 "not allowed now" without saying what would have to be true before they
 flip on. This document is that contract. Until every prerequisite below is
-satisfied, remote Codex over SSH stays off, and the codepath stays a stub.
+satisfied, remote Codex over SSH stays unavailable; the historical stubs have also been removed.
 
 This ADR pairs with `docs/codex-exec-policy.md` (#2175). That ADR defines
 which local Codex paths may speak `codex exec --json`. This ADR defines
@@ -23,16 +23,16 @@ AgentDesk host at all.
 
 ## Context
 
-AgentDesk hosts Codex via three local strategies — direct TUI hosting,
-the legacy tmux wrapper, and ProcessBackend — all of which run Codex as a
-child of the AgentDesk process on the same host. The retired [remote-profile stub](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/remote_stub.rs) was never a production SSH path: production passed no profile and the
+At the time of this decision, AgentDesk used local TUI hosting, the legacy
+tmux wrapper, and ProcessBackend on the same host. These historical strategies
+are not a current runtime inventory. The retired [remote-profile stub](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/remote_stub.rs) was never a production SSH path: production passed no profile and the
 dispatch rejected one if supplied. SSH remains unavailable in the build.
 
 The gap remote SSH would fill is operator-driven: running a Codex turn
 *as* a different machine (typically `mac-mini` or `mac-book`) when that
 host owns the codebase under edit, the build toolchain, or the
-project-specific MCP servers. The pull is real, but the current code
-plumbs a profile shape (`RemoteAuth::Password { password }`,
+project-specific MCP servers. The historical code
+contained a profile shape (`RemoteAuth::Password { password }`,
 `RemoteAuth::KeyFile { path, passphrase }`) that, if turned on as-is,
 would put cleartext secrets in agentdesk.yaml, fan out to every
 configured profile, and have no operator-visible cancel path. That is the
@@ -102,10 +102,9 @@ AgentDesk authenticates to the remote host using the operator's
   passphrase or password from `RemoteProfile`.
 - `RemoteAuth::Password { password }` and `RemoteAuth::KeyFile { path,
   passphrase }` in the [historical stub](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/remote_stub.rs) were deprecated by this ADR and removed in #8705.
-  When remote SSH is enabled, those variants MUST be rejected at
-  config-load time with a clear error pointing at this document. The
-  enum variants stay in the source for backwards-compat parse
-  tolerance, but they cannot authenticate.
+  They no longer exist in the current source. Any future remote SSH
+  implementation MUST reject password and private-key-path credentials
+  at config-load time with a clear error.
 - The remote Codex child does **not** authenticate back to AgentDesk.
   It writes to its stdout/stderr (the JSONL stream and incidental
   logs), and that stream is consumed inside the existing SSH channel.
