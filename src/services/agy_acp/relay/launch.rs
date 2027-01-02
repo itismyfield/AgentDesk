@@ -126,6 +126,32 @@ impl Spec {
         super::journal::exited(&self.dir).map(|gone| !gone)
     }
 
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub fn live_cwd(root: &Path, channel: u64, provider: &str) -> Option<PathBuf> {
+        let local = crate::config::session_hosts::local_node();
+        fs::read_dir(root.join("ar")).ok()?.flatten().find_map(|e| {
+            let spec: Self =
+                serde_json::from_reader(open_private(&e.path().join(SPEC)).ok()?).ok()?;
+            let nonce = spec.header.execution_nonce.simple().to_string();
+            let expected = context_path(provider, &nonce).ok()?;
+            (spec.header.destination == channel
+                && spec
+                    .header
+                    .owner_node
+                    .as_deref()
+                    .is_none_or(|o| local.as_deref().is_none_or(|n| o == n))
+                && spec
+                    .env
+                    .iter()
+                    .any(|(k, v)| k == CONTEXT_ENV && Path::new(v) == expected)
+                && spec.writer_active() == Ok(true))
+            .then_some(spec.cwd)
+        })
+    }
+
     pub fn folder(&self) -> Option<Folder> {
         self.args.last().and_then(|name| Folder::named(name))
     }
@@ -140,6 +166,7 @@ pub struct RelayLaunch {
     command: String,
     profile: Option<PathBuf>,
     screen: Option<Settings>,
+    defer_replace: bool,
 }
 
 pub struct CreateView<'a> {
@@ -291,6 +318,7 @@ impl RelayLaunch {
             plan,
             profile: provider.data_folder(),
             screen: Some(settings),
+            defer_replace: false,
         })
     }
 
@@ -375,6 +403,7 @@ impl RelayLaunch {
             command,
             profile: provider.data_folder(),
             screen: None,
+            defer_replace: false,
         })
     }
 
@@ -450,11 +479,18 @@ impl RelayLaunch {
         {
             return Err(invalid("relay source belongs to another execution"));
         }
+        let resolved = provider.resolved_env();
+        let same_env = identity_env(&spec.env).eq(identity_env(&resolved));
         let changed = spec.cwd != provider.cwd
             || spec.program != provider.program
             || spec.args != provider.args
-            || !identity_env(&spec.env).eq(identity_env(&provider.resolved_env()))
+            || !same_env
             || spec.unset_env != provider.unset_env;
+        let defer_replace = changed
+            && spec.program == provider.program
+            && spec.args == provider.args
+            && spec.unset_env == provider.unset_env
+            && (same_env || env_change_deferrable(&spec.env, &resolved));
         Ok((
             Self {
                 plan,
@@ -464,9 +500,14 @@ impl RelayLaunch {
                 command: String::new(),
                 profile: provider.data_folder(),
                 screen: None,
+                defer_replace,
             },
             changed,
         ))
+    }
+
+    pub fn can_defer_replacement(&self) -> bool {
+        self.defer_replace
     }
 
     pub(super) fn reattached(&self) -> bool {
@@ -558,6 +599,45 @@ fn identity_env(env: &[(String, String)]) -> impl Iterator<Item = &(String, Stri
     use crate::services::agy_acp::{AUTO_COMPACT_ENV, CODE_MODE_ENV};
     env.iter().filter(|(key, _)| {
         !is_context_env(key) && ![AUTO_COMPACT_ENV, CODE_MODE_ENV].contains(&key.as_str())
+    })
+}
+
+fn env_change_deferrable(old: &[(String, String)], new: &[(String, String)]) -> bool {
+    use crate::services::agy_acp::dialect::Dialect;
+    let map = |env| -> std::collections::BTreeMap<&str, &str> {
+        identity_env(env)
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect()
+    };
+    let (left, right) = (map(old), map(new));
+    let cswap = |v: Option<&&str>| {
+        v.is_some_and(|p| {
+            Path::new(p)
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|dir| dir == "cswap")
+        })
+    };
+    left.keys().chain(right.keys()).all(|&k| {
+        let (a, b) = (left.get(k), right.get(k));
+        a == b
+            || matches!(
+                k,
+                "PATH"
+                    | "TMPDIR"
+                    | "AGY_CLI_DISABLE_AUTO_UPDATE"
+                    | "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+                    | "CLAUDE_CODE_THINKING_DISPLAY"
+                    | "CLAUDE_CODE_RESUME_PROMPT"
+                    | "CLAUDE_CODE_RESUME_INTERRUPTED_TURN"
+                    | crate::services::agent_protocol::choice::CLAUDE_RM_WAIT
+            )
+            || (Dialect::ALL
+                .into_iter()
+                .filter_map(Dialect::adapter)
+                .any(|ad| ad.cli_env == k)
+                && !cswap(a)
+                && !cswap(b))
     })
 }
 

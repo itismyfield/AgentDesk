@@ -34,8 +34,9 @@ use self::restore_cwd::{
     persist_session_cwd_to_db, restore_hosted_cwd, restore_session_cwd_from_db,
 };
 pub use self::worktree::{
-    WorktreeInfo, create_git_worktree, detect_worktree_conflict,
-    reconstruct_managed_worktree_metadata, resolve_reusable_worktree, session_workspace,
+    ReusableFolder, WorktreeInfo, create_git_worktree, detect_worktree_conflict,
+    reconstruct_managed_worktree_metadata, resolve_reusable_folder, select_auto_start_folder,
+    session_workspace,
 };
 pub use intake_reads::{
     cached_intake_read, push_intake_read, read_deadline, restart_intake_reads, scope_intake_reads,
@@ -451,18 +452,15 @@ pub async fn bootstrap_thread_session(
         return false;
     }
     let lookup = Span::current("restore_thread_worktree_lookup");
-    let restored_worktree = resolve_reusable_worktree(
-        shared.pg_pool.as_ref(),
-        &shared.token_hash,
-        &provider_kind,
-        &ch,
-        thread_channel_id.get(),
-        parent_path,
+    let restored_folder = resolve_reusable_folder(
+        (shared.pg_pool.as_ref(), &shared.token_hash, &provider_kind),
+        (&ch, thread_channel_id.get(), parent_id.get()),
+        (parent_path, true),
+        None,
         deadline,
     )
-    .await
-    .map(|(worktree, _)| worktree);
-    lookup.finish(if restored_worktree.is_some() {
+    .await;
+    lookup.finish(if restored_folder.is_some() {
         "found"
     } else {
         "unavailable_or_missing"
@@ -473,7 +471,7 @@ pub async fn bootstrap_thread_session(
         parent_path,
         provider_kind,
         (Some(ch.clone()), cat_name, ch),
-        restored_worktree,
+        restored_folder,
         restore,
     ))
     .await
@@ -485,7 +483,7 @@ async fn apply_thread_bootstrap(
     parent_path: &str,
     provider_kind: ProviderKind,
     (ch_name, cat_name, ch): (Option<String>, Option<String>, String),
-    restored_worktree: Option<WorktreeInfo>,
+    restored_folder: Option<ReusableFolder>,
     restore: Span,
 ) -> bool {
     let mut data = intake_stage::lock_wait("restore_thread_lock_apply", shared.core.lock()).await;
@@ -497,14 +495,19 @@ async fn apply_thread_bootstrap(
     let session = data.session_entry(thread_channel_id);
     session.channel_name = ch_name;
     session.category_name = cat_name;
-    if let Some(wt_info) = restored_worktree {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        let path = &wt_info.worktree_path;
-        let branch = &wt_info.branch_name;
-        tracing::info!("  [{ts}] ↻ Restored thread worktree: {path} (branch: {branch})");
-        session.current_path = Some(path.clone());
-        session.worktree = Some(wt_info);
-        restore.defer("reused_worktree");
+    if let Some(reused) = restored_folder {
+        match reused {
+            ReusableFolder::Worktree(wt_info, _) => {
+                session.current_path = Some(wt_info.worktree_path.clone());
+                session.worktree = Some(wt_info);
+                restore.defer("reused_worktree");
+            }
+            ReusableFolder::Workspace(path) => {
+                session.current_path = Some(path);
+                session.worktree = None;
+                restore.defer("reused_workspace");
+            }
+        }
         return true;
     }
 

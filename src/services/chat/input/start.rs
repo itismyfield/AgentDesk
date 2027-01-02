@@ -4,7 +4,7 @@ use super::super::prompt::{
 };
 use super::super::session_runtime::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict, resolve_channel_category,
-    resolve_reusable_worktree,
+    select_auto_start_folder,
 };
 use super::super::settings::direct_role_binding;
 use super::super::*;

@@ -613,6 +613,8 @@ pub async fn recorded_resume_selector(
     choice.ok()?.selector
 }
 
+pub const REPLACE_REQUIRED_WAIT: &str = "activity_not_quiet:replace_required";
+
 pub async fn replace_quiet(
     pool: &PgPool,
     current: &HostedObservation,
@@ -831,13 +833,6 @@ pub async fn prepare_recorded(
         let (launch, changed) =
             RelayLaunch::resident(&root, place.clone(), &source, &provider_launch)
                 .map_err(problem)?;
-        #[cfg(unix)]
-        if changed
-            && resident.is_some()
-            && let RecordedSeat::Core(target) = &seat
-        {
-            place.core = Some(relay_core(target.clone()).await.map_err(|_| reconnect())?);
-        }
         let ended = if resident.is_some() {
             launch
                 .inspect_resident_setup(selector.as_deref())
@@ -847,8 +842,24 @@ pub async fn prepare_recorded(
         } else {
             inspect_bound(pool, &current, &launch, selector.as_deref()).await?
         };
+        let lane_changed = dialect.streams() && launch.header().lane_review != lane;
         let retired = match ended {
-            None if changed && dialect.streams() => Some(replace_quiet(pool, &current).await?),
+            None if (changed || lane_changed) && dialect.streams() => {
+                match replace_quiet(pool, &current).await {
+                    Ok(retired) => Some(retired),
+                    Err(ProduceFailure::Unsent(reason))
+                        if reason == "activity_not_quiet"
+                            && launch.can_defer_replacement()
+                            && !lane_changed =>
+                    {
+                        None
+                    }
+                    Err(ProduceFailure::Unsent(reason)) if reason == "activity_not_quiet" => {
+                        return Err(REPLACE_REQUIRED_WAIT.into());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             None if changed => return Err("relay source differs from the launch".into()),
             retired => retired,
         };
@@ -868,7 +879,13 @@ pub async fn prepare_recorded(
             .is_none_or(|core| core.witness.is_none())
         && let RecordedSeat::Core(target) = seat
     {
-        place.core = Some(relay_core(target).await?);
+        place.core = Some(relay_core(target).await.map_err(|error| {
+            if resident.is_some() {
+                reconnect()
+            } else {
+                error.into()
+            }
+        })?);
     }
     let enabled = dialect.streams() || agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     let execution =
@@ -1431,6 +1448,7 @@ async fn launch_and_prompt(
     let screen = screen_of(&turn.placement, &record, turn.gate)?;
     let selected = Selected {
         folder: turn.placement.folder,
+        cwd: turn.placement.launch.cwd().to_owned(),
         projection,
         pool: turn.pool,
         request: turn.request,
@@ -1484,6 +1502,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 
 struct Selected<'a, J> {
     folder: Option<Folder>,
+    cwd: PathBuf,
     projection: &'a J,
     pool: &'a PgPool,
     request: &'a ProviderTurnRequest,
@@ -1495,7 +1514,7 @@ struct Selected<'a, J> {
 impl<J: Projection + Sync> Selected<'_, J> {
     fn place(&self) -> EntryPlace<'_> {
         let home = self.request.auth_overlay.home.as_deref();
-        (self.request.working_directory.as_path(), home)
+        (self.cwd.as_path(), home)
     }
 
     async fn enter(&self, conversation: &str, entry: Entry) -> Result<(), String> {

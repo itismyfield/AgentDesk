@@ -64,12 +64,16 @@ pub(super) async fn handle_text_message(
             prompt_origin,
             preserve_on_cancel: _,
         } = request;
-        let verified_human_origin = prompt_origin.verified_human() && !turn_kind.is_background_trigger();
-        let mut retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
+        let verified_human_origin =
+            prompt_origin.verified_human() && !turn_kind.is_background_trigger();
+        let mut retry_prompt_context =
+            retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
         use crate::services::chat::shared_state::channel::ReadMode;
-        let channel_lookup = (io.read)(channel_id, ReadMode::Timed("intake_turn_channel")).await.ok()
+        let channel_lookup = (io.read)(channel_id, ReadMode::Timed("intake_turn_channel"))
+            .await
+            .ok()
             .map(|channel| channel.checked(channel_id));
         if super::super::super::resolve_is_dm_channel(
             dm_hint,
@@ -78,7 +82,10 @@ pub(super) async fn handle_text_message(
             return pre_admission_control::handled_locally(owner).await;
         }
         if let Some(channel) = channel_lookup.as_ref() {
-            let _ = crate::services::tui_o::cutover::record_discord_channel_read(channel_id.get(), channel.clone());
+            let _ = crate::services::tui_o::cutover::record_discord_channel_read(
+                channel_id.get(),
+                channel.clone(),
+            );
         }
         let (settings_provider, allowed_tools) = {
             let settings = shared.settings.read().await;
@@ -88,29 +95,51 @@ pub(super) async fn handle_text_message(
         let agy_ready = agy_recorded::admission(
             shared,
             &settings_provider,
-            early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
+            early_thread_parent
+                .as_ref()
+                .map_or(channel_id, |(parent, _)| *parent),
             (channel_id, user_msg_id),
         );
         let inbound = (channel_id, channel_id);
         let input = (preloaded_uploads, agy_ready);
-        let channel = channel_lookup.as_ref().and_then(|read| read.as_ref().ok()?.as_ref());
-        let admitted = host_refusal::admitted_owner_uploads(shared, (&settings_provider, channel), inbound, owner.as_ref(), input);
+        let channel = channel_lookup
+            .as_ref()
+            .and_then(|read| read.as_ref().ok()?.as_ref());
+        let admitted = host_refusal::admitted_owner_uploads(
+            shared,
+            (&settings_provider, channel),
+            inbound,
+            owner.as_ref(),
+            input,
+        );
         let Some(preloaded_uploads) = admitted.await? else {
             return Ok(IntakeExecution::Executed);
         };
-        if owner.is_none() && matches!(
-            pre_admission_control::route(&settings_provider, !preloaded_uploads.is_empty(), user_text),
-            pre_admission_control::PreAdmissionRoute::Continue
-        ) {
+        if owner.is_none()
+            && matches!(
+                pre_admission_control::route(
+                    &settings_provider,
+                    !preloaded_uploads.is_empty(),
+                    user_text
+                ),
+                pre_admission_control::PreAdmissionRoute::Continue
+            )
+        {
             return Err("input owner unavailable".into());
         }
-        let context = (shared.pg_pool.as_ref(), &settings_provider, shared.token_hash.as_str());
+        let context = (
+            shared.pg_pool.as_ref(),
+            &settings_provider,
+            shared.token_hash.as_str(),
+        );
         let thread = Selection::thread(context, channel_id, early_thread_parent.as_ref()).await?;
         let session_info = {
             let mut data = shared.core.lock().await;
-            load_session_runtime_state(&mut data.sessions, channel_id).filter(|s| thread.accepts(&s.2))
+            load_session_runtime_state(&mut data.sessions, channel_id)
+                .filter(|s| thread.accepts(&s.2))
         };
-        let mut channel_input = ChannelInput::new(shared, channel_id, preloaded_uploads, owner.is_some());
+        let mut channel_input =
+            ChannelInput::new(shared, channel_id, preloaded_uploads, owner.is_some());
         if !pre_admission_control::may_complete_locally(user_text) {
             channel_input.take().await;
             #[cfg(any(test, feature = "test-support"))]
@@ -120,120 +149,78 @@ pub(super) async fn handle_text_message(
         let (session_id, memento_context_loaded, current_path, auto_start_provider_isolated) =
             match session_info {
                 Some(info) => (info.0, info.1, info.2, false),
-                None => 'auto_start: {
+                None => {
                     let workspace = if let Some(cwd) = &thread.cwd {
                         Some(cwd.clone())
                     } else {
                         let data = shared.core.lock().await;
                         let name = |id: ChannelId| data.sessions.get(&id)?.channel_name.clone();
-                        let parent = early_thread_parent.as_ref()
+                        let parent = early_thread_parent
+                            .as_ref()
                             .map(|(id, n)| (*id, n.clone().or_else(|| name(*id))));
                         let ch_name = name(channel_id);
                         drop(data);
                         resolve_thread_workspace(channel_id, ch_name.as_deref(), parent.as_ref())
                     };
-                    if let Some(ws) = workspace.as_deref().map(std::path::Path::new).filter(|p| p.is_dir()) {
-                        {
-                            let canonical = ws
-                                .canonicalize()
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_else(|_| ws.display().to_string());
-                            let (ch_name_api, cat_name) =
-                                resolve_channel_category(io, cache, channel_id).await;
-                            let parent = super::super::super::resolve_thread_parent(io, channel_id).await;
-                            let is_thread = early_thread_parent.is_some() || parent.is_some();
-                            let ch_name = match parent {
-                                Some((id, name)) => {
-                                    let parent = name.unwrap_or_else(|| id.to_string());
-                                    Some(super::super::super::synthetic_thread_channel_name(&parent, channel_id))
-                                }
-                                None => ch_name_api.or_else(|| super::super::super::adk_session::registered_channel_fallback_name(channel_id, &provider)),
-                            };
-
-                            let (wt_info, provider_isolation_applied) = if thread.cwd.is_some() {
-                                (None, false)
-                            } else {
-                                let data = shared.core.lock().await;
-                                let conflict =
-                                    detect_worktree_conflict(&data.sessions, &canonical, channel_id);
-                                drop(data);
-                                let provider_isolation_policy =
-                                    super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
-                                        channel_id,
-                                        ch_name.as_deref(),
-                                    );
-                                let provider_isolation_required =
-                                    provider_isolation_policy.as_ref().is_some_and(|policy| {
-                                        super::provider_isolation::should_force_provider_worktree_isolation(
-                                            policy.non_main_provider_channel,
-                                            policy.isolate_override,
-                                        )
-                                    });
-                                let needs_worktree =
-                                    is_thread || conflict.is_some() || provider_isolation_required;
-                                let mut fresh_worktree = false;
-                                let wt_info = if needs_worktree {
-                                    let reason = if is_thread {
-                                        "thread session"
-                                    } else if provider_isolation_required {
-                                        "provider isolation"
-                                    } else {
-                                        "conflict"
-                                    };
-                                    let ch = ch_name.as_deref().unwrap_or("unknown");
-                                    let reused = resolve_reusable_worktree(
-                                        shared.pg_pool.as_ref(),
-                                        &shared.token_hash,
-                                        &provider,
-                                        ch,
-                                        channel_id.get(),
-                                        &canonical,
-                                        restore_deadline,
-                                    ).await;
-                                    if let Some((wt, _)) = reused {
-                                        let ts = chrono::Local::now().format("%H:%M:%S");
-                                        tracing::info!(
-                                            "  [{ts}] ↻ Auto-start worktree reused ({reason}): {ch} → {} (branch: {})",
-                                            wt.worktree_path,
-                                            wt.branch_name
-                                        );
-                                        Some(wt)
-                                    } else {
-                                        if let Some(info) = load_session_runtime_state(&mut shared.core.lock().await.sessions, channel_id) {
-                                            break 'auto_start (info.0, info.1, info.2, false);
-                                        }
-                                        match create_git_worktree(&canonical, ch, provider.as_str()) {
-                                            Ok((wt_path, branch)) => {
-                                                fresh_worktree = true;
-                                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                                tracing::info!(
-                                                    "  [{ts}] 🌿 Auto-start worktree ({reason}): {ch} → {}",
-                                                    wt_path
-                                                );
-                                                Some(WorktreeInfo {
-                                                    original_path: canonical.clone(),
-                                                    worktree_path: wt_path,
-                                                    branch_name: branch,
-                                                })
-                                            }
-                                            Err(_) => None,
-                                        }
-                                    }
-                                } else {
-                                    None
-                                };
-                                (wt_info, provider_isolation_required && fresh_worktree)
-                            };
-                            let selected_worktree = wt_info.is_some() || thread.workspace.is_some();
-                            let eff_path = wt_info
-                                .as_ref()
-                                .map(|wt| wt.worktree_path.clone())
-                                .unwrap_or_else(|| canonical.clone());
+                    if let Some(ws) = workspace
+                        .as_deref()
+                        .map(std::path::Path::new)
+                        .filter(|p| p.is_dir())
+                    {
+                        let canonical = ws
+                            .canonicalize()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|_| ws.display().to_string());
+                        let (ch_name_api, cat_name) =
+                            resolve_channel_category(io, cache, channel_id).await;
+                        let parent =
+                            super::super::super::resolve_thread_parent(io, channel_id).await;
+                        let is_thread = early_thread_parent.is_some() || parent.is_some();
+                        let logical_channel = early_thread_parent
+                            .as_ref()
+                            .or(parent.as_ref())
+                            .map_or(channel_id.get(), |(id, _)| id.get());
+                        let ch_name = match parent {
+                            Some((id, name)) => {
+                                let parent = name.unwrap_or_else(|| id.to_string());
+                                Some(super::super::super::synthetic_thread_channel_name(
+                                    &parent, channel_id,
+                                ))
+                            }
+                            None => ch_name_api.or_else(|| {
+                                super::super::super::adk_session::registered_channel_fallback_name(
+                                    channel_id, &provider,
+                                )
+                            }),
+                        };
+                        #[cfg(unix)]
+                        let resident = owner.as_ref().and_then(OwnerTurn::resident);
+                        #[cfg(not(unix))]
+                        let resident = None;
+                        let isolate = super::provider_isolation::requires_provider_worktree_isolation(
+                            channel_id,
+                            ch_name.as_deref(),
+                        );
+                        let (wt_info, isolated) = select_auto_start_folder(
+                            (shared.pg_pool.as_ref(), &shared.token_hash, &provider),
+                            &shared.core,
+                            (channel_id, logical_channel, is_thread),
+                            (ch_name.as_deref(), &canonical, thread.cwd.as_deref(), isolate),
+                            resident,
+                            restore_deadline,
+                        )
+                        .await;
+                        let selected_wt = wt_info.is_some() || thread.workspace.is_some();
+                        let eff_path = wt_info
+                            .as_ref()
+                            .map_or_else(|| canonical.clone(), |wt| wt.worktree_path.clone());
+                        let raced = {
+                            let mut data = shared.core.lock().await;
+                            if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id)
+                                .filter(|s| thread.accepts(&s.2))
                             {
-                                let mut data = shared.core.lock().await;
-                                if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id).filter(|s| thread.accepts(&s.2)) {
-                                    break 'auto_start (info.0, info.1, info.2, false);
-                                }
+                                Some(info)
+                            } else {
                                 let session = data.session_entry(channel_id);
                                 session.current_path = Some(eff_path.clone());
                                 session.channel_name = ch_name;
@@ -241,39 +228,51 @@ pub(super) async fn handle_text_message(
                                 session.channel_id = Some(channel_id.get());
                                 session.last_active = tokio::time::Instant::now();
                                 session.worktree = wt_info;
-                                if provider_isolation_applied {
+                                if isolated {
                                     session.clear_provider_session();
                                     session.memento_context_loaded = false;
                                 }
+                                None
                             }
-                            if selected_worktree
+                        };
+                        if let Some(info) = raced {
+                            (info.0, info.1, info.2, false)
+                        } else {
+                            if selected_wt
                                 && let Some(key) = build_adk_session_key(shared, channel_id, &provider, None).await
                             {
                                 super::super::super::session_runtime::restore_cwd::persist_session_cwd_to_db(
                                     shared, &provider, &key, channel_id, &eff_path, restore_deadline,
-                                ).await;
-                                if provider_isolation_applied {
-                                    super::super::super::adk_session::clear_provider_session_id(&key, shared.api_port).await;
+                                )
+                                .await;
+                                if isolated {
+                                    super::super::super::adk_session::clear_provider_session_id(
+                                        &key,
+                                        shared.api_port,
+                                    )
+                                    .await;
                                 }
                             }
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] ▶ Auto-started session from workspace: {eff_path}"
-                            );
                             let data = shared.core.lock().await;
-                            let (id, loaded) = data.sessions.get(&channel_id)
+                            let (id, loaded) = data
+                                .sessions
+                                .get(&channel_id)
                                 .map(|s| (s.session_id.clone(), s.memento_context_loaded))
                                 .unwrap_or_default();
-                            (id, loaded, eff_path, provider_isolation_applied)
+                            (id, loaded, eff_path, isolated)
                         }
                     } else {
                         channel_input.restore().await?;
                         #[cfg(unix)]
-                        if (thread.cwd.is_some() || early_thread_parent.is_some()) && let Some(owner) = owner.as_ref() {
+                        if (thread.cwd.is_some() || early_thread_parent.is_some())
+                            && let Some(owner) = owner.as_ref()
+                        {
                             owner.missing_workspace();
                             return Ok(IntakeExecution::Executed);
                         }
-                        let notice = super::super::super::session_runtime::missing_workspace_notice(workspace.as_deref());
+                        let notice = super::super::super::session_runtime::missing_workspace_notice(
+                            workspace.as_deref(),
+                        );
                         let mut notice = direct_intent(channel_id, &notice, true);
                         notice.nonce = Some(format!("ws-{user_msg_id}"));
                         shared.deliver(notice).await?;
@@ -283,12 +282,20 @@ pub(super) async fn handle_text_message(
             };
         let add_turn_pending = !super::super::super::is_internal_message_id(user_msg_id);
 
-        let route = queued.unwrap_or(adk_thread::Route { target: channel_id, parent: None, role: None });
+        let route = queued.unwrap_or(adk_thread::Route {
+            target: channel_id,
+            parent: None,
+            role: None,
+        });
         let final_thread_parent = super::super::super::resolve_thread_parent(io, channel_id).await;
         let resolved_role_binding = match adk_thread::turn_binding(
-            deps, (channel_id, route), final_thread_parent.as_ref(),
+            deps,
+            (channel_id, route),
+            final_thread_parent.as_ref(),
             &mut channel_input,
-        ).await {
+        )
+        .await
+        {
             Ok(binding) => binding,
             Err(adk_thread::Mismatch::RejectFront) => {
                 return pre_admission_control::handled_locally(owner).await;
@@ -302,16 +309,25 @@ pub(super) async fn handle_text_message(
             }
         };
         let transition = try_intake_runtime_transition_after_redirect(
-            shared, channel_id, (session_id, memento_context_loaded, current_path),
-        ).await;
+            shared,
+            channel_id,
+            (session_id, memento_context_loaded, current_path),
+        )
+        .await;
         let intake_runtime_transition = match transition {
             Ok(transition) => transition,
             Err(_) => {
                 channel_input.restore().await?;
                 if let Some(owner) = owner {
-                    owner.hold_before_submit("intake_session_transition_busy").await;
+                    owner
+                        .hold_before_submit("intake_session_transition_busy")
+                        .await;
                     crate::services::chat::queue::kick_after_transition(
-                        shared, &provider, channel_id, channel_id, "intake_session_transition_busy",
+                        shared,
+                        &provider,
+                        channel_id,
+                        channel_id,
+                        "intake_session_transition_busy",
                     );
                     return Ok(IntakeExecution::Deferred);
                 }
@@ -338,13 +354,12 @@ pub(super) async fn handle_text_message(
             Some((intake_runtime_transition.guard(), None)),
         )
         .await;
-        let pre_admission_control::PreAdmission::Continue =
-            pre_admission_control::resolve(
-                (shared, &provider, !channel_input.uploads.is_empty()),
-                (channel_id, user_msg_id),
-                user_text,
-            )
-            .await
+        let pre_admission_control::PreAdmission::Continue = pre_admission_control::resolve(
+            (shared, &provider, !channel_input.uploads.is_empty()),
+            (channel_id, user_msg_id),
+            user_text,
+        )
+        .await
         else {
             return pre_admission_control::handled_locally(owner).await;
         };
@@ -354,7 +369,11 @@ pub(super) async fn handle_text_message(
             return Err("input owner unavailable".into());
         }
         let resumed = session
-            .resume((shared, &provider, channel_id), intake_runtime_transition.guard(), None)
+            .resume(
+                (shared, &provider, channel_id),
+                intake_runtime_transition.guard(),
+                None,
+            )
             .await;
         if let Err(reason) = resumed {
             channel_input.restore().await?;
@@ -367,10 +386,16 @@ pub(super) async fn handle_text_message(
         }
         #[cfg(unix)]
         let owner = match super::provider_dispatch::OwnerTurn::early(
-            shared, &provider, channel_id, session.tmux.as_deref(),
-            session.key.as_deref(), owner,
+            shared,
+            &provider,
+            channel_id,
+            session.tmux.as_deref(),
+            session.key.as_deref(),
+            owner,
             (session.expired, intake_runtime_transition.guard()),
-        ).await {
+        )
+        .await
+        {
             Ok(owner) => owner,
             Err(()) => {
                 channel_input.restore().await?;
@@ -425,146 +450,204 @@ pub(super) async fn handle_text_message(
             return Err("input owner claim unavailable".into());
         }
         Box::pin(async move {
-        let _turn_start_attempt = if add_turn_pending {
-            tv_start_current_with_attempt(shared, channel_id, user_msg_id, "intake_start")
-                .await
-                .attempt()
-        } else {
-            None
-        };
+            let _turn_start_attempt = if add_turn_pending {
+                tv_start_current_with_attempt(shared, channel_id, user_msg_id, "intake_start")
+                    .await
+                    .attempt()
+            } else {
+                None
+            };
 
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        if super::super::dispatch::boot_probe::dispatched(channel_id.get(), user_msg_id.get(), owner.is_some()) {
-            return pre_admission_control::handled_locally(owner).await;
-        }
-        let recorded_candidate =
-            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));
-        let recorded_selected = recorded_candidate.is_some();
-        if retry_prompt_context.raw.is_some()
-            && (_queued_drain || durable_reply_context)
-            && !HistoryFloor::load(shared.pg_pool.as_ref(), channel_id.get()).await
-                .is_ok_and(|floor| user_msg_id.get() > floor.human)
-        {
-            retry_prompt_context.raw = None;
-        }
-        let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
-        crate::services::chat::increment_global_active(shared, "intake_after_mailbox_slot");
-        let mut turn = ExecutionContext::new(
-            provider.clone(),
-            channel_id.get(),
-            request_owner.get(),
-            user_msg_id.get(),
-            user_text.to_string(),
-        );
-        turn.intake_outbox_id = intake_outbox_id;
-        let decision = crate::services::chat::decision_drain::approved_origin(user_text);
-        let person_wrote = verified_human_origin && decision.is_none();
-        turn.receive(decision, person_wrote);
-        let single_input = source_message_ids.is_empty() || source_message_ids.as_slice() == [user_msg_id];
-        turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
-        turn.followup_reply_context = prepared_prompt.context.encode();
-        let context = PromptContext {
-            trigger: None,
-            reply: prepared_prompt.rendered,
-            thread_starter: !has_reply_boundary,
-            profiles: PromptProfiles::for_intake(session.dispatch, user_msg_id, verified_human_origin),
-        };
-        let mut start = TurnStart {
-            io,
-            cache,
-            shared,
-            token,
-            provider: &provider,
-            channel: channel_id,
-            author: (request_owner, request_owner_name),
-            text: user_text,
-            role: role_binding.as_ref(),
-            memory_scope: memory_scope_channel_id,
-            parent: final_thread_parent.as_ref(),
-            allowed_tools,
-            channel_input,
-            session,
-            cancel: cancel_token.clone(),
-            owner,
-            recorded: recorded_candidate,
-            headless: false,
-            discord_human: verified_human_origin,
-            compact: false,
-            opening: false,
-        };
-        let clear_view = async |reason| {
-            crate::services::chat::marks::note_intake_turn_cleared_current_if_attempt_matches(
-                shared, channel_id, user_msg_id, _turn_start_attempt, reason,
-            ).await;
-        };
-        let prepared = match start.prepare(context, turn, Some(&mut intake_latency)).await {
-            Ok(prepared) => prepared,
-            Err(refused) => {
-                release_unstarted_turn(shared, channel_id, &cancel_token).await;
-                let owner = replay_start::pending_setup(start.owner.take(), &cancel_token).await;
-                clear_view("attachment_prepare_failed").await;
-                if let Some(owner) = owner {
-                    let outcome = refused.settle(owner, io, channel_id).await;
-                    let _ = shared.transfer_waiting(channel_id).await;
-                    return Ok(outcome);
-                }
-                return Err(match refused {
-                    Unprepared::Retry(error) => error.into(),
-                    Unprepared::Rejected(reason) => reason.into(),
-                });
+            #[cfg(all(any(test, feature = "test-support"), unix))]
+            if super::super::dispatch::boot_probe::dispatched(
+                channel_id.get(),
+                user_msg_id.get(),
+                owner.is_some(),
+            ) {
+                return pre_admission_control::handled_locally(owner).await;
             }
-        };
-        if let Err(stopped) = replay_start::check(shared, &provider, &prepared.turn, &cancel_token, &mut start.owner, &mut start.channel_input).await {
-            if recorded_selected {
-                clear_view("replay_start").await;
+            let recorded_candidate =
+                agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));
+            let recorded_selected = recorded_candidate.is_some();
+            if retry_prompt_context.raw.is_some()
+                && (_queued_drain || durable_reply_context)
+                && !HistoryFloor::load(shared.pg_pool.as_ref(), channel_id.get())
+                    .await
+                    .is_ok_and(|floor| user_msg_id.get() > floor.human)
+            {
+                retry_prompt_context.raw = None;
             }
-            return stopped;
-        }
-        let verified_alarm_input = (verified_human_origin && single_input).then_some((channel_id.get(), user_msg_id.get()));
-        if provider == ProviderKind::Claude && verified_alarm_input.is_some() {
-            shared.http.claude_turns.insert(channel_id, crate::services::chat::shared_state::ClaudeTurn {
-                shared: Arc::downgrade(shared),
-                input: user_msg_id.get(),
-                user: request_owner.get(),
+            let prepared_prompt =
+                retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
+            crate::services::chat::increment_global_active(shared, "intake_after_mailbox_slot");
+            let mut turn = ExecutionContext::new(
+                provider.clone(),
+                channel_id.get(),
+                request_owner.get(),
+                user_msg_id.get(),
+                user_text.to_string(),
+            );
+            turn.intake_outbox_id = intake_outbox_id;
+            let decision = crate::services::chat::decision_drain::approved_origin(user_text);
+            let person_wrote = verified_human_origin && decision.is_none();
+            turn.receive(decision, person_wrote);
+            let single_input =
+                source_message_ids.is_empty() || source_message_ids.as_slice() == [user_msg_id];
+            turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
+            turn.followup_reply_context = prepared_prompt.context.encode();
+            let context = PromptContext {
+                trigger: None,
+                reply: prepared_prompt.rendered,
+                thread_starter: !has_reply_boundary,
+                profiles: PromptProfiles::for_intake(
+                    session.dispatch,
+                    user_msg_id,
+                    verified_human_origin,
+                ),
+            };
+            let mut start = TurnStart {
+                io,
+                cache,
+                shared,
+                token,
+                provider: &provider,
+                channel: channel_id,
+                author: (request_owner, request_owner_name),
+                text: user_text,
+                role: role_binding.as_ref(),
+                memory_scope: memory_scope_channel_id,
+                parent: final_thread_parent.as_ref(),
+                allowed_tools,
+                channel_input,
+                session,
                 cancel: cancel_token.clone(),
-                model: prepared.model.clone(),
-                session: prepared.turn.session_id.clone().unwrap_or_else(|| format!("new:{:?}", start.session.generation)),
-            });
-        }
-        let running = match start.launch(prepared, wait_for_completion, verified_alarm_input).await {
-            Ok(running) => running,
-            Err(refused) => {
-                let SetupRefused { turn, error, owner } = refused;
-                let deferred = match owner {
-                    Some(owner) => {
-                        replay_start::settle_owner_setup(
-                            &io.replay, shared, &turn, &cancel_token, owner, error,
-                        ).await;
-                        Ok(IntakeExecution::Deferred)
+                owner,
+                recorded: recorded_candidate,
+                headless: false,
+                discord_human: verified_human_origin,
+                compact: false,
+                opening: false,
+            };
+            let clear_view = async |reason| {
+                crate::services::chat::marks::note_intake_turn_cleared_current_if_attempt_matches(
+                    shared,
+                    channel_id,
+                    user_msg_id,
+                    _turn_start_attempt,
+                    reason,
+                )
+                .await;
+            };
+            let prepared = match start
+                .prepare(context, turn, Some(&mut intake_latency))
+                .await
+            {
+                Ok(prepared) => prepared,
+                Err(refused) => {
+                    release_unstarted_turn(shared, channel_id, &cancel_token).await;
+                    let owner =
+                        replay_start::pending_setup(start.owner.take(), &cancel_token).await;
+                    clear_view("attachment_prepare_failed").await;
+                    if let Some(owner) = owner {
+                        let outcome = refused.settle(owner, io, channel_id).await;
+                        let _ = shared.transfer_waiting(channel_id).await;
+                        return Ok(outcome);
                     }
-                    None => replay_start::stop_unowned_setup(&io.replay, shared, &turn, &cancel_token, error).await,
-                };
+                    return Err(match refused {
+                        Unprepared::Retry(error) => error.into(),
+                        Unprepared::Rejected(reason) => reason.into(),
+                    });
+                }
+            };
+            if let Err(stopped) = replay_start::check(
+                shared,
+                &provider,
+                &prepared.turn,
+                &cancel_token,
+                &mut start.owner,
+                &mut start.channel_input,
+            )
+            .await
+            {
                 if recorded_selected {
-                    clear_view("agy_recorded_preflight").await;
+                    clear_view("replay_start").await;
                 }
-                return deferred;
+                return stopped;
             }
-        };
-        intake_latency.mark_input_written();
-        intake_latency.log(channel_id.get(), provider.as_str(), "submitted");
-        match running {
-            Running::Recorded(turn) => {
-                Ok(agy_recorded::Start::intake(wait_for_completion, |entry| turn.run(entry)).await?)
+            let verified_alarm_input = (verified_human_origin && single_input)
+                .then_some((channel_id.get(), user_msg_id.get()));
+            if provider == ProviderKind::Claude && verified_alarm_input.is_some() {
+                shared.http.claude_turns.insert(
+                    channel_id,
+                    crate::services::chat::shared_state::ClaudeTurn {
+                        shared: Arc::downgrade(shared),
+                        input: user_msg_id.get(),
+                        user: request_owner.get(),
+                        cancel: cancel_token.clone(),
+                        model: prepared.model.clone(),
+                        session: prepared
+                            .turn
+                            .session_id
+                            .clone()
+                            .unwrap_or_else(|| format!("new:{:?}", start.session.generation)),
+                    },
+                );
             }
-            Running::Opened => Ok(IntakeExecution::Executed),
-            Running::Streaming(completion) => {
-                if wait_for_completion {
-                    completion.await.map_err(|error| error.to_string())??;
+            let running = match start
+                .launch(prepared, wait_for_completion, verified_alarm_input)
+                .await
+            {
+                Ok(running) => running,
+                Err(refused) => {
+                    let SetupRefused { turn, error, owner } = refused;
+                    let deferred = match owner {
+                        Some(owner) => {
+                            replay_start::settle_owner_setup(
+                                &io.replay,
+                                shared,
+                                &turn,
+                                &cancel_token,
+                                owner,
+                                error,
+                            )
+                            .await;
+                            Ok(IntakeExecution::Deferred)
+                        }
+                        None => {
+                            replay_start::stop_unowned_setup(
+                                &io.replay,
+                                shared,
+                                &turn,
+                                &cancel_token,
+                                error,
+                            )
+                            .await
+                        }
+                    };
+                    if recorded_selected {
+                        clear_view("agy_recorded_preflight").await;
+                    }
+                    return deferred;
                 }
-                Ok(IntakeExecution::Executed)
+            };
+            intake_latency.mark_input_written();
+            intake_latency.log(channel_id.get(), provider.as_str(), "submitted");
+            match running {
+                Running::Recorded(turn) => Ok(agy_recorded::Start::intake(
+                    wait_for_completion,
+                    |entry| turn.run(entry),
+                )
+                .await?),
+                Running::Opened => Ok(IntakeExecution::Executed),
+                Running::Streaming(completion) => {
+                    if wait_for_completion {
+                        completion.await.map_err(|error| error.to_string())??;
+                    }
+                    Ok(IntakeExecution::Executed)
+                }
             }
-        }
-        }).await
+        })
+        .await
     })
     .await
 }
@@ -573,7 +656,7 @@ pub(super) async fn handle_text_message(
 pub struct ThreadStart {
     pub(super) cwd: Option<String>,
     project: Option<ThreadSession>,
-    workspace: Option<String>,
+    pub(super) workspace: Option<String>,
     notify: bool,
 }
 
