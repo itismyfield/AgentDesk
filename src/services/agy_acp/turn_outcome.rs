@@ -40,6 +40,16 @@ static INVALID_THINKING_SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SAFETY_BLOCKED: LazyLock<Regex> =
     LazyLock::new(|| re(r"response attempt was blocked by content safety filters"));
+static GENERATION_ERROR_BODY: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i-u:^(?:(?:api\s+)?error\s*[:\-]\s*)?(?:the\s+)?(?:response\s+encountered\s+a\s+generation\s+error|output\s+retries\s+exhausted(?:\s+after\s+\d+\s+attempts?)?|failed\s+to\s+generate(?:\s+a)?\s+response)(?:[.!:]|\s*\([^)]*\)|\s*:[^\n]*)?$)",
+    )
+});
+static GENERATION_ERROR_DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i-u:response\s+encountered\s+a\s+generation\s+error|output\s+retries\s+exhausted|failed\s+to\s+generate(?:\s+a)?\s+response)",
+    )
+});
 static RESET_TIMESTAMP: LazyLock<Regex> =
     LazyLock::new(|| re(r#"\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)"#));
 static RESET_DELAY: LazyLock<Regex> = LazyLock::new(|| {
@@ -127,6 +137,45 @@ impl TurnFailure {
     pub fn resets(&self) -> Option<DateTime<Utc>> {
         let at = DateTime::parse_from_rfc3339(self.reset_at.as_deref()?).ok()?;
         Some(at.to_utc())
+    }
+
+    pub fn is_generation_error(&self) -> bool {
+        self.code.as_deref() == Some(GENERATION_ERROR)
+    }
+
+    pub fn retryable_routine_answer(&self) -> bool {
+        self.disposition != Disposition::Broken
+            && matches!(
+                self.class,
+                FailureClass::ProviderError
+                    | FailureClass::Reported(FailureCause::Connection | FailureCause::Model)
+            )
+    }
+}
+
+pub fn is_generation_error_body(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty() && trimmed.len() <= 400 && GENERATION_ERROR_BODY.is_match(trimmed)
+}
+
+fn generation_error_failure() -> TurnFailure {
+    TurnFailure {
+        code: Some(GENERATION_ERROR.into()),
+        retryable: true,
+        ..TurnFailure::new(
+            FailureClass::ProviderError,
+            "The provider encountered a response generation error.",
+        )
+    }
+}
+
+pub(super) fn answer_retry_tool_blocked() -> TurnFailure {
+    TurnFailure {
+        code: Some(ANSWER_RETRY_TOOL_BLOCKED.into()),
+        ..TurnFailure::new(
+            FailureClass::ProviderError,
+            "The answer-only retry attempted a tool call.",
+        )
     }
 }
 
@@ -265,6 +314,8 @@ fn verification_required(text: &str) -> Option<Option<String>> {
 }
 
 pub(super) const INLINE_MEDIA: &str = "INLINE_MEDIA_BUDGET_EXCEEDED";
+const GENERATION_ERROR: &str = "PROVIDER_GENERATION_ERROR";
+const ANSWER_RETRY_TOOL_BLOCKED: &str = "ANSWER_RETRY_TOOL_BLOCKED";
 const UNAUTHENTICATED: &str = "UNAUTHENTICATED";
 
 impl Dialect {
@@ -336,20 +387,28 @@ pub(super) fn prompt_failure(
     baseline: Option<&PromptBaseline>,
     result: Result<&StopReason, &RpcError>,
     ended: Option<DateTime<Utc>>,
+    body: Option<&str>,
 ) -> Option<TurnFailure> {
     if let Ok(stop) = result
         && dialect.streams()
     {
-        return (dialect.reports_classifier_refusal() && *stop == StopReason::Refusal).then(|| {
-            TurnFailure::new(
+        if dialect.reports_classifier_refusal() && *stop == StopReason::Refusal {
+            return Some(TurnFailure::new(
                 FailureClass::SafetyBlock,
                 "The provider reported a safety refusal.",
-            )
-        });
+            ));
+        }
+        return (stop.completed() && body.is_some_and(is_generation_error_body))
+            .then(generation_error_failure);
     }
     let step = baseline.and_then(|before| read_prompt_step(before, None));
     match result {
-        Ok(stop) if stop.completed() => turn_failure("end_turn", step.as_ref(), ended),
+        Ok(stop) if stop.completed() => {
+            turn_failure("end_turn", step.as_ref(), ended).or_else(|| {
+                body.filter(|text| is_generation_error_body(text))
+                    .map(|_| generation_error_failure())
+            })
+        }
         Ok(StopReason::Refusal) => turn_failure("refusal", step.as_ref(), ended),
         Ok(_) => None,
         Err(error) => {
@@ -373,6 +432,11 @@ pub(super) fn prompt_failure(
                     .or_else(|| {
                         has_account_quota_marker(&error.message)
                             .then(|| TurnFailure::new(FailureClass::UsageLimit, &error.message))
+                    })
+                    .or_else(|| {
+                        GENERATION_ERROR_DIAGNOSTIC
+                            .is_match(&error.message)
+                            .then(generation_error_failure)
                     }),
             })
         }
@@ -458,6 +522,9 @@ pub fn turn_failure(
             FailureClass::SafetyBlock,
             "Antigravity's content safety filters blocked this response.",
         ));
+    }
+    if GENERATION_ERROR_DIAGNOSTIC.is_match(&text) {
+        return Some(generation_error_failure());
     }
     let Some((http, message, status)) = api else {
         return Some(TurnFailure::new(
@@ -659,7 +726,7 @@ mod tests {
             data: serde_json::json!({"errorKind": "rate_limit"}),
             exact: true,
         };
-        let failure = prompt_failure(Dialect::Claude, "", None, Err(&error), None);
+        let failure = prompt_failure(Dialect::Claude, "", None, Err(&error), None, None);
         let cause = failure.map_or(FailureCause::Other, |failure| failure.cause());
         let notice = failure_notice(cause, None);
         assert!(

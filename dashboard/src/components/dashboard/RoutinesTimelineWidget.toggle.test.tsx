@@ -328,8 +328,10 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     for (const text of ["스크립트를 실행하다 오류가 나서 멈췄어요", "1분 5초", "broken.js", "시작 진단", "마무리 진단"]) expect(details).toContain(text);
   });
 
-  it("shows the same wake check failure in the list and run details", async () => {
-    const reason = "wake check timeout (15s)";
+  it.each([
+    ["wake check timeout (15s)", "조건 확인 시간이 15초를 넘었어요."],
+    ["routine_answer_failed", "답을 만드는 중 오류가 나 같은 대화에서 한 번 다시 시도했지만 끝내지 못했어요."],
+  ])("shows the same failure in the list and run details (%s)", async (reason, message) => {
     const last_run = { id: "run", status: "failed", result_json: { reason } };
     api.getRoutines.mockResolvedValue([{ ...routine("watch", "enabled"), last_result: reason, last_run }]);
     api.getRoutineRuns.mockResolvedValue([{
@@ -338,7 +340,6 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     }]);
     await mount();
     const button = container.querySelector<HTMLButtonElement>("[data-row=watch]")!;
-    const message = "조건 확인 시간이 15초를 넘었어요.";
     expect(button.closest("li")!.textContent).toContain(message);
     await act(async () => button.click());
     await flush();

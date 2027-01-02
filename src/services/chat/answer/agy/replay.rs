@@ -202,6 +202,7 @@ pub struct TranscriptMetadata<'a> {
     pub(super) model: Option<&'a str>,
     pub(super) final_start: Option<usize>,
     pub(super) permission_timeout: bool,
+    pub(super) answer_retried: bool,
     pub(super) answer: Option<u64>,
     pub(super) events: Vec<SessionTranscriptEvent>,
 }
@@ -213,6 +214,7 @@ impl<'a> TranscriptMetadata<'a> {
             model: recorded.model.as_deref(),
             final_start: recorded.final_start,
             permission_timeout: recorded.permission_timeout,
+            answer_retried: recorded.answer_retried,
             answer: None,
             events: Self::tool_events(&recorded.tool_spans, &recorded.thoughts),
         }

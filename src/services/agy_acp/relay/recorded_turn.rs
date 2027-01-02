@@ -92,6 +92,10 @@ pub trait RecordedObserver: Send {
         false
     }
 
+    fn routine_answer_retry(&self) -> bool {
+        false
+    }
+
     fn published_within(&mut self, _: &output::RecordedPrompt) -> bool {
         false
     }
@@ -1779,6 +1783,7 @@ async fn drive(
         session: None,
         dialect,
         cancelling: false,
+        answer_retry: false,
         cancel: request.cancel,
         authority,
     };
@@ -1999,133 +2004,207 @@ async fn drive(
                 .await
                 .map_err(error)?;
         }
-        driver.next_id += 1;
-        let prompt_id = driver.next_id;
-        let (params, changed) = wire::foreground_prompt(&id, request.prompt, system, applied);
-        let message = rpc::request(prompt_id, "session/prompt", params);
-        let mut action = output::prompt_action(request.key);
-        if recover {
-            action.push_str(":media");
+        enum StepOutcome {
+            Done,
+            AnswerRetry,
+            MediaRecover,
         }
-        let mut intent = recovery_intent.take().unwrap_or_else(|| {
-            let mut intent = output::prompt_intent(request.key);
-            if let Some(hash) = changed {
-                hash.record(&mut intent);
+        let mut applied = applied;
+        let mut media_recover = false;
+        let mut retry_mode_restore: Option<Value> = None;
+        for answer_retry in [false, true] {
+            driver.answer_retry = answer_retry;
+            if answer_retry
+                && let Some(restricted) = dialect.answer_retry_mode()
+                && let Some(params) = models.setting(&id, "mode", Some(restricted))
+                && driver.set_retry_mode(&mut models, params).await?
+            {
+                retry_mode_restore =
+                    mode.map(|prev| json!({"sessionId": id, "configId": "mode", "value": prev}));
             }
-            intent
-        });
-        if let Some(baseline) = launch.profile.as_deref().and_then(|profile| {
-            crate::services::agy_acp::turn_outcome::prompt_baseline(profile, &id)
-        }) {
-            intent["baseline"] = serde_json::to_value(baseline).unwrap_or_default();
-        }
-        let admitted = driver.controller.intent(intent).await.map_err(error)?;
-        let control = driver.controller.prompt_control(
-            launch.header(),
-            prompt_id,
-            output::prompt_action(request.key),
-        );
-        let mut disconnected = false;
-        let forward = async {
-            driver
-                .send(
-                    action,
-                    admitted.start,
-                    Direction::Request,
-                    message,
-                    Some(handed_off),
+            driver.next_id += 1;
+            let prompt_id = driver.next_id;
+            let (params, changed) = if answer_retry {
+                (
+                    wire::prompt_params(&id, output::ROUTINE_ANSWER_RETRY_PROMPT),
+                    None,
                 )
-                .await?;
-            let mut recovery_capture = request.cancel.filter(|_| recovery_pairs.is_some());
-            if let Some(token) = request.cancel.filter(|_| recovery_pairs.is_none()) {
-                token.record_admitted_prompt(&id, system, fresh, None);
+            } else {
+                wire::foreground_prompt(&id, request.prompt, system, applied.take())
+            };
+            let message = rpc::request(prompt_id, "session/prompt", params);
+            let mut action = output::prompt_action(request.key);
+            if answer_retry {
+                action.push_str(":answer-retry");
+            } else if recover {
+                action.push_str(":media");
             }
-            if let Some(setup_done) = setup_done.take() {
-                let _ = setup_done.send(());
+            let mut intent = if answer_retry {
+                output::answer_retry_intent(request.key)
+            } else {
+                recovery_intent.take().unwrap_or_else(|| {
+                    let mut intent = output::prompt_intent(request.key);
+                    if let Some(hash) = changed {
+                        hash.record(&mut intent);
+                    }
+                    intent
+                })
+            };
+            if let Some(baseline) = launch.profile.as_deref().and_then(|profile| {
+                crate::services::agy_acp::turn_outcome::prompt_baseline(profile, &id)
+            }) {
+                intent["baseline"] = serde_json::to_value(baseline).unwrap_or_default();
             }
-            let seat = driver.seat(relay, observer.steering_cancel());
-            let heartbeat_interval = observer.heartbeat_interval();
-            let mut last_heartbeat = Instant::now();
-            let mut tick =
-                tokio::time::interval_at(last_heartbeat + heartbeat_interval, heartbeat_interval);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut seen = 0;
-            let mut advanced = false;
-            let mut open_tool = false;
-            loop {
-                let Some((terminal, progress, has_open_tool)) = ({
-                    let next = driver.next_prompt(relay, seat.as_ref(), &mut disconnected);
-                    tokio::pin!(next);
-                    loop {
-                        tokio::select! {
-                            biased;
-                            result = next.as_mut() => break result?.map(|prompt| (
-                                prompt.terminal.is_some(),
-                                prompt.output.progress,
-                                prompt.output.has_open_tool(),
-                            )),
-                            _ = tick.tick() => {
-                                if (open_tool || advanced)
-                                    && heartbeat_if_due(observer, &mut last_heartbeat).await?
-                                    && std::mem::take(&mut advanced)
-                                {
-                                    observer.moved().await;
-                                }
-                            },
-                            _ = observer.background_ready() => observer.flush_background().await?,
+            let admitted = driver.controller.intent(intent).await.map_err(error)?;
+            let control =
+                driver
+                    .controller
+                    .prompt_control(launch.header(), prompt_id, action.clone());
+            let mut disconnected = false;
+            let forward = async {
+                driver
+                    .send(
+                        action,
+                        admitted.start,
+                        Direction::Request,
+                        message,
+                        if answer_retry {
+                            None
+                        } else {
+                            Some(&mut *handed_off)
+                        },
+                    )
+                    .await?;
+                let mut recovery_capture = request
+                    .cancel
+                    .filter(|_| !answer_retry && recovery_pairs.is_some());
+                if !answer_retry
+                    && let Some(token) = request.cancel.filter(|_| recovery_pairs.is_none())
+                {
+                    token.record_admitted_prompt(&id, system, fresh, None);
+                }
+                if let Some(setup_done) = setup_done.take() {
+                    let _ = setup_done.send(());
+                }
+                let seat = (!answer_retry)
+                    .then(|| driver.seat(relay, observer.steering_cancel()))
+                    .flatten();
+                let heartbeat_interval = observer.heartbeat_interval();
+                let mut last_heartbeat = Instant::now();
+                let mut tick = tokio::time::interval_at(
+                    last_heartbeat + heartbeat_interval,
+                    heartbeat_interval,
+                );
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut seen = 0;
+                let mut advanced = false;
+                let mut open_tool = false;
+                loop {
+                    let Some((terminal, progress, has_open_tool)) = ({
+                        let next = driver.next_prompt(relay, seat.as_ref(), &mut disconnected);
+                        tokio::pin!(next);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                result = next.as_mut() => break result?.map(|prompt| (
+                                    prompt.terminal.is_some(),
+                                    prompt.output.progress,
+                                    prompt.output.has_open_tool(),
+                                )),
+                                _ = tick.tick() => {
+                                    if (open_tool || advanced)
+                                        && heartbeat_if_due(observer, &mut last_heartbeat).await?
+                                        && std::mem::take(&mut advanced)
+                                    {
+                                        observer.moved().await;
+                                    }
+                                },
+                                _ = observer.background_ready() => observer.flush_background().await?,
+                            }
+                        }
+                    }) else {
+                        continue;
+                    };
+                    let reader = driver
+                        .prompt_reader
+                        .as_ref()
+                        .ok_or("agy foreground receipt changed")?;
+                    let retry = reader.recovery_intent();
+                    if reader.write_confirmed() {
+                        observer.on_handed_off();
+                        if let Some(token) = recovery_capture.take() {
+                            token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
                         }
                     }
-                }) else {
-                    continue;
-                };
-                let reader = driver
-                    .prompt_reader
-                    .as_ref()
-                    .ok_or("agy foreground receipt changed")?;
-                let retry = reader.recovery_intent();
-                if reader.write_confirmed() {
-                    observer.on_handed_off();
-                    if let Some(token) = recovery_capture.take() {
-                        token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
+                    advanced |= progress > seen;
+                    seen = progress;
+                    open_tool = has_open_tool;
+                    if !terminal
+                        && advanced
+                        && heartbeat_if_due(observer, &mut last_heartbeat).await?
+                    {
+                        advanced = false;
+                        observer.moved().await;
+                    }
+                    if !answer_retry
+                        && !recover
+                        && !context_lost
+                        && resume.is_some()
+                        && let Some(intent) = retry
+                        && observer.may_recover()
+                        && !driver.cancelling
+                        && !cancel_requested(request.cancel)
+                    {
+                        recovery_intent = Some(intent);
+                        return Ok(StepOutcome::MediaRecover);
+                    }
+                    let prompt = reader.prompt().ok_or("agy foreground receipt changed")?;
+                    if !answer_retry
+                        && terminal
+                        && lane.is_none()
+                        && observer.routine_answer_retry()
+                        && !driver.cancelling
+                        && !cancel_requested(request.cancel)
+                        && prompt.should_retry_routine_answer()
+                    {
+                        return Ok(StepOutcome::AnswerRetry);
+                    }
+                    prompt.display(authority.1);
+                    observer.observed(prompt).await?;
+                    if terminal {
+                        return Ok(StepOutcome::Done);
                     }
                 }
-                advanced |= progress > seen;
-                seen = progress;
-                open_tool = has_open_tool;
-                if !terminal && advanced && heartbeat_if_due(observer, &mut last_heartbeat).await? {
-                    advanced = false;
-                    observer.moved().await;
+            };
+            let step = drive_with_cancel(relay, &control, request.cancel, authority, forward).await;
+            driver.answer_retry = false;
+            if let Some(params) = retry_mode_restore.take()
+                && step.is_ok()
+                && !cancel_requested(request.cancel)
+            {
+                let _ = driver.set_retry_mode(&mut models, params).await?;
+            }
+            if *handed_off && !matches!(&step, Err(reason) if reason == output::UNSENT) {
+                observer.on_handed_off();
+            }
+            if disconnected
+                && dialect.streams()
+                && let Err(reason) = &step
+            {
+                return Err(PromptFailure::Disconnected(reason.clone()));
+            }
+            match step? {
+                StepOutcome::Done => return Ok(()),
+                StepOutcome::AnswerRetry => {
+                    driver.cancelling = false;
                 }
-                if !recover
-                    && !context_lost
-                    && resume.is_some()
-                    && let Some(intent) = retry
-                    && observer.may_recover()
-                    && !driver.cancelling
-                    && !cancel_requested(request.cancel)
-                {
-                    recovery_intent = Some(intent);
-                    return Ok(true);
-                }
-                let prompt = reader.prompt().ok_or("agy foreground receipt changed")?;
-                prompt.display(authority.1);
-                observer.observed(prompt).await?;
-                if terminal {
-                    return Ok(false);
+                StepOutcome::MediaRecover => {
+                    media_recover = true;
+                    break;
                 }
             }
-        };
-        let again = drive_with_cancel(relay, &control, request.cancel, authority, forward).await;
-        if *handed_off && !matches!(&again, Err(reason) if reason == output::UNSENT) {
-            observer.on_handed_off();
         }
-        if disconnected
-            && dialect.streams()
-            && let Err(reason) = &again
-        {
-            return Err(PromptFailure::Disconnected(reason.clone()));
-        }
-        if !again? {
+        if !media_recover {
             return Ok(());
         }
     }
@@ -2264,16 +2343,25 @@ async fn reattach_prompt(
         return Ok(reader.into_result().0);
     }
     let (mut pending, cancelling, after) = reader.commands();
-    let control = controller.prompt_control(relay.1, prompt.rpc_id, output::prompt_action(key));
+    let answer_retry = current.answer_retry;
+    let rpc_id = current.rpc_id;
+    let session = current.session.clone();
+    let dialect = current.output.dialect;
+    let mut action = output::prompt_action(key);
+    if answer_retry {
+        action.push_str(":answer-retry");
+    }
+    let control = controller.prompt_control(relay.1, rpc_id, action);
     let mut driver = Driver {
         header: header.clone(),
         controller,
         prompt_reader: Some(reader),
         prefix: Prefix::open(dir, header).map_err(error)?,
-        next_id: prompt.rpc_id,
-        session: Some(prompt.session.clone()),
-        dialect: prompt.output.dialect,
+        next_id: rpc_id,
+        session: Some(session),
+        dialect,
         cancelling,
+        answer_retry,
         cancel: cancel.map(Arc::as_ref),
         authority,
     };
@@ -2707,6 +2795,7 @@ impl Controller {
             session: Some(segments.session().to_owned()),
             dialect: segments.dialect(),
             cancelling: false,
+            answer_retry: false,
             cancel: None,
             authority,
         };
@@ -2740,6 +2829,7 @@ struct Driver<'a> {
     session: Option<String>,
     dialect: Dialect,
     cancelling: bool,
+    answer_retry: bool,
     cancel: Option<&'a CancelToken>,
     authority: (&'a OwnershipGate, u64),
 }
@@ -3000,17 +3090,36 @@ impl Driver<'_> {
         self.prompt_reader = Some(reader);
         self.cancelling |= cancelling;
         self.reply_pending(after, &mut pending).await?;
-        if self.header.lane_review.is_some()
-            && !self.cancelling
+        if !self.cancelling
             && let Some(prompt) = self.prompt()
-            && prompt.permission_timeout
             && prompt.terminal.is_none()
+            && (self.header.lane_review.is_some() && prompt.permission_timeout
+                || self.answer_retry && prompt.retry_tool_attempted)
         {
-            let action = output::prompt_action(relay.2);
+            let mut action = output::prompt_action(relay.2);
+            if self.answer_retry {
+                action.push_str(":answer-retry");
+            }
             let control = (self.controller).prompt_control(relay.1, prompt.rpc_id, action);
             send_stop(relay.0, &control, false, (false, false), self.authority).await?;
+            self.cancelling = true;
         }
         Ok(self.prompt())
+    }
+
+    async fn set_retry_mode(
+        &mut self,
+        models: &mut ModelOptions,
+        params: Value,
+    ) -> Result<bool, String> {
+        if let Some(end) = self.prompt_reader.as_ref().map(output::PromptReader::end) {
+            while self.prefix.next_until(end).map_err(error)?.is_some() {}
+        }
+        let Ok(Ok(selected)) = self.call_reply("session/set_config_option", params).await else {
+            return Ok(false);
+        };
+        models.update(&selected);
+        Ok(true)
     }
 
     fn prompt(&self) -> Option<&output::RecordedPrompt> {
@@ -3054,7 +3163,8 @@ impl Driver<'_> {
         let permission = wire::asks_permission(method, params);
         let session = self.session.as_deref();
         let matches = session.is_some_and(|s| params["sessionId"] == s);
-        let active = matches && !self.cancelling && !cancel_requested(self.cancel);
+        let active =
+            matches && !self.cancelling && !cancel_requested(self.cancel) && !self.answer_retry;
         let _pending = self
             .prompt()
             .filter(|_| permission && matches)
@@ -3100,7 +3210,7 @@ impl Driver<'_> {
             } else if let Some((answer, _)) = &answer {
                 rpc::response(id, answer.clone())
             } else if method == "elicitation/create"
-                && (lane || self.dialect.cancels_form(params))
+                && (lane || self.answer_retry || self.dialect.cancels_form(params))
                 && matches
             {
                 rpc::response(id, json!({"action":"cancel"}))
@@ -3276,6 +3386,7 @@ mod tests {
                 session: Some("s".into()),
                 dialect: Dialect::Agy,
                 cancelling: false,
+                answer_retry: false,
                 cancel: None,
                 authority,
             };

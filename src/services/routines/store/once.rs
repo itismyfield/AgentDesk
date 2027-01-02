@@ -51,7 +51,7 @@ impl RoutineStore {
         parent: u64,
         channel: u64,
         checkpoint: Option<&Value>,
-    ) -> Result<String> {
+    ) -> Result<(String, Value)> {
         let spec = self.run_spec(&claimed.run_id).await?;
         let one_shot = spec["one_shot"] == true;
         let seq = super::super::execution_mode::next_sequence(
@@ -63,10 +63,19 @@ impl RoutineStore {
             Some(origin) => origin.to_owned(),
             None => routine_input_origin(&claimed.routine_id, &claimed.run_id, one_shot, seq),
         };
+        let agent = claimed
+            .agent_id
+            .as_deref()
+            .ok_or_else(|| anyhow!("routine agent is required"))?;
+        let tracking = json!({"origin":origin,"agent":agent,"provider":provider,
+            "parent":parent.to_string(),"channel":channel.to_string()});
         if !one_shot && seq.is_none() && spec["scheduled_start"] != true {
-            return Ok(origin);
+            self.pin_input(claimed, json!({"answer_tracking":tracking}))
+                .await?;
+            return Ok((origin, tracking));
         }
-        let mut location = json!({"node":node(),"input_provider":provider,"input_channel_id":parent,"input_origin":origin});
+        let mut location = json!({"node":node(),"input_provider":provider,"input_channel_id":parent,
+            "input_origin":origin,"answer_tracking":tracking});
         if let Some(seq) = seq {
             let next = checkpoint
                 .filter(|c| c["seq"].as_u64() == Some(seq))
@@ -77,7 +86,7 @@ impl RoutineStore {
             location["input_thread_id"] = json!(channel);
         }
         self.pin_input(claimed, location).await?;
-        Ok(origin)
+        Ok((origin, tracking))
     }
 
     pub(in crate::services::routines) async fn pin_input(
@@ -136,7 +145,8 @@ impl RoutineStore {
         Ok(sqlx::query_as("SELECT id, jsonb_strip_nulls(jsonb_build_object(
              'node',run_spec->'node','input_provider',run_spec->'input_provider',
              'input_channel_id',run_spec->'input_channel_id','input_thread_id',run_spec->'input_thread_id',
-             'input_origin',run_spec->'input_origin','watch_checkpoint',run_spec->'watch_checkpoint','ai',run_spec->'ai'))
+             'input_origin',run_spec->'input_origin','watch_checkpoint',run_spec->'watch_checkpoint','ai',run_spec->'ai',
+             'answer_tracking',run_spec->'answer_tracking'))
              FROM routine_runs WHERE routine_id=$1
              AND (status='interrupted' OR (status='failed' AND run_spec ? 'watch_checkpoint'))
              AND action='agent' AND run_spec->>'input_origin'=$2 AND NOT run_spec ? 'input_absent'

@@ -35,6 +35,7 @@ struct RoutineLogSubject<'a> {
     attention: AttentionTarget,
     routine: &'a RoutineRecord,
     thread_id: Option<u64>,
+    pinned_target: Option<RoutineLogTarget>,
 }
 
 impl<'a> RoutineLogSubject<'a> {
@@ -53,6 +54,7 @@ impl<'a> RoutineLogSubject<'a> {
             attention,
             routine,
             thread_id: id.filter(|_| thread).and_then(parse_channel_id),
+            pinned_target: None,
         }
     }
 }
@@ -153,8 +155,16 @@ impl RoutineDiscordLogger {
             OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
             enqueue_outbox_pg_with_ttl,
         };
-        let Some(target) = self.resolve_routine_log_target(&subject).await? else {
-            return Ok(false);
+        let resolved;
+        let target = match &subject.pinned_target {
+            Some(target) => target,
+            None => {
+                resolved = self.resolve_routine_log_target(&subject).await?;
+                let Some(target) = resolved.as_ref() else {
+                    return Ok(false);
+                };
+                target
+            }
         };
         let hint = presentation::resume_hint(subject.routine, &target.target);
         let content = format!("{content}{hint}");
@@ -178,6 +188,40 @@ impl RoutineDiscordLogger {
         }
         .map_err(|error| format!("failed to enqueue routine discord log: {error}"))?;
         Ok(true)
+    }
+
+    async fn resolve_answer_log_target(
+        &self,
+        agent: &str,
+        provider: &str,
+        parent: u64,
+        channel: u64,
+    ) -> Result<Option<RoutineLogTarget>, String> {
+        let provider = super::provider_choice::parse_provider(provider)?;
+        let channels = AgentProviderChannels::load(&*self.pool, agent)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !channels
+            .registered_parent(parent, Some(&provider))
+            .is_some_and(|(owner, _)| owner == provider)
+        {
+            return Ok(None);
+        }
+        let bot = if channel == parent {
+            let candidates = routine_log_bot_candidates(Some(provider.as_str()), Some(agent));
+            resolve_available_log_bot(self.bot_http.as_deref(), &candidates, channel).await?
+        } else {
+            let http = self.bot_http.as_deref().ok_or("routine bot unavailable")?;
+            let resolved = resolve_routine_thread_http(http, provider.as_str(), agent, channel)
+                .await
+                .map_err(|error| error.to_string())?;
+            match resolved.target.read_parent(channel).await {
+                Ok(Some(found)) if found == parent => resolved.bot,
+                Ok(_) => return Ok(None),
+                Err((_, error)) => return Err(error),
+            }
+        };
+        Ok(Some(RoutineLogTarget::new(channel, bot)))
     }
 
     async fn resolve_routine_log_target(

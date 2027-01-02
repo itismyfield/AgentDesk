@@ -363,7 +363,18 @@ impl RoutineStore {
                 return Ok(None);
             }
             Ok(Ok(true)) => {
-                let result = json!({"reason":"input_enqueued","recovered_run":run});
+                let mut result = json!({"reason":"input_enqueued","recovered_run":run});
+                if let Some(tracking) = location.get("answer_tracking") {
+                    result["answer_tracking"] = tracking.clone();
+                    result["answer_state"] = json!("pending");
+                    result["start_status"] = json!("recovered");
+                    result["completion_evidence"] = json!("input_enqueued");
+                    result["agent_id"] = tracking["agent"].clone();
+                    result["provider"] = tracking["provider"].clone();
+                    if tracking["channel"] != tracking["parent"] {
+                        result["input_thread_id"] = tracking["channel"].clone();
+                    }
+                }
                 if !self.claim_agent_input(&claimed.run_id).await? {
                     let rejected = self.reject_input(claimed, false).await?;
                     anyhow::ensure!(rejected.is_some(), "lost recovery claim");

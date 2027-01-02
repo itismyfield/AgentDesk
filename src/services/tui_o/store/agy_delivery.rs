@@ -122,6 +122,8 @@ pub struct Recorded {
     pub final_start: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub permission_timeout: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_retried: bool,
 }
 
 pub struct PlanStamp<'a> {

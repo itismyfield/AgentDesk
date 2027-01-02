@@ -467,6 +467,10 @@ pub fn routine_input_origin(routine: &str, run: &str, one_shot: bool, seq: Optio
     }
 }
 
+pub fn routine_answer_retry_origin(origin: &str) -> String {
+    format!("{origin}#answer-retry")
+}
+
 pub fn routine_of_input_origin(origin: &str) -> Option<&str> {
     let named = |id: &str| uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.to_string() == id);
     let mut parts = origin.strip_prefix("routine:")?.split(':');

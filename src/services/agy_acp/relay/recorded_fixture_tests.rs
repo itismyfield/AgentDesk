@@ -18,6 +18,7 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct Observation {
     pub recover: bool,
+    pub routine_retry: bool,
     pub refuse_bind: bool,
     pub bound: Option<String>,
     pub ready: bool,
@@ -32,6 +33,10 @@ impl RecordedObserver for Observation {
 
     fn may_recover(&self) -> bool {
         self.recover
+    }
+
+    fn routine_answer_retry(&self) -> bool {
+        self.routine_retry
     }
 
     async fn discard(&mut self, selector: &str) -> Result<(), String> {

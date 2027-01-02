@@ -6,7 +6,7 @@ import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { SectionCard, StatusDot, toneText } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
 import { RoutineSkipReason } from "./RoutineSkipReason";
-import { compactResultText, routineDisplay, runInputQueued, runStatusTone, summarizeRoutineRunResult, DOT_TONE } from "./routineModel";
+import { compactResultText, routineDisplay, runFailureReason, runInputQueued, runStatusTone, summarizeRoutineRunResult, DOT_TONE } from "./routineModel";
 
 type Period = "month" | "week";
 type Day = RoutineRunArchive["days"][number];
@@ -73,8 +73,8 @@ function RunRow({ run, routine, t, time, onOpen }: {
 }) {
   const [expanded, setExpanded] = useState(false);
   const result = summarizeRoutineRunResult(run.result_json);
-  const summary = run.status === "skipped" || runInputQueued(run) ? null : result.summary ?? result.assistantPreview ?? result.notes[0]?.value ?? result.rawPreview;
-  const error = run.status === "skipped" ? "" : compactResultText(run.error ?? "");
+  const summary = run.status === "skipped" || runInputQueued(run) || run.error === "routine_answer_failed" ? null : result.summary ?? result.assistantPreview ?? result.notes[0]?.value ?? result.rawPreview;
+  const error = run.status === "skipped" ? "" : compactResultText(run.error === "routine_answer_failed" ? runFailureReason(run.error, t) : run.error ?? "");
   const { title, description } = routineDisplay(routine, t);
   const tone = DOT_TONE[runStatusTone(run.status)];
 

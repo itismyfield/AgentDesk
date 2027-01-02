@@ -491,6 +491,14 @@ impl Dialect {
         }
     }
 
+    pub(super) fn answer_retry_mode(self) -> Option<&'static str> {
+        match self {
+            Self::Agy => None,
+            Self::Claude => Some("default"),
+            Self::Codex => Some("read-only"),
+        }
+    }
+
     pub(super) fn steer(self, prompt: &mut Value) -> &'static str {
         if !self.streams() {
             return "session/prompt";

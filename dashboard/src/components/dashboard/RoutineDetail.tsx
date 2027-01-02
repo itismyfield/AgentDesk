@@ -183,6 +183,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
   const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
   const { description } = routineDisplay(routine, t);
   const lastResult = routine.last_run?.status === "skipped" || runInputQueued(routine.last_run) ? null : routine.last_result?.trim();
+  const lastResultText = lastResult === "routine_answer_failed" ? runFailureReason(lastResult, t) : lastResult;
   const mode = routine.effective_execution_mode;
   const modes: Record<string, string> = { channel: "채널", thread: "스레드", script: "스크립트", headless: "백그라운드 실행" };
   const reasons: Record<string, string> = { manual: "직접 멈춤", failure: "실행 실패", screen: "화면 대기", decision: "결정 대기", completed: "완료", expired: "만료" };
@@ -236,7 +237,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
           ko: "담당에게 요청을 보냈어요. 답변 완료 여부는 아직 알 수 없어요.",
           en: "Sent to the agent. A reply is not yet confirmed.", ja: "送信済みです。回答は未確認です。", zh: "请求已发送，尚未确认回复。"
         })}</p>}
-        {lastResult && <ExpandableResult text={lastResult} t={t} />}
+        {lastResultText && <ExpandableResult text={lastResultText} t={t} />}
       </Section>
 
       <Section title={t({ ko: "다음 실행", en: "Next run", ja: "次回実行", zh: "下次运行" })}>

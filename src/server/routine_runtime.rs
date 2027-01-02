@@ -84,6 +84,12 @@ pub(super) async fn routine_upkeep_loop(
                 tracing::warn!(target: TRACING_TARGET, error = %e, "routine periodic recovery failed")
             }
         }
+        if let Err(error) = store.settle_agent_answers().await {
+            tracing::warn!(target: TRACING_TARGET, %error, "routine answer settlement deferred");
+        }
+        if let Err(error) = discord_logger.settle_answer_failures(&store).await {
+            tracing::warn!(target: TRACING_TARGET, %error, "routine answer failure notice deferred");
+        }
         if let Err(error) = store.expire_inactive_routines().await {
             tracing::warn!(target: TRACING_TARGET, %error, "routine expiry failed");
         }

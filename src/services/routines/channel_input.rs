@@ -118,9 +118,10 @@ pub(super) async fn deliver(
         if thread {
             result["input_thread_id"] = json!(channel.to_string());
         }
-        let origin_id = store
+        let (origin_id, tracking) = store
             .input_origin(claimed, provider, parent, channel, checkpoint)
             .await?;
+        result["answer_tracking"] = tracking;
         let prompt = match source_message_url {
             Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
             _ => prompt,
@@ -171,6 +172,7 @@ pub(super) async fn deliver(
             result["start_status"] = json!(status.as_str());
             result["reason"] = json!("input_enqueued");
             result["completion_evidence"] = json!("input_enqueued");
+            result["answer_state"] = json!("pending");
             InputOutcome::Accepted(result)
         }
         Ok(None) => InputOutcome::Inactive,

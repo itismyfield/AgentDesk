@@ -864,6 +864,37 @@ async fn routine_card_terminal(
         && receipt.terminal_confirmed_at.timestamp() >= state["start"].as_i64().unwrap_or(i64::MAX)
     {
         let done = receipt.terminal_confirmed_at.timestamp();
+        if receipt.terminal_outcome == "failed"
+            || receipt.terminal_outcome == "retained"
+            || receipt.retained_reason.is_some()
+        {
+            let tracked: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT rr.status,rr.result_json->>'answer_state',rr.error
+                 FROM routine_runs rr
+                 CROSS JOIN LATERAL (SELECT COALESCE(rr.result_json->'answer_tracking',
+                     rr.run_spec->'answer_tracking') AS value) tracking
+                 WHERE (rr.id=$1 OR rr.routine_id=(SELECT routine_id FROM routine_runs WHERE id=$1))
+                   AND tracking.value->>'origin'=$2 AND tracking.value->>'agent'=$3
+                   AND tracking.value->>'provider'=$4 AND tracking.value->>'channel'=$5
+                 ORDER BY rr.started_at DESC,rr.id DESC LIMIT 1",
+            )
+            .bind(state["run_id"].as_str())
+            .bind(origin)
+            .bind(agent)
+            .bind(provider)
+            .bind(channel.to_string())
+            .fetch_optional(pool)
+            .await?;
+            if let Some((status, answer_state, error)) = tracked {
+                if status == "running" || answer_state.as_deref() == Some("pending") {
+                    return Ok(None);
+                }
+                if status == "failed" && error.as_deref() == Some("routine_answer_failed") {
+                    return Ok(Some(json!({"phase":"failed","done":done,"failure_reason":
+                        failure_reason(error.as_deref(),"AI 실행을 마치지 못했어요.")})));
+                }
+            }
+        }
         return Ok(Some(match receipt.terminal_outcome.as_str() {
             "completed" => json!({"phase":"success","done":done}),
             "cancelled" => cancelled(done),

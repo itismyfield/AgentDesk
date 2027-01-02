@@ -39,6 +39,122 @@ pub(super) fn resume_hint(routine: &RoutineRecord, target: &str) -> String {
 }
 
 impl RoutineDiscordLogger {
+    pub async fn settle_answer_failures(&self, store: &RoutineStore) -> Result<u64> {
+        use crate::db::postgres::PooledAdvisoryLock;
+        let candidates: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT rr.id, rr.routine_id, rr.result_json->'answer_tracking'->>'origin'
+               FROM routine_runs rr
+              WHERE rr.status = 'failed' AND rr.error = 'routine_answer_failed'
+                AND rr.discord_log_status IS NULL
+                AND rr.updated_at <= NOW() - INTERVAL '1 minute'
+                AND NOT EXISTS (SELECT FROM global_stop)
+                AND NOT EXISTS (SELECT FROM audit_logs a
+                    WHERE a.entity_type = 'routine_card'
+                      AND a.entity_id = rr.result_json->'answer_tracking'->>'origin'
+                      AND (a.detail->>'post' IN ('prepared','posting','posted','done')
+                           OR a.detail->>'message_id' IS NOT NULL
+                           OR a.detail->>'post_started_at' IS NOT NULL))
+              ORDER BY rr.updated_at, rr.id LIMIT 16",
+        )
+        .fetch_all(&*self.pool)
+        .await?;
+        let mut count = 0;
+        for (id, routine_id, origin) in candidates {
+            let lock = match tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                PooledAdvisoryLock::acquire(&self.pool, "routine_card", &origin),
+            )
+            .await
+            {
+                Ok(lock) => lock?,
+                Err(_) => continue,
+            };
+            let tracked: Option<(String, String, String, String, Option<String>)> = sqlx::query_as(
+                "SELECT rr.result_json->'answer_tracking'->>'agent',
+                        rr.result_json->'answer_tracking'->>'channel',
+                        rr.result_json->'answer_tracking'->>'parent',
+                        rr.result_json->'answer_tracking'->>'provider',
+                        rr.run_spec->>'execution_mode'
+                   FROM routine_runs rr
+                  WHERE rr.id = $1 AND rr.error = 'routine_answer_failed'
+                    AND rr.discord_log_status IS NULL
+                    AND NOT EXISTS (SELECT FROM global_stop)
+                    AND NOT EXISTS (SELECT FROM audit_logs a
+                        WHERE a.entity_type = 'routine_card' AND a.entity_id = $2
+                          AND (a.detail->>'post' IN ('prepared','posting','posted','done')
+                               OR a.detail->>'message_id' IS NOT NULL
+                               OR a.detail->>'post_started_at' IS NOT NULL))",
+            )
+            .bind(&id)
+            .bind(&origin)
+            .fetch_optional(&*self.pool)
+            .await?;
+            if let Some((agent, channel, parent, provider, mode)) = tracked {
+                let routine = store.get_routine(&routine_id).await?;
+                let posted = match routine.as_ref() {
+                    Some(routine) if routine.agent_id.as_deref() == Some(agent.as_str()) => {
+                        let attention = attention_target(
+                            mode.as_deref(),
+                            routine.requester_thread_id.is_some(),
+                        );
+                        match parse_channel_id(&channel)
+                            .zip(parse_channel_id(&parent))
+                            .filter(|_| attention != AttentionTarget::None)
+                        {
+                            Some((channel_id, parent_id)) => match self
+                                .resolve_answer_log_target(&agent, &provider, parent_id, channel_id)
+                                .await
+                            {
+                                Ok(Some(target)) => {
+                                    let mut subject =
+                                        RoutineLogSubject::new(store, routine, attention);
+                                    subject.pinned_target = Some(target);
+                                    let summary = failure_reason(Some("routine_answer_failed"), "");
+                                    let message = attention_message(routine, summary);
+                                    let key =
+                                        format!("routine:{routine_id}:answer:{origin}:attention");
+                                    self.log_to_routine_target(
+                                        subject,
+                                        RUN_ATTENTION_REASON,
+                                        &key,
+                                        &message,
+                                        LogDedupe::Persistent,
+                                    )
+                                    .await
+                                }
+                                Ok(None) => Ok(false),
+                                Err(error) => Err(error),
+                            },
+                            None => Ok(false),
+                        }
+                    }
+                    _ => Ok(false),
+                };
+                match posted {
+                    Ok(posted) => {
+                        let status = if posted { "ok" } else { "skipped" };
+                        store.record_discord_log_result(&id, status, None).await?;
+                        if posted {
+                            count += 1;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(run_id=%id, %error, "routine answer failure notice could not be queued");
+                        sqlx::query(
+                            "UPDATE routine_runs SET updated_at = NOW()
+                                     WHERE id = $1 AND discord_log_status IS NULL",
+                        )
+                        .bind(&id)
+                        .execute(&*self.pool)
+                        .await?;
+                    }
+                }
+            }
+            lock.unlock().await?;
+        }
+        Ok(count)
+    }
+
     pub(super) async fn run_log_subject<'a>(
         &self,
         store: &'a RoutineStore,
@@ -73,7 +189,7 @@ impl RoutineDiscordLogger {
         let run_id = &outcome.run_id;
         let routine =
             &load_logged_routine(store, &outcome.routine_id, &format!("run {run_id}")).await?;
-        let (status, mode, has_card, once, due, retrying, retried): (String, Option<String>, bool, bool, Option<String>, bool, bool) = sqlx::query_as(
+        let (status, mode, has_card, once, due, retrying, retried, answer_failed): (String, Option<String>, bool, bool, Option<String>, bool, bool, bool) = sqlx::query_as(
             "SELECT status, run_spec ->> 'execution_mode',
                     EXISTS(SELECT FROM audit_logs a WHERE a.entity_type='routine_card'
                            AND a.detail->>'post' IN ('posted','done')
@@ -81,7 +197,8 @@ impl RoutineDiscordLogger {
                            AND (a.detail->>'run_id' = routine_runs.id OR a.entity_id = routine_runs.run_spec->>'input_origin')),
                     (SELECT r.schedule IS NULL AND r.runner #>> '{$adk,hook,tokenSha256}' IS NULL
                      FROM routines r WHERE r.id = routine_runs.routine_id),
-                    run_spec ->> 'scheduled_for', next_retry_at IS NOT NULL, retry_count > 0
+                    run_spec ->> 'scheduled_for', next_retry_at IS NOT NULL, retry_count > 0,
+                    COALESCE(error='routine_answer_failed', false)
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
@@ -89,7 +206,7 @@ impl RoutineDiscordLogger {
         .fetch_one(&*self.pool)
         .await
         .map_err(|error| error.to_string())?;
-        if retrying {
+        if retrying || answer_failed {
             return Ok(false);
         }
         let attention = attention_target(mode.as_deref(), routine.requester_thread_id.is_some());
