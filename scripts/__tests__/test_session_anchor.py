@@ -158,6 +158,52 @@ cdxt() { _fixture_tmux codex "$@" }
         log = self.root / "args.json"
         return json.loads(log.read_text()) if log.exists() else None
 
+    def run_agy(self, args, event, **fields):
+        result = subprocess.run([sys.executable, SCRIPT, "agy", *args], cwd=self.root, env=self.env,
+                                input=json.dumps({"hookEventName": event, **fields}),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("DO_NOT_LEAK_SECRET", result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def install_fake_agy(self):
+        cli = self.bin / "agy"
+        cli.write_text("#!" + sys.executable + "\nimport os,sys\n"
+                       "os.execl(sys.executable, sys.executable, os.environ['ADK_SESSION_ANCHOR_HELPER'], 'agy-hook')\n")
+        cli.chmod(0o755)
+
+    def test_agy_launch_mode_session_start(self):
+        self.install_fake_agy()
+        path = self.root / ".gemini/config/mcp_config.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"mcpServers": {"memento": {
+            "serverUrl": self.env.pop("MEMENTO_MCP_URL"),
+            "headers": {"Authorization": "Bearer " + self.env.pop("MEMENTO_ACCESS_KEY")},
+        }}}))
+        self.env["ADK_AGY_SESSION_ANCHOR"] = "1"
+        self.assertEqual(self.run_agy(["mcp", "list"], "SessionStart"), {})
+        self.assertEqual(self.run_agy(["--resume=saved"], "SessionStart"), {})
+        self.assertFalse(self.server.calls)
+        del self.env["ADK_AGY_SESSION_ANCHOR"]
+        result = self.run_agy(["--model", "agent", "--", "--resume"], "SessionStart")
+        step, = result["injectSteps"]
+        prompt = step["systemMessage"]["systemMessage"]
+        self.assertEqual(prompt.count(ANCHOR), 1)
+        self.assertNotIn("NEVER_INJECT", prompt)
+
+    def test_agy_pre_invocation_restores_once_after_checkpoint(self):
+        self.install_fake_agy()
+        start = self.run_agy([], "SessionStart")
+        prompt = start["injectSteps"][0]["systemMessage"]["systemMessage"]
+        record = json.dumps({"type": "SYSTEM_MESSAGE", "content": prompt}) + "\n"
+        path = self.root / "transcript.jsonl"
+        path.write_text(record + '{"type":"CHECKPOINT"}\n')
+        self.server.mode = "http_error"
+        self.assertEqual(self.run_agy(["-c"], "PreInvocation", transcriptPath=str(path)), start)
+        with path.open("a") as stream:
+            stream.write(record)
+        self.assertEqual(self.run_agy(["-c"], "PreInvocation", transcriptPath=str(path)), {})
+
     def test_four_launch_paths_preserve_arguments_and_inject_once(self):
         prompt = "single ' double \" dollar $(touch BAD) backtick `false`\n두 번째 줄"
         for name in ("cc", "cct", "cdx", "cdxt"):
