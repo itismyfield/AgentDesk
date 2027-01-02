@@ -710,7 +710,9 @@ impl Case {
             let mine = || past().filter(|run| run.agent() == Some(by));
             let full =
                 |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
-            let full = mine().find(full);
+            let login = |r: &Run| r.provider_wait() == Some(W::ProviderLogin);
+            let moves = |r: &Run| login(r) && r.node_id.as_ref().is_some_and(|n| n != "threads");
+            let full = mine().find(|run| full(run) && !moves(run));
             let own = makers.iter().any(|(made, maker)| {
                 maker.subject() == by.subject()
                     || maker.provider == by.provider

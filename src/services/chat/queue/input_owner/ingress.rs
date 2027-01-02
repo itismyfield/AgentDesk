@@ -830,6 +830,8 @@ impl SharedData {
         let mut delay = None;
         let mut refresh_error = None;
         let mut wake = None;
+        #[cfg(unix)]
+        let mut left = None;
         let result: Result<bool, Error> = async {
             use crate::db::agents::{
                 answering_beyond as answering, channel_selection, channel_snapshot,
@@ -916,9 +918,10 @@ impl SharedData {
                 }
             }
             use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
-            let target = self.channel_runtime(channel, &next).await?.shared;
-            let source = match self.channel_runtime(channel, &previous).await {
-                Ok(runtime) => runtime.shared,
+            let runtime = self.channel_runtime(channel, &next).await?;
+            let target = runtime.shared.clone();
+            let departing = match self.channel_runtime(channel, &previous).await {
+                Ok(runtime) => runtime,
                 Err(_) if prior.is_some() && !remote && owned() && bot_removed(&previous) => {
                     crate::db::agents::finish_switch(pool, channel.get(), &previous, &next).await?;
                     if refresh().await? {
@@ -928,6 +931,7 @@ impl SharedData {
                 }
                 Err(error) => return Err(error),
             };
+            let source = departing.shared.clone();
             let lock = source.session_transition_locks.lock(channel);
             let _serial = lock.lock().await;
             if channel_selection(pool, channel.get()).await? != Some((next.clone(), prior.clone()))
@@ -1051,6 +1055,10 @@ impl SharedData {
                 delay = Some("source_answer_pending");
             } else {
                 if prior.is_some() && owned() && !remote {
+                    #[cfg(unix)]
+                    if let Err(error) = runtime.leave_terminal(channel).await {
+                        tracing::warn!(%channel, %error, "returning AI terminal not closed");
+                    }
                     finish_switch_with_background(
                         pool,
                         channel.get(),
@@ -1059,6 +1067,10 @@ impl SharedData {
                         snapshot.cancel_token.is_some(),
                     )
                     .await?;
+                    #[cfg(unix)]
+                    {
+                        left = Some(departing);
+                    }
                 }
                 match refresh().await {
                     Ok(false) => {
@@ -1085,6 +1097,10 @@ impl SharedData {
             }
         } else if wake.is_some() {
             DELAYS.record(channel, String::new());
+        }
+        #[cfg(unix)]
+        if let Some(departed) = left {
+            departed.close_departed_terminal(channel);
         }
         if let Some(target) = &wake {
             target.owner_wake(channel);

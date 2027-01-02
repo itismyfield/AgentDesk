@@ -50,7 +50,7 @@ struct Pending {
     since: i64,
     errors: History,
     held: BTreeMap<(u64, u64), Held>,
-    released: BTreeMap<u64, Instant>,
+    released: BTreeMap<u64, (Instant, bool)>,
 }
 
 struct Held {
@@ -98,13 +98,14 @@ pub fn held_input(channel: u64, message: u64, seconds: u64, reason: &dyn std::fm
     }
 }
 
-pub fn released_input(channel: u64) {
+pub fn released_input(channel: u64, sent: bool) {
     if let Some((since, _)) = ops_alerts_since()
         && SUPPRESSED.try_with(|_| ()).is_err()
         && let Some(layer) = ErrorLayer::current()
         && let Some(mut pending) = layer.pending(since)
     {
-        pending.released.insert(channel, Instant::now());
+        let sent = sent || pending.released.get(&channel).is_some_and(|last| last.1);
+        pending.released.insert(channel, (Instant::now(), sent));
     }
 }
 
@@ -842,13 +843,17 @@ async fn prepare(
         text.chars().take(1000).collect::<String>()
     };
     if let Some(batch) = batch {
+        for (channel, _) in batch.entries.released.iter().filter(|(_, last)| last.1) {
+            let sent = format!("held:{channel}:");
+            queue.recent_held.retain(|id| !id.starts_with(&sent));
+        }
         let mut reopened = BTreeSet::new();
         for (&(channel, message), held) in &batch.entries.held {
             let active = if batch
                 .entries
                 .released
                 .get(&channel)
-                .is_some_and(|at| *at < held.at)
+                .is_some_and(|last| last.0 < held.at)
             {
                 &mut reopened
             } else {
@@ -858,7 +863,7 @@ async fn prepare(
                 continue;
             }
             changed = true;
-            let id = format!("held:{channel}:{message}");
+            let id = format!("held:{channel}:{message}:{}", held.reason);
             if !queue.recent_held.contains(&id) {
                 queue.deferred.entry(id).or_insert_with(|| Deferred {
                     channel,

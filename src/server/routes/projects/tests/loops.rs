@@ -4247,6 +4247,10 @@ async fn a_workspace_keeps_only_work_folders_its_computer_can_use_pg() {
 }
 
 async fn computers(nodes: &[&str]) -> (World, Config) {
+    computers_for(nodes, "claude").await
+}
+
+async fn computers_for(nodes: &[&str], provider: &str) -> (World, Config) {
     let world = World::with(|s| {
         s["workspaces"]["lab"]["nodes"] = json!(nodes);
         s["projects"]["max_agent_runs"] = json!(1);
@@ -4256,10 +4260,17 @@ async fn computers(nodes: &[&str]) -> (World, Config) {
     config.cluster.enabled = true;
     install(config.clone());
     for node in ["left", "right"] {
-        ready_input_worker(&world.site.pool, node, "claude").await;
+        ready_input_worker(&world.site.pool, node, provider).await;
     }
+    if provider != "claude" {
+        world.channels(json!({(provider): "4343"})).await;
+    }
+    let writer = match provider {
+        "claude" => thread(),
+        _ => json!({"agent": "lab-agent", "provider": provider}),
+    };
     world
-        .shaped("code", thread(), |body| {
+        .shaped("code", writer, |body| {
             observes(body);
             body["project"]["max_active_items"] = json!(8);
         })
@@ -4458,6 +4469,24 @@ async fn a_started_run_stays_on_its_lost_computer_and_a_later_attempt_may_move_p
     assert_eq!(runs[1]["node_id"], "right");
     plan_with(&world, &config, &both).await;
     assert!(wake_at(&mut world, "left").await.is_none());
+    sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, status) VALUES ('off', 'claude', $1, 'turn_active')")
+        .bind(next.channel.to_string())
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    let cancel = json!({"action": "cancel", "reason": "취소"});
+    let path = "/projects/code/items/one/actions";
+    world.site.done("POST", path, cancel).await;
+    plan_with(&world, &config, &["left"]).await;
+    assert!(item_runs(&world, "code", "one").await[1]["outcome"].is_null());
+    sqlx::query("UPDATE sessions SET status = 'idle' WHERE session_key = 'off'")
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    plan_with(&world, &config, &["left"]).await;
+    let runs = item_runs(&world, "code", "one").await;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[1]["outcome"], "cancelled");
     world.site.close().await;
 }
 
@@ -4465,34 +4494,123 @@ async fn a_started_run_stays_on_its_lost_computer_and_a_later_attempt_may_move_p
 #[tokio::test]
 async fn a_computer_without_the_login_is_never_chosen_pg() {
     let both = ["left", "right"];
-    let (mut world, config) = computers(&both).await;
-    let login = async |world: &World, node: &str, found: bool| {
-        sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{execution_readiness,providers,claude,credential_profiles,default}',to_jsonb($2)) WHERE instance_id=$1")
-            .bind(node).bind(found).execute(&world.site.pool).await.unwrap();
+    let told = async |world: &World| -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'project_login'",
+        )
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap()
     };
-    login(&world, "left", false).await;
-    world.add("code", "one", "초안").await;
-    world.add("code", "two", "초안").await;
-    plan_with(&world, &config, &both).await;
-    let nodes = placed(&world, &["one", "two"]).await;
-    assert_eq!(nodes, [at("right"), None]);
-    world.waits("code", "two", "agent_runs_full").await;
-    assert!(wake_at(&mut world, "left").await.is_none());
-    assert!(wake_at(&mut world, "right").await.is_some());
-    login(&world, "left", true).await;
-    let leader = tick_engine(&world, Some(world.bots()));
-    leader.tick(&config).await.unwrap();
-    assert_eq!(placed(&world, &["two"]).await, [None]);
-    assert_eq!(item_runs(&world, "code", "two").await.len(), 1);
-    for node in both {
-        login(&world, node, false).await;
+    let recheck = async |world: &World| {
+        sqlx::query("UPDATE stage_runs SET check_after = NOW() - INTERVAL '1 second' WHERE check_after > NOW()")
+                .execute(&world.site.pool)
+                .await
+                .unwrap();
+    };
+    for provider in ["claude", "codex"] {
+        let (mut world, config) = computers_for(&both, provider).await;
+        let login = async |world: &World, node: &str, found: bool| {
+            sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,ARRAY['execution_readiness','providers',$3,'credential_profiles','default'],to_jsonb($2)) WHERE instance_id=$1")
+            .bind(node).bind(found).bind(provider).execute(&world.site.pool).await.unwrap();
+        };
+        login(&world, "left", false).await;
+        world.add("code", "one", "초안").await;
+        world.add("code", "two", "초안").await;
+        plan_with(&world, &config, &both).await;
+        let nodes = placed(&world, &["one", "two"]).await;
+        assert_eq!(nodes, [at("right"), None]);
+        world.waits("code", "two", "agent_runs_full").await;
+        assert!(wake_at(&mut world, "left").await.is_none());
+        let first = wake_at(&mut world, "right").await.unwrap();
+        login(&world, "left", true).await;
+        let leader = tick_engine(&world, Some(world.bots()));
+        leader.tick(&config).await.unwrap();
+        assert_eq!(placed(&world, &["two"]).await, [None]);
+        assert_eq!(item_runs(&world, "code", "two").await.len(), 1);
+        for node in both {
+            login(&world, node, false).await;
+        }
+        plan_with(&world, &config, &both).await;
+        world.waits("code", "two", "provider_login").await;
+        login(&world, "left", true).await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(placed(&world, &["two"]).await, [at("left")]);
+
+        sqlx::query("UPDATE worker_nodes SET capabilities = capabilities #- '{execution_readiness,providers}'")
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        let refuse = async |world: &mut World, node: &'static str| {
+            *world.setup_failure.lock().unwrap() = Some("invalid_grant");
+            assert!(wake_at(world, node).await.is_none());
+            assert!(world.setup_failure.lock().unwrap().is_none());
+        };
+        world.write(&first).await;
+        let before = told(&world).await;
+        refuse(&mut world, "left").await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(placed(&world, &["two"]).await, [at("right")], "{provider}");
+        assert_eq!(told(&world).await, before);
+        let tries = item_runs(&world, "code", "two").await.len();
+        refuse(&mut world, "right").await;
+        for _ in 0..2 {
+            plan_with(&world, &config, &both).await;
+            world.waits("code", "two", "provider_login").await;
+            assert_eq!(item_runs(&world, "code", "two").await.len(), tries);
+            assert_eq!(told(&world).await, before + 1);
+        }
+        recheck(&world).await;
+        plan_with(&world, &config, &both).await;
+        let node = placed(&world, &["two"]).await[0].clone().unwrap();
+        let (node, other) = if node == "left" {
+            ("left", "right")
+        } else {
+            ("right", "left")
+        };
+        let turn = wake_at(&mut world, node).await.unwrap();
+        world.write(&turn).await;
+        for id in ["three", "four"] {
+            world.add("code", id, "초안").await;
+            plan_with(&world, &config, &both).await;
+        }
+        let nodes = placed(&world, &["three", "four"]).await;
+        assert_eq!(nodes, [at(node), None], "{provider}");
+        sqlx::query("INSERT INTO sessions (session_key, provider, instance_id) VALUES ('recovered', $1, $2)")
+            .bind(provider)
+            .bind(other)
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO turns (turn_id, session_key, channel_id, provider, started_at, finished_at, terminal_outcome,
+                terminal_confirmed_at)
+             VALUES ('recovered', 'recovered', '1', $1, NOW(), NOW(), 'completed', NOW())",
+        )
+        .bind(provider)
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+        plan_with(&world, &config, &both).await;
+        assert_eq!(placed(&world, &["four"]).await, [at(other)]);
+        world.site.close().await;
     }
-    plan_with(&world, &config, &both).await;
-    world.waits("code", "two", "provider_login").await;
-    login(&world, "left", true).await;
-    plan_with(&world, &config, &both).await;
-    assert_eq!(placed(&world, &["two"]).await, [at("left")]);
-    world.site.close().await;
+    for provider in ["claude", "codex"] {
+        let (world, config) = computers_for(&[], provider).await;
+        *world.setup_failure.lock().unwrap() = Some("invalid_grant");
+        world.add("code", "one", "초안").await;
+        for _ in 0..2 {
+            plan_with(&world, &config, &both).await;
+            assert!(world.setup_failure.lock().unwrap().is_none());
+            assert_eq!(item_runs(&world, "code", "one").await.len(), 1);
+            world.waits("code", "one", "provider_login").await;
+            assert_eq!(told(&world).await, 1, "{provider}");
+        }
+        recheck(&world).await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(item_runs(&world, "code", "one").await.len(), 2);
+        world.site.close().await;
+    }
 }
 
 #[cfg(target_os = "linux")]

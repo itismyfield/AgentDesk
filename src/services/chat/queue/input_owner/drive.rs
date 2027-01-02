@@ -250,7 +250,7 @@ struct Recheck {
     step: usize,
     at: Option<Instant>,
     held_since: Option<Instant>,
-    warned: bool,
+    warned: Option<String>,
 }
 
 impl Recheck {
@@ -265,6 +265,10 @@ impl Recheck {
         let state = state.filter(|state| state.source == self.source)?;
         let source = state.source?;
         let channel = drive.channel;
+        let retry = (state.retry.as_ref())
+            .filter(|_| state.blocked == Some(DriveBlock::RetryWait))
+            .map(|cause| Refusal::BeforeKey(cause.into()));
+        let refused = retry.as_ref().or(refused);
         let reason: &(dyn std::fmt::Debug + Sync) = match (&state.blocked, refused) {
             (Some(DriveBlock::HeadInjection), _) => {
                 if !passing {
@@ -275,12 +279,12 @@ impl Recheck {
             (Some(DriveBlock::OutstandingClaim), _) | (None, None) if passing => return None,
             _ if hold_once::waits_for_turn(state.blocked, refused) => {
                 if self.held_since.take().is_some() {
-                    ops_alerts::released_input(channel);
+                    ops_alerts::released_input(channel, false);
                 }
-                self.warned = false;
+                self.warned = None;
                 return None;
             }
-            _ if self.warned => return None,
+            (None, None) if self.warned.is_some() => return None,
             (None, None) => {
                 self.held_since = None;
                 return None;
@@ -288,6 +292,13 @@ impl Recheck {
             (_, Some(reason)) => reason,
             (Some(blocked), None) => blocked,
         };
+        let name = format!("{reason:?}");
+        if self.warned.as_ref() == Some(&name) {
+            return None;
+        }
+        if self.warned.take().is_some() {
+            self.held_since = None;
+        }
         #[cfg(not(unix))]
         let _ = changes;
         #[cfg(unix)]
@@ -309,7 +320,7 @@ impl Recheck {
         let started = *self.held_since.get_or_insert_with(Instant::now);
         let elapsed = started.elapsed();
         if elapsed >= WARN_AFTER {
-            self.warned = true;
+            self.warned = Some(name);
             ops_alerts::held_input(channel, source.0, elapsed.as_secs(), reason);
             tracing::warn!(
                 channel_id = channel,
@@ -320,7 +331,7 @@ impl Recheck {
                 "owner front held for 120 seconds"
             );
         }
-        (!self.warned).then_some(started + WARN_AFTER)
+        self.warned.is_none().then_some(started + WARN_AFTER)
     }
 }
 
@@ -644,7 +655,7 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
         let handoff = tracing::Instrument::instrument((drive.handoff)(front), timing);
         let (result, effects_episode) = hold_once::judge(handoff).await;
         if result.is_ok() {
-            ops_alerts::released_input(drive.channel);
+            ops_alerts::released_input(drive.channel, true);
         }
         let mut is_held = result.is_err() && held(&drive, message).await;
         if !is_held
