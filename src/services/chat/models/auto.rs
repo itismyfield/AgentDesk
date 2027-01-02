@@ -102,25 +102,30 @@ fn sensitive_message(text: &str) -> bool {
             })
 }
 
+const PRIVATE_ASCII: &str = "family|secretary|assistant|personal|obiseo|reviewer|life";
+const PRIVATE_KO: &str = "가족|비서|체험단|생활";
+
 pub(in crate::services::chat) fn private(agent: &str) -> bool {
-    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)(?:^|[^a-z0-9])(?:family|secretary|assistant|personal|obiseo|reviewer|life)(?:$|[^a-z0-9])|가족|비서|체험단|생활",
-        )
-        .unwrap()
-    });
+    static PRIVATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"(?i){PRIVATE_ASCII}|{PRIVATE_KO}")).unwrap());
     PRIVATE.is_match(agent)
 }
 
 fn work_channel(agent: &str) -> bool {
-    work(agent) && !private(agent)
+    static PRIVATE_WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?i)(?:^|[^a-z])(?:{PRIVATE_ASCII})(?:$|[^a-z])|{PRIVATE_KO}"
+        ))
+        .unwrap()
+    });
+    work(agent) && !PRIVATE_WORD.is_match(agent)
 }
 
 fn readable(agent: &str, opener: &Opener<'_>, allowed: &[String], owner: Option<u64>) -> bool {
     match opener {
         Opener::Routine => true,
         Opener::Person { actor, .. } => {
-            work_channel(agent)
+            work(agent) && !private(agent)
                 || owner == Some(actor.get()) && allowed.iter().any(|id| id == agent)
         }
     }
