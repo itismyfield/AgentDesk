@@ -83,6 +83,7 @@ impl Plan {
                 recorded.thoughts.clone(),
                 recorded.final_start,
                 recorded.permission_timeout,
+                recorded.answered_inputs.clone(),
             )
         })
         .map_err(damage)?;
@@ -375,6 +376,7 @@ impl Plan {
             recorded: Recorded {
                 display,
                 steered: seal.steered,
+                answered_inputs: Vec::new(),
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
                 footer: recorded_footer,
@@ -397,7 +399,25 @@ impl Plan {
         thoughts: Vec<usize>,
         final_start: Option<usize>,
         permission_timeout: bool,
+        answered_inputs: Vec<u64>,
     ) -> Result<Self, &'static str> {
+        if !answered_inputs.is_empty() {
+            if answered_inputs.windows(2).any(|pair| pair[0] >= pair[1])
+                || answered_inputs
+                    .iter()
+                    .any(|id| self.recorded.steered.binary_search(id).is_err())
+            {
+                return Err("invalid agy answered inputs");
+            }
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-answered-inputs-v1");
+            for id in &answered_inputs {
+                identity.update(id.to_be_bytes());
+            }
+            self.fingerprint = identity.finalize().into();
+            self.recorded.answered_inputs = answered_inputs;
+        }
         if let Some(model) = &model {
             let mut identity = Sha256::new();
             identity.update(self.fingerprint);
