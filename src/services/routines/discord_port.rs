@@ -232,6 +232,10 @@ pub trait RoutineBotHttpPort: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    fn withdraw_input(&self, _thread: u64, _origin: String) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn previous_input<'a>(
         &'a self,
         pool: &'a sqlx::PgPool,

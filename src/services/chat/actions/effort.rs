@@ -5,7 +5,7 @@ use crate::services::chat::SharedData;
 use crate::services::chat::models::effort::LEVELS as EFFORT_LEVELS;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::chat::models::launch::channel_launch_settings;
-use crate::services::chat::models::launch::resolve_model_for_turn;
+use crate::services::chat::models::launch::{inherited_overrides, resolve_model_for_turn};
 pub use crate::services::chat::models::launch::{model_for_write, session_facts};
 use std::io;
 use std::sync::Arc;
@@ -144,6 +144,7 @@ pub async fn update_channel_effort(
 ) -> io::Result<bool> {
     check_entry(shared, provider, channel).await?;
     let (name, cwd) = session_facts(shared, channel).await;
+    let inherited = inherited_overrides(shared, channel).await.0;
     let mut settings = shared.settings.write().await;
     let key = channel.to_string();
     let mut candidate = settings.clone();
@@ -163,11 +164,10 @@ pub async fn update_channel_effort(
             .get(&channel)
             .map(|value| value.clone());
         let model = model_for_write(
-            shared,
             provider,
             channel,
             name.as_deref(),
-            explicit.as_deref(),
+            explicit.as_deref().or(inherited.as_deref()),
         );
         for_model(provider, model.as_deref(), channel, cwd.as_deref())
             .supports(level)

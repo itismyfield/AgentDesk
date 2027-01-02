@@ -26,6 +26,7 @@ use crate::services::routines::discord_port::{
 };
 use crate::services::routines::provider_choice::{ProviderChoice, RunAi, RunAiMode};
 use crate::services::routines::store::{INPUT_LOCK, bind_run_turn};
+use crate::services::turn_orchestrator::QueuedCancelTarget;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 
@@ -265,6 +266,15 @@ impl RoutineBotHttpPort for HealthRegistry {
             });
         }
         ((self.bots.messenger)(ChannelId::new(channel)).routine)(self, bot)
+    }
+
+    fn withdraw_input(&self, thread: u64, origin: String) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let (id, origin) = (ChannelId::new(thread), QueuedCancelTarget::Origin(origin));
+            let report = self.cancel_waiting_inputs(id, None, Some(origin)).await;
+            let withdrawn = report.is_ok_and(|report| report.error.is_none());
+            withdrawn.then_some(()).context("waiting input remains")
+        })
     }
 
     fn input_target<'a>(

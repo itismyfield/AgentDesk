@@ -845,6 +845,9 @@ impl Engine {
             if accepted && (self.agent_ports.end_turn)(thread).await != Ok(false) {
                 return Ok(());
             }
+            if let Some(bot) = self.bots.as_deref() {
+                bot.withdraw_input(thread, origin(run)).await?;
+            }
         }
         end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await
     }

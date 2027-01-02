@@ -29,12 +29,12 @@ pub struct ChannelClearOutcome {
     pub notice_message_id: Option<String>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 pub struct ChannelSettingsView {
     channel_id: ChannelId,
-    provider: String,
-    model: Option<String>,
-    effort: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     available_models: Vec<String>,
 }
 
@@ -202,14 +202,7 @@ impl HealthRegistry {
         channel: ChannelId,
     ) -> Result<ChannelSettingsView, ChannelClearError> {
         let (_, data) = self.settings_runtime(channel).await?;
-        let (model, effort) = {
-            let settings = data.shared.settings.read().await;
-            channel_overrides(
-                channel,
-                &data.shared.overrides.model_overrides,
-                &settings.channel_effort_levels,
-            )
-        };
+        let (model, effort) = channel_overrides(&data.shared, channel).await;
         let provider = data.provider.as_str().to_owned();
         let available_models = tokio::task::spawn_blocking(move || {
             selectable_models(&data.provider)

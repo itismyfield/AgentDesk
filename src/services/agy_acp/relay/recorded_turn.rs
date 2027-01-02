@@ -1909,7 +1909,9 @@ async fn drive(
                 .filter(|model| !model.is_empty() && !models.applied(model))
                 .map(|model| json!({"sessionId": id, "configId": "model", "value": model}))
         } else {
-            models.selection(&id, request.model)?
+            models
+                .selection(&id, request.model)
+                .map_err(PromptFailure::SettingRefused)?
         };
         if let Some(params) = selection {
             let model = params["value"].clone();
@@ -2825,7 +2827,7 @@ impl Driver<'_> {
         let setting = format!("{}: {}", params["configId"], params["value"]);
         let reply = self.call_reply(method, params).await?;
         reply.map_err(|error| {
-            if error.code == rpc::AUTH_REQUIRED || !self.dialect.streams() {
+            if error.code == rpc::AUTH_REQUIRED {
                 return self.refusal(&error, method).into();
             }
             PromptFailure::SettingRefused(format!(
@@ -3507,6 +3509,7 @@ done"#,
             (old, "rejected selector"),
             (new, "bind refused"),
             (new, "config refused"),
+            (new, "'absent' is unavailable"),
         ] {
             let root = tempfile::tempdir_in("/tmp").unwrap();
             let mut relay = TestRelay::scripted(
@@ -3533,9 +3536,14 @@ done"#,
                 refuse_bind: failure == "bind refused",
                 ..Observation::default()
             };
+            let model = match failure {
+                "config refused" => Some("fixture"),
+                "'absent' is unavailable" => Some("absent"),
+                _ => None,
+            };
             let first = RecordedRequest {
                 resume: Some(old),
-                model: (failure == "config refused").then_some("fixture"),
+                model,
                 ..relay.request(None)
             };
             let result = await_within(
@@ -3543,10 +3551,13 @@ done"#,
                 WAIT_CAP,
             )
             .await;
-            assert!(
-                matches!(&result, Err(PromptFailure::Unsent(why)) if why.contains(failure)),
-                "{result:?}"
-            );
+            let (setting, why) = match &result {
+                Err(PromptFailure::SettingRefused(why)) => (true, why),
+                Err(PromptFailure::Unsent(why)) => (false, why),
+                _ => panic!("{result:?}"),
+            };
+            assert!(why.contains(failure), "{why}");
+            assert_eq!(setting, model.is_some(), "{why}");
             relay.launch.command.clear();
             let next = RecordedRequest {
                 key: TurnKey {

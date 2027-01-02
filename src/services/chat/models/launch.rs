@@ -7,9 +7,12 @@ use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::chat::{
     SharedData,
+    actions::session_owner::remote_clear_owner,
     e2e_channels::is_e2e_channel,
     settings::{RoleBinding, SettingsChannel, resolve_role_binding},
+    status::ChannelSettingsView,
 };
+use crate::services::routines::discord_port::forward_receipt;
 use std::sync::Arc;
 
 pub fn same_model_override(current: Option<&str>, next: Option<&str>) -> bool {
@@ -61,21 +64,45 @@ impl EffectiveModelSnapshot {
     }
 }
 
-pub fn model_for_write(
+pub async fn inherited_overrides(
     shared: &SharedData,
+    channel: ChannelId,
+) -> (Option<String>, Option<String>) {
+    let provider = &shared.provider;
+    let read = async {
+        let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
+        let Some(parent) = parent.filter(|parent| !is_e2e_channel(*parent)) else {
+            return Ok((None, None));
+        };
+        if let Some(pool) = &shared.pg_pool
+            && let Some(node) = remote_clear_owner(shared, pool, provider, parent).await?
+        {
+            let path = format!("/api/channels/{parent}/settings");
+            let view: ChannelSettingsView = forward_receipt(pool, &node, &path).await?;
+            anyhow::ensure!(
+                view.provider == provider.as_str(),
+                "parent provider differs"
+            );
+            return Ok((view.model, view.effort));
+        }
+        shared.check_settings_owner(provider, parent).await?;
+        Ok(channel_overrides(shared, parent).await)
+    };
+    read.await.unwrap_or_else(|error: anyhow::Error| {
+        tracing::warn!(%channel, %error, "parent settings unread");
+        (None, None)
+    })
+}
+
+pub fn model_for_write(
     provider: &ProviderKind,
     channel: ChannelId,
     channel_name: Option<&str>,
-    explicit: Option<&str>,
+    saved: Option<&str>,
 ) -> Option<String> {
     let role = resolve_role_binding(&SettingsChannel::of(channel, channel_name))
         .filter(|binding| binding.provider.as_ref().is_none_or(|p| p == provider))
         .and_then(|binding| binding.model);
-    let inherited = inherited_settings_parent(channel)
-        .map(|(parent, _)| parent)
-        .filter(|parent| !is_e2e_channel(*parent))
-        .and_then(|parent| Some(shared.overrides.model_overrides.get(&parent)?.clone()));
-    let saved = explicit.or(inherited.as_deref());
     let (model, source) = resolve_effective_model(saved, role.as_deref());
     runtime_model_for_turn(provider, &model, source)
 }
@@ -146,16 +173,17 @@ pub async fn model_grade_replaces_configured_effort(
     configured && launch.model_grade_wins(provider, launch.model_for_turn(provider).as_deref())
 }
 
-pub(in crate::services::chat) fn channel_overrides(
+pub async fn channel_overrides(
+    shared: &SharedData,
     channel: ChannelId,
-    models: &dashmap::DashMap<ChannelId, String>,
-    efforts: &std::collections::HashMap<String, String>,
 ) -> (Option<String>, Option<String>) {
     if is_e2e_channel(channel) {
         return (None, None);
     }
+    let efforts = &shared.settings.read().await.channel_effort_levels;
+    let model = shared.overrides.model_overrides.get(&channel);
     (
-        models.get(&channel).map(|model| model.clone()),
+        model.map(|model| model.clone()),
         efforts.get(&channel.to_string()).cloned(),
     )
 }
@@ -168,18 +196,8 @@ pub async fn turn_launch_settings(
     let binding = binding.filter(|r| r.provider.as_ref().is_none_or(|p| p == &shared.provider));
     let role_model = binding.and_then(|role| role.model.as_deref());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
-    let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
-    let ((override_model, own_effort), (inherited_model, inherited_effort)) = {
-        let settings = shared.settings.read().await;
-        let read = |id| {
-            channel_overrides(
-                id,
-                &shared.overrides.model_overrides,
-                &settings.channel_effort_levels,
-            )
-        };
-        (read(channel), parent.map(read).unwrap_or_default())
-    };
+    let (inherited_model, inherited_effort) = inherited_overrides(shared, channel).await;
+    let (override_model, own_effort) = channel_overrides(shared, channel).await;
     let resolve = |saved: Option<&str>| resolve_effective_model(saved, role_model);
     let (effective, source) = resolve(override_model.as_deref().or(inherited_model.as_deref()));
     let (default_model, default_source) = resolve(inherited_model.as_deref());

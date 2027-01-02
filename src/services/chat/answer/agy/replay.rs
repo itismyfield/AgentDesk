@@ -331,6 +331,7 @@ pub trait Projection {
     fn wait_for_login(
         &self,
         _: TurnLease,
+        _: u64,
     ) -> impl Future<Output = Result<Option<bool>, String>> + Send {
         std::future::ready(Ok(None))
     }

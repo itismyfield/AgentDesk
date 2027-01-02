@@ -178,17 +178,33 @@ mod access {
             self: &Arc<Self>,
             channel: ChannelId,
         ) {
+            self.resume_settings(channel, false).await;
+            if let Some(pool) = &self.pg_pool {
+                let _ = crate::db::agents::wake_switch_receiver(pool, channel.get()).await;
+            }
+        }
+
+        pub async fn resume_settings(self: &Arc<Self>, changed: ChannelId, notified: bool) {
+            use crate::services::channel_roles::config_projection::inherited_settings_parent;
             use crate::services::chat::queue::schedule_deferred_idle_queue_kickoff as kick;
-            let Some(mailbox) = self.mailbox_peek(channel) else {
-                return;
-            };
-            let resumed = mailbox
-                .v2_request(|slot| slot.as_mut().map_or(Ok(false), |q| q.resume_waiting()))
-                .await;
-            match resumed {
-                Ok(true) => kick(self.clone(), self.provider.clone(), channel, "settings"),
-                Ok(false) => {}
-                Err(error) => tracing::warn!(%channel, %error, "queue resume failed"),
+            for (channel, _) in self.mailboxes.snapshot_all().await {
+                let child = inherited_settings_parent(channel).is_some_and(|p| p.0 == changed);
+                if !child && channel != changed {
+                    continue;
+                }
+                let own = self.overrides.model_overrides.contains_key(&channel);
+                let told = if child { own } else { notified };
+                let mailbox = self.mailbox(channel);
+                let resumed = mailbox.v2_request(move |slot| match slot.as_mut() {
+                    Some(queue) if told => queue.resume_setup_wait(),
+                    Some(queue) => queue.resume_waiting(),
+                    None => Ok(false),
+                });
+                match resumed.await {
+                    Ok(true) => kick(self.clone(), self.provider.clone(), channel, "settings"),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!(%channel, %error, "queue resume failed"),
+                }
             }
         }
 
@@ -273,6 +289,9 @@ pub async fn update_channel_model_override(
     shared.check_settings_owner(provider, channel_id).await?;
     let (channel_name, cwd) = super::effort::session_facts(shared, channel_id).await;
     let endpoint = session_endpoint(shared, provider, channel_id).await;
+    let inherited = super::super::models::launch::inherited_overrides(shared, channel_id)
+        .await
+        .0;
     let mut settings = shared.settings.write().await;
     let current = shared
         .overrides
@@ -295,11 +314,10 @@ pub async fn update_channel_model_override(
         }));
     }
     let model = super::effort::model_for_write(
-        shared,
         provider,
         channel_id,
         channel_name.as_deref(),
-        next_override.as_deref(),
+        next_override.as_deref().or(inherited.as_deref()),
     );
     let next = (model.as_deref(), cwd.as_deref());
     let resetting = next_override.is_none();
