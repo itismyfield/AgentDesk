@@ -2,6 +2,17 @@ use super::*;
 use axum::{Json, Router, routing::post};
 use serde_json::Value;
 
+fn model_for(p: &ProviderKind, a: &str, d: &str, rows: &[Candidate]) -> Option<Candidate> {
+    model_for_with(&live_auto_models_config(), p, a, d, rows)
+}
+fn company(
+    leads: &[(ProviderKind, Option<f64>)],
+    usual: &ProviderKind,
+    d: &str,
+) -> (usize, &'static str) {
+    company_with(&live_auto_models_config(), leads, usual, d)
+}
+
 const MESSAGES: &[(&str, bool)] = &[
     ("key=a2bC", false),
     ("Key: 1234", false),
@@ -166,6 +177,7 @@ async fn answer(Json(body): Json<Value>) -> Json<Value> {
 
 #[tokio::test]
 async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_offered() {
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -202,9 +214,15 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         ("ch-work", long.as_str(), false),
         ("ch-work", distant.as_str(), false),
     ]) {
-        let level = judged_difficulty(&gate, (agent, work_channel(agent)), input)
-            .await
-            .unwrap();
+        let settings = live_auto_models_config();
+        let level = judged_difficulty_with(
+            &settings,
+            &gate,
+            (agent, work_channel_with(&settings, agent)),
+            input,
+        )
+        .await
+        .unwrap();
         assert_eq!(level, if send { "하" } else { "중" });
     }
     server.abort();
@@ -238,9 +256,16 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
             message_id: 1,
             receiver_epoch: (&receiver, 1),
         });
-        let readable = readable(agent, &opener, &["personal-desk".into()], Some(7));
+        let settings = live_auto_models_config();
+        let readable = readable_with(
+            &settings,
+            agent,
+            &opener,
+            &["personal-desk".into()],
+            Some(7),
+        );
         let deadline = Instant::now() + Duration::from_secs(2);
-        difficulty(Some(&gate), (agent, readable), text, deadline).await;
+        difficulty_with(&settings, Some(&gate), (agent, readable), text, deadline).await;
         let body: Value = serde_json::from_str(&asked.try_recv().unwrap()).unwrap();
         let context: Value =
             serde_json::from_str(body["input"][0]["text"].as_str().unwrap()).unwrap();
@@ -260,7 +285,8 @@ async fn protected_input_stays_out_of_the_request_and_lowest_models_are_never_of
         file,
         dir.path().join("observations"),
         || {
-            candidates(
+            candidates_with(
+                &live_auto_models_config(),
                 ChannelId::new(1),
                 &[
                     ProviderKind::Claude,
@@ -341,7 +367,14 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
         );
         let start = Instant::now();
         let deadline = start + CHOICE_BUDGET - SAVE_MARGIN;
-        let level = difficulty(Some(&gate), ("ch-work", true), "간단한 요약", deadline).await;
+        let level = difficulty_with(
+            &live_auto_models_config(),
+            Some(&gate),
+            ("ch-work", true),
+            "간단한 요약",
+            deadline,
+        )
+        .await;
         assert_eq!(level, "중", "{mode}");
         assert!(start.elapsed() < CHOICE_BUDGET, "{mode}");
     }
@@ -350,6 +383,7 @@ async fn missing_invalid_or_late_decision_uses_the_usual_difficulty_within_budge
 
 #[test]
 fn auto_picks_company_by_weekly_lead_and_hardest_preference() {
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     use ProviderKind::{Antigravity, Claude, Codex};
     let mut wrong = Vec::new();
     for (level, leads, usual, expected) in [
@@ -725,6 +759,142 @@ async fn check_auto_launches(pool: &sqlx::PgPool, parent: ChannelId) -> anyhow::
     Ok(())
 }
 
+#[test]
+fn auto_models_live_reload_changes_picks_and_rejects_invalid() {
+    use super::super::{auto_first_companies, selectable_models, with_test_claude_catalog_sources};
+    use crate::config::load_from_path;
+    use crate::config_live_reload::{ReloadOutcome, install, reload_from_path, test_live_guard};
+    use ProviderKind::{Antigravity, Claude, Codex};
+    use std::collections::HashMap;
+
+    let _guard = test_live_guard(crate::config::test_env_lock::acquire_shared_test_env_lock());
+    assert_eq!(crate::config::AUTO_EFFORT_LEVELS, effort::LEVELS);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agentdesk.yaml");
+    let (desk, coder, adk) = ("personal-desk", "custom-coder", "project-agentdesk");
+    let (neon, carbon, astra) = (
+        "gemini-4-neon-high",
+        "gemini-4-carbon-high",
+        "gpt-6.3-astra",
+    );
+    let offered = [
+        ("claude", "haiku", "low"),
+        ("claude", "haiku", "medium"),
+        ("claude", "sonnet", "low"),
+        ("claude", "sonnet", "medium"),
+        ("claude", "opus", "high"),
+        ("claude", "opus", "xhigh"),
+        ("codex", "gpt-6-sol", "medium"),
+        ("codex", "gpt-6-luna", "medium"),
+        ("codex", astra, "medium"),
+        ("codex", astra, "high"),
+        ("antigravity", neon, "high"),
+        ("antigravity", carbon, "high"),
+    ]
+    .map(|(p, m, e)| [p, m, e].map(str::to_owned));
+    let pick = |p: &ProviderKind, agent, level| {
+        let list: Vec<_> = offered
+            .iter()
+            .filter(|r| r[0] == p.as_str())
+            .cloned()
+            .collect();
+        model_for(p, agent, level, &list).map(|[_, m, e]| (m, e))
+    };
+    let pair = |m: &str, e: &str| Some((m.to_owned(), e.to_owned()));
+    let leads = [(Claude, Some(26.0)), (Codex, Some(30.0))];
+    let first_of = |key: &str| auto_first_companies().collect::<HashMap<_, _>>()[key];
+    let applied = ReloadOutcome::Applied {
+        restart_required: Vec::new(),
+    };
+    let save = |body: &str| std::fs::write(&path, body).unwrap();
+
+    save("server: {port: 8791}\n");
+    install(load_from_path(&path).unwrap());
+    for (p, agent, level, model, strength) in [
+        (Claude, desk, "하", "sonnet", "low"),
+        (Claude, desk, "중", "sonnet", "medium"),
+        (Claude, desk, "상", "opus", "high"),
+        (Codex, desk, "중", astra, "medium"),
+        (Antigravity, coder, "상", neon, "high"),
+        (Antigravity, adk, "상", carbon, "high"),
+    ] {
+        assert_eq!(pick(&p, agent, level), pair(model, strength));
+    }
+    assert!(work(adk) && !work(coder));
+    assert_eq!(company(&leads, &Claude, "중"), (0, "usual"));
+    assert_eq!(company(&leads, &Claude, "극상"), (0, "hardest"));
+    assert_eq!((first_of("극상"), first_of("상")), (Some("claude"), None));
+
+    save(concat!(
+        "server: {port: 8791}\ndiscord:\n  auto_models:\n",
+        "    providers: {claude: {middle: [haiku]}, codex: {middle: [sol]}}\n",
+        "    difficulties: {중: {tier: highest, effort: high}, 극상: {effort: high, first_company: codex}}\n",
+        "    work_agents: [custom-coder]\n    similar_lead: 2.0\n",
+    ));
+    assert_eq!(reload_from_path(&path, || None), applied);
+    for (p, agent, level, model, strength) in [
+        (Claude, desk, "하", "haiku", "low"),
+        (Claude, desk, "중", "opus", "high"),
+        (Claude, desk, "극상", "opus", "high"),
+        (Codex, desk, "하", "gpt-6-sol", "medium"),
+        (Codex, desk, "상", astra, "high"),
+        (Antigravity, coder, "상", carbon, "high"),
+        (Antigravity, adk, "상", neon, "high"),
+    ] {
+        assert_eq!(pick(&p, agent, level), pair(model, strength));
+    }
+    assert!(work(coder) && !work(adk));
+    assert_eq!(company(&leads, &Claude, "중"), (1, "most"));
+    assert_eq!(company(&leads, &Claude, "극상"), (1, "hardest"));
+    assert_eq!(first_of("극상"), Some("codex"));
+
+    let catalog = dir.path().join("models");
+    let models =
+        json!({"fetchedAt": chrono::Utc::now().timestamp_millis(), "models": [{"id": "standard"}]});
+    std::fs::write(&catalog, models.to_string()).unwrap();
+    let (manual, auto_choices) =
+        with_test_claude_catalog_sources(catalog, dir.path().join("observations"), || {
+            let manual: Vec<_> = selectable_models(&Claude)
+                .map(|e| e.value.into_owned())
+                .collect();
+            (
+                manual,
+                candidates_with(&live_auto_models_config(), ChannelId::new(1), &[Claude]),
+            )
+        });
+    assert!(
+        ["sonnet", "fable", "standard"]
+            .iter()
+            .all(|m| manual.iter().any(|x| x == m))
+    );
+    assert!(
+        auto_choices.iter().any(|r| r[1] == "haiku") && auto_choices.iter().any(|r| r[1] == "opus")
+    );
+    assert!(!auto_choices.iter().any(|r| r[1] == "sonnet"));
+
+    save("server: {port: 8791}\ndiscord: {auto_models: {difficulties: {중: {effort: turbo}}}}\n");
+    let ReloadOutcome::Rejected { error } = reload_from_path(&path, || None) else {
+        panic!("expected rejected reload");
+    };
+    assert!(error.contains("effort"), "{error}");
+    assert_eq!(pick(&Claude, desk, "하"), pair("haiku", "low"));
+    assert!(work(coder) && !work(adk) && first_of("극상") == Some("codex"));
+
+    save(
+        "server: {port: 8791}\ndiscord: {auto_models: {difficulties: {극상: {first_company: null}}}}\n",
+    );
+    assert_eq!(reload_from_path(&path, || None), applied);
+    assert_eq!(first_of("극상"), None);
+    assert_eq!(
+        company(
+            &[(Claude, Some(10.0)), (Codex, Some(30.0))],
+            &Claude,
+            "극상"
+        ),
+        (1, "most")
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn decision_fixture_records_total_and_first_text_counts_for_family_allowlist_and_secret_cases()
@@ -753,15 +923,17 @@ async fn decision_fixture_records_total_and_first_text_counts_for_family_allowli
         ("family-allowed", NON_OWNER_USER_ID, "생활 가계부 정리해 줘"),
         ("family-allowed", USER_ID, "서버 비번은 synthetic9876 야"),
     ];
+    let settings = AutoModelsConfig::default();
     for (agent, actor, text) in cases {
         let opener = Opener::Person {
             actor: UserId::new(actor),
             message_id: 1,
             receiver_epoch: (&receiver, 1),
         };
-        let can_read = readable(agent, &opener, &allowed, Some(USER_ID));
+        let can_read = readable_with(&settings, agent, &opener, &allowed, Some(USER_ID));
         let deadline = Instant::now() + Duration::from_secs(2);
-        let chosen = difficulty(Some(&gate), (agent, can_read), text, deadline).await;
+        let chosen =
+            difficulty_with(&settings, Some(&gate), (agent, can_read), text, deadline).await;
         assert_eq!(chosen, "중", "{agent} {actor}");
     }
     assert_eq!(mock.decision_calls.load(Ordering::SeqCst), cases.len());
