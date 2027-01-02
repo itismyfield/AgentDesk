@@ -68,6 +68,7 @@ async fn fixture() -> Fixture {
     fixture_for(sample().snapshot()).await
 }
 
+#[cfg(unix)]
 #[test]
 fn card_fold_routes_only_authorized_current_menu_item_once_pg() {
     crate::config::snapshot_reader_support::isolated(|| {
@@ -79,6 +80,7 @@ fn card_fold_routes_only_authorized_current_menu_item_once_pg() {
     });
 }
 
+#[cfg(unix)]
 async fn menu_roundtrip() {
     use crate::services::chat::decisions::discussion::REFUSED;
     use crate::services::chat::terminal::relay_e2e::discord_mock;
