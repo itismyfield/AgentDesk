@@ -39,20 +39,22 @@ const MISSED: [&str; 4] = [
 
 #[tokio::test]
 async fn lane_uses_the_completed_turn_and_finishes_archiving_a_deleted_thread_pg() {
-    for provider in ["claude", "codex"] {
-        check_lane(provider, "REVIEW_DONE\n조건을 확인했습니다.").await;
-    }
-    for (provider, case) in [
-        ("claude", "timeout"),
-        ("codex", "timeout"),
-        ("codex", "NO_REPLY"),
-        ("codex", "deny"),
+    let completed = "REVIEW_DONE\n조건을 확인했습니다.";
+    let timed_out = "권한 요청에 두 번째로 답이 없어 레인을 멈췄습니다.";
+    let no_answer = "레인의 최종 답변이 없습니다.";
+    for (provider, output, review_reason) in [
+        ("claude", completed, None),
+        ("codex", completed, None),
+        ("claude", "timeout", Some(timed_out)),
+        ("codex", "timeout", Some(timed_out)),
+        ("codex", "NO_REPLY", Some(no_answer)),
+        ("codex", "deny", Some(no_answer)),
     ] {
-        check_lane(provider, case).await;
+        check_lane(provider, output, review_reason).await;
     }
 }
 
-async fn check_lane(provider: &str, output: &str) {
+async fn check_lane(provider: &str, output: &str, review_reason: Option<&str>) {
     use crate::db::projects::events;
     use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
@@ -202,9 +204,9 @@ async fn check_lane(provider: &str, output: &str) {
     assert!(archived().await.is_empty());
     finish(&turn, outcome).await;
     let done = world.until(&path, "run", |r| r["state"] == "settled").await;
-    let failed = output == "NO_REPLY" || timeout || denied;
-    if failed {
+    if let Some(reason) = review_reason {
         assert_eq!(done["outcome"], "errored");
+        assert_eq!(done["evidence"]["error"], reason);
         let review = world.turn().await;
         assert!(review.origin.starts_with("project-limit:"));
         let handed = world
@@ -214,19 +216,7 @@ async fn check_lane(provider: &str, output: &str) {
             .await;
         assert_eq!(handed["target_run_id"], done["id"]);
         assert_eq!(handed["evidence"]["limit_review"]["origin"], review.origin);
-        assert!(
-            review
-                .prompt
-                .contains(done["evidence"]["error"].as_str().unwrap())
-        );
-        assert_eq!(
-            done["evidence"]["error"],
-            if timeout {
-                "권한 요청에 두 번째로 답이 없어 레인을 멈췄습니다."
-            } else {
-                "레인의 최종 답변이 없습니다."
-            }
-        );
+        assert!(review.prompt.contains(reason));
     } else {
         assert_eq!(done["verdict"]["report"]["measures"]["lane_output"], output);
         assert_eq!(done["verdict"]["report"]["outputs"]["doc"], "REVIEW_DONE");
@@ -239,11 +229,13 @@ async fn check_lane(provider: &str, output: &str) {
         .await
         .unwrap();
     drop(server);
-    if failed {
+    if review_reason.is_some() {
         let lines = super::item_lines(&world).await;
         assert!(lines.is_empty(), "{lines:?}");
     }
-    assert!(world.quiet());
+    if let Ok(extra) = world.try_turn() {
+        panic!("{provider} {output}: unexpected turn {}", extra.origin);
+    }
     world.site.close().await;
 }
 
