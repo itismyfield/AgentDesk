@@ -1701,3 +1701,186 @@ async fn unwatched_blocked_hold_keeps_recheck_without_release_watch() {
     assert!(attempts.load(Ordering::SeqCst) >= 2);
     shared.mailboxes.remove_fixture_for_test(channel);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn stale_pending_open_route_retires_after_timeout_without_recheck_loop_pg() {
+    use crate::db::intake_outbox as outbox;
+    use crate::services::chat::queue::cancel_backstop_test_support::{
+        run_owner_wake_for_tests, set_owner_wake_for_tests,
+    };
+    use crate::services::chat::queue::input_owner::drive::{Drive, wake};
+    use crate::services::cluster::intake_router_hook::owner_record::output;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct WakeReset(ChannelId);
+    impl Drop for WakeReset {
+        fn drop(&mut self) {
+            set_owner_wake_for_tests(self.0, None);
+        }
+    }
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let channel_id = 8_093_550;
+    let raw = item(8_093_551);
+    let mut f = Fixture::new(channel_id).await;
+    let mut live_config = crate::config::Config::default();
+    live_config
+        .cluster
+        .intake_routing
+        .forward_pre_claim_timeout_secs = 3;
+    crate::config_live_reload::install(live_config);
+    let _routing = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "ADK_INTAKE_ROUTING_MODE",
+        "enforce".as_ref(),
+    );
+    f.shared
+        .http
+        .cached_bot_token
+        .set("r1-test-token".into())
+        .unwrap();
+    f.shared
+        .restart
+        .reconcile_done
+        .store(true, Ordering::Relaxed);
+    chat::finish::native_prepare::fixtures::activate(&f.shared, f.root.path());
+    Arc::get_mut(&mut f.shared).unwrap().owner_wake = |_, channel| {
+        run_owner_wake_for_tests(channel);
+    };
+    let _rest = chat::state::test_rest::install(f.http.clone());
+    let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let pool = f.shared.pg_pool.as_ref().unwrap().clone();
+    let hub = chat::pg_wakeup::listening_for_tests(&pool).await;
+    let mut setup_notify = chat::pg_wakeup::subscribe_queue_release(
+        &pool,
+        f.provider.as_str(),
+        &f.channel.to_string(),
+    );
+    let (started_tx, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    let _probe = chat::input::boot_probe::install_final_local_probe(move |submission| {
+        started_tx
+            .send((
+                submission.request.channel_id.get(),
+                submission.request.user_msg_id.get(),
+                submission.request.intake_outbox_id,
+            ))
+            .unwrap();
+        Ok(IntakeExecution::Executed)
+    });
+
+    f.enqueue(raw.clone()).await;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    register_routing_agent(&f).await;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
+         VALUES ('live-local-8093550', 'codex', $1, $2, 'idle', NOW())",
+    )
+    .bind(f.channel.to_string())
+    .bind(&local)
+    .execute(&pool)
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), setup_notify.changed())
+        .await
+        .expect("sessions setup notification delivered");
+
+    let mut payload = output::tests::payload(&f.channel.to_string(), "8093552", &local);
+    payload.provider = f.provider.as_str().into();
+    payload.target_instance_id = "remote-worker".into();
+    let seeded_at = Instant::now();
+    let pending_id = outbox::insert_pending(&pool, &payload, 1, None)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), setup_notify.changed())
+        .await
+        .expect("outbox setup notification delivered");
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let (pass_tx, mut pass_rx) = tokio::sync::mpsc::unbounded_channel();
+    let shared = f.shared.clone();
+    let channel = f.channel;
+    let seen = attempts.clone();
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        mailbox: f.shared.mailbox(channel),
+        channel: channel.get(),
+        settled: None,
+        notice: None,
+        handoff: Arc::new(move |front| {
+            let shared = shared.clone();
+            let seen = seen.clone();
+            let pass_tx = pass_tx.clone();
+            Box::pin(async move {
+                let result = chat::input::start::start_idle_for_test(shared, channel, front).await;
+                let count = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                let error = result.as_ref().err().map(|e| e.as_str().to_owned());
+                let _ = pass_tx.send((count, error));
+                result
+            })
+        }),
+    });
+    let woken = drive.clone();
+    set_owner_wake_for_tests(channel, Some(Arc::new(move || wake(woken.clone()))));
+    let _wake_reset = WakeReset(channel);
+
+    wake(drive.clone());
+    let (count, err) = tokio::time::timeout(Duration::from_secs(5), pass_rx.recv())
+        .await
+        .expect("first stale-pending pass completes")
+        .expect("pass channel open");
+    assert_eq!(count, 1);
+    assert!(
+        err.as_deref()
+            .is_some_and(|detail| detail.contains("owner_front_not_admitted")),
+        "unexpected first pass outcome: {err:?}"
+    );
+    assert!(
+        f.shared.restart.queue_release_waits.contains_key(&channel),
+        "stale-pending open route must arm a timed release watch"
+    );
+    assert!(starts.try_recv().is_err());
+    assert_eq!(f.items().await.len(), 1);
+
+    let quiet = Duration::from_millis(1800).saturating_sub(seeded_at.elapsed());
+    assert!(
+        quiet >= Duration::from_secs(1),
+        "quiet window before timeout must span past the 1s recheck interval: {quiet:?}"
+    );
+    let repeated = tokio::time::timeout(quiet, pass_rx.recv()).await;
+    assert!(
+        repeated.is_err(),
+        "unexpired pending open route must not recheck before timeout: {repeated:?}"
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    let started = tokio::time::timeout(Duration::from_secs(5), starts.recv())
+        .await
+        .expect("unclaimed pending open route must retire and start once after timeout");
+    assert_eq!(started, Some((channel.get(), raw.message_id.get(), None)));
+    let (second_count, second_err) = tokio::time::timeout(Duration::from_secs(5), pass_rx.recv())
+        .await
+        .expect("second pass completes after timeout")
+        .expect("pass channel open");
+    assert_eq!(second_count, 2);
+    assert!(second_err.is_none(), "{second_err:?}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(starts.try_recv().is_err());
+
+    let retired_status: String =
+        sqlx::query_scalar("SELECT status FROM intake_outbox WHERE id = $1")
+            .bind(pending_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(retired_status, "failed_pre_accept");
+
+    let settled = tokio::time::timeout(Duration::from_secs(5), async {
+        while !f.items().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(settled.is_ok(), "started front leaves the queue");
+    drop(hub);
+    f.shared.mailboxes.remove_fixture_for_test(channel);
+}
