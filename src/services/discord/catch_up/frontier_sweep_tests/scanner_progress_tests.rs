@@ -347,6 +347,7 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
         async move {
             let mut forum = serenity::GuildChannel::default();
             forum.id = ChannelId::new(700);
+            forum.guild_id = GuildId::new(500);
             forum.name = "decision".into();
             forum.kind = serenity::ChannelType::Forum;
             forum.parent_id = Some(ChannelId::new(600));
@@ -380,10 +381,21 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
     let lists = async {
         started.acquire_many(10).await.unwrap().forget();
         let (guild, category) = (GuildId::new(500), ChannelId::new(600));
-        let config = DecisionsConfig::default();
+        let config = DecisionsConfig {
+            quiet_categories: vec![category.to_string()],
+            ..Default::default()
+        };
         tokio::join!(
             discovery_guilds(&http, Vec::new()),
-            resolve_or_create(&pool, &http, &config, guild, category, "decision", None),
+            resolve_or_create(
+                &pool,
+                &http,
+                &config,
+                guild,
+                Some(category),
+                "decision",
+                None
+            ),
         )
     };
     let release = async {

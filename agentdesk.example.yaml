@@ -98,7 +98,9 @@ discord:
   owner_id: null
   message_read_channel_ids: []
   decisions:
-    forums_by_category: {}
+    root_forums_by_guild: {}
+    quiet_forums_by_category: {}
+    workspace_by_channel: {}
     quiet_categories: []
   secretary_channels: []
   bots:
