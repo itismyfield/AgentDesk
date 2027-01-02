@@ -1062,6 +1062,7 @@ impl Engine {
             .filter(|o| o.project.live() || o.item.eval.is_some())
         {
             let initial = (&open.project, None, None);
+            let title = open.item.title.as_str();
             for run in &open.case.runs {
                 let Some(by) = run.agent() else { continue };
                 let failed = run.provider_wait() == Some(W::ProviderLogin);
@@ -1076,7 +1077,7 @@ impl Engine {
                 let key = (&open.project.id, &by.provider);
                 let (_, _, latest) = logins.entry(key).or_insert(initial);
                 if latest.is_none_or(|(seen, _)| at > seen) {
-                    *latest = Some((at, (failed && !usable).then_some(by)));
+                    *latest = Some((at, (failed && !usable).then_some((by, title))));
                 }
             }
             let pipeline = &open.case.definition;
@@ -1096,7 +1097,7 @@ impl Engine {
                 for by in candidates {
                     let key = (&open.project.id, &by.provider);
                     let missing = match room.login(open, by, makes, None, None) {
-                        Err(W::ProviderLogin) => Some(by),
+                        Err(W::ProviderLogin) => Some((by, title)),
                         Ok((_, true)) | Err(W::ProviderLimited) => None,
                         _ => continue,
                     };
@@ -1108,8 +1109,8 @@ impl Engine {
         let mut recovered = Vec::new();
         for ((id, provider), (project, candidate, latest)) in logins {
             let key = format!("project:{id}:login:{provider}");
-            if let Some(by) = candidate.or(latest.and_then(|(_, failed)| failed)) {
-                if let Err(error) = self.tell_login(config, project, by, &key).await {
+            if let Some(subject) = candidate.or(latest.and_then(|(_, failed)| failed)) {
+                if let Err(error) = self.tell_login(config, project, subject, &key).await {
                     tracing::warn!(%error, "project login notice failed");
                 }
             } else {
@@ -1123,7 +1124,7 @@ impl Engine {
         &self,
         config: &Config,
         project: &Project,
-        by: &Candidate,
+        (by, item): (&Candidate, &str),
         key: &str,
     ) -> Result<()> {
         let (worker, provider) = by.subject();
@@ -1136,7 +1137,10 @@ impl Engine {
             agent::parent_of(&self.pool, worker, Some(provider)).await?
         };
         let guide = W::ProviderLogin.label().split_once('\n');
-        let (title, page) = (format!("{provider} 계정"), page(config, &project.id, None));
+        let (title, page) = (
+            format!("{provider} 계정 · {}", work::shown_title(item)),
+            page(config, &project.id, None),
+        );
         let card = CardNotice {
             reason: guide.map(|(_, guide)| guide.into()),
             ..CardNotice::new("project_login", title, Some(&project.name), page)

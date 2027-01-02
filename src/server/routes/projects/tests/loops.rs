@@ -3246,6 +3246,7 @@ async fn project_login_wait_tells_each_project_per_outage_once_without_account_d
     };
     let posts = notices().await.unwrap();
     assert_eq!(posts.len(), 1);
+    assert!(posts[0].contains("초안"));
     assert!(posts[0].to_lowercase().contains("claude") && posts[0].contains("컴퓨터"));
     for id in &ids {
         assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
