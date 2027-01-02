@@ -15,7 +15,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+regex = "1"
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
 serde_json = "1"
+url = "2"
