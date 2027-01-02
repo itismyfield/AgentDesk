@@ -4046,15 +4046,20 @@ fn screen_with_people(busy: Busy, end: ScreenEnd) {
             assert!(row.turn_nonce(&rig.pool).await.unwrap().is_none());
             assert!(active(CHANNEL).is_none());
             assert!(recorded_typing(CHANNEL, &rig.gate, "fixture").is_none());
-            let expected = if end == ScreenEnd::Restart {
-                send_people(&shared, CHANNEL, first + 12..first + 13).await[0].0
-            } else {
-                waits[0].0
+            let mailbox = shared.mailbox(target);
+            let grant = async |(id, text): &(u64, String)| {
+                let front = grant_stalled_for_tests(mailbox.clone(), CHANNEL)
+                    .await
+                    .expect("the next input is still blocked after the answer");
+                assert_eq!((front.1.message_id, &front.1.text), (*id, text));
+                front
             };
-            let next = grant_stalled_for_tests(shared.mailbox(target), CHANNEL)
-                .await
-                .unwrap();
-            assert_eq!(next.1.message_id, expected);
+            if end == ScreenEnd::Restart {
+                let later = send_people(&shared, CHANNEL, first + 12..first + 13).await;
+                grant(&later[0]).await;
+            } else {
+                grant(&waits[0]).await;
+            }
         }
         rig.gate.lost();
         note_live(CHANNEL, None);
