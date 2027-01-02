@@ -304,27 +304,3 @@ pub(super) async fn claim(
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(CardClaim::Owned(Box::new(claimed)))
 }
-
-pub(super) async fn mark_edited(
-    pool: &PgPool,
-    claimed: &ClaimedCard,
-    message: u64,
-    content: &str,
-    hash: &str,
-) -> Result<(), String> {
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let changed=sqlx::query(
-        "UPDATE task_notification_card_state SET rendered_content=$7,content_hash=$8,
-         update_count=$9,terminal_delivery_fingerprint=$10,lease_owner=NULL,lease_expires_at=NULL,
-         last_error=NULL,updated_at=NOW() WHERE channel_id=$1 AND provider=$2 AND session_key=$3
-         AND event_key=$4 AND lease_owner=$5 AND discord_message_id=$6 AND delivery_state='card_posted'",
-    ).bind(claimed.scope.channel_id as i64).bind(&claimed.scope.provider).bind(&claimed.scope.session_key)
-        .bind(&claimed.scope.event_key).bind(&claimed.lease_owner).bind(message as i64).bind(content)
-        .bind(hash).bind(claimed.update_count as i64).bind(&claimed.scope.terminal_delivery_fingerprint)
-        .execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected();
-    exact_change(changed, "commit Monitor edit")?;
-    record(&mut tx, claimed, message)
-        .await
-        .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())
-}

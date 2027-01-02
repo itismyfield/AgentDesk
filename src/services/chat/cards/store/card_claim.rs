@@ -150,31 +150,25 @@ pub(in crate::services::chat::cards) async fn claim_card_pg(
     }
 
     let row = if new_terminal_completion {
-        sqlx::query(
-            "INSERT INTO task_notification_terminal_delivery
-                 (channel_id, provider, session_key, event_key,
-                  terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (channel_id, provider, session_key, event_key, discord_message_id)
-             DO UPDATE SET
-                 terminal_delivery_fingerprint = COALESCE(
-                     task_notification_terminal_delivery.terminal_delivery_fingerprint,
-                     EXCLUDED.terminal_delivery_fingerprint
-                 ),
-                 bot_key = EXCLUDED.bot_key,
-                 content_hash = task_notification_terminal_delivery.content_hash",
+        let prior_hash: String = current.get("content_hash");
+        upsert_terminal_delivery(
+            pool,
+            (
+                channel_id,
+                &scope.provider,
+                &current_scope.session_key,
+                &current_scope.event_key,
+            ),
+            (
+                prior_terminal_fingerprint.as_deref(),
+                current_message,
+                &current_bot,
+                &prior_hash,
+            ),
+            UPSERT_PRESERVE_HASH,
+            "preserve prior terminal delivery",
         )
-        .bind(channel_id)
-        .bind(&scope.provider)
-        .bind(&current_scope.session_key)
-        .bind(&current_scope.event_key)
-        .bind(&prior_terminal_fingerprint)
-        .bind(current_message)
-        .bind(&current_bot)
-        .bind(current.get::<String, _>("content_hash"))
-        .execute(pool)
-        .await
-        .map_err(|error| format!("preserve prior terminal delivery: {error}"))?;
+        .await?;
 
         current_scope.terminal_delivery_fingerprint = scope.terminal_delivery_fingerprint.clone();
         let current_revision = current.get::<i32, _>("revision");
@@ -309,6 +303,31 @@ pub(in crate::services::chat::cards) async fn claim_card_pg(
     Ok(CardClaim::Owned(Box::new(claimed)))
 }
 
+async fn lookup_semantic_row(
+    transaction: &mut sqlx::PgConnection,
+    cols: &'static str,
+    table: &'static str,
+    extra: &'static str,
+    ts: &'static str,
+    (channel_id, scope, fingerprint, content_hash): (i64, &TaskCardScope, &str, &str),
+    label: &str,
+) -> Result<Option<sqlx::postgres::PgRow>, String> {
+    let sql = format!(
+        "SELECT {cols} FROM {table} WHERE channel_id = $1 AND provider = $2{extra} \
+         AND (terminal_delivery_fingerprint = $3 OR (terminal_delivery_fingerprint IS NULL AND event_key = $4 AND content_hash = $5)) \
+         ORDER BY CASE WHEN terminal_delivery_fingerprint = $3 THEN 0 ELSE 1 END, {ts} DESC LIMIT 1 FOR UPDATE"
+    );
+    sqlx::query(&sql)
+        .bind(channel_id)
+        .bind(&scope.provider)
+        .bind(fingerprint)
+        .bind(&scope.event_key)
+        .bind(content_hash)
+        .fetch_optional(transaction)
+        .await
+        .map_err(|error| format!("{label}: {error}"))
+}
+
 pub(super) async fn find_terminal_delivery_pg(
     pool: &PgPool,
     scope: &TaskCardScope,
@@ -319,56 +338,34 @@ pub(super) async fn find_terminal_delivery_pg(
     };
     let channel_id = db_id(scope.channel_id, "channel_id")?;
     let card_identity = (channel_id, scope, fingerprint);
+    let lookup_key = (channel_id, scope, fingerprint, content_hash);
     let mut transaction = pool
         .begin()
         .await
         .map_err(|error| format!("begin terminal delivery lookup: {error}"))?;
-    let delivered = sqlx::query(
-        "SELECT id, session_key, event_key, terminal_delivery_fingerprint,
-                discord_message_id, bot_key
-         FROM task_notification_terminal_delivery
-         WHERE channel_id = $1 AND provider = $2
-           AND (terminal_delivery_fingerprint = $3
-                OR (terminal_delivery_fingerprint IS NULL
-                    AND event_key = $4 AND content_hash = $5))
-         ORDER BY CASE WHEN terminal_delivery_fingerprint = $3 THEN 0 ELSE 1 END,
-                  delivered_at DESC
-         LIMIT 1
-         FOR UPDATE",
+    let delivered = lookup_semantic_row(
+        &mut *transaction,
+        "id, session_key, event_key, terminal_delivery_fingerprint, discord_message_id, bot_key",
+        "task_notification_terminal_delivery",
+        "",
+        "delivered_at",
+        lookup_key,
+        "load terminal delivery identity",
     )
-    .bind(channel_id)
-    .bind(&scope.provider)
-    .bind(fingerprint)
-    .bind(&scope.event_key)
-    .bind(content_hash)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(|error| format!("load terminal delivery identity: {error}"))?;
+    .await?;
     let delivered = match delivered {
         Some(delivered) => delivered,
         None => {
-            let card = sqlx::query(
-                "SELECT session_key, event_key, terminal_delivery_fingerprint,
-                        discord_message_id, bot_key, content_hash
-                 FROM task_notification_card_state
-                 WHERE channel_id = $1 AND provider = $2
-                   AND delivery_state = 'card_posted'
-                   AND (terminal_delivery_fingerprint = $3
-                        OR (terminal_delivery_fingerprint IS NULL
-                            AND event_key = $4 AND content_hash = $5))
-                 ORDER BY CASE WHEN terminal_delivery_fingerprint = $3 THEN 0 ELSE 1 END,
-                          updated_at DESC
-                 LIMIT 1
-                 FOR UPDATE",
+            let card = lookup_semantic_row(
+                &mut *transaction,
+                "session_key, event_key, terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash",
+                "task_notification_card_state",
+                " AND delivery_state = 'card_posted'",
+                "updated_at",
+                lookup_key,
+                "load semantic terminal card identity",
             )
-            .bind(channel_id)
-            .bind(&scope.provider)
-            .bind(fingerprint)
-            .bind(&scope.event_key)
-            .bind(content_hash)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|error| format!("load semantic terminal card identity: {error}"))?;
+            .await?;
             let Some(card) = card else {
                 transaction
                     .commit()
@@ -380,33 +377,27 @@ pub(super) async fn find_terminal_delivery_pg(
             if delivered_fingerprint.is_none() {
                 backfill_card(&mut *transaction, card_identity, &card).await?;
             }
-            sqlx::query(
-                "INSERT INTO task_notification_terminal_delivery
-                     (channel_id, provider, session_key, event_key,
-                      terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                 ON CONFLICT (channel_id, provider, session_key, event_key, discord_message_id)
-                 DO UPDATE SET
-                     terminal_delivery_fingerprint = COALESCE(
-                         task_notification_terminal_delivery.terminal_delivery_fingerprint,
-                         EXCLUDED.terminal_delivery_fingerprint
-                     ),
-                     bot_key = EXCLUDED.bot_key,
-                     content_hash = EXCLUDED.content_hash",
-            )
-            .bind(channel_id)
-            .bind(&scope.provider)
-            .bind(card.get::<String, _>("session_key"))
-            .bind(card.get::<String, _>("event_key"))
-            .bind(fingerprint)
-            .bind(card.get::<i64, _>("discord_message_id"))
-            .bind(card.get::<String, _>("bot_key"))
-            .bind(card.get::<String, _>("content_hash"))
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| format!("backfill terminal delivery ledger: {error}"))?;
-            let message_id = message_id(Some(card.get("discord_message_id")))?;
+            let card_message_id: i64 = card.get("discord_message_id");
             let bot_key: String = card.get("bot_key");
+            upsert_terminal_delivery(
+                &mut *transaction,
+                (
+                    channel_id,
+                    &scope.provider,
+                    &card.get::<String, _>("session_key"),
+                    &card.get::<String, _>("event_key"),
+                ),
+                (
+                    Some(fingerprint),
+                    Some(card_message_id),
+                    &bot_key,
+                    &card.get::<String, _>("content_hash"),
+                ),
+                UPSERT_OVERWRITE_HASH,
+                "backfill terminal delivery ledger",
+            )
+            .await?;
+            let message_id = message_id(Some(card_message_id))?;
             transaction
                 .commit()
                 .await

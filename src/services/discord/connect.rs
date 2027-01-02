@@ -326,8 +326,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     {
         return;
     }
-    let tui_o =
-        crate::services::tui_o::shadow::tap::TuiOConfig::or_default(boot_config.tui_o.as_ref());
+    let tui_o = crate::config::TuiOConfig::or_default(boot_config.tui_o.as_ref());
     let confirmed = super::turn_retirement::confirm_at_boot(&provider, Some(tui_o));
     super::watch::supervisor::register(&provider, &confirmed);
     super::terminal::spawn_tui_prompt_relay(shared.clone(), provider.clone());
@@ -416,7 +415,7 @@ pub(crate) async fn start_standby_runtime(
     health_registry: &Arc<status::HealthRegistry>,
     provider: &ProviderKind,
     shared: &Arc<SharedData>,
-    tui_o: &crate::services::tui_o::shadow::tap::TuiOConfig,
+    tui_o: &crate::config::TuiOConfig,
     token_hash: &str,
     handback_breaker: GatewayHandbackBreaker,
 ) {

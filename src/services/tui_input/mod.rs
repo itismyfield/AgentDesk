@@ -8,7 +8,6 @@ mod human_frame_tests;
 
 pub(crate) mod locks;
 pub(crate) mod prompt_plan;
-pub mod target_epoch;
 pub(crate) mod writer_lease;
 
 pub(crate) mod busy_inject;

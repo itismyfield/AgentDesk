@@ -147,6 +147,72 @@ pub(super) async fn begin_card_post(
     })
 }
 
+pub(super) const UPSERT_BY_FINGERPRINT: &str = "INSERT INTO task_notification_terminal_delivery (channel_id, provider, session_key, event_key, terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (channel_id, provider, terminal_delivery_fingerprint) WHERE terminal_delivery_fingerprint IS NOT NULL DO UPDATE SET session_key = EXCLUDED.session_key, event_key = EXCLUDED.event_key, discord_message_id = EXCLUDED.discord_message_id, bot_key = EXCLUDED.bot_key, content_hash = EXCLUDED.content_hash, delivered_at = NOW()";
+pub(super) const UPSERT_BY_MESSAGE_DELIVERED: &str = "INSERT INTO task_notification_terminal_delivery (channel_id, provider, session_key, event_key, terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (channel_id, provider, session_key, event_key, discord_message_id) DO UPDATE SET bot_key = EXCLUDED.bot_key, content_hash = EXCLUDED.content_hash, delivered_at = NOW()";
+pub(super) const UPSERT_PRESERVE_HASH: &str = "INSERT INTO task_notification_terminal_delivery (channel_id, provider, session_key, event_key, terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (channel_id, provider, session_key, event_key, discord_message_id) DO UPDATE SET terminal_delivery_fingerprint = COALESCE(task_notification_terminal_delivery.terminal_delivery_fingerprint, EXCLUDED.terminal_delivery_fingerprint), bot_key = EXCLUDED.bot_key, content_hash = task_notification_terminal_delivery.content_hash";
+pub(super) const UPSERT_OVERWRITE_HASH: &str = "INSERT INTO task_notification_terminal_delivery (channel_id, provider, session_key, event_key, terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (channel_id, provider, session_key, event_key, discord_message_id) DO UPDATE SET terminal_delivery_fingerprint = COALESCE(task_notification_terminal_delivery.terminal_delivery_fingerprint, EXCLUDED.terminal_delivery_fingerprint), bot_key = EXCLUDED.bot_key, content_hash = EXCLUDED.content_hash";
+
+pub(super) async fn upsert_terminal_delivery<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    (channel_id, provider, session_key, event_key): (i64, &str, &str, &str),
+    (fingerprint, message_id, bot_key, content_hash): (Option<&str>, Option<i64>, &str, &str),
+    sql: &'static str,
+    label: &str,
+) -> Result<(), String> {
+    sqlx::query(sql)
+        .bind(channel_id)
+        .bind(provider)
+        .bind(session_key)
+        .bind(event_key)
+        .bind(fingerprint)
+        .bind(message_id)
+        .bind(bot_key)
+        .bind(content_hash)
+        .execute(executor)
+        .await
+        .map_err(|error| format!("{label}: {error}"))
+        .map(drop)
+}
+
+async fn commit_card_state<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    claimed: &ClaimedCard,
+    (channel_id, msg_id): (i64, i64),
+    (content, content_hash): (&str, &str),
+    posted: bool,
+) -> Result<(), String> {
+    let is_monitor = claimed.monitor.is_some();
+    let sql = if posted {
+        "UPDATE task_notification_card_state SET surface_owner = 'card', delivery_state = 'card_posted', discord_message_id = $6, post_started_at = NULL, rendered_content = $7, content_hash = $8, update_count = CASE WHEN $9 THEN $10 ELSE update_count END, terminal_delivery_fingerprint = CASE WHEN $9 THEN $11 ELSE terminal_delivery_fingerprint END, lease_owner = NULL, lease_expires_at = NULL, last_error = NULL, updated_at = NOW() WHERE channel_id = $1 AND provider = $2 AND session_key = $3 AND event_key = $4 AND lease_owner = $5 AND delivery_state = 'posting'"
+    } else {
+        "UPDATE task_notification_card_state SET rendered_content = $7, content_hash = $8, update_count = CASE WHEN $9 THEN $10 ELSE update_count END, terminal_delivery_fingerprint = CASE WHEN $9 THEN $11 ELSE terminal_delivery_fingerprint END, lease_owner = NULL, lease_expires_at = NULL, last_error = NULL, updated_at = NOW() WHERE channel_id = $1 AND provider = $2 AND session_key = $3 AND event_key = $4 AND lease_owner = $5 AND delivery_state = 'card_posted' AND discord_message_id = $6"
+    };
+    let action = if posted {
+        "commit posted task card"
+    } else if is_monitor {
+        "commit Monitor edit"
+    } else {
+        "commit edited task card"
+    };
+    let changed = sqlx::query(sql)
+        .bind(channel_id)
+        .bind(&claimed.scope.provider)
+        .bind(&claimed.scope.session_key)
+        .bind(&claimed.scope.event_key)
+        .bind(&claimed.lease_owner)
+        .bind(msg_id)
+        .bind(content)
+        .bind(content_hash)
+        .bind(is_monitor)
+        .bind(claimed.update_count as i64)
+        .bind(&claimed.scope.terminal_delivery_fingerprint)
+        .execute(executor)
+        .await
+        .map_err(|error| format!("{action}: {error}"))?
+        .rows_affected();
+    exact_change(changed, action)
+}
+
 pub(super) async fn mark_posted(
     pool: &PgPool,
     claimed: &ClaimedCard,
@@ -154,88 +220,41 @@ pub(super) async fn mark_posted(
     content: &str,
     content_hash: &str,
 ) -> Result<(), String> {
+    let ids = (
+        db_id(claimed.scope.channel_id, "channel_id")?,
+        db_id(message_id, "message_id")?,
+    );
     let mut transaction = pool
         .begin()
         .await
         .map_err(|error| format!("begin posted task card commit: {error}"))?;
-    let changed = sqlx::query(
-        "UPDATE task_notification_card_state
-         SET surface_owner = 'card', delivery_state = 'card_posted',
-             discord_message_id = $6, rendered_content = $7, content_hash = $8,
-             lease_owner = NULL, lease_expires_at = NULL, last_error = NULL,
-             post_started_at = NULL,
-             updated_at = NOW()
-         WHERE channel_id = $1 AND provider = $2 AND session_key = $3 AND event_key = $4
-           AND lease_owner = $5 AND delivery_state = 'posting'",
+    commit_card_state(
+        &mut *transaction,
+        claimed,
+        ids,
+        (content, content_hash),
+        true,
     )
-    .bind(db_id(claimed.scope.channel_id, "channel_id")?)
-    .bind(&claimed.scope.provider)
-    .bind(&claimed.scope.session_key)
-    .bind(&claimed.scope.event_key)
-    .bind(&claimed.lease_owner)
-    .bind(db_id(message_id, "message_id")?)
-    .bind(content)
-    .bind(content_hash)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| format!("commit posted task card: {error}"))?
-    .rows_affected();
-    exact_change(changed, "commit posted task card")?;
-    if claimed.monitor.is_some() {
-        sqlx::query("UPDATE task_notification_card_state SET update_count=$2, terminal_delivery_fingerprint=$3 WHERE channel_id=$1 AND provider=$4 AND session_key=$5 AND event_key=$6")
-            .bind(claimed.scope.channel_id as i64).bind(claimed.update_count as i64).bind(&claimed.scope.terminal_delivery_fingerprint)
-            .bind(&claimed.scope.provider).bind(&claimed.scope.session_key).bind(&claimed.scope.event_key)
-            .execute(&mut *transaction).await.map_err(|e|e.to_string())?;
-    }
-    let journal = if claimed.scope.terminal_delivery_fingerprint.is_some() {
-        sqlx::query(
-            "INSERT INTO task_notification_terminal_delivery
-                 (channel_id, provider, session_key, event_key,
-                  terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (channel_id, provider, terminal_delivery_fingerprint)
-                 WHERE terminal_delivery_fingerprint IS NOT NULL
-             DO UPDATE SET
-                 session_key = EXCLUDED.session_key,
-                 event_key = EXCLUDED.event_key,
-                 discord_message_id = EXCLUDED.discord_message_id,
-                 bot_key = EXCLUDED.bot_key,
-                 content_hash = EXCLUDED.content_hash,
-                 delivered_at = NOW()",
-        )
-        .bind(db_id(claimed.scope.channel_id, "channel_id")?)
-        .bind(&claimed.scope.provider)
-        .bind(&claimed.scope.session_key)
-        .bind(&claimed.scope.event_key)
-        .bind(&claimed.scope.terminal_delivery_fingerprint)
-        .bind(db_id(message_id, "message_id")?)
-        .bind(&claimed.bot_key)
-        .bind(content_hash)
-        .execute(&mut *transaction)
-        .await
+    .await?;
+    let conflict = if claimed.scope.terminal_delivery_fingerprint.is_some() {
+        UPSERT_BY_FINGERPRINT
     } else {
-        sqlx::query(
-            "INSERT INTO task_notification_terminal_delivery
-                 (channel_id, provider, session_key, event_key,
-                  terminal_delivery_fingerprint, discord_message_id, bot_key, content_hash)
-             VALUES ($1, $2, $3, $4, NULL, $5, $6, $7)
-             ON CONFLICT (channel_id, provider, session_key, event_key, discord_message_id)
-             DO UPDATE SET
-                 bot_key = EXCLUDED.bot_key,
-                 content_hash = EXCLUDED.content_hash,
-                 delivered_at = NOW()",
-        )
-        .bind(db_id(claimed.scope.channel_id, "channel_id")?)
-        .bind(&claimed.scope.provider)
-        .bind(&claimed.scope.session_key)
-        .bind(&claimed.scope.event_key)
-        .bind(db_id(message_id, "message_id")?)
-        .bind(&claimed.bot_key)
-        .bind(content_hash)
-        .execute(&mut *transaction)
-        .await
+        UPSERT_BY_MESSAGE_DELIVERED
     };
-    journal.map_err(|error| format!("journal terminal card delivery: {error}"))?;
+    let scope = &claimed.scope;
+    upsert_terminal_delivery(
+        &mut *transaction,
+        (ids.0, &scope.provider, &scope.session_key, &scope.event_key),
+        (
+            scope.terminal_delivery_fingerprint.as_deref(),
+            Some(ids.1),
+            &claimed.bot_key,
+            content_hash,
+        ),
+        conflict,
+        "journal terminal card delivery",
+    )
+    .await?;
     monitor::record(&mut transaction, claimed, message_id)
         .await
         .map_err(|e| e.to_string())?;
@@ -254,31 +273,19 @@ pub(super) async fn mark_edited(
     content: &str,
     content_hash: &str,
 ) -> Result<(), String> {
-    if claimed.monitor.is_some() {
-        return monitor::mark_edited(pool, claimed, message_id, content, content_hash).await;
+    let ids = (
+        db_id(claimed.scope.channel_id, "channel_id")?,
+        db_id(message_id, "message_id")?,
+    );
+    if claimed.monitor.is_none() {
+        return commit_card_state(pool, claimed, ids, (content, content_hash), false).await;
     }
-    let changed = sqlx::query(
-        "UPDATE task_notification_card_state
-         SET rendered_content = $7, content_hash = $8,
-             lease_owner = NULL, lease_expires_at = NULL, last_error = NULL,
-             updated_at = NOW()
-         WHERE channel_id = $1 AND provider = $2 AND session_key = $3 AND event_key = $4
-           AND lease_owner = $5 AND delivery_state = 'card_posted'
-           AND discord_message_id = $6",
-    )
-    .bind(db_id(claimed.scope.channel_id, "channel_id")?)
-    .bind(&claimed.scope.provider)
-    .bind(&claimed.scope.session_key)
-    .bind(&claimed.scope.event_key)
-    .bind(&claimed.lease_owner)
-    .bind(db_id(message_id, "message_id")?)
-    .bind(content)
-    .bind(content_hash)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("commit edited task card: {error}"))?
-    .rows_affected();
-    exact_change(changed, "commit edited task card")
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    commit_card_state(&mut *tx, claimed, ids, (content, content_hash), false).await?;
+    monitor::record(&mut tx, claimed, message_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())
 }
 
 pub(super) async fn mark_failure(

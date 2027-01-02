@@ -17,50 +17,52 @@ pub(super) mod tests {
     }
 }
 
+async fn delete_old_rows(
+    pool: &PgPool,
+    table: &'static str,
+    ts: &'static str,
+    extra: &'static str,
+    days: i64,
+    label: &str,
+) -> Result<(), String> {
+    let sql = format!(
+        "DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE {ts} < NOW() - make_interval(days => $1::int){extra} ORDER BY {ts} ASC LIMIT $2)"
+    );
+    sqlx::query(&sql)
+        .bind(days)
+        .bind(RETENTION_DELETE_LIMIT)
+        .execute(pool)
+        .await
+        .map_err(|error| format!("{label}: {error}"))
+        .map(drop)
+}
+
 async fn cleanup_old_rows_pg_impl(pool: &PgPool) -> Result<(), String> {
-    sqlx::query(
-        "DELETE FROM task_notification_terminal_delivery
-         WHERE id IN (
-             SELECT id FROM task_notification_terminal_delivery
-             WHERE delivered_at < NOW() - make_interval(days => $1::int)
-             ORDER BY delivered_at ASC
-             LIMIT $2
-         )",
+    delete_old_rows(
+        pool,
+        "task_notification_terminal_delivery",
+        "delivered_at",
+        "",
+        RETENTION_DAYS,
+        "terminal delivery retention cleanup failed",
     )
-    .bind(RETENTION_DAYS)
-    .bind(RETENTION_DELETE_LIMIT)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("terminal delivery retention cleanup failed: {error}"))?;
-    sqlx::query(
-        "DELETE FROM task_notification_card_state
-         WHERE id IN (
-             SELECT card.id FROM task_notification_card_state AS card
-             WHERE card.updated_at < NOW() - make_interval(days => $1::int)
-               AND card.lease_owner IS NULL
-               AND NOT (card.delivery_state = 'posting' AND card.post_started_at IS NOT NULL)
-             ORDER BY card.updated_at ASC
-             LIMIT $2
-         )",
+    .await?;
+    delete_old_rows(
+        pool,
+        "task_notification_card_state",
+        "updated_at",
+        " AND lease_owner IS NULL AND NOT (delivery_state = 'posting' AND post_started_at IS NOT NULL)",
+        RETENTION_DAYS,
+        "task card bounded retention cleanup failed",
     )
-    .bind(RETENTION_DAYS)
-    .bind(RETENTION_DELETE_LIMIT)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("task card bounded retention cleanup failed: {error}"))?;
-    sqlx::query(
-        "DELETE FROM task_notification_monitor_receipt
-         WHERE id IN (
-             SELECT id FROM task_notification_monitor_receipt
-             WHERE observed_at < NOW() - make_interval(days => $1::int)
-             ORDER BY observed_at ASC
-             LIMIT $2
-         )",
+    .await?;
+    delete_old_rows(
+        pool,
+        "task_notification_monitor_receipt",
+        "observed_at",
+        "",
+        RETENTION_DAYS * 4,
+        "Monitor receipt bounded retention cleanup failed",
     )
-    .bind(RETENTION_DAYS * 4)
-    .bind(RETENTION_DELETE_LIMIT)
-    .execute(pool)
     .await
-    .map_err(|error| format!("Monitor receipt bounded retention cleanup failed: {error}"))?;
-    Ok(())
 }

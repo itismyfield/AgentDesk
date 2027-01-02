@@ -240,7 +240,7 @@ pub struct RuntimePorts {
     pub refresh_writers: for<'a> fn(
         &'a Arc<SharedData>,
         &'a ProviderKind,
-        Option<&'a crate::services::tui_o::shadow::tap::TuiOConfig>,
+        Option<&'a crate::config::TuiOConfig>,
     ) -> PortFuture<'a, ()>,
     pub prepare_owner: fn(&SharedData) -> PortFuture<'_, bool>,
     pub steer_waiting: fn(&Arc<SharedData>, ChannelId) -> PortFuture<'_, bool>,
