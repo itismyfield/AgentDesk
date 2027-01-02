@@ -3,7 +3,9 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
 mod provider_error_presentation;
-pub use provider_error_presentation::failure_notice;
+pub use provider_error_presentation::{
+    ROUTINE_ANSWER_RETRYING_NOTICE, failure_notice, routine_failure_notice,
+};
 pub(crate) use provider_error_presentation::{codex_terminal_notice, reset_notice};
 pub mod quota;
 pub mod recovery;

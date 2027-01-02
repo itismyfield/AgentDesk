@@ -408,6 +408,19 @@ impl Projection for AgyProjection {
         let started = started.unwrap_or_else(|| confirmed_at.to_rfc3339());
         let logical = logical.to_string();
         let turn = crate::db::turns::discord_turn_id(channel, id);
+        let mut consumed_origins = crate::db::turns::recorded_origins(
+            &turn,
+            inputs,
+            source.is_some_and(|source| source.person_wrote),
+        );
+        if metadata.answer_retried {
+            consumed_origins.extend(
+                inputs
+                    .iter()
+                    .filter(|origin| origin.starts_with("routine:"))
+                    .map(|origin| crate::db::turns::routine_answer_retry_origin(origin)),
+            );
+        }
         let receipt = crate::db::turns::TurnReceipt {
             turn_id: &turn,
             channel_id: &logical,
@@ -415,11 +428,7 @@ impl Projection for AgyProjection {
             provider,
             session_key: session_key.as_deref(),
             started_at: Some(&started),
-            consumed_origin_ids: &crate::db::turns::recorded_origins(
-                &turn,
-                inputs,
-                source.is_some_and(|source| source.person_wrote),
-            ),
+            consumed_origin_ids: &consumed_origins,
             outcome,
             confirmed_at,
         };

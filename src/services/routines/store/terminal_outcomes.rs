@@ -159,26 +159,32 @@ impl RoutineStore {
         let count = sqlx::query_scalar::<_, i64>(
             r#"
             WITH ready AS (
-                SELECT rr.id, receipt.turn_id, receipt.terminal_confirmed_at,
+                SELECT rr.id, receipt.turn_id, receipt.terminal_confirmed_at, receipt.answer_retried,
                     CASE WHEN rr.result_json ? 'user_stopped_at' THEN 'cancelled'
                          WHEN receipt.retained_reason IS NOT NULL THEN 'retained'
                          WHEN receipt.terminal_outcome = 'failed' AND receipt.before_start THEN 'prestart_failed'
-                         ELSE receipt.terminal_outcome END AS answer_state
+                         ELSE receipt.terminal_outcome END AS answer_state,
+                    NOT (rr.result_json ? 'user_stopped_at')
+                        AND (receipt.terminal_outcome IN ('failed', 'retained')
+                            OR receipt.retained_reason IS NOT NULL) AS failed
                 FROM routine_runs rr
                 CROSS JOIN LATERAL (
                     SELECT found.*, COUNT(*) OVER () AS matches
                     FROM (
                         SELECT turn_id, terminal_outcome, terminal_confirmed_at, retained_reason,
+                            consumed_origin_ids @> ARRAY[(rr.result_json->'answer_tracking'->>'origin') || '#answer-retry'] AS answer_retried,
                             started_at = terminal_confirmed_at AND finished_at = terminal_confirmed_at
                                 AND session_key IS NULL AND duration_ms IS NULL
                                 AND output_tokens = 0 AS before_start
                         FROM (
                             SELECT turn_id, terminal_outcome, terminal_confirmed_at, retained_reason,
+                                consumed_origin_ids,
                                 started_at, finished_at, session_key, duration_ms, output_tokens,
                                 channel_id, thread_id, agent_id, provider
                             FROM turns WHERE consumed_origin_ids @> ARRAY[rr.result_json->'answer_tracking'->>'origin']
                             UNION
                             SELECT turn_id, terminal_outcome, terminal_confirmed_at, retained_reason,
+                                consumed_origin_ids,
                                 started_at, finished_at, session_key, duration_ms, output_tokens,
                                 channel_id, thread_id, agent_id, provider
                             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[rr.result_json->'answer_tracking'->>'origin']
@@ -206,9 +212,10 @@ impl RoutineStore {
             ), settled AS (
                 UPDATE routine_runs rr SET
                     turn_id = ready.turn_id,
-                    status = CASE WHEN ready.answer_state = 'failed' THEN 'failed' ELSE rr.status END,
-                    error = CASE WHEN ready.answer_state = 'failed' THEN 'routine_answer_failed' ELSE rr.error END,
-                    discord_log_status = CASE WHEN ready.answer_state = 'failed' THEN
+                    status = CASE WHEN ready.failed THEN 'failed' ELSE rr.status END,
+                    error = CASE WHEN ready.failed THEN 'routine_answer_failed' ELSE rr.error END,
+                    retry_count = CASE WHEN ready.answer_retried THEN rr.retry_count + 1 ELSE rr.retry_count END,
+                    discord_log_status = CASE WHEN ready.failed THEN
                         CASE WHEN EXISTS (SELECT FROM audit_logs a
                             WHERE a.entity_type='routine_card'
                               AND a.entity_id=rr.result_json->'answer_tracking'->>'origin'
@@ -217,26 +224,41 @@ impl RoutineStore {
                                    OR (a.detail->>'post'='unknown' AND a.detail->>'post_started_at' IS NOT NULL)))
                             THEN 'skipped' ELSE NULL END
                         ELSE rr.discord_log_status END,
-                    discord_log_error = CASE WHEN ready.answer_state = 'failed' THEN NULL ELSE rr.discord_log_error END,
+                    discord_log_error = CASE WHEN ready.failed THEN NULL ELSE rr.discord_log_error END,
                     result_json = rr.result_json || jsonb_build_object(
                         'answer_state', ready.answer_state,
                         'answer_turn_id', ready.turn_id,
                         'answer_confirmed_at', ready.terminal_confirmed_at
-                    ) || CASE WHEN ready.answer_state = 'failed'
+                    ) || CASE WHEN ready.answer_retried
+                        THEN jsonb_build_object('answer_retry_count', 1)
+                        ELSE '{}'::jsonb END
+                      || CASE WHEN ready.failed
                         THEN jsonb_build_object('reason', 'routine_answer_failed', 'error', 'routine_answer_failed')
                         ELSE '{}'::jsonb END,
-                    attempts = CASE WHEN ready.answer_state = 'failed'
+                    attempts = (CASE WHEN ready.failed
                         AND rr.attempts->-1->>'event' = 'closed'
                         AND rr.attempts->-1->>'outcome' = 'succeeded'
                         THEN jsonb_set(rr.attempts, ARRAY['-1'], (rr.attempts->-1) ||
                             jsonb_build_object('outcome', 'failed', 'error', 'routine_answer_failed'))
-                        ELSE rr.attempts END,
+                        ELSE COALESCE(rr.attempts, '[]'::jsonb) END)
+                        || CASE WHEN ready.answer_retried THEN jsonb_build_array(jsonb_build_object(
+                            'event', 'answer_retry',
+                            'agent_id', rr.result_json->'answer_tracking'->>'agent',
+                            'kind', 'answer_retry',
+                            'outcome', CASE WHEN ready.failed THEN 'failed' ELSE 'succeeded' END,
+                            'error', CASE WHEN ready.failed THEN 'routine_answer_failed' ELSE NULL END,
+                            'at', ready.terminal_confirmed_at
+                        )) ELSE '[]'::jsonb END,
                     updated_at = NOW()
                 FROM ready WHERE rr.id = ready.id
                     AND rr.status = 'succeeded' AND rr.result_json->>'answer_state' = 'pending'
                 RETURNING rr.id, rr.routine_id, rr.finished_at, rr.status
             ), latest AS (
-                UPDATE routines r SET last_result = 'routine_answer_failed', updated_at = NOW()
+                UPDATE routines r SET
+                    last_result = 'routine_answer_failed',
+                    pause_reason = CASE WHEN r.status = 'paused' AND r.pause_reason = 'completed'
+                        THEN 'failure' ELSE r.pause_reason END,
+                    updated_at = NOW()
                 FROM settled s WHERE s.status = 'failed' AND r.id = s.routine_id
                     AND r.in_flight_run_id IS NULL AND r.last_result = 'input_enqueued'
                     AND r.updated_at = s.finished_at

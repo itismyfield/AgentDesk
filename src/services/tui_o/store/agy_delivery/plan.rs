@@ -83,6 +83,7 @@ impl Plan {
                 recorded.thoughts.clone(),
                 recorded.final_start,
                 recorded.permission_timeout,
+                recorded.answer_retried,
                 recorded.answered_inputs.clone(),
             )
         })
@@ -386,6 +387,7 @@ impl Plan {
                 thoughts: Vec::new(),
                 final_start: None,
                 permission_timeout: false,
+                answer_retried: false,
             },
             body,
             footer,
@@ -399,6 +401,7 @@ impl Plan {
         thoughts: Vec<usize>,
         final_start: Option<usize>,
         permission_timeout: bool,
+        answer_retried: bool,
         answered_inputs: Vec<u64>,
     ) -> Result<Self, &'static str> {
         if !answered_inputs.is_empty() {
@@ -460,7 +463,14 @@ impl Plan {
             identity.update(b"agy-permission-timeout-v1");
             self.fingerprint = identity.finalize().into();
         }
+        if answer_retried {
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-answer-retried-v1");
+            self.fingerprint = identity.finalize().into();
+        }
         self.recorded.permission_timeout = permission_timeout;
+        self.recorded.answer_retried = answer_retried;
         self.recorded.final_start = final_start;
         self.recorded.thoughts = thoughts;
         self.recorded.model = model;

@@ -4,7 +4,8 @@ mod recorded;
 mod tool_card;
 pub(crate) use recorded::UNSENT;
 pub(super) use recorded::{
-    AUTONOMOUS_STOP, PermissionFrames, PromptReader, session_start_intent, system_intent, timer_key,
+    AUTONOMOUS_STOP, PermissionFrames, PromptReader, ROUTINE_ANSWER_RETRY_PROMPT,
+    answer_retry_intent, session_start_intent, system_intent, timer_key,
 };
 pub use recorded::{
     AnswerTimes, RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
@@ -364,6 +365,19 @@ fn plan_card(entries: &Value) -> Option<String> {
 }
 
 impl TurnOutput {
+    pub fn final_answer_text(&self) -> &str {
+        let start = self
+            .activity
+            .iter()
+            .rev()
+            .find_map(|(offset, item)| {
+                matches!(item, Activity::Tool(_) | Activity::Message).then_some(*offset)
+            })
+            .unwrap_or(0)
+            .min(self.body.len());
+        &self.body[start..]
+    }
+
     pub fn compaction_failed(&self) -> bool {
         self.activity.iter().any(|(_, item)| {
             matches!(item, Activity::Tool(id) if self.tools.get(id).is_some_and(|tool| {
@@ -1089,6 +1103,7 @@ pub struct SessionOutput<'a> {
     outputs: BTreeMap<String, String>,
     completions: Vec<Completion>,
     history_reply: bool,
+    answer_retry: bool,
     pub turn: TurnOutput,
 }
 
@@ -1226,6 +1241,7 @@ impl<'a> SessionOutput<'a> {
 
     fn reset_turn(&mut self) {
         self.turn.reset();
+        self.answer_retry = false;
         self.turn.completions.append(&mut self.completions);
         self.select_model();
     }
@@ -1273,9 +1289,9 @@ impl<'a> SessionOutput<'a> {
 
     fn observe_entry(&mut self, entry: &Entry, phase: Phase) {
         let config_only = phase == Phase::History;
-        let (sent, raw) = match &entry.record {
-            Record::Accepted { action, .. } => (true, &action.raw),
-            Record::Inbound { raw, .. } => (false, raw),
+        let (sent, raw, action_key) = match &entry.record {
+            Record::Accepted { action, .. } => (true, &action.raw, Some(action.key.as_str())),
+            Record::Inbound { raw, .. } => (false, raw, None),
             _ => return,
         };
         use Inbound::{Notification, Request, Response};
@@ -1299,6 +1315,32 @@ impl<'a> SessionOutput<'a> {
                         return;
                     }
                     _ if config_only => return,
+                    "session/prompt"
+                        if action_key.is_some_and(|key| key.ends_with(":answer-retry")) =>
+                    {
+                        let cut = self
+                            .turn
+                            .activity
+                            .last()
+                            .map_or(0, |(offset, _)| *offset)
+                            .min(self.turn.body.len());
+                        self.turn.body.truncate(cut);
+                        self.turn.reply_breaks.retain(|offset| *offset <= cut);
+                        self.turn.notice_ends.retain(|offset| *offset <= cut);
+                        self.turn.message = None;
+                        if !self.turn.body.is_empty() && !self.turn.body.ends_with('\n') {
+                            self.turn.body.push('\n');
+                        }
+                        self.turn
+                            .body
+                            .push_str(turn_summary_line::ROUTINE_ANSWER_RETRYING_NOTICE);
+                        self.turn.body.push('\n');
+                        let end = self.turn.body.len();
+                        self.turn.activity.push((end, Activity::Message));
+                        self.turn.progress = self.turn.progress.saturating_add(1);
+                        self.answer_retry = true;
+                        self.turn.step = Step::Fresh;
+                    }
                     "session/prompt" => {
                         if !self.prompting() {
                             self.reset_turn();
@@ -1353,6 +1395,8 @@ impl<'a> SessionOutput<'a> {
                     Some(tool @ SessionUpdate::Tool(_)) if config_only => {
                         self.turn.update(tool, phase, None, None)
                     }
+                    Some(SessionUpdate::Tool(_) | SessionUpdate::Subagent(_))
+                        if !config_only && self.answer_retry => {}
                     Some(update) if !config_only && (self.autonomous || self.prompting()) => {
                         let message = params["update"]["messageId"].as_str();
                         self.turn.update(update, phase, entry.observed_ms, message);

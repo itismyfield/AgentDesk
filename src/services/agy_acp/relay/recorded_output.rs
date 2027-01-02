@@ -18,7 +18,9 @@ use crate::services::agy_acp::relay::{
 use crate::services::agy_acp::{
     dialect::Dialect,
     rpc::{self, Inbound},
-    turn_outcome::{INLINE_MEDIA, PromptBaseline, TurnFailure, prompt_failure},
+    turn_outcome::{
+        INLINE_MEDIA, PromptBaseline, TurnFailure, answer_retry_tool_blocked, prompt_failure,
+    },
     wire::{self, SessionUpdate},
 };
 use crate::services::tui_o::store::StoreError;
@@ -99,6 +101,12 @@ impl Record {
 
 pub fn prompt_intent(key: TurnKey) -> Value {
     json!({"kind": "foreground_prompt", "destination": key.destination, "id": key.id, "nonce": key.nonce})
+}
+
+pub(in crate::services::agy_acp::relay) const ROUTINE_ANSWER_RETRY_PROMPT: &str = "방금 마지막 답변을 만드는 중 오류가 났어요. 도구나 명령을 다시 실행하지 말고, 이미 이 대화에서 확인하고 처리한 결과만 바탕으로 최종 답변만 작성해 주세요.";
+
+pub(in crate::services::agy_acp::relay) fn answer_retry_intent(key: TurnKey) -> Value {
+    json!({"kind": "routine_answer_retry", "destination": key.destination, "id": key.id, "nonce": key.nonce})
 }
 
 pub(in crate::services::agy_acp::relay) fn session_start_intent(
@@ -187,6 +195,8 @@ pub struct RecordedPrompt {
     rpc_error: Option<rpc::RpcError>,
     baseline: Option<PromptBaseline>,
     pub failure: Option<TurnFailure>,
+    pub answer_retry: bool,
+    pub retry_tool_attempted: bool,
     pub followup: bool,
     pub compact: bool,
     pub conversation: Uuid,
@@ -270,6 +280,9 @@ impl RecordedPrompt {
     }
 
     pub fn interruption(&self) -> Option<Outcome> {
+        if self.retry_tool_attempted {
+            return None;
+        }
         let denied = match &self.terminal.as_ref()?.1 {
             RecordedTerminal::Stop(StopReason::Cancelled) => self.permission_denied,
             RecordedTerminal::Exited => false,
@@ -280,6 +293,33 @@ impl RecordedPrompt {
         } else {
             Outcome::Interrupted
         })
+    }
+
+    pub fn should_retry_routine_answer(&self) -> bool {
+        if self.answer_retry
+            || self.followup
+            || self.compact
+            || self.user_stopped()
+            || self.permission_denied
+            || self.permission_timeout
+            || self.unconfirmed
+        {
+            return false;
+        }
+        let Some((_, terminal)) = &self.terminal else {
+            return false;
+        };
+        match (terminal, &self.failure) {
+            (RecordedTerminal::Exited, _) | (RecordedTerminal::Stop(StopReason::Cancelled), _) => {
+                false
+            }
+            (_, Some(failure)) => failure.retryable_routine_answer(),
+            (RecordedTerminal::Refused, None) => true,
+            (RecordedTerminal::Stop(stop), None) if stop.completed() => {
+                self.output.final_answer_text().trim().is_empty()
+            }
+            _ => false,
+        }
     }
 
     pub fn claude_model_missing(&self) -> bool {
@@ -297,6 +337,8 @@ impl RecordedPrompt {
             rpc_error: None,
             baseline: None,
             failure: None,
+            answer_retry: false,
+            retry_tool_attempted: false,
             followup: false,
             compact: false,
             conversation,
@@ -339,6 +381,10 @@ impl RecordedPrompt {
     }
 
     fn classify(&mut self) {
+        if self.retry_tool_attempted && self.terminal.is_some() {
+            self.failure = Some(answer_retry_tool_blocked());
+            return;
+        }
         let result = match (&self.terminal, &self.rpc_error) {
             (Some((_, RecordedTerminal::Stop(stop))), _) => Ok(stop),
             (Some((_, RecordedTerminal::Refused)), Some(error)) => Err(error),
@@ -350,6 +396,7 @@ impl RecordedPrompt {
             self.baseline.as_ref(),
             result,
             self.terminal_at,
+            Some(self.output.final_answer_text()),
         );
     }
 
@@ -425,8 +472,10 @@ pub(in crate::services::agy_acp::relay) struct PromptReader {
     intent: Option<(u64, u64, TurnKey)>,
     session_start: Option<(u64, u64, bool, usize)>,
     media_intent: Option<(u64, u64)>,
+    retry_intent: Option<(u64, u64)>,
     baseline: Option<PromptBaseline>,
     recovered: bool,
+    retried: bool,
     active: Option<(RecordedPrompt, Fold)>,
     exited: bool,
     sealed: bool,
@@ -459,8 +508,10 @@ impl PromptReader {
                 intent: None,
                 session_start: None,
                 media_intent: None,
+                retry_intent: None,
                 baseline: None,
                 recovered: false,
+                retried: false,
                 active: None,
                 exited: false,
                 sealed: false,
@@ -471,12 +522,28 @@ impl PromptReader {
         reader.swap_output();
         let action_key = prompt_action(key);
         let media_key = format!("{action_key}:media");
+        let retry_key = format!("{action_key}:answer-retry");
         while let Some(mut entry) = reader.prefix.next_until(end)? {
             let baseline = match &mut entry.record {
                 Record::Intent { body, .. } => take_baseline(body),
                 _ => None,
             };
             match &entry.record {
+                Record::Intent { epoch, body }
+                    if reader.active.as_ref().is_some_and(|(p, _)| {
+                        body["kind"] == "routine_answer_retry"
+                            && *body == answer_retry_intent(p.key)
+                    }) =>
+                {
+                    if reader
+                        .retry_intent
+                        .replace((entry.span.start, *epoch))
+                        .is_some()
+                    {
+                        return Err(invalid("invalid answer retry intent"));
+                    }
+                    reader.baseline = baseline;
+                }
                 Record::Intent { epoch, body }
                     if reader.active.as_ref().is_some_and(|(p, _)| {
                         body["kind"] == "inline_media_recovery"
@@ -543,7 +610,8 @@ impl PromptReader {
                     reader.baseline = baseline;
                 }
                 Record::Accepted { epoch, action }
-                    if action.key == media_key
+                    if action.key == retry_key
+                        || action.key == media_key
                         || reader
                             .intent
                             .is_some_and(|(start, e, _)| (start, e) == (action.cause, *epoch)) =>
@@ -561,6 +629,7 @@ impl PromptReader {
                         .ok()
                         .filter(|v| !v.is_nil())
                         .ok_or_else(|| invalid("invalid agy conversation id"))?;
+                    let retry = action.key == retry_key;
                     let media = action.key == media_key;
                     let Some((start, owner, key)) = reader.intent else {
                         return Err(invalid("agy prompt lacks admission intent"));
@@ -571,7 +640,19 @@ impl PromptReader {
                     if action.direction != Direction::Request
                         || action.rpc_id.as_ref() != Some(&id)
                         || method != "session/prompt"
-                        || if media {
+                        || if retry {
+                            Some((action.cause, *epoch)) != reader.retry_intent
+                                || reader.retried
+                                || reader.sealed
+                                || reader.exited
+                                || !reader.active.as_ref().is_some_and(|(p, f)| {
+                                    f.written == Some(true)
+                                        && f.stopped().is_some()
+                                        && rpc_id > p.rpc_id
+                                        && conversation == p.conversation
+                                        && session == p.session
+                                })
+                        } else if media {
                             Some((action.cause, *epoch)) != reader.media_intent
                                 || reader.recovered
                                 || reader.sealed
@@ -588,35 +669,60 @@ impl PromptReader {
                     {
                         return Err(invalid("invalid admitted agy prompt"));
                     }
-                    let mut fold = Fold {
-                        session: SessionOutput::new(session.clone()),
-                        ..Fold::default()
-                    };
-                    let mut prompt = RecordedPrompt {
-                        text: prompt_text(&params),
-                        accepted_ms: entry.observed_ms,
-                        baseline: reader.baseline.take(),
-                        compact: params["prompt"] == json!([{"type": "text", "text": "/compact"}]),
-                        context_lost: recovery.is_some_and(|(_, _, lost, _)| lost),
-                        recovery_pairs: recovery.map_or(0, |(.., pairs)| pairs),
-                        ..RecordedPrompt::begun(
-                            (key, header.execution_nonce),
-                            (conversation, session),
-                            (entry.span.start, rpc_id),
-                        )
-                    };
-                    reader.prefix.replay_before(entry.span.start, |earlier| {
-                        if let Record::Accepted { epoch: of, action } = &earlier.record
-                            && of == epoch
-                            && action.direction == Direction::Request
-                        {
-                            prompt.launched_ms = prompt.launched_ms.or(earlier.observed_ms);
+                    if retry {
+                        if let Some((prompt, fold)) = &mut reader.active {
+                            prompt.start = entry.span.start;
+                            prompt.rpc_id = rpc_id;
+                            prompt.baseline = reader.baseline.take();
+                            prompt.terminal = None;
+                            prompt.terminal_at = None;
+                            prompt.rpc_error = None;
+                            prompt.failure = None;
+                            prompt.answer_retry = true;
+                            prompt.retry_tool_attempted = false;
+                            prompt.permission_denied = false;
+                            prompt.permission_timeout = false;
+                            prompt.output.dialect = fold.session.turn.dialect;
+                            *fold = Fold {
+                                session: std::mem::take(&mut fold.session),
+                                covered: std::mem::take(&mut fold.covered),
+                                effects: fold.effects,
+                                ..Fold::default()
+                            };
                         }
-                        fold.observe(&mut prompt, &earlier)
-                    })?;
-                    prompt.output.dialect = fold.session.turn.dialect;
-                    reader.recovered |= media;
-                    reader.active = Some((prompt, fold));
+                        reader.retried = true;
+                    } else {
+                        let mut fold = Fold {
+                            session: SessionOutput::new(session.clone()),
+                            ..Fold::default()
+                        };
+                        let mut prompt = RecordedPrompt {
+                            text: prompt_text(&params),
+                            accepted_ms: entry.observed_ms,
+                            baseline: reader.baseline.take(),
+                            compact: params["prompt"]
+                                == json!([{"type": "text", "text": "/compact"}]),
+                            context_lost: recovery.is_some_and(|(_, _, lost, _)| lost),
+                            recovery_pairs: recovery.map_or(0, |(.., pairs)| pairs),
+                            ..RecordedPrompt::begun(
+                                (key, header.execution_nonce),
+                                (conversation, session),
+                                (entry.span.start, rpc_id),
+                            )
+                        };
+                        reader.prefix.replay_before(entry.span.start, |earlier| {
+                            if let Record::Accepted { epoch: of, action } = &earlier.record
+                                && of == epoch
+                                && action.direction == Direction::Request
+                            {
+                                prompt.launched_ms = prompt.launched_ms.or(earlier.observed_ms);
+                            }
+                            fold.observe(&mut prompt, &earlier)
+                        })?;
+                        prompt.output.dialect = fold.session.turn.dialect;
+                        reader.recovered |= media;
+                        reader.active = Some((prompt, fold));
+                    }
                 }
                 Record::Accepted { action, .. } if action.key == action_key => {
                     return Err(invalid("agy prompt lacks admission intent"));
@@ -695,6 +801,7 @@ impl PromptReader {
                 && fold.written != Some(true)
                 && !fold.unsent;
             prompt.eligible = !prompt.followup
+                && !prompt.answer_retry
                 && !fold.effects
                 && fold.covered.is_empty()
                 && !reader.exited
@@ -843,7 +950,8 @@ impl Fold {
             if let Record::Accepted { epoch, action } = &entry.record
                 && let Some((at, owner, explicit, clear)) = self.cancel.take()
                 && (*epoch, action.cause) == (owner, at)
-                && action.key == format!("cancel:{}", prompt_action(key))
+                && (action.key == format!("cancel:{}", prompt_action(key))
+                    || action.key == format!("cancel:{}:answer-retry", prompt_action(key)))
             {
                 prompt.explicit_stop = Some(explicit);
                 prompt.cleared = clear;
@@ -939,13 +1047,15 @@ impl Fold {
                     } else {
                         false
                     };
-                    if let Some(notice) = reply_notice(
-                        self.session.turn.dialect,
-                        &method,
-                        &params,
-                        action,
-                        &prompt.session,
-                    ) {
+                    if !prompt.answer_retry
+                        && let Some(notice) = reply_notice(
+                            self.session.turn.dialect,
+                            &method,
+                            &params,
+                            action,
+                            &prompt.session,
+                        )
+                    {
                         self.session.turn.body.push_str(&notice);
                     }
                     self.replies.insert(
@@ -1014,6 +1124,12 @@ impl Fold {
                 let inbound = rpc::parse(raw);
                 self.effects |= match &inbound {
                     Some(Inbound::Request { id, method, params }) => {
+                        if prompt.answer_retry
+                            && wire::asks_permission(method, params)
+                            && params["sessionId"] == prompt.session
+                        {
+                            prompt.retry_tool_attempted = true;
+                        }
                         self.pending.insert(
                             entry.span.start,
                             (
@@ -1040,10 +1156,22 @@ impl Fold {
                                         !t.is_empty()
                                     }
                                     SessionUpdate::Tool(call) => {
+                                        if prompt.answer_retry
+                                            && call["sessionUpdate"] == "tool_call"
+                                        {
+                                            prompt.retry_tool_attempted = true;
+                                        }
                                         call["sessionUpdate"] == "tool_call"
                                             || !call["toolCallId"]
                                                 .as_str()
                                                 .is_some_and(|id| output.open_tools.contains(id))
+                                    }
+                                    SessionUpdate::Subagent(_)
+                                        if prompt.answer_retry
+                                            && output.dialect == Dialect::Codex =>
+                                    {
+                                        prompt.retry_tool_attempted = true;
+                                        false
                                     }
                                     _ => false,
                                 } {

@@ -864,7 +864,10 @@ async fn routine_card_terminal(
         && receipt.terminal_confirmed_at.timestamp() >= state["start"].as_i64().unwrap_or(i64::MAX)
     {
         let done = receipt.terminal_confirmed_at.timestamp();
-        if receipt.terminal_outcome == "failed" {
+        if receipt.terminal_outcome == "failed"
+            || receipt.terminal_outcome == "retained"
+            || receipt.retained_reason.is_some()
+        {
             let tracked: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
                 "SELECT rr.status,rr.result_json->>'answer_state',rr.error
                  FROM routine_runs rr

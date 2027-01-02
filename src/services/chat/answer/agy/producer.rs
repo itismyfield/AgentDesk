@@ -1617,6 +1617,10 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
         self.plan.is_none() && self.live.may_recover()
     }
 
+    fn routine_answer_retry(&self) -> bool {
+        self.plan.is_none() && self.inputs.iter().any(|id| id.starts_with("routine:"))
+    }
+
     #[cfg(unix)]
     fn screen_permission(&self) -> Option<String> {
         use crate::services::chat::watch::activity::choice_window::trust_window_text;

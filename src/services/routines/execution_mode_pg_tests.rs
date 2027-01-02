@@ -3713,11 +3713,7 @@ async fn routine_answer_retry_and_prestart_retained_and_oneshot_settle_pg() {
         let run = routines.list_runs(&row.id, 1).await.unwrap().pop().unwrap();
         let origin = bot.starts.lock().unwrap()[0].origin_id.clone();
         let confirmed = Utc::now();
-        let started = if before_start {
-            confirmed.to_rfc3339()
-        } else {
-            (confirmed - Duration::seconds(1)).to_rfc3339()
-        };
+        let started = (!before_start).then(|| (confirmed - Duration::seconds(1)).to_rfc3339());
         let mut origins = vec![origin.clone()];
         if retried {
             origins.push(format!("{origin}#answer-retry"));
@@ -3732,7 +3728,7 @@ async fn routine_answer_retry_and_prestart_retained_and_oneshot_settle_pg() {
                 agent_id: Some("boot-agent"),
                 provider: "claude",
                 session_key: (!before_start).then_some("test-answer-session"),
-                started_at: Some(&started),
+                started_at: started.as_deref(),
                 consumed_origin_ids: &origins,
                 outcome,
                 confirmed_at: confirmed,
@@ -3768,6 +3764,20 @@ async fn routine_answer_retry_and_prestart_retained_and_oneshot_settle_pg() {
             failed.then_some("routine_answer_failed"),
             "{case}"
         );
+        let result = settled.result_json.as_ref().unwrap();
+        let expected_state = if retained {
+            "retained"
+        } else if before_start {
+            "prestart_failed"
+        } else if failed {
+            "failed"
+        } else {
+            "completed"
+        };
+        assert_eq!(result["answer_state"], expected_state, "{case}");
+        if retried {
+            assert_eq!(result["answer_retry_count"], 1, "{case}");
+        }
         assert_eq!(settled.retry_count, i32::from(retried), "{case}");
         let attempts = settled.attempts.as_array().unwrap();
         if retried {

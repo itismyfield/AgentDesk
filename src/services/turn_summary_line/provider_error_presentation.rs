@@ -6,6 +6,35 @@ use crate::domain::provider_error::FailureCause;
 mod quota_reset;
 
 const PROVIDER_FAILURE_SUMMARY: &str = "답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.";
+pub const ROUTINE_ANSWER_RETRYING_NOTICE: &str =
+    "답변을 만드는 중 오류가 나 같은 대화에서 답만 한 번 다시 시도하고 있어요.";
+const ROUTINE_ANSWER_FINAL_FAILURE_RETRIED: &str = "답변을 만드는 중 오류가 나 같은 대화에서 답만 한 번 다시 시도했지만 최종 실패했어요. 끝난 일을 확인하고 답만 다시 요청해 주세요.";
+const ROUTINE_ANSWER_FINAL_FAILURE: &str =
+    "예약 답변을 만드는 중 오류가 나 최종 실패했어요. 끝난 일을 확인하고 답만 다시 요청해 주세요.";
+
+pub fn routine_failure_notice(
+    retried: bool,
+    cause: FailureCause,
+    reset: Option<DateTime<Utc>>,
+) -> String {
+    match cause {
+        FailureCause::Limit
+        | FailureCause::Authentication
+        | FailureCause::Safety
+        | FailureCause::Conversation => {
+            format!(
+                "{} 예약 답변이 최종 실패했어요.",
+                failure_notice(cause, reset)
+            )
+        }
+        FailureCause::Model | FailureCause::Connection | FailureCause::Other => if retried {
+            ROUTINE_ANSWER_FINAL_FAILURE_RETRIED
+        } else {
+            ROUTINE_ANSWER_FINAL_FAILURE
+        }
+        .to_owned(),
+    }
+}
 
 pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'static str)> {
     match cause {

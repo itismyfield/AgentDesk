@@ -23,6 +23,7 @@ use crate::services::agy_acp::dialect::Dialect;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
+use crate::services::agy_acp::turn_outcome::{TurnFailure, is_generation_error_body};
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::provider::CancelToken;
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -37,7 +38,7 @@ use crate::services::tui_o::writer::input_facts::compact_end;
 use crate::services::tui_o::writer::translate::warn_failure;
 use crate::services::tui_o::writer::{confirm::bounded, deliver::POST_TIMEOUT};
 use crate::services::turn_summary_line::{
-    Footer, Outcome, failure_notice, quota::Quota, recovery, render,
+    Footer, Outcome, failure_notice, quota::Quota, recovery, render, routine_failure_notice,
 };
 
 pub fn hash_echo(content: &str) -> Hash {
@@ -887,12 +888,18 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Stop(stop) => stop,
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
+        let routine = self
+            .journal
+            .state()
+            .live
+            .as_ref()
+            .is_some_and(|live| live.inputs.iter().any(|id| id.starts_with("routine:")));
         let failure = prompt.failure.as_ref();
         let RenderedBody {
             mut body,
             mut posted,
             stripped,
-            final_start,
+            mut final_start,
         } = render_body(&prompt.output, self.posted_speech());
         if !body.trim().is_empty()
             && (!stripped || !crate::utils::format::is_no_reply_only(&body))
@@ -924,15 +931,32 @@ impl<'a> LiveReplay<'a> {
                 }
             }
         }
-        let cancelled = *stop == StopReason::Cancelled;
+        let cancelled = *stop == StopReason::Cancelled && !prompt.retry_tool_attempted;
+        let generation_error = failure.is_some_and(TurnFailure::is_generation_error)
+            || body.get(posted..).is_some_and(is_generation_error_body);
+        let routine_missing_answer = routine
+            && !cancelled
+            && !prompt.followup
+            && !prompt.compact
+            && prompt.output.final_answer_text().trim().is_empty();
         let completed = failure.is_none()
+            && !generation_error
+            && !routine_missing_answer
+            && !prompt.retry_tool_attempted
             && matches!(
                 stop,
                 StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
             );
+        if generation_error {
+            body.truncate(posted);
+            final_start = final_start.filter(|&start| start <= body.len());
+        }
         if body.trim().is_empty()
             && (cancelled && !dialect.streams()
                 || !prompt.followup
+                    && !routine
+                    && !generation_error
+                    && !prompt.retry_tool_attempted
                     && (dialect.streams()
                         || completed && stripped
                         || *stop == StopReason::EndTurn
@@ -948,19 +972,23 @@ impl<'a> LiveReplay<'a> {
         }
         let silent = prompt.followup
             && failure.is_none()
+            && !generation_error
             && prompt.output.screen_error.is_none()
             && body.trim().is_empty();
         if silent {
             posted = 0;
             body.clear();
         }
-        let answered = !body.trim().is_empty();
+        let mut answered = !body.trim().is_empty();
         let background = prompt.background();
         let interruption = prompt
             .interruption()
             .filter(|_| dialect.streams() && !background && !unconfirmed);
         let outcome = match (interruption, stop) {
             (Some(outcome), _) => outcome,
+            _ if prompt.retry_tool_attempted || generation_error || routine_missing_answer => {
+                Outcome::Failed
+            }
             _ if silent || completed && answered => Outcome::Completed,
             (_, StopReason::Other(_)) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
@@ -968,6 +996,11 @@ impl<'a> LiveReplay<'a> {
             (_, StopReason::Cancelled) => Outcome::Cancelled,
             _ => Outcome::Failed,
         };
+        if routine && outcome == Outcome::Failed {
+            body.truncate(posted);
+            final_start = final_start.filter(|&start| start <= body.len());
+            answered = !body.trim().is_empty();
+        }
         let mut footer = prompt.output.summary_footer(
             outcome,
             times.and_then(|(started, ended)| (ended - started).num_milliseconds().try_into().ok()),
@@ -986,11 +1019,14 @@ impl<'a> LiveReplay<'a> {
         } else if outcome == Outcome::Failed
             && !(prompt.screen_pending.is_some() && matches!(terminal, RecordedTerminal::Refused))
         {
+            let cause = failure.map_or(FailureCause::Other, |failure| failure.cause());
+            let reset = failure.and_then(|failure| failure.resets());
             footer.push('\n');
-            footer.push_str(&failure_notice(
-                failure.map_or(FailureCause::Other, |failure| failure.cause()),
-                failure.and_then(|failure| failure.resets()),
-            ));
+            if routine {
+                footer.push_str(&routine_failure_notice(prompt.answer_retry, cause, reset));
+            } else {
+                footer.push_str(&failure_notice(cause, reset));
+            }
         } else if cancelled && background {
             footer.push_str("\n-# 백그라운드 작업도 끝났어요.");
         }
@@ -1155,6 +1191,7 @@ impl<'a> LiveReplay<'a> {
                 thoughts,
                 final_start,
                 prompt.is_some_and(RecordedPrompt::permission_timeout),
+                prompt.is_some_and(|p| p.answer_retry),
                 answered_inputs.into_iter().collect(),
             )
         })

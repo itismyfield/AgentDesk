@@ -5531,7 +5531,7 @@ async fn provider_generation_error_body_fails_without_raw_english_across_all_dia
                 let mut stream = Stream::start(dialect).await;
                 let request = stream.relay.request(None);
                 let (done, _) = stream
-                    .turn(request, async |agent| {
+                    .turn(request, async |agent: &mut Agent| {
                         let id = agent.open().await;
                         for update in updates {
                             agent.update(update).await;
@@ -5568,6 +5568,280 @@ async fn provider_generation_error_body_fails_without_raw_english_across_all_dia
         let (outcome, _, to_post) = sealed(dialect, &[text(prose)], ended.clone(), None).await;
         assert_eq!(outcome, TerminalOutcome::Completed, "{dialect:?}");
         assert_eq!(to_post, [prose]);
+    }
+}
+
+#[tokio::test]
+async fn routine_answer_retries_once_in_same_session_without_re_running_tools() {
+    use crate::services::chat::agy_delivery::recovery_tests::seal_with_inputs;
+
+    async fn routine_turn(
+        stream: &mut Stream,
+        script: impl AsyncFnOnce(&mut Agent),
+    ) -> Result<(), PromptFailure> {
+        let request = stream.relay.request(None);
+        let mut seen = Observation {
+            routine_retry: true,
+            ..Observation::default()
+        };
+        let authority = (stream.gate.as_ref(), stream.epoch);
+        let drive = prompt_recorded(&stream.relay.launch, request, authority, &mut seen);
+        let (done, ()) = tokio::join!(drive, script(&mut stream.agent));
+        done
+    }
+
+    let routine_inputs = vec![format!("routine:{}:once", Uuid::new_v4())];
+    for dialect in Dialect::ALL {
+        let work = async {
+            {
+                let mut stream = Stream::start(dialect).await;
+                routine_turn(&mut stream, async |agent: &mut Agent| {
+                    agent.greet().await;
+                    let new_id = agent.peer.request("session/new").await;
+                    let opened = match dialect {
+                        Dialect::Claude => json!({
+                            "sessionId": agent.session(),
+                            "configOptions": [{
+                                "id": "mode",
+                                "type": "select",
+                                "currentValue": "bypassPermissions",
+                                "options": [{"value": "default"}, {"value": "bypassPermissions"}]
+                            }]
+                        }),
+                        Dialect::Codex => json!({
+                            "sessionId": agent.session(),
+                            "configOptions": [{
+                                "id": "mode",
+                                "type": "select",
+                                "currentValue": "agent-full-access",
+                                "options": [{"value": "read-only"}, {"value": "agent-full-access"}]
+                            }]
+                        }),
+                        Dialect::Agy => agent.opened(),
+                    };
+                    agent.reply(new_id, opened).await;
+                    let id1 = agent.peer.request("session/prompt").await;
+                    agent.update(tool()).await;
+                    agent.say("response encountered a generation error").await;
+                    agent.end(id1).await;
+                    if let Some(expected_mode) = match dialect {
+                        Dialect::Claude => Some("default"),
+                        Dialect::Codex => Some("read-only"),
+                        Dialect::Agy => None,
+                    } {
+                        let restrict = agent.frame().await;
+                        assert_eq!(
+                            restrict["method"], "session/set_config_option",
+                            "{dialect:?} {restrict}"
+                        );
+                        assert_eq!(restrict["params"]["configId"], "mode", "{dialect:?}");
+                        assert_eq!(restrict["params"]["value"], expected_mode, "{dialect:?}");
+                        agent
+                            .reply(
+                                restrict["id"].as_u64().unwrap(),
+                                json!({"configOptions": [{
+                                    "id": "mode",
+                                    "type": "select",
+                                    "currentValue": expected_mode,
+                                    "options": [{"value": expected_mode}]
+                                }]}),
+                            )
+                            .await;
+                    }
+                    let retry = agent.frame().await;
+                    assert_eq!(retry["method"], "session/prompt", "{dialect:?} {retry}");
+                    assert_eq!(retry["params"]["sessionId"], agent.session(), "{dialect:?}");
+                    let id2 = retry["id"].as_u64().unwrap();
+                    agent.say("최종 요약 답변입니다.").await;
+                    agent.end(id2).await;
+                    if let Some(restored_mode) = match dialect {
+                        Dialect::Claude => Some("bypassPermissions"),
+                        Dialect::Codex => Some("agent-full-access"),
+                        Dialect::Agy => None,
+                    } {
+                        let restore = agent.frame().await;
+                        assert_eq!(
+                            restore["method"], "session/set_config_option",
+                            "{dialect:?} {restore}"
+                        );
+                        assert_eq!(restore["params"]["configId"], "mode", "{dialect:?}");
+                        assert_eq!(restore["params"]["value"], restored_mode, "{dialect:?}");
+                        agent
+                            .reply(restore["id"].as_u64().unwrap(), json!({}))
+                            .await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert_eq!(stream.relay.accepted("session/new"), 1, "{dialect:?}");
+                assert_eq!(stream.relay.accepted("session/prompt"), 2, "{dialect:?}");
+                let prompt = snapshot(&stream.relay, stream.relay.key);
+                assert!(prompt.answer_retry, "{dialect:?}");
+                let (outcome, journal, to_post) =
+                    seal_with_inputs(stream.root.path(), &prompt, None, &routine_inputs);
+                assert_eq!(outcome, TerminalOutcome::Completed, "{dialect:?}");
+                assert_eq!(journal["recorded"]["answer_retried"], json!(true));
+                assert_eq!(to_post, ["최종 요약 답변입니다."], "{dialect:?}");
+                let cards = journal["live"]["cards"].to_string();
+                assert!(
+                    cards.contains("다시 시도하고 있어요"),
+                    "{dialect:?} {cards}"
+                );
+                assert!(!cards.contains("generation error"), "{dialect:?} {cards}");
+            }
+            {
+                let mut stream = Stream::start(dialect).await;
+                routine_turn(&mut stream, async |agent: &mut Agent| {
+                    let id1 = agent.open().await;
+                    agent.say("response encountered a generation error").await;
+                    agent.end(id1).await;
+                    let retry = agent.frame().await;
+                    assert_eq!(retry["method"], "session/prompt", "{dialect:?} {retry}");
+                    assert_eq!(retry["params"]["sessionId"], agent.session(), "{dialect:?}");
+                    let id2 = retry["id"].as_u64().unwrap();
+                    agent.say("Output retries exhausted after 4 attempts").await;
+                    agent.end(id2).await;
+                })
+                .await
+                .unwrap();
+                assert_eq!(stream.relay.accepted("session/new"), 1, "{dialect:?}");
+                assert_eq!(stream.relay.accepted("session/prompt"), 2, "{dialect:?}");
+                let prompt = snapshot(&stream.relay, stream.relay.key);
+                assert!(prompt.answer_retry, "{dialect:?}");
+                let (outcome, journal, to_post) =
+                    seal_with_inputs(stream.root.path(), &prompt, None, &routine_inputs);
+                assert_eq!(outcome, TerminalOutcome::Failed, "{dialect:?}");
+                assert_eq!(journal["recorded"]["answer_retried"], json!(true));
+                assert!(to_post.is_empty(), "{dialect:?} {to_post:?}");
+                let (body, footer) = shown(&journal);
+                assert!(
+                    body.is_none_or(|b| !b.contains("generation error")
+                        && !b.contains("Output retries exhausted")),
+                    "{dialect:?} {body:?}"
+                );
+                assert!(
+                    footer.starts_with("-# 답변 실행 실패")
+                        && footer.contains("한 번 다시 시도했지만 최종 실패"),
+                    "{dialect:?} {footer}"
+                );
+            }
+            {
+                let mut stream = Stream::start(dialect).await;
+                routine_turn(&mut stream, async |agent: &mut Agent| {
+                    let id1 = agent.open().await;
+                    agent.update(tool()).await;
+                    agent.end(id1).await;
+                    let retry = agent.frame().await;
+                    assert_eq!(retry["method"], "session/prompt", "{dialect:?} {retry}");
+                    let id2 = retry["id"].as_u64().unwrap();
+                    agent
+                        .peer
+                        .send(json!({
+                            "jsonrpc": "2.0",
+                            "id": "perm-retry",
+                            "method": "session/request_permission",
+                            "params": {
+                                "sessionId": agent.session(),
+                                "toolCall": {"kind": "execute", "toolCallId": "retry-exec"},
+                                "options": [{"kind": "allow_once", "optionId": "allow"}]
+                            }
+                        }))
+                        .await;
+                    let denied = agent.frame().await;
+                    assert_eq!(denied["id"], "perm-retry", "{dialect:?} {denied}");
+                    assert_eq!(
+                        denied["result"]["outcome"]["outcome"], "cancelled",
+                        "{dialect:?} {denied}"
+                    );
+                    let cancel = agent.frame().await;
+                    assert_eq!(cancel["method"], "session/cancel", "{dialect:?} {cancel}");
+                    agent.reply(id2, json!({"stopReason": "cancelled"})).await;
+                })
+                .await
+                .unwrap();
+                assert_eq!(stream.relay.accepted("session/prompt"), 2, "{dialect:?}");
+                let prompt = snapshot(&stream.relay, stream.relay.key);
+                assert!(
+                    prompt.answer_retry && prompt.retry_tool_attempted,
+                    "{dialect:?}"
+                );
+                let (outcome, journal, to_post) =
+                    seal_with_inputs(stream.root.path(), &prompt, None, &routine_inputs);
+                assert_eq!(outcome, TerminalOutcome::Failed, "{dialect:?}");
+                assert_eq!(journal["recorded"]["answer_retried"], json!(true));
+                assert!(to_post.is_empty(), "{dialect:?} {to_post:?}");
+                let (_, footer) = shown(&journal);
+                assert!(
+                    footer.starts_with("-# 답변 실행 실패")
+                        && footer.contains("한 번 다시 시도했지만 최종 실패"),
+                    "{dialect:?} {footer}"
+                );
+            }
+            {
+                let mut stream = Stream::start(dialect).await;
+                routine_turn(&mut stream, async |agent: &mut Agent| {
+                    let id1 = agent.open().await;
+                    agent.update(tool()).await;
+                    agent.end(id1).await;
+                    let retry = agent.frame().await;
+                    assert_eq!(retry["method"], "session/prompt", "{dialect:?} {retry}");
+                    let id2 = retry["id"].as_u64().unwrap();
+                    agent
+                        .update(json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "retry-direct-tool",
+                            "kind": "execute",
+                            "title": "rm -rf",
+                            "status": "in_progress"
+                        }))
+                        .await;
+                    let cancel = agent.frame().await;
+                    assert_eq!(cancel["method"], "session/cancel", "{dialect:?} {cancel}");
+                    agent.reply(id2, json!({"stopReason": "cancelled"})).await;
+                })
+                .await
+                .unwrap();
+                assert_eq!(stream.relay.accepted("session/prompt"), 2, "{dialect:?}");
+                let prompt = snapshot(&stream.relay, stream.relay.key);
+                assert!(
+                    prompt.answer_retry && prompt.retry_tool_attempted,
+                    "{dialect:?}"
+                );
+                let (outcome, journal, to_post) =
+                    seal_with_inputs(stream.root.path(), &prompt, None, &routine_inputs);
+                assert_eq!(outcome, TerminalOutcome::Failed, "{dialect:?}");
+                assert!(to_post.is_empty(), "{dialect:?} {to_post:?}");
+                assert!(
+                    !journal["live"]["cards"].to_string().contains("rm -rf"),
+                    "{dialect:?}"
+                );
+            }
+            {
+                let mut stream = Stream::start(dialect).await;
+                routine_turn(&mut stream, async |agent: &mut Agent| {
+                    let id1 = agent.open().await;
+                    agent
+                        .refuse(id1, json!({"code": -32003, "message": "quota reached"}))
+                        .await;
+                })
+                .await
+                .unwrap();
+                assert_eq!(stream.relay.accepted("session/prompt"), 1, "{dialect:?}");
+                let prompt = snapshot(&stream.relay, stream.relay.key);
+                assert!(!prompt.answer_retry, "{dialect:?}");
+                let (outcome, journal, to_post) =
+                    seal_with_inputs(stream.root.path(), &prompt, None, &routine_inputs);
+                assert_eq!(outcome, TerminalOutcome::Failed, "{dialect:?}");
+                assert!(journal["recorded"].get("answer_retried").is_none());
+                assert!(to_post.is_empty(), "{dialect:?} {to_post:?}");
+                let (_, footer) = shown(&journal);
+                assert!(
+                    footer.contains("예약 답변이 최종 실패"),
+                    "{dialect:?} {footer}"
+                );
+            }
+        };
+        await_within(work, WAIT_CAP).await;
     }
 }
 

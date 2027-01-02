@@ -45,7 +45,7 @@ impl RoutineDiscordLogger {
             "SELECT rr.id, rr.routine_id, rr.result_json->'answer_tracking'->>'origin'
                FROM routine_runs rr
               WHERE rr.status = 'failed' AND rr.error = 'routine_answer_failed'
-                AND rr.result_json->>'answer_state' = 'failed' AND rr.discord_log_status IS NULL
+                AND rr.discord_log_status IS NULL
                 AND rr.updated_at <= NOW() - INTERVAL '1 minute'
                 AND NOT EXISTS (SELECT FROM global_stop)
                 AND NOT EXISTS (SELECT FROM audit_logs a
@@ -77,7 +77,7 @@ impl RoutineDiscordLogger {
                         rr.run_spec->>'execution_mode'
                    FROM routine_runs rr
                   WHERE rr.id = $1 AND rr.error = 'routine_answer_failed'
-                    AND rr.result_json->>'answer_state' = 'failed' AND rr.discord_log_status IS NULL
+                    AND rr.discord_log_status IS NULL
                     AND NOT EXISTS (SELECT FROM global_stop)
                     AND NOT EXISTS (SELECT FROM audit_logs a
                         WHERE a.entity_type = 'routine_card' AND a.entity_id = $2
