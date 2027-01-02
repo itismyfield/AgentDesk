@@ -7996,10 +7996,31 @@
   },
   {
     "category": "queue",
-    "description": "List the registered workspaces by name with `order` and `project_count` (archived projects are not counted). A workspace that left agentdesk.yaml but still has projects comes last, named by its id. Carries an ETag.",
+    "description": "List the registered workspaces by name with `order` and `project_count` (archived projects are not counted). A workspace that left agentdesk.yaml but still has projects comes last, named by its id. `worktree_dirs` maps a computer name to the folder that holds its project worktrees; a computer that is not listed uses the built-in folder. Carries an ETag.",
     "method": "GET",
     "path": "/api/workspaces",
     "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Set where project worktrees go on each computer and save it to agentdesk.yaml. New items use the folder; an item keeps the folder it started in. Each path is checked on its own computer. 422 `worktree_dir_unusable` with the cause when the path is not absolute, is missing, goes through a link, is the top of a disk, cannot be written, or its computer does not answer. 409 `workspace_on_hub` on a runner. 404 for an unknown workspace.",
+    "method": "PATCH",
+    "path": "/api/workspaces/{id}",
+    "subcategory": "projects",
+    "params": {
+      "id": {
+        "description": "Workspace id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "worktree_dirs": {
+        "description": "Computer name to absolute folder path; null returns that computer to the built-in folder. Computers left out keep their value.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      }
+    }
   },
   {
     "category": "queue",
@@ -8924,6 +8945,21 @@
       }
     },
     "path": "/api/project-runs/{run}/receipt",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Ask the computer that answers whether it can use a folder for project worktrees. Returns null when it can, or the reason when it cannot. PATCH /api/workspaces/{id} calls it on the computer being set.",
+    "method": "GET",
+    "params": {
+      "path": {
+        "description": "Absolute folder path on that computer.",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-worktree-dir",
     "subcategory": "projects"
   },
   {

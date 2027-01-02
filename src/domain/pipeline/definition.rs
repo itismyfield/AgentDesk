@@ -249,6 +249,8 @@ pub struct WorkspaceConfig {
     pub tools_dir: String,
     #[serde(default)]
     pub nodes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worktree_dirs: BTreeMap<String, String>,
     #[serde(default)]
     pub tools: BTreeMap<String, Tool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -806,7 +808,10 @@ impl Definition {
 
     pub fn takes_model(&self, role: &str) -> bool {
         let mut stages = self.stages.iter();
-        stages.any(|stage| stage.role() == Some(role) && self.code_stage(stage))
+        stages.any(|stage| {
+            stage.role() == Some(role)
+                && (self.code_stage(stage) || self.judges_commit(stage, role))
+        })
     }
 
     pub fn judges_commit(&self, stage: &Stage, role: &str) -> bool {

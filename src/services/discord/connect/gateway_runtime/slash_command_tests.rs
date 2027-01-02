@@ -1784,6 +1784,18 @@ fn message_menus_register_once_and_only_an_allowed_press_is_accepted_once_pg() {
             );
             assert_eq!(scheduled[0]["provider"], "claude");
 
+            rig.replies.lock().unwrap().clear();
+            let mut cut_off = rig.command_bot(&data).await;
+            cut_off.pool = None;
+            let opened_elsewhere = json!({
+                "custom_id": "agentdesk:message-menu:gone:1:when",
+                "component_type": 3, "values": ["30m"]
+            });
+            Box::pin(cut_off.receive(&rig.ctx, &event(3, opened_elsewhere))).await;
+            let replies = std::mem::take(&mut *rig.replies.lock().unwrap());
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            assert_eq!(replies[0]["data"]["content"], super::message_menu::PRESS_AGAIN);
+
             let mut config = (*crate::config::snapshot().unwrap()).clone();
             config.discord.owner_id = Some(42);
             config.integrations.reminders = serde_json::from_value(json!({
