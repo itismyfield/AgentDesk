@@ -486,4 +486,75 @@ mod dashboard_relay_tests {
         pool.close().await;
         db.drop().await;
     }
+
+    #[tokio::test]
+    async fn device_socket_receives_decision_events_only_with_manage_access_pg() {
+        use crate::config::MobileAccess;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let phone = device(&pool).await;
+        let changed = |topic: &str| json!({"topic": topic, "id": topic});
+        for access_level in [
+            MobileAccess::None,
+            MobileAccess::Read,
+            MobileAccess::Talk,
+            MobileAccess::Manage,
+        ] {
+            let bus = new_broadcast();
+            let mut config = crate::config::Config::default();
+            config.mobile.access = access_level;
+            let access = DashboardAccess::new(&config)
+                .with_devices(DashboardState::new(Some(pool.clone()), Some(7)));
+            let app = Router::new()
+                .route("/ws", get(ws_handler))
+                .with_state((bus.clone(), access.clone()));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("ws://{}/ws", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let open = async |since: &str| {
+                let (ticket, _) = access.issue_to_device(phone).unwrap();
+                let url = format!("{base}?ticket={ticket}&since={since}");
+                let (mut socket, _) = await_within(connect_async(url), WAIT_CAP).await.unwrap();
+                assert_eq!(next(&mut socket).await["type"], "connected");
+                socket
+            };
+
+            let mut live = open("").await;
+            emit_event(&bus, "dashboard_changed", changed("agent"));
+            let first = next(&mut live).await;
+            assert_eq!(first["data"], changed("agent"));
+            for (event, data) in [
+                ("dashboard_changed", changed("decision")),
+                ("dashboard_changed", changed("project_item")),
+                ("dispatched_session_update", json!({"cwd": "private"})),
+                ("agent_created", json!({})),
+                ("dashboard_changed", changed("turn")),
+            ] {
+                emit_event(&bus, event, data);
+            }
+            let expected: &[&str] = if access_level == MobileAccess::Manage {
+                &["decision", "turn"]
+            } else {
+                &["turn"]
+            };
+            for topic in expected {
+                assert_eq!(
+                    next(&mut live).await["data"],
+                    changed(topic),
+                    "{access_level:?}"
+                );
+            }
+            let mut replayed = open(first["id"].as_str().unwrap()).await;
+            for topic in expected {
+                assert_eq!(
+                    next(&mut replayed).await["data"],
+                    changed(topic),
+                    "replay {access_level:?}"
+                );
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+    }
 }

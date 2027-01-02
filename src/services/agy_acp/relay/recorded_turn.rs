@@ -58,9 +58,6 @@ pub trait RecordedObserver: Send {
     fn typing_bot(&self) -> Option<&str> {
         None
     }
-    fn waits_for_commands(&self) -> bool {
-        false
-    }
     fn on_handed_off(&mut self) {}
 
     fn follow_until_terminal(&self) -> bool {
@@ -1080,6 +1077,12 @@ impl ScreenTurn {
                             .push((answer.body.len(), output::Activity::Thought(thought)));
                     }
                     say(answer, &step.content, !self.answered);
+                    if self.answered
+                        && !step.content.trim().is_empty()
+                        && !crate::utils::format::is_no_reply_only(&step.content)
+                    {
+                        answer.answered_inputs.clone_from(steered);
+                    }
                 }
                 for (index, call) in step.tool_calls.iter().enumerate() {
                     let id = format!("{}:{index}", step.step_index);
@@ -1549,9 +1552,10 @@ impl Screen {
             let expired = rests_for(REST_WAIT);
             let matched = turn.inputs.len() == prompt.steered.len();
             let complete = readable && (gone || !log.partial);
-            let terminal = if let Some(force) =
-                request.filter(|_| !turn.over || turn.stopping.is_some())
-            {
+            let answered = turn.answered && (turn.over || resting);
+            let terminal = if complete && answered && matched && turn.stopping.is_none() {
+                Some(RecordedTerminal::Stop(StopReason::EndTurn))
+            } else if let Some(force) = request.filter(|_| !turn.over || turn.stopping.is_some()) {
                 let stopped = turn
                     .stop(self, &seen, force, rests_for(POLL * 2))
                     .await?
@@ -1570,17 +1574,9 @@ impl Screen {
                     }
                 }
                 stopped
-            } else if !complete
-                || joined
-                || (observer.waits_for_commands()
-                    && turn.answered
-                    && turn.tools.iter().any(|tool| tool.task.is_some())
-                    && !gone)
-            {
+            } else if !complete || joined {
                 None
-            } else if turn.answered
-                && (turn.over && matched || !turn.over && resting && (matched || expired || gone))
-            {
+            } else if answered && !turn.over && (expired || gone) {
                 Some(RecordedTerminal::Stop(StopReason::EndTurn))
             } else if resumed && !turn.started && (gone || expired) {
                 *open = false;
