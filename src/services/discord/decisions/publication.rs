@@ -66,7 +66,13 @@ impl Audience {
     }
 }
 
-type Source = (GuildId, Option<ChannelId>, ChannelId, ChannelId);
+struct Source {
+    guild: GuildId,
+    category: Option<ChannelId>,
+    channel_id: ChannelId,
+    parent: discord::GuildChannel,
+    private_thread: Option<discord::GuildChannel>,
+}
 
 async fn target(http: &Http, request: &RequestRow) -> Result<Source, Error> {
     let source: ChannelId = request.target_channel_id.parse()?;
@@ -80,7 +86,7 @@ async fn target(http: &Http, request: &RequestRow) -> Result<Source, Error> {
         return Err(unavailable.into());
     }
     let guild = scope.guild_id;
-    let parent = match scope.kind {
+    let (parent, private_thread) = match scope.kind {
         discord::ChannelType::PublicThread
         | discord::ChannelType::PrivateThread
         | discord::ChannelType::NewsThread => {
@@ -95,9 +101,10 @@ async fn target(http: &Http, request: &RequestRow) -> Result<Source, Error> {
             if actual.id != parent {
                 return Err(unavailable.into());
             }
-            actual
+            let private = (scope.kind == discord::ChannelType::PrivateThread).then_some(scope);
+            (actual, private)
         }
-        _ if logical == source => scope,
+        _ if logical == source => (scope, None),
         _ => return Err(unavailable.into()),
     };
     if parent.guild_id != guild
@@ -108,7 +115,13 @@ async fn target(http: &Http, request: &RequestRow) -> Result<Source, Error> {
     {
         return Err(unavailable.into());
     }
-    Ok((guild, parent.parent_id, source, parent.id))
+    Ok(Source {
+        guild,
+        category: parent.parent_id,
+        channel_id: source,
+        parent,
+        private_thread,
+    })
 }
 
 fn category_is_quiet(category: Option<ChannelId>, quiet: &[String]) -> bool {
@@ -119,11 +132,11 @@ pub async fn can_ping(http: &Http, request: &RequestRow) -> bool {
     if request.place == "dm" || request.display.as_ref().is_some_and(|d| d.0.quiet) {
         return false;
     }
-    let Some((_, category, _, _)) = target(http, request).await.ok() else {
+    let Some(source) = target(http, request).await.ok() else {
         return false;
     };
     crate::config::snapshot()
-        .is_some_and(|c| !category_is_quiet(category, &c.discord.decisions.quiet_categories))
+        .is_some_and(|c| !category_is_quiet(source.category, &c.discord.decisions.quiet_categories))
 }
 
 fn allowed_mentions(recipient: Option<UserId>) -> discord::CreateAllowedMentions {
@@ -189,12 +202,22 @@ pub async fn publish(
         )
         .await;
     }
-    let (guild, category, source_channel, parent_channel) = target(&ctx.http, request).await?;
+    let source = target(&ctx.http, request).await?;
     let current = crate::config::snapshot().ok_or("decision config unavailable")?;
     let config = &current.discord.decisions;
-    let quiet = category_is_quiet(category, &config.quiet_categories);
+    let quiet = category_is_quiet(source.category, &config.quiet_categories);
     let command = command(bots)?;
-    let forum = resolve_publication(pool, &command, config, guild, category).await?;
+    let forum = resolve_publication(pool, &command, config, source.guild, source.category).await?;
+    if let Some(thread) = &source.private_thread {
+        decision_forums::audience::verify_private_thread(
+            &command,
+            source.guild,
+            thread,
+            &source.parent,
+            discord::ChannelId::new(forum.id),
+        )
+        .await?;
+    }
     super::ingress::remember(forum.id);
     let channel = discord::ChannelId::new(forum.id);
     let agent = requests::agent_name(Some(&current), &request.agent_id);
@@ -238,7 +261,7 @@ pub async fn publish(
             .node_name()
             .map(|n| crate::services::platform::lasting_node_name(&n))
             .unwrap_or_default();
-        let parent = (parent_channel != source_channel).then(|| parent_channel.to_string());
+        let parent = (source.parent.id != source.channel_id).then(|| source.parent.id.to_string());
         let workspace = if request.related_project {
             request.workspace_id.as_deref()
         } else {

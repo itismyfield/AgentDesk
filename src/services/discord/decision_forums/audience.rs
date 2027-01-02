@@ -4,8 +4,9 @@ use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::{
     ChannelId, ChannelType, GuildChannel, GuildId, Http, Member, PartialGuild, Permissions, RoleId,
+    UserId,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(serde::Serialize)]
 pub struct Difference {
@@ -73,12 +74,10 @@ fn routable(kind: ChannelType) -> bool {
     )
 }
 
-pub async fn inspect(
+async fn verified_guild(
     http: &Http,
     guild_id: GuildId,
-    root_id: ChannelId,
-    config: &DecisionsConfig,
-) -> Result<Report, ForumError> {
+) -> Result<(PartialGuild, UserId), ForumError> {
     let guild = admitted(http.get_guild(guild_id)).await?;
     let me = admitted(http.get_current_user()).await?.id;
     let identity = admitted(http.get_member(guild_id, me)).await?;
@@ -90,6 +89,64 @@ pub async fn inspect(
     {
         return Err(ForumError::InventoryUnavailable);
     }
+    Ok((guild, me))
+}
+
+pub async fn verify_private_thread(
+    http: &Http,
+    guild_id: GuildId,
+    thread: &GuildChannel,
+    parent: &GuildChannel,
+    forum_id: ChannelId,
+) -> Result<(), ForumError> {
+    if thread.kind != ChannelType::PrivateThread
+        || thread.guild_id != guild_id
+        || parent.guild_id != guild_id
+        || thread.parent_id != Some(parent.id)
+        || thread.thread_metadata.as_ref().is_none_or(|m| m.locked)
+    {
+        return Err(ForumError::AudienceUnverified);
+    }
+    let (guild, me) = verified_guild(http, guild_id).await?;
+    let forum = admitted(http.get_channel(forum_id))
+        .await?
+        .guild()
+        .ok_or(ForumError::AudienceUnverified)?;
+    if forum.id != forum_id || forum.guild_id != guild_id || forum.kind != ChannelType::Forum {
+        return Err(ForumError::AudienceUnverified);
+    }
+    let users = members(http, &guild).await?;
+    if !users.contains_key(&me.get()) {
+        return Err(ForumError::AudienceUnverified);
+    }
+    let mut participants = BTreeSet::new();
+    for member in admitted(http.get_channel_thread_members(thread.id)).await? {
+        if member.id != thread.id || !users.contains_key(&member.user_id.get()) {
+            return Err(ForumError::AudienceUnverified);
+        }
+        participants.insert(member.user_id);
+    }
+    for member in users.values() {
+        if access(&guild, &forum, member) & 1 == 0 {
+            continue;
+        }
+        let on_parent = guild.user_permissions_in(parent, member);
+        if !on_parent.view_channel()
+            || (!participants.contains(&member.user.id) && !on_parent.manage_threads())
+        {
+            return Err(ForumError::AudienceUnverified);
+        }
+    }
+    Ok(())
+}
+
+pub async fn inspect(
+    http: &Http,
+    guild_id: GuildId,
+    root_id: ChannelId,
+    config: &DecisionsConfig,
+) -> Result<Report, ForumError> {
+    let (guild, me) = verified_guild(http, guild_id).await?;
     let inventory = admitted(http.get_channels(guild_id)).await?;
     let mut channels = BTreeMap::new();
     for chan in inventory {

@@ -61,6 +61,17 @@ pub async fn store_key(
     forum_name: &str,
     state: &ForumState,
 ) -> Result<(), sqlx::Error> {
+    store_key_preserving(pool, guild_id, key, forum_name, state, (&[], &[])).await
+}
+
+pub async fn store_key_preserving(
+    pool: &PgPool,
+    guild_id: u64,
+    key: &str,
+    forum_name: &str,
+    state: &ForumState,
+    preserve: (&[String], &[String]),
+) -> Result<(), sqlx::Error> {
     let (state, forum_id, error) = match state {
         ForumState::Ready(id) => ("ready", Some(id.as_str()), None),
         ForumState::CreateMayHaveSent => ("create_may_have_sent", None, None),
@@ -107,5 +118,23 @@ pub async fn store_key(
     .bind(error)
     .execute(&mut *tx)
     .await?;
+    if !preserve.0.is_empty() {
+        sqlx::query(
+            "INSERT INTO decision_forums (guild_id, category_id, forum_name, state, forum_id)
+             SELECT $1, '@old:' || f.id, f.name, 'ready', f.id
+             FROM unnest($2::text[], $3::text[]) AS f(id, name)
+             WHERE EXISTS (
+                 SELECT 1 FROM decision_publications p
+                 WHERE p.place = 'forum' AND p.forum_id = f.id
+             )
+               AND NOT EXISTS (SELECT 1 FROM decision_forums d WHERE d.forum_id = f.id)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&guild_id)
+        .bind(preserve.0)
+        .bind(preserve.1)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await
 }

@@ -74,13 +74,21 @@ async fn register(
     category: Option<serenity::ChannelId>,
     forum: &serenity::GuildChannel,
     created: bool,
+    preserve: Option<&[serenity::GuildChannel]>,
 ) -> Result<ResolvedForum, ForumError> {
-    store::store_key(
+    let (ids, names): (Vec<_>, Vec<_>) = preserve
+        .into_iter()
+        .flatten()
+        .filter(|c| c.guild_id == guild && c.kind == serenity::ChannelType::Forum)
+        .map(|c| (c.id.to_string(), c.name.clone()))
+        .unzip();
+    store::store_key_preserving(
         pool,
         guild.get(),
         &key(category),
         &forum.name,
         &ForumState::Ready(forum.id.to_string()),
+        (&ids, &names),
     )
     .await?;
     Ok(resolved(forum, created))
@@ -109,7 +117,16 @@ async fn resolve_locked(
             return Err(ForumError::OverrideInvalid(raw.clone()));
         }
         let forum = verified(http, guild, category, raw).await?;
-        return register(pool, guild, category, &forum, false).await;
+        let preserve = if category.is_none()
+            && store::load_key(pool, guild.get(), &key)
+                .await?
+                .is_none_or(|row| row.state != ForumState::Ready(forum.id.to_string()))
+        {
+            Some(admitted(http.get_channels(guild)).await?)
+        } else {
+            None
+        };
+        return register(pool, guild, category, &forum, false, preserve.as_deref()).await;
     }
     let row = store::load_key(pool, guild.get(), &key).await?;
     let mut pending_name = None;
@@ -126,9 +143,9 @@ async fn resolve_locked(
         }
     }
     let name = pending_name.as_deref().unwrap_or(name);
-    let found: Vec<_> = admitted(http.get_channels(guild))
-        .await?
-        .into_iter()
+    let channels = admitted(http.get_channels(guild)).await?;
+    let found: Vec<_> = channels
+        .iter()
         .filter(|channel| {
             channel.guild_id == guild
                 && channel.kind == serenity::ChannelType::Forum
@@ -136,10 +153,11 @@ async fn resolve_locked(
                 && channel.name == name
         })
         .collect();
+    let preserve = category.is_none().then_some(channels.as_slice());
     match found.as_slice() {
         [forum] => {
             usable(forum)?;
-            return register(pool, guild, category, forum, false).await;
+            return register(pool, guild, category, forum, false, preserve).await;
         }
         [] => {}
         many => return Err(ForumError::Ambiguous(many.len(), name.to_string())),
@@ -182,7 +200,7 @@ async fn resolve_locked(
                 return Err(ForumError::CreateUnknown);
             }
             usable(&forum)?;
-            register(pool, guild, category, &forum, true).await
+            register(pool, guild, category, &forum, true, preserve).await
         }
         Err(error) if matches!(status(&error), Some(400 | 401 | 403)) => {
             let reason = error.to_string();
