@@ -245,6 +245,12 @@ fn named_effort<'a>(provider: &ProviderKind, model: &'a str) -> Option<&'a str> 
         .flatten()
 }
 
+fn model_without_effort<'a>(provider: &ProviderKind, model: &'a str) -> &'a str {
+    named_effort(provider, model)
+        .and_then(|level| model.strip_suffix(level)?.strip_suffix('-'))
+        .unwrap_or(model)
+}
+
 fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
     let Ok(entry) = provider.descriptor() else {
         return false;
@@ -254,9 +260,7 @@ fn in_auto_tier(provider: &ProviderKind, tier: AutoTier, model: &str) -> bool {
         AutoTier::Highest => entry.model_tiers.highest,
     };
     let listed = |part: &str| families.iter().any(|name| part.eq_ignore_ascii_case(name));
-    let base = named_effort(provider, model)
-        .and_then(|level| model.strip_suffix(level)?.strip_suffix('-'))
-        .unwrap_or(model);
+    let base = model_without_effort(provider, model);
     let base = base.strip_suffix("[1m]").unwrap_or(base);
     if listed(base) {
         return true;

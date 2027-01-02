@@ -490,6 +490,12 @@ fn coding_gemini_uses_neon_for_easy_work_and_carbon_for_hard_work() {
             Some(expected)
         );
     }
+    let mut mixed = offers(&provider, &["gemini-4-carbon"], &["low"]);
+    mixed.extend(offers(&provider, &["gemini-4-carbon-high"], &["high"]));
+    assert_eq!(
+        selection(&provider, "ch-work", "상", &mixed).as_deref(),
+        Some("gemini-4-carbon-high high")
+    );
     let retired = offers(
         &provider,
         &[

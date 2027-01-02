@@ -1,6 +1,6 @@
 use super::{
     AUTO_DIFFICULTIES, AUTO_USUAL_DIFFICULTY, AutoTier, auto_models, effort, effort_capability,
-    in_auto_tier, named_effort,
+    in_auto_tier, model_without_effort, named_effort,
 };
 pub use crate::db::agents::ConversationRoute;
 use crate::db::agents::{self, AutoPlan, ChannelAssignment};
@@ -181,16 +181,11 @@ fn model_for(
         .iter()
         .filter(|[_, model, _]| in_auto_tier(provider, tier, model))
         .min_by_key(|[_, model, _]| newest(model))?;
-    let family = |model: &str| {
-        named_effort(provider, model)
-            .and_then(|level| model.strip_suffix(level))
-            .unwrap_or(model)
-            .to_owned()
-    };
+    let family = model_without_effort(provider, lead);
     let rank = |level: &str| effort::LEVELS.iter().position(|known| *known == level);
     let wanted = strength.and_then(rank).unwrap_or(effort::LEVELS.len());
     rows.iter()
-        .filter(|[_, model, _]| family(model) == family(lead))
+        .filter(|[_, model, _]| model_without_effort(provider, model) == family)
         .min_by_key(|[_, _, level]| rank(level).unwrap_or(0).abs_diff(wanted))
         .cloned()
 }
