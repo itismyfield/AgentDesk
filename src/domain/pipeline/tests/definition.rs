@@ -69,6 +69,27 @@ fn a_broken_definition_is_refused_at_its_place() {
         let found = patched(&flow, &stage, patch.clone());
         assert_eq!(found.first(), Some(&(at, code)), "{flow} {stage} {patch}");
     }
+    let mut source = yaml(FLOWS[0].2);
+    for by in source["roles"]["verifier"].as_array_mut().unwrap() {
+        merge(by, json!({"model": "chosen", "effort": "high"}));
+    }
+    let found = refusals(&source, "agentdesk");
+    assert_eq!(found.len(), 3);
+    for (index, by) in found.iter().enumerate() {
+        assert_eq!(by.at, format!("roles.verifier[{index}]"));
+        assert_eq!(by.code, "model_needs_code_stage");
+        assert!(
+            by.detail
+                .contains("커밋을 내거나 검사하는 단계를 맡지 않으니")
+        );
+    }
+    let mut stages = source["stages"].as_array_mut().unwrap().iter_mut();
+    let verify = stages.find(|by| by["id"] == "verify").unwrap();
+    merge(
+        verify,
+        json!({"judges": "merge", "needs": ["land"], "on_fail": {"not_deployed": null}}),
+    );
+    assert_eq!(problems(&source, "agentdesk"), []);
     assert_eq!(
         patched("code", "implement", json!({"resource": "land"})),
         []
