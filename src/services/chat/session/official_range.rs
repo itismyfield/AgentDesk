@@ -201,8 +201,8 @@ pub async fn conversation(selected: Selected, channel: u64) -> Option<String> {
 #[cfg(unix)]
 pub async fn bound_conversation(target: &Target, channel: u64) -> Option<String> {
     let moved = switch_resume(channel).map(|moved| moved.native_session);
-    let agy = target.record.owner.provider == ProviderKind::Antigravity.as_str();
-    if target.live() && !target.record.is_recorded() && !agy {
+    let stream_only = ProviderKind::stream_only_canonical_id(&target.record.owner.provider);
+    if target.live() && !target.record.is_recorded() && !stream_only {
         let (provider, nonce) = (
             &target.record.owner.provider,
             &target.record.execution_nonce,

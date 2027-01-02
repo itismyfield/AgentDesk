@@ -40,11 +40,35 @@ async fn stop_alias_matches_the_stop_owner_failure_reply() {
 
 #[test]
 fn discovered_agy_skill_remains_an_ordinary_slash_input() {
-    for (args, expected) in [("", "/demo"), ("user text", "/demo user text")] {
-        assert_eq!(
-            build_provider_skill_prompt(&ProviderKind::Antigravity, "demo", args).unwrap(),
-            expected
-        );
+    for (provider, no_args, with_args) in [
+        (
+            ProviderKind::Claude,
+            "Execute the skill `/demo` now. Use the Skill tool with skill=\"demo\". Read files under `references/` only if the skill points to them or you need extra detail.",
+            "Execute the skill `/demo` with arguments: user text\nUse the Skill tool with skill=\"demo\", args=\"user text\". Read files under `references/` only if the skill points to them or you need extra detail.",
+        ),
+        (
+            ProviderKind::Codex,
+            "Use the local Codex skill `/demo` now. Load its `SKILL.md` first, follow it exactly, and read files under `references/` only when the skill points to them or you need them.",
+            "Use the local Codex skill `/demo` now with this user request: user text\nLoad its `SKILL.md` first, adapt it to the request, and read files under `references/` only when the skill points to them or you need them.",
+        ),
+        (ProviderKind::Antigravity, "/demo", "/demo user text"),
+    ] {
+        for (args, expected) in [("", no_args), ("user text", with_args)] {
+            assert_eq!(
+                build_provider_skill_prompt(&provider, "demo", args).unwrap(),
+                expected
+            );
+        }
+    }
+    for name in ["claude", "codex", "antigravity", "unknown"] {
+        for args in ["", "user text"] {
+            assert_eq!(
+                build_provider_skill_prompt(&ProviderKind::Unsupported(name.into()), "demo", args),
+                Err(format!(
+                    "{name}이 설치되어 있지 않아 스킬을 실행할 수 없어요."
+                ))
+            );
+        }
     }
 }
 
