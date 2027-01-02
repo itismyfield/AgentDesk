@@ -167,21 +167,24 @@ fn fixture_with_debt(
     (harness, source, fresh_piece.unwrap())
 }
 
-fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
+fn linked_spools(source_count: usize, bodies: &[String], fork: bool) -> Harness {
     let harness = Harness::new();
     let mut store = harness.channel();
     let mut rotation = Rotation::default();
     let mut log = Vec::new();
-    let chain_len = source_count / 2;
+    let chain_len = source_count.div_ceil(2);
     let mut old = None;
     for index in 0..source_count {
         let (chain, depth) = (index / chain_len, index % chain_len);
         let rank = depth * 2 + chain;
         let range = rank * bodies.len() / source_count..(rank + 1) * bodies.len() / source_count;
-        let raw: Vec<_> = bodies[range]
-            .iter()
-            .flat_map(|body| row(body, body))
-            .collect();
+        let mut raw = if fork && index == 1 {
+            row(&bodies[0], &bodies[0])
+        } else {
+            Vec::new()
+        };
+        let inherited = raw.len() as u64;
+        raw.extend(bodies[range].iter().flat_map(|body| row(body, body)));
         let session = format!("replay-{index}");
         let path = harness._runtime.path().join(format!("{session}.jsonl"));
         std::fs::write(&path, raw).unwrap();
@@ -196,6 +199,7 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
         let mut event: p5::BindingEvent = serde_json::from_slice(&startup(source.clone())).unwrap();
         event.seq = index as u64 + 1;
         event.tmux_session = format!("replay-chain-{chain}");
+        let mut parent = None;
         if depth > 0 {
             let (old_source, through) = old.take().unwrap();
             rotation.successors.insert(
@@ -209,8 +213,13 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
                     replaced_by: None,
                 },
             );
+            if inherited == 0 {
+                event.cause = p5::BindingCause::Clear;
+            } else {
+                parent = Some(old_source.clone());
+                event.cause = p5::BindingCause::Fork;
+            }
             event.old = Some(old_source);
-            event.cause = p5::BindingCause::Clear;
         }
         old = Some((source.clone(), batch.captured_through));
         rotation.links.insert(
@@ -218,9 +227,9 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
             SourceLink {
                 source,
                 seq: event.seq,
-                parent: None,
+                parent,
                 committed_at: event.committed_at,
-                boundary: Boundary::Owed { from: 0 },
+                boundary: Boundary::Owed { from: inherited },
                 hot_candidate: None,
             },
         );
@@ -235,6 +244,13 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
 }
 
 fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
+    replay_linked_with_native(harness, false)
+}
+
+fn replay_linked_with_native(
+    harness: &Harness,
+    native: bool,
+) -> (VecDeque<Derived>, usize, boot::Event) {
     let mut writer = harness.writer();
     let ledger = writer.store().ledger();
     let provider = ShadowProvider::Claude;
@@ -245,7 +261,7 @@ fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
     });
     p5::set_test_root(Some(harness._runtime.path()));
     let log = Arc::new(ChannelBindingLog::new(CHANNEL, provider));
-    let mut sources = Sources::new(CHANNEL, provider, log).with_native_inputs(false);
+    let mut sources = Sources::new(CHANNEL, provider, log).with_native_inputs(native);
     let mut owed = VecDeque::new();
     boot::capture();
     let result = sources.resume(&mut writer, &mut deriver, &mut owed);
@@ -412,7 +428,7 @@ async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
 
 async fn check_linked_replay(sources: usize, count: usize, prefix: usize) -> Vec<String> {
     let bodies: Vec<_> = (0..count).map(|i| format!("body {i:03}")).collect();
-    let harness = linked_spools(sources, &bodies);
+    let harness = linked_spools(sources, &bodies, false);
     harness.gate.acquired();
     let (mut expected, _, _) = replay_linked(&harness);
     assert_eq!(expected.len(), count + sources);
@@ -483,6 +499,237 @@ fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
         Ok(())
     })
     .unwrap_or_else(|error| panic!("seed=8803 {error}"));
+}
+
+#[tokio::test]
+async fn stale_replay_proofs_backfill_across_twenty_five_sources_without_replaying_settled_history()
+{
+    use std::collections::BTreeMap;
+
+    const SOURCES: usize = 25;
+    const DEBT: usize = 2;
+    for history_per_source in [4, 40] {
+        let total = SOURCES * history_per_source;
+        let mut bodies: Vec<_> = (0..total).map(|i| format!("body {i:04}")).collect();
+        bodies[total - history_per_source] = "a".repeat(2500);
+        let mut expected_debt = Vec::new();
+        let harness = linked_spools(SOURCES, &bodies, true);
+        let mut store = harness.channel();
+        let rotation = store.rotation().unwrap();
+        let (mut entries, mut serial) = (Vec::new(), 0u64);
+        let mut cursors: Vec<_> = store.cursors().cloned().collect();
+        let rank = |source: &SourceId| {
+            let index: usize = source
+                .session_id
+                .strip_prefix("replay-")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let chain_len = SOURCES.div_ceil(2);
+            (index % chain_len) * 2 + index / chain_len
+        };
+        cursors.sort_by_key(|cursor| rank(&cursor.source));
+        assert_eq!(cursors.len(), SOURCES);
+        for cursor in &cursors {
+            let start = rank(&cursor.source) * history_per_source;
+            let link = rotation.link(&cursor.source).unwrap();
+            let Boundary::Owed { from } = link.boundary else {
+                panic!("expected bound fork")
+            };
+            let mut through = from;
+            let records: Vec<_> = bodies[start..start + history_per_source]
+                .iter()
+                .map(|body| {
+                    let offset = through;
+                    through += row(body, body).len() as u64;
+                    (body, offset..through)
+                })
+                .collect();
+            assert_eq!(through, cursor.captured_through);
+            let last_source = start + records.len() == total;
+            let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            let mut holes = Vec::new();
+            let mut settled = Vec::new();
+            for (index, (body, range)) in records.iter().enumerate() {
+                let line = row(body, body);
+                let record = CapturedRecord {
+                    start: range.start,
+                    end: range.end,
+                    line: line[..line.len() - 1].to_vec(),
+                };
+                for item in deriver.derive(&record) {
+                    let Derived::Piece(piece) = item else {
+                        panic!("expected seeded body")
+                    };
+                    if last_source
+                        && ((index == 0 && piece.index == 1) || index + 1 == records.len())
+                    {
+                        holes.push(range.clone());
+                        expected_debt.push(piece.payload);
+                    } else {
+                        settled.push((piece, range.clone()));
+                    }
+                }
+            }
+            let settled_count = settled.len();
+            for (index, (piece, range)) in settled.into_iter().enumerate() {
+                let mut coord = settled_coord_for_test(cursor.source.clone(), range);
+                if index + 1 == settled_count {
+                    let seq = rotation.link(&cursor.source).unwrap().seq;
+                    let open_holes = certify_settled_coord_for_test(
+                        &mut store,
+                        &mut coord,
+                        (seq, from, if start == 0 { 4 } else { 0 }),
+                        &holes,
+                    );
+                    assert_eq!(open_holes, holes.len());
+                }
+                entries.push(LedgerEntry::Prepared {
+                    tool_card_members: Vec::new(),
+                    reply_to: None,
+                    summary: None,
+                    notice_origin: None,
+                    serial,
+                    unit_key: piece.unit_key,
+                    piece_index: piece.index,
+                    payload: piece.payload.clone(),
+                    anchor_id: if serial == 0 { 100 } else { 999 + serial },
+                    epoch: 1,
+                    nonce: None,
+                    local_retry: None,
+                });
+                let message = harness.port.say(BOT, &piece.payload);
+                entries.push(LedgerEntry::Posted {
+                    serial,
+                    msg_id: message.id,
+                    tool_card_members: Vec::new(),
+                    confirmation: None,
+                    settled_coord: Some(coord),
+                });
+                serial += 1;
+            }
+        }
+        drop(store);
+        let mut output = BufWriter::new(std::fs::File::create(ledger_path(&harness)).unwrap());
+        for entry in entries {
+            writeln!(
+                output,
+                "{}",
+                serde_json::json!({"at": Utc::now(), "entry": entry})
+            )
+            .unwrap();
+        }
+        output.flush().unwrap();
+        output.get_ref().sync_all().unwrap();
+        drop(output);
+        let mut store = harness.channel();
+        assert_eq!(store.ledger().violation(), None);
+        for cursor in &cursors {
+            store.set_retired(&cursor.source, true).unwrap();
+            let doc = harness._runtime.path().join(format!(
+                "o_store/{CHANNEL}/cursor/{}.json",
+                source_key(&cursor.source)
+            ));
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(doc).unwrap()).unwrap();
+            assert_eq!(
+                doc["settled_replay"]["projection"],
+                if rank(&cursor.source) == 0 { 4 } else { 0 }
+            );
+            assert_eq!(
+                doc["settled_replay"]["captured_through"],
+                cursor.captured_through
+            );
+        }
+        drop(store);
+        let changed = harness._runtime.path().join(format!(
+            "o_store/{CHANNEL}/spool/{}-{:020}.seg",
+            source_key(&cursors[0].source),
+            0
+        ));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(changed)
+            .unwrap();
+        let old = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(old - std::time::Duration::from_secs(5))
+            .unwrap();
+        drop(file);
+        let scanned = harness.recover_boot_segments(ShadowProvider::Claude);
+        assert_eq!(
+            (
+                scanned.verified,
+                scanned.scanned,
+                scanned.no_proof_sources,
+                scanned.manifest_mismatch_sources,
+                scanned.spool_records
+            ),
+            (24, 1, 0, 1, history_per_source as u64)
+        );
+
+        let (cold, _, event) = replay_linked_with_native(&harness, true);
+        assert_eq!(event.details.records, total as u64 + 1);
+        let costs = event.details.resume_replay.unwrap();
+        assert_eq!(
+            costs.replay_branches,
+            BTreeMap::from([
+                ("descendant_needs_history", (1, history_per_source as u64)),
+                (
+                    "incompatible_proof",
+                    (SOURCES - 1, (total - history_per_source) as u64 + 1)
+                ),
+            ])
+        );
+        assert_eq!(
+            costs.backfill_branches,
+            BTreeMap::from([("saved", SOURCES)])
+        );
+        let scanned = harness.recover_boot_segments(ShadowProvider::Claude);
+        assert_eq!(
+            (
+                scanned.verified,
+                scanned.scanned,
+                scanned.no_proof_sources,
+                scanned.manifest_mismatch_sources,
+                scanned.spool_records
+            ),
+            (25, 0, 0, 0, 0)
+        );
+        let (warm, _, event) = replay_linked_with_native(&harness, true);
+        assert_eq!(warm, cold);
+        assert_eq!(event.details.records, DEBT as u64);
+        let costs = event.details.resume_replay.unwrap();
+        assert_eq!(
+            costs.replay_branches,
+            BTreeMap::from([
+                ("proof_tail", (1, DEBT as u64)),
+                ("retired_proof", (SOURCES - 1, 0)),
+            ])
+        );
+        assert_eq!(
+            costs.backfill_branches,
+            BTreeMap::from([("partial_proof", 1), ("retired_proof", SOURCES - 1)])
+        );
+        assert_eq!(harness.recovered_spool_records(), 0);
+        assert!(
+            warm.iter()
+                .filter_map(|item| match item {
+                    Derived::Piece(piece) => Some(piece.payload.as_str()),
+                    _ => None,
+                })
+                .eq(expected_debt.iter().map(String::as_str))
+        );
+        assert_eq!(expected_debt.len(), DEBT);
+        harness.gate.acquired();
+        let mut writer = harness.writer();
+        for item in warm {
+            assert_eq!(writer.deliver(&item).await, Step::Done);
+        }
+        drop(writer);
+        assert_eq!(harness.port.posts(), expected_debt);
+        assert!(replay_linked_with_native(&harness, true).0.is_empty());
+        assert_eq!(harness.port.posts(), expected_debt);
+    }
 }
 
 #[tokio::test]

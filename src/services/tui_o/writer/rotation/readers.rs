@@ -6,6 +6,18 @@ mod missing_park;
 
 const PARK_LOG_TARGET: &str = module_path!();
 
+impl ResumeReplay {
+    fn replay_branch(&mut self, reason: &'static str, records: u64) {
+        let entry = self.costs.replay_branches.entry(reason).or_default();
+        entry.0 += 1;
+        entry.1 += records;
+    }
+
+    fn backfill_branch(&mut self, reason: &'static str, sources: usize) {
+        *self.costs.backfill_branches.entry(reason).or_default() += sources;
+    }
+}
+
 impl<B: BindingEvents> Sources<B> {
     #[cfg(any(test, feature = "test-support"))]
     pub fn resume<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
@@ -62,10 +74,14 @@ impl<B: BindingEvents> Sources<B> {
         let mut replay = ResumeReplay::new();
         self.replay_cursor(store, deriver, owed, source, &mut replay, None)?;
         owed.finish_replay(store.ledger());
+        let before = replay.backfill.len();
         replay
             .backfill
             .retain(|candidate| candidate.holes.is_empty());
-        self.backfill_replayed(store, deriver, replay.backfill)
+        if before != replay.backfill.len() {
+            replay.backfill_branch("fork_with_holes", before - replay.backfill.len());
+        }
+        self.backfill_replayed(store, deriver, &mut replay)
     }
 
     async fn resume_readers<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
@@ -199,7 +215,11 @@ impl<B: BindingEvents> Sources<B> {
                 .then(|| self.settled_parked_replay(&cursor, &key))
                 .flatten()
             {
-                Some(captured) => captured,
+                Some(captured) => {
+                    replay.replay_branch("parked_proof", 0);
+                    replay.backfill_branch("parked_proof", 1);
+                    captured
+                }
                 None => {
                     self.replay_cursor(writer.store(), deriver, owed, source, replay, bindings)?
                 }
@@ -345,11 +365,7 @@ impl<B: BindingEvents> Sources<B> {
         self.reconcile_boundary_pending(writer, deriver, owed, true)
             .await?;
         self.replayed = owed.finish_replay(writer.store().ledger());
-        self.backfill_replayed(
-            writer.store(),
-            deriver,
-            std::mem::take(&mut replay.backfill),
-        )?;
+        self.backfill_replayed(writer.store(), deriver, replay)?;
         #[cfg(any(test, feature = "test-support"))]
         {
             self.replayed.order_links_checked = _order_work.links_checked;
