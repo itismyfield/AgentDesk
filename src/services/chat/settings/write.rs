@@ -17,28 +17,6 @@ fn capture_file_snapshot(path: &Path) -> std::io::Result<FileSnapshot> {
     }
 }
 
-fn temp_write_path(path: &Path) -> PathBuf {
-    let file_name = path
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "settings.tmp".to_string());
-    path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()))
-}
-
-fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temp_path = temp_write_path(path);
-    let result =
-        crate::utils::secret_file::write_secret_file_preserving_parent_mode(&temp_path, bytes)
-            .and_then(|()| fs::rename(&temp_path, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    result
-}
-
 fn restore_file_snapshot(path: &Path, snapshot: &FileSnapshot) -> std::io::Result<()> {
     match snapshot {
         FileSnapshot::Missing | FileSnapshot::NotFile => match fs::metadata(path) {
@@ -47,7 +25,7 @@ fn restore_file_snapshot(path: &Path, snapshot: &FileSnapshot) -> std::io::Resul
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err),
         },
-        FileSnapshot::Bytes(bytes) => write_bytes_atomically(path, bytes),
+        FileSnapshot::Bytes(bytes) => crate::utils::secret_file::publish_private(path, bytes),
     }
 }
 
@@ -177,7 +155,7 @@ fn persist_bot_auth_to_yaml_checked(
 
     let rendered = patch_bot_settings_yaml(&original, config, &bot_name, owner_id_to_set, settings)
         .map_err(|err| config_io_error(&path, err))?;
-    write_bytes_atomically(&path, rendered.as_bytes())?;
+    crate::utils::secret_file::publish_private(&path, rendered.as_bytes())?;
     Ok(true)
 }
 
@@ -235,7 +213,7 @@ fn save_runtime_bot_settings_checked(
         return restore_file_snapshot(path, &FileSnapshot::Missing);
     }
     let rendered = serde_json::to_vec_pretty(&obj).map_err(|err| config_io_error(path, err))?;
-    write_bytes_atomically(path, &rendered)
+    crate::utils::secret_file::publish_private(path, &rendered)
 }
 
 fn try_save_bot_settings(

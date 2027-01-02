@@ -39,7 +39,7 @@ pub struct Published;
 #[derive(Debug)]
 pub struct PreparedWrite<'a> {
     target: &'a Path,
-    file: fs::File,
+    file: Option<fs::File>,
     temp: UnpublishedTemp,
 }
 
@@ -70,28 +70,37 @@ impl Drop for UnpublishedTemp {
     }
 }
 
-pub fn prepare<'a>(path: &'a Path, data: &str) -> Result<PreparedWrite<'a>, NotPublished> {
-    prepare_file(path, data, None)
+pub fn prepare<'a>(
+    path: &'a Path,
+    data: impl AsRef<[u8]>,
+) -> Result<PreparedWrite<'a>, NotPublished> {
+    prepare_file(path, data.as_ref(), None)
 }
 
 pub(crate) fn prepare_with_permissions<'a>(
     path: &'a Path,
-    data: &str,
+    data: impl AsRef<[u8]>,
     permissions: fs::Permissions,
 ) -> Result<PreparedWrite<'a>, NotPublished> {
-    prepare_file(path, data, Some(permissions))
+    prepare_file(path, data.as_ref(), Some(permissions))
 }
 
-fn create_temp(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
+fn create_temp(path: &Path, permissions: Option<&fs::Permissions>) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    if let Some(permissions) = permissions {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(permissions.mode() & 0o777);
+    }
+    #[cfg(not(unix))]
+    let _ = permissions;
+    options.open(path)
 }
 
 fn prepare_file<'a>(
     path: &'a Path,
-    data: &str,
+    data: &[u8],
     permissions: Option<fs::Permissions>,
 ) -> Result<PreparedWrite<'a>, NotPublished> {
     if let Some(parent) = path.parent() {
@@ -104,37 +113,40 @@ fn prepare_file<'a>(
     let temp_path = path.with_file_name(format!(".{file_name}.{unique}.tmp"));
     #[cfg(test)]
     tests::inject(path, Stage::CreateTemp).map_err(|error| Stage::CreateTemp.failed(error))?;
-    let file = create_temp(&temp_path).map_err(|error| Stage::CreateTemp.failed(error))?;
+    let file = create_temp(&temp_path, permissions.as_ref())
+        .map_err(|error| Stage::CreateTemp.failed(error))?;
     let mut prepared = PreparedWrite {
         target: path,
-        file,
+        file: Some(file),
         temp: UnpublishedTemp::new(&temp_path),
     };
+    let file = prepared.file.as_mut().expect("prepared write holds file");
     if let Some(permissions) = permissions {
-        prepared
-            .file
-            .set_permissions(permissions)
+        file.set_permissions(permissions)
             .map_err(|error| Stage::CreateTemp.failed(error))?;
     }
     #[cfg(test)]
     tests::inject(path, Stage::Write).map_err(|error| Stage::Write.failed(error))?;
-    prepared
-        .file
-        .write_all(data.as_bytes())
+    file.write_all(data)
         .map_err(|error| Stage::Write.failed(error))?;
     #[cfg(test)]
     tests::inject(path, Stage::FileSync).map_err(|error| Stage::FileSync.failed(error))?;
-    prepared
-        .file
-        .sync_all()
+    file.sync_all()
         .map_err(|error| Stage::FileSync.failed(error))?;
     Ok(prepared)
 }
 
 impl PreparedWrite<'_> {
+    pub(crate) fn file(&self) -> &fs::File {
+        self.file
+            .as_ref()
+            .expect("prepared write holds open temp file before publish")
+    }
+
     pub fn publish(mut self) -> Result<Published, NotPublished> {
         #[cfg(test)]
         tests::inject(self.target, Stage::Rename).map_err(|error| Stage::Rename.failed(error))?;
+        self.file.take();
         #[cfg(any(test, feature = "test-support"))]
         rename_fault::before(self.target, &self.temp.path);
         let renamed = fs::rename(&self.temp.path, self.target);

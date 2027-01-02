@@ -2,8 +2,7 @@ pub(crate) mod child_group;
 pub use child_group::ProcessGroupProbe;
 #[cfg(unix)]
 pub use child_group::process_group_probe;
-#[cfg(unix)]
-pub(crate) use child_group::unix_process_presence;
+pub use child_group::process_presence;
 mod identity;
 #[cfg(unix)]
 use identity::pid_is_zombie;
@@ -137,33 +136,7 @@ pub fn configure_child_process_group(command: &mut Command) {
 }
 
 pub fn process_is_alive(pid: u32) -> bool {
-    if pid == 0 || i32::try_from(pid).is_err() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        unix_process_presence(pid) == ProcessGroupProbe::Live
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
-        };
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        let mut exit_code = 0u32;
-        // SAFETY: the handle is checked before use and closed exactly once.
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return GetLastError() == ERROR_ACCESS_DENIED;
-            }
-            let read = GetExitCodeProcess(handle, &mut exit_code) != 0;
-            CloseHandle(handle);
-            !read || exit_code == STILL_ACTIVE as u32
-        }
-    }
+    process_presence(pid) == ProcessGroupProbe::Live
 }
 
 #[cfg(unix)]

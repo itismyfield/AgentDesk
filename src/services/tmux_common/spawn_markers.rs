@@ -1,7 +1,6 @@
 use crate::services::session_host::{
     TmuxSourceAuthority, resolve_session_temp_path, session_temp_path, with_tmux_source_authority,
 };
-use std::io::Write;
 
 pub fn read_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
     let Some(path) = resolve_session_temp_path(tmux_session_name, "generation") else {
@@ -95,39 +94,29 @@ fn stamp_session_generation_marker_under_source_authority(
     tmux_session_name: &str,
 ) -> Option<i64> {
     let generation = crate::services::runtime_store::process_generation();
-    let path = session_temp_path(tmux_session_name, "generation");
-    let tmp_path = format!(
-        "{path}.tmp.{}.{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    );
+    let path = std::path::PathBuf::from(session_temp_path(tmux_session_name, "generation"));
     let previous_mtime_ns = read_generation_file_mtime_ns(tmux_session_name);
 
     let stamp = || -> std::io::Result<i64> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(generation.to_string().as_bytes())?;
-        let mut modified_ns = generation_marker_mtime_ns(&file)?;
+        let prepared = crate::domain::atomic_write::prepare(&path, generation.to_string())
+            .map_err(|failure| failure.error)?;
+        let mut modified_ns = generation_marker_mtime_ns(prepared.file())?;
         if previous_mtime_ns != 0 && modified_ns <= previous_mtime_ns {
             modified_ns = bump_generation_mtime_past_previous(
-                &file,
+                prepared.file(),
                 previous_mtime_ns,
                 modified_ns,
                 tmux_session_name,
             );
         }
-        drop(file);
         authority.invalidate();
-        std::fs::rename(&tmp_path, &path)?;
+        prepared.publish().map_err(|failure| failure.error)?;
         Ok(modified_ns)
     };
 
     match stamp() {
         Ok(modified_ns) => Some(modified_ns),
         Err(error) => {
-            let _ = std::fs::remove_file(&tmp_path);
             tracing::warn!("failed to stamp generation marker for {tmux_session_name}: {error}");
             None
         }
@@ -167,20 +156,20 @@ fn write_spawn_nonce_value(
     tmux_session_name: &str,
     nonce: String,
 ) -> std::io::Result<String> {
-    let path = session_temp_path(tmux_session_name, SPAWN_NONCE_SUFFIX);
-    let tmp_path = format!("{path}.tmp.{}", std::process::id());
+    let path = std::path::PathBuf::from(session_temp_path(tmux_session_name, SPAWN_NONCE_SUFFIX));
 
     let changed = std::fs::read(&path).ok().as_deref() != Some(nonce.as_bytes());
     let write_then_rename = || -> std::io::Result<()> {
-        std::fs::write(&tmp_path, nonce.as_bytes())?;
+        let prepared =
+            crate::domain::atomic_write::prepare(&path, &nonce).map_err(|failure| failure.error)?;
         if changed {
             authority.invalidate();
         }
-        std::fs::rename(&tmp_path, &path)
+        prepared.publish().map_err(|failure| failure.error)?;
+        Ok(())
     };
 
     if let Err(e) = write_then_rename() {
-        let _ = std::fs::remove_file(&tmp_path);
         if std::fs::symlink_metadata(&path).is_ok() {
             authority.invalidate();
         }

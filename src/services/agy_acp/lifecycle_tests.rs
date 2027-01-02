@@ -28,7 +28,7 @@ pub fn eventually(cap: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 pub fn alive(pid: u32) -> bool {
-    crate::services::process::unix_process_presence(pid) == ProcessGroupProbe::Live
+    crate::services::process::process_presence(pid) == ProcessGroupProbe::Live
 }
 
 const AGENT: &str = r#"mode=$1; log=$2; echo $$ > "$log.pid"; held=; sid=sess-1
