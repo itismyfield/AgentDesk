@@ -1,1 +1,0 @@
-adk-runtime services::codex::simple_timeout_2387_tests::timeout_drain_prefers_late_result_when_child_pid_snapshot_is_none | removed | Refs #13345 기준 밖: 이미 제품에서 삭제된 execute_command_simple_with_timeout_worker의 시험 전용 복제만 검증하던 시험을 제거한다. 실제 제품 경계(SimpleExecution::run -> execute_command_simple_cancellable -> run_simple_cancellable_command)는 provider_conformance_invariant_tests가 검증한다.
