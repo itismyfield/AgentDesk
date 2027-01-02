@@ -126,7 +126,7 @@ macro_rules! listed {
                          WHEN i.status IN ('draft','done','cancelled','failed') THEN i.status
                          WHEN a.request_id IS NOT NULL THEN 'approval'
                          WHEN i.hold_reason IS NOT NULL THEN CASE i.hold_condition->>'kind'
-                             WHEN 'item_released' THEN 'needs' WHEN 'deployment' THEN 'deploy'
+                             WHEN 'item_released' THEN 'needs' WHEN 'issue_closed' THEN 'needs' WHEN 'deployment' THEN 'deploy'
                              WHEN 'decision' THEN 'approval' ELSE 'hold' END
                          WHEN w.waiting->>'reason' = 'agent_question' THEN 'review'
                          WHEN c.reason = 'agent_runs_full' THEN 'seat'
@@ -263,7 +263,9 @@ macro_rules! listed {
                      WHEN a.request_id IS NOT NULL THEN jsonb_build_object(
                          'reason', 'approval', 'text', a.text, 'decision_request_id', a.request_id)
                      WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
-                         'reason', i.hold_reason, 'text', concat_ws(' · ', CASE WHEN i.hold_condition->>'pending'='true' THEN '승인 대기' END, i.hold_text,
+                         'reason', i.hold_reason, 'text', concat_ws(' · ',
+                            CASE WHEN i.hold_condition->>'kind'='issue_closed' THEN (i.hold_condition->>'repo') || '#' || (i.hold_condition->>'issue_number') END,
+                            CASE WHEN i.hold_condition->>'pending'='true' THEN '승인 대기' END, i.hold_text,
                             i.hold_condition->>'why', to_char((i.hold_condition->>'at')::timestamptz
                               AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"')), 'condition', i.hold_condition)
                      ELSE (SELECT jsonb_build_object('reason', 'agent_question',
