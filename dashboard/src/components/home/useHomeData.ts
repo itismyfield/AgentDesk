@@ -270,8 +270,9 @@ export function useAgentTurns(ids: string[]): Map<string, HomeTurn> {
     wanted.current = next;
     for (const [session, { agentId }] of tools.current) if (!next.includes(agentId)) tools.current.delete(session);
     setTurns((previous) => new Map([...previous].filter(([id]) => next.includes(id))));
-    for (const id of started) {
-      rereads.current.get(id)?.cancel();
+    for (const [id, pending] of rereads.current) {
+      if (next.includes(id) && !started.includes(id)) continue;
+      pending.cancel();
       rereads.current.delete(id);
     }
     read.current(started);
