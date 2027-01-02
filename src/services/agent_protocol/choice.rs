@@ -20,6 +20,7 @@ pub(crate) const CLAUDE_RM_WAIT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOU
 pub struct Requests {
     pub(crate) stopped: std::collections::HashMap<(String, Option<String>), DateTime<Utc>>,
     pub(crate) expired: std::collections::HashMap<String, DateTime<Utc>>,
+    pub(crate) calls: std::collections::HashMap<String, (String, DateTime<Utc>)>,
     pub(crate) live: std::collections::BTreeMap<u64, Pending>,
 }
 
@@ -33,7 +34,11 @@ impl Requests {
     }
 
     pub(crate) fn end(&self, id: &str) -> Option<&'static str> {
-        if self.expired.contains_key(id) {
+        if self.expired.contains_key(id)
+            || self.calls.get(id).is_some_and(|(call, started)| {
+                self.expired.get(call).is_some_and(|at| at >= started)
+            })
+        {
             return Some("expired");
         }
         let stopped = self.stopped.contains_key(&(id.to_owned(), None));
@@ -60,6 +65,7 @@ pub fn stop_pending(nonce: &str, at: DateTime<Utc>, agent: Option<&Value>) -> bo
     CHOICE_REQUESTS.send_modify(|requests| {
         let before = Utc::now() - chrono::Duration::days(1);
         requests.stopped.retain(|_, end| *end > before);
+        requests.calls.retain(|_, (_, started)| *started > before);
         let mut mark = |owner: &str, id: &Value| {
             let who = (owner.to_owned(), id.as_str().map(str::to_owned));
             let end = requests.stopped.entry(who).or_insert(at);
@@ -93,8 +99,14 @@ pub(crate) fn expire_pending(nonce: &str, payload: &Value, at: DateTime<Utc>) {
     let call = permission_call(nonce, payload);
     CHOICE_REQUESTS.send_modify(|requests| {
         let before = Utc::now() - chrono::Duration::days(1);
-        let Requests { expired, live, .. } = requests;
+        let Requests {
+            expired,
+            calls,
+            live,
+            ..
+        } = requests;
         expired.retain(|_, end| *end > before);
+        calls.retain(|_, (_, started)| *started > before);
         live.retain(|_, p| {
             let ended = p.call == call && p.started <= at;
             if ended {
@@ -102,7 +114,8 @@ pub(crate) fn expire_pending(nonce: &str, payload: &Value, at: DateTime<Utc>) {
             }
             !ended
         });
-        expired.insert(call, at);
+        let end = expired.entry(call).or_insert(at);
+        *end = (*end).max(at);
     });
 }
 
