@@ -30,7 +30,8 @@ impl Definition {
         [&gate.review, &gate.check, &gate.confirm]
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>()
-            .len() == 3
+            .len()
+            == 3
             && review.role().is_some()
             && commit.is_some_and(|stage| {
                 mandatory(stage)
@@ -60,11 +61,15 @@ impl Definition {
     }
 
     pub fn screen_landing_rules(&self, rules: &LandingRules) -> bool {
-        let mut merges = self.stages.iter().filter(|stage| {
-            stage
-                .tool()
-                .is_some_and(|call| rules.tools.contains(&call.tool))
-        }).peekable();
+        let mut merges = self
+            .stages
+            .iter()
+            .filter(|stage| {
+                stage
+                    .tool()
+                    .is_some_and(|call| rules.tools.contains(&call.tool))
+            })
+            .peekable();
         if self.screen_check.is_none() {
             return !rules.screen_check || merges.peek().is_none();
         }
@@ -94,9 +99,9 @@ impl Definition {
     }
 
     pub(super) fn screen_judge(&self, stage: &Stage) -> bool {
-        self.screen_check.as_ref().is_some_and(|gate| {
-            [&gate.review, &gate.check, &gate.confirm].contains(&&stage.id)
-        })
+        self.screen_check
+            .as_ref()
+            .is_some_and(|gate| [&gate.review, &gate.check, &gate.confirm].contains(&&stage.id))
     }
 }
 
@@ -163,14 +168,20 @@ fn hex(text: &str, size: usize) -> bool {
 }
 
 fn list(value: &Value) -> Result<Vec<ScreenItem>, Refusal> {
-    let invalid = || Refusal::new("screen_check_invalid", "화면 목록의 항목과 설명을 확인해 주세요.");
+    let invalid = || {
+        Refusal::new(
+            "screen_check_invalid",
+            "화면 목록의 항목과 설명을 확인해 주세요.",
+        )
+    };
     if value.is_null() {
         return Err(Refusal::new(
             "screen_check_missing",
             "확인할 화면이 없으면 빈 목록을 적어 주세요.",
         ));
     }
-    let mut items: Vec<ScreenItem> = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    let mut items: Vec<ScreenItem> =
+        serde_json::from_value(value.clone()).map_err(|_| invalid())?;
     let known = [
         "turn-relay",
         "session-switch",
@@ -338,10 +349,15 @@ impl Case {
                 .items
                 .iter()
                 .all(|item| item.status == ObservationStatus::Passed))
-            .then_some(results)
+        .then_some(results)
     }
 
-    fn screen_source(&self, review: &Review, key: &str, omit: Option<Uuid>) -> Option<ScreenSource> {
+    fn screen_source(
+        &self,
+        review: &Review,
+        key: &str,
+        omit: Option<Uuid>,
+    ) -> Option<ScreenSource> {
         let gate = self.definition.screen_check.as_ref()?;
         let latest = |stage: &str, observe: bool| {
             self.runs
@@ -436,7 +452,10 @@ impl Case {
             .get(output)?
             .value
             .as_ref()?;
-        let head = value["head"].as_str().filter(|head| hex(head, 40))?.to_owned();
+        let head = value["head"]
+            .as_str()
+            .filter(|head| hex(head, 40))?
+            .to_owned();
         let pr = value["pr"].as_u64().filter(|pr| *pr > 0)?;
         let source = review.inherited.clone().filter(|source| {
             self.screen_source(&review, key, Some(active.id)).as_ref() == Some(source)
@@ -554,7 +573,10 @@ impl Case {
         if !request.same_results(&results)
             || !bounded(&results.repo, 200)
             || !bounded(&results.instance, 128)
-            || request.source.as_ref().is_some_and(|source| source.repo != results.repo)
+            || request
+                .source
+                .as_ref()
+                .is_some_and(|source| source.repo != results.repo)
             || report.screen_results.to_string().len() > 32 * 1024
         {
             return Err(invalid());
@@ -587,9 +609,9 @@ impl Case {
         for item in &results.items {
             let evidence = match &item.evidence {
                 Evidence::Text { text } => bounded(text, 2048),
-                Evidence::Artifact { hash } => {
-                    hash.strip_prefix("sha256:").is_some_and(|hash| hex(hash, 64))
-                }
+                Evidence::Artifact { hash } => hash
+                    .strip_prefix("sha256:")
+                    .is_some_and(|hash| hex(hash, 64)),
                 Evidence::None => item.status != ObservationStatus::Passed,
             };
             if !evidence

@@ -1100,7 +1100,12 @@ impl Definition {
             problems: Vec::new(),
         };
         check.whole();
-        check.flag(!self.valid_screen_check(), ".screen_check", "screen_gate_invalid", "화면 확인에 필요한 필수 리뷰, 시험, 확인 단계와 연결을 지정해 주세요.");
+        check.flag(
+            !self.valid_screen_check(),
+            ".screen_check",
+            "screen_gate_invalid",
+            "화면 확인에 필요한 필수 리뷰, 시험, 확인 단계와 연결을 지정해 주세요.",
+        );
         for stage in &self.stages {
             check.at = format!("stages.{}", stage.id);
             check.stage(stage);

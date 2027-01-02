@@ -508,31 +508,54 @@ where
         _ => return Err(conflict("lane_turn", "레인은 해당 턴이 끝나야 종결합니다.")),
     };
     holds_token(run, token)?;
-    if run.open() && (report.get("screen_check").is_some() || report.get("screen_results").is_some()) {
+    if run.open()
+        && (report.get("screen_check").is_some() || report.get("screen_results").is_some())
+    {
         let secret = |value: &Value| {
             let text = value.to_string();
             crate::domain::tool_summary::contains_credentials(&text)
                 || crate::utils::redact::contains_registered_secret(&text)
         };
         if secret(&report["screen_check"]) || secret(&report["screen_results"]) {
-            return Err(invalid("screen_evidence_invalid", "화면 확인 결과에 비밀값을 넣지 마세요."));
+            return Err(invalid(
+                "screen_evidence_invalid",
+                "화면 확인 결과에 비밀값을 넣지 마세요.",
+            ));
         }
         if report.get("screen_results").is_some() {
             if run.executor.tool().is_some() && !engine_submission {
-                return Err(conflict("screen_evidence_invalid", "등록된 시험 도구가 결과를 제출해야 해요."));
+                return Err(conflict(
+                    "screen_evidence_invalid",
+                    "등록된 시험 도구가 결과를 제출해야 해요.",
+                ));
             }
             if report["screen_results"]["repo"].as_str() != open.item.repo.as_deref() {
-                return Err(invalid("screen_results_mismatch", "화면 확인 저장소가 달라요."));
+                return Err(invalid(
+                    "screen_results_mismatch",
+                    "화면 확인 저장소가 달라요.",
+                ));
             }
-            let previous = run.evidence["screen_request"]["check_run"].as_str().and_then(|id| id.parse::<Uuid>().ok())
-                .and_then(|id| open.case.runs.iter().find(|old| old.id == id && old.item_uid == run.item_uid));
-            let prior = previous.map(|old| crate::domain::pipeline::screen_report_artifacts(&old.evidence)).unwrap_or_default();
+            let previous = run.evidence["screen_request"]["check_run"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok())
+                .and_then(|id| {
+                    open.case
+                        .runs
+                        .iter()
+                        .find(|old| old.id == id && old.item_uid == run.item_uid)
+                });
+            let prior = previous
+                .map(|old| crate::domain::pipeline::screen_report_artifacts(&old.evidence))
+                .unwrap_or_default();
             for hash in crate::domain::pipeline::screen_report_artifacts(report) {
                 let registered: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artifacts WHERE hash=$1 AND bytes>0 AND ((node_id=$2 AND created_at >= $3) OR $4))")
                     .bind(hash).bind(&run.node_id).bind(run.reserved_at).bind(prior.contains(&hash))
                     .fetch_one(&mut *tx).await?;
                 if !registered {
-                    return Err(invalid("screen_evidence_invalid", "이 실행이나 앞 확인에서 등록한 자료가 아니에요."));
+                    return Err(invalid(
+                        "screen_evidence_invalid",
+                        "이 실행이나 앞 확인에서 등록한 자료가 아니에요.",
+                    ));
                 }
             }
         }

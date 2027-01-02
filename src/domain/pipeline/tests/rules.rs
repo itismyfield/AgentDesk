@@ -966,10 +966,16 @@ fn screen_report(flow: &mut Flow, id: Uuid) -> Value {
     let request = flow.run(id).evidence["screen_request"].clone();
     let mut report = flow.good(id);
     let observe = request["mode"] == "observe";
-    let items: Vec<_> = request["items"].as_array().unwrap().iter().filter(|_| observe).map(|item| {
-        json!({"id":item["id"], "status":"passed", "observed_at":flow.case.now,
+    let items: Vec<_> = request["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|_| observe)
+        .map(|item| {
+            json!({"id":item["id"], "status":"passed", "observed_at":flow.case.now,
             "observation":"단계 표시 확인", "evidence":{"kind":"text","text":"화면에 보인 문구"}})
-    }).collect();
+        })
+        .collect();
     report["screen_results"] = json!({"version":1, "review_run":request["review_run"],
         "manifest":request["manifest"], "repo":"owner/repo", "land_run":request["target"]["land_run"],
         "head":request["target"]["head"], "pr":request["target"]["pr"], "instance":"test-instance",
@@ -979,7 +985,11 @@ fn screen_report(flow: &mut Flow, id: Uuid) -> Value {
 
 fn screen_landing(flow: &mut Flow, head: &str) {
     let land = flow.only("land");
-    flow.settle(land, json!({"status":"ok","outputs":{"pr":{"pr":123,"head":head,"repo":"owner/repo"}}})).unwrap();
+    flow.settle(
+        land,
+        json!({"status":"ok","outputs":{"pr":{"pr":123,"head":head,"repo":"owner/repo"}}}),
+    )
+    .unwrap();
     flow.plan();
 }
 
@@ -993,7 +1003,8 @@ fn landing_waits_for_the_review_list_and_exact_screen_results() {
         }
         let first = flow.only("review");
         assert_eq!(flow.run(first).kind, Kind::Skip);
-        flow.settle(first, json!({"status":"ok","measures":{"skip":true}})).unwrap();
+        flow.settle(first, json!({"status":"ok","measures":{"skip":true}}))
+            .unwrap();
         assert_eq!(flow.run(first).outcome, Some(Outcome::NotSkipped));
         flow.plan();
         let review = flow.only("review");
@@ -1002,8 +1013,13 @@ fn landing_waits_for_the_review_list_and_exact_screen_results() {
         flow.pass("ci");
         assert!(flow.at("merge", "").is_empty() && flow.at("devverify", "").is_empty());
         let mut report = flow.good(review);
-        assert_eq!(code(flow.settle(review, report.clone())), "screen_check_missing");
-        report["screen_check"] = if empty { json!([]) } else {
+        assert_eq!(
+            code(flow.settle(review, report.clone())),
+            "screen_check_missing"
+        );
+        report["screen_check"] = if empty {
+            json!([])
+        } else {
             json!([{"id":"projects-board","check":"단계 표시"}])
         };
         flow.settle(review, report).unwrap();
@@ -1021,13 +1037,23 @@ fn landing_waits_for_the_review_list_and_exact_screen_results() {
             let items = duplicate["screen_results"]["items"].as_array_mut().unwrap();
             let first = items[0].clone();
             items.push(first);
-            assert_eq!(code(flow.settle(check, duplicate)), "screen_results_mismatch");
+            assert_eq!(
+                code(flow.settle(check, duplicate)),
+                "screen_results_mismatch"
+            );
             let mut unverified = report.clone();
             unverified["screen_results"]["items"][0]["status"] = json!("unverified");
-            assert_eq!(code(flow.settle(check, unverified)), "screen_check_unverified");
+            assert_eq!(
+                code(flow.settle(check, unverified)),
+                "screen_check_unverified"
+            );
             let mut artifact = report.clone();
-            artifact["screen_results"]["items"][0]["evidence"] = json!({"kind":"artifact","hash":"missing"});
-            assert_eq!(code(flow.settle(check, artifact)), "screen_evidence_invalid");
+            artifact["screen_results"]["items"][0]["evidence"] =
+                json!({"kind":"artifact","hash":"missing"});
+            assert_eq!(
+                code(flow.settle(check, artifact)),
+                "screen_evidence_invalid"
+            );
         }
         flow.settle(check, report).unwrap();
         flow.plan();
@@ -1054,8 +1080,16 @@ fn landing_waits_for_the_review_list_and_exact_screen_results() {
         }
         let merge = flow.only("merge");
         let rules = serde_json::from_value(json!({"tools":["merge_pr"],"verifier":"devverify","input":"land.pr","screen_check":true})).unwrap();
-        assert!(flow.case.screen_gate_proofs(flow.run(merge), &rules, "owner/repo").is_some());
-        assert!(flow.case.screen_gate_proofs(flow.run(merge), &rules, "owner/other").is_none());
+        assert!(
+            flow.case
+                .screen_gate_proofs(flow.run(merge), &rules, "owner/repo")
+                .is_some()
+        );
+        assert!(
+            flow.case
+                .screen_gate_proofs(flow.run(merge), &rules, "owner/other")
+                .is_none()
+        );
     }
 }
 
@@ -1064,7 +1098,9 @@ fn a_skipped_review_carries_only_completed_screen_proof_after_restart() {
     for (complete, new_review) in [(false, false), (true, false), (true, true)] {
         let mut flow = screen_flow();
         flow.plan();
-        for stage in ["implement","precheck","pre_devverify","review"] { flow.pass(stage); }
+        for stage in ["implement", "precheck", "pre_devverify", "review"] {
+            flow.pass(stage);
+        }
         let review = flow.only("review");
         let mut report = flow.good(review);
         report["screen_check"] = json!([{"id":"projects-board","check":"단계 표시"}]);
@@ -1085,13 +1121,27 @@ fn a_skipped_review_carries_only_completed_screen_proof_after_restart() {
         flow.case.runs = serde_json::from_value(json!(flow.case.runs)).unwrap();
         flow.case.redo("implement", "", "다른 수리").unwrap();
         let cancelled = flow.plan().cancel;
-        for id in cancelled { flow.case.end(id, Outcome::Cancelled, "앞 커밋 변경").unwrap(); }
+        for id in cancelled {
+            flow.case
+                .end(id, Outcome::Cancelled, "앞 커밋 변경")
+                .unwrap();
+        }
         flow.plan();
-        for stage in ["implement","precheck","pre_devverify"] { flow.pass(stage); }
+        for stage in ["implement", "precheck", "pre_devverify"] {
+            flow.pass(stage);
+        }
         let skip = flow.only("review");
         assert_eq!(flow.run(skip).kind, Kind::Skip);
-        flow.settle(skip, json!({"status":"ok","measures":{"skip":!new_review}})).unwrap();
-        assert_eq!(flow.run(skip).outcome, Some(if new_review { Outcome::NotSkipped } else { Outcome::Passed }));
+        flow.settle(skip, json!({"status":"ok","measures":{"skip":!new_review}}))
+            .unwrap();
+        assert_eq!(
+            flow.run(skip).outcome,
+            Some(if new_review {
+                Outcome::NotSkipped
+            } else {
+                Outcome::Passed
+            })
+        );
         flow.plan();
         let root = if new_review {
             let fresh = flow.only("review");
@@ -1101,14 +1151,30 @@ fn a_skipped_review_carries_only_completed_screen_proof_after_restart() {
             flow.settle(fresh, report).unwrap();
             flow.plan();
             fresh
-        } else { review };
-        screen_landing(&mut flow, &if new_review { "a".repeat(40) } else { "b".repeat(40) });
+        } else {
+            review
+        };
+        screen_landing(
+            &mut flow,
+            &if new_review {
+                "a".repeat(40)
+            } else {
+                "b".repeat(40)
+            },
+        );
         flow.pass("ci");
         let next = flow.only("devverify");
         let request = &flow.run(next).evidence["screen_request"];
         assert_eq!(request["root_review_run"], json!(root));
         assert_eq!(request["items"][0]["id"], "projects-board");
-        assert_eq!(request["mode"], if complete && !new_review { "inherit" } else { "observe" });
+        assert_eq!(
+            request["mode"],
+            if complete && !new_review {
+                "inherit"
+            } else {
+                "observe"
+            }
+        );
         if complete && !new_review {
             assert_eq!(request["source"]["head"], "a".repeat(40));
             assert_eq!(request["source"]["confirm_run"], json!(confirm));

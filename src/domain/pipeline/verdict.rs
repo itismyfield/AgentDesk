@@ -169,7 +169,12 @@ impl Gate {
 }
 
 impl Case {
-    pub(super) fn read(&self, run: &mut Run, report: &Report, screen_missed: Vec<String>) -> Result<Outcome, Refusal> {
+    pub(super) fn read(
+        &self,
+        run: &mut Run,
+        report: &Report,
+        screen_missed: Vec<String>,
+    ) -> Result<Outcome, Refusal> {
         let Some(stage) = self.definition.stage(&run.stage_id) else {
             return Ok(Outcome::Superseded);
         };

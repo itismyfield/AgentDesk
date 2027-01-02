@@ -201,7 +201,8 @@ impl Case {
         let judged = stage.judges().and_then(|id| board.made(id, key));
         let mut slot = Slot {
             element: element.cloned(),
-            exempt: !self.definition.screen_judge(stage) && judged.is_some_and(|run| self.runs[run].accepted()),
+            exempt: !self.definition.screen_judge(stage)
+                && judged.is_some_and(|run| self.runs[run].accepted()),
             ..Slot::default()
         };
         if slot.exempt {
@@ -225,7 +226,13 @@ impl Case {
         let spec = stage.role().map(|_| digest(&spec));
         slot.digest = digest(&(&stage.digest, refs.collect::<Vec<_>>(), names, spec));
         if self.definition.screen_judge(stage) || slot.screen.is_some() {
-            slot.digest = digest(&(&slot.digest, self.revision_id, &self.definition.screen_check, &slot.screen, &input.refs));
+            slot.digest = digest(&(
+                &slot.digest,
+                self.revision_id,
+                &self.definition.screen_check,
+                &slot.screen,
+                &input.refs,
+            ));
         }
         if slot.exempt {
             slot.input = None;
@@ -234,7 +241,10 @@ impl Case {
         let reset = self.reset(&stage.id, key);
         let mine = |run: &Run| run.at(&stage.id, key) && run.input_digest == slot.digest;
         for (index, run) in self.runs.iter().enumerate().filter(|(_, run)| mine(run)) {
-            if self.definition.screen_judge(stage) && matches!(run.kind, super::run::Kind::Work | super::run::Kind::Skip) && !run.voided() {
+            if self.definition.screen_judge(stage)
+                && matches!(run.kind, super::run::Kind::Work | super::run::Kind::Skip)
+                && !run.voided()
+            {
                 slot.made = None;
             }
             if !self.definition.screen_judge(stage) && run.accepted() {
@@ -242,7 +252,11 @@ impl Case {
                 break;
             }
             (slot.made, slot.failing) = match run.outcome {
-                Some(Outcome::Passed) if !self.definition.screen_judge(stage) || run.revoked_at.is_none() => (Some(index), None),
+                Some(Outcome::Passed)
+                    if !self.definition.screen_judge(stage) || run.revoked_at.is_none() =>
+                {
+                    (Some(index), None)
+                }
                 _ if slot.made.is_some() => continue,
                 Some(Outcome::Failed) if run.attempt > reset => (None, Some(index)),
                 Some(Outcome::Failed | Outcome::Rejected) => (None, None),
@@ -333,7 +347,9 @@ impl Case {
         };
         let made = &self.runs[made];
         let definition = &self.definition;
-        let judges = definition.judges_of(stage).filter(|judge| !made.accepted() || definition.screen_judge(judge));
+        let judges = definition
+            .judges_of(stage)
+            .filter(|judge| !made.accepted() || definition.screen_judge(judge));
         let early = definition
             .early(stage)
             .filter(|need| stage.maker().is_some() && !self.skipped(need))

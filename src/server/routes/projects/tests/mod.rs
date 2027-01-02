@@ -2045,13 +2045,20 @@ async fn enabling_screen_gate_blocks_legacy_landing_even_without_landing_metrics
         source["workspaces"]["lab"]["landing_rules"] =
             json!({"tools":["land"],"verifier":"check","input":"make.doc"});
         source["workspaces"]["lab"]["tools"]["check"]["measures"] =
-            json!(["score","production_scale","workload_size","before_after"]);
+            json!(["score", "production_scale", "workload_size", "before_after"]);
     })
     .await;
     world.project("screen", world::headless()).await;
     world.add("screen", "legacy", "화면 확인").await;
     let mut config = (*world.site.config).clone();
-    config.workspaces.get_mut("lab").unwrap().landing_rules.as_mut().unwrap().screen_check = true;
+    config
+        .workspaces
+        .get_mut("lab")
+        .unwrap()
+        .landing_rules
+        .as_mut()
+        .unwrap()
+        .screen_check = true;
     let config = Arc::new(config);
     let engine = tick_engine(&world, Some(world.bots()));
     let runner = world.runner();
@@ -2060,16 +2067,22 @@ async fn enabling_screen_gate_blocks_legacy_landing_even_without_landing_metrics
         for task in runner.round(&config).await.unwrap().1 {
             task.await.unwrap();
         }
-        if item_runs(&world, "screen", "legacy").await.iter().any(|run| {
-            run["stage_id"] == "land" && run["outcome"] == "errored"
-        }) {
+        if item_runs(&world, "screen", "legacy")
+            .await
+            .iter()
+            .any(|run| run["stage_id"] == "land" && run["outcome"] == "errored")
+        {
             break;
         }
     }
     let runs = item_runs(&world, "screen", "legacy").await;
-    assert!(runs.iter().any(|run| run["stage_id"] == "land"
-        && run["outcome"] == "errored"
-        && run["evidence"]["error"].as_str().is_some_and(|why| why.contains("screen_gate_missing"))));
+    assert!(runs.iter().any(|run| {
+        run["stage_id"] == "land"
+            && run["outcome"] == "errored"
+            && run["evidence"]["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("screen_gate_missing"))
+    }));
     assert!(world.calls("land-legacy").is_empty());
     world.site.close().await;
 }
