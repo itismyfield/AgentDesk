@@ -151,6 +151,7 @@ mod submission {
         DeferredOpenRoute {
             target_instance_id: String,
             prepared_uploads: PendingUploads,
+            retry_after: Option<std::time::Duration>,
         },
         Blocked {
             reason: IntakeBlockedReason,

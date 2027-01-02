@@ -195,6 +195,15 @@ pub async fn start_owner_front(
             owner.hold_before_submit("owner_front_not_admitted").await;
             return Err(held(Cause::FrontChanged, "owner_front_not_admitted"));
         }
+        IntakeAdmission::DeferredOpenRoute {
+            retry_after: Some(delay),
+            ..
+        } => {
+            let cause = release.arm_until(tokio::time::sleep(delay), "queued_route_released");
+            let reason = NoKey::new(cause, "owner_front_not_admitted");
+            owner.hold_before_submit_refusal(reason.clone()).await;
+            return Err(Failure::veto(reason));
+        }
         IntakeAdmission::ReplayDeferred(_)
         | IntakeAdmission::WriterBlocked { .. }
         | IntakeAdmission::DeferredOpenRoute { .. }

@@ -360,6 +360,7 @@ pub(super) async fn admit_after_remote_check(
             return IntakeAdmission::DeferredOpenRoute {
                 target_instance_id: remote.owner,
                 prepared_uploads,
+                retry_after: None,
             };
         }
     }
@@ -388,16 +389,17 @@ pub(super) async fn admit_after_remote_check(
         authority_channel_opt_in,
         &decision,
     );
+    let stale_retry = Some(std::time::Duration::from_millis(1_100));
     let retained_fence = match &decision {
         IntakeRouterDecision::Forwarded { target_instance_id, .. }
             if submission.owner.is_some() && (staged_route || *target_instance_id == self_instance_id) =>
         {
-            Some(target_instance_id.clone())
+            Some((target_instance_id.clone(), None))
         }
         IntakeRouterDecision::SkippedDuplicate { .. }
             if handover.is_some_and(|attempt| attempt.open) =>
         {
-            Some(self_instance_id.clone())
+            Some((self_instance_id.clone(), None))
         }
         IntakeRouterDecision::DeferredOpenRoute {
             target_instance_id,
@@ -408,7 +410,7 @@ pub(super) async fn admit_after_remote_check(
             ..
         } if matches!(authority_channel_opt_in, OwnerAuthorityChannelOptIn::NotOptedIn)
             && *open_route_status == Some(IntakeOutboxStatus::Pending)
-            && *age_secs as u64 >= effective_config.forward_pre_claim_timeout_secs =>
+            && *age_secs >= effective_config.forward_pre_claim_timeout_secs =>
         {
             match crate::services::cluster::intake_router_hook::owner_record::
                 retire_stale_pending_route_for_local(
@@ -421,19 +423,20 @@ pub(super) async fn admit_after_remote_check(
                 .await
             {
                 Ok(true) => None,
-                Ok(false) => Some(target_instance_id.clone()),
+                Ok(false) => Some((target_instance_id.clone(), stale_retry)),
                 Err(error) => {
                     tracing::warn!(%error, route_id, "[intake_dispatch] stale route retirement failed; retaining fence");
-                    Some(target_instance_id.clone())
+                    Some((target_instance_id.clone(), stale_retry))
                 }
             }
         }
         _ => None,
     };
-    let mut admission = if let Some(target_instance_id) = retained_fence {
+    let mut admission = if let Some((target_instance_id, retry_after)) = retained_fence {
         IntakeAdmission::DeferredOpenRoute {
             target_instance_id,
             prepared_uploads: Vec::new(),
+            retry_after,
         }
     } else {
         admission_for_decision(
@@ -506,11 +509,46 @@ pub(super) fn admission_for_decision(
             IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
         }
         IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id, ..
-        } => IntakeAdmission::DeferredOpenRoute {
             target_instance_id,
-            prepared_uploads: Vec::new(),
-        },
+            open_route_status,
+            open_route_age_secs,
+            resolved_owner,
+            ..
+        } => {
+            let retry_after = stale_pending_retry_after(
+                authority_channel_opt_in,
+                forward_pre_claim_timeout_secs,
+                open_route_status,
+                open_route_age_secs,
+                resolved_owner,
+            );
+            IntakeAdmission::DeferredOpenRoute {
+                target_instance_id,
+                prepared_uploads: Vec::new(),
+                retry_after,
+            }
+        }
         IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
     }
+}
+
+fn stale_pending_retry_after(
+    authority_channel_opt_in: OwnerAuthorityChannelOptIn,
+    forward_pre_claim_timeout_secs: u64,
+    open_route_status: Option<IntakeOutboxStatus>,
+    open_route_age_secs: Option<u64>,
+    resolved_owner: ResolvedSessionOwner,
+) -> Option<std::time::Duration> {
+    if resolved_owner != ResolvedSessionOwner::LiveLocal
+        || open_route_status != Some(IntakeOutboxStatus::Pending)
+        || authority_channel_opt_in != OwnerAuthorityChannelOptIn::NotOptedIn
+    {
+        return None;
+    }
+    let timeout = forward_pre_claim_timeout_secs.max(1);
+    let remaining_secs = open_route_age_secs
+        .map_or(timeout, |age| timeout.saturating_sub(age))
+        .max(1);
+    let remaining_ms = remaining_secs.saturating_mul(1_000).saturating_add(100);
+    Some(std::time::Duration::from_millis(remaining_ms))
 }

@@ -419,7 +419,7 @@ async fn existing_open_route(
 ) -> Result<Option<model::OpenRouteLookupRow>, sqlx::Error> {
     let query = format!(
         "SELECT id, target_instance_id, user_msg_id, status,
-                GREATEST(0, EXTRACT(EPOCH FROM (NOW() - created_at)))::BIGINT
+                GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - created_at))))::BIGINT
                    AS open_route_age_secs
            FROM intake_outbox
           WHERE channel_id = $1
