@@ -987,6 +987,71 @@ fn assert_retained_deliveries(harness: &Harness, source: &SourceId, bodies: &[Re
     }
 }
 
+fn bind_retained_source(harness: &Harness, source: &SourceId) {
+    let channel = harness.channel_id;
+    let mut event: p5::BindingEvent = serde_json::from_slice(&p5_event(
+        channel,
+        "claude",
+        p5::BindingTarget::Source(source.clone()),
+    ))
+    .unwrap();
+    event.execution_nonce = Some("e".repeat(32));
+    let binding_line = serde_json::to_string(&event).unwrap() + "\n";
+    p5_log(harness._runtime.path(), channel, binding_line.as_bytes());
+}
+
+fn end_retained_answer(harness: &Harness, source: &SourceId) {
+    let channel = harness.channel_id;
+    p5::set_test_root(Some(harness._runtime.path()));
+    let history = ChannelBindingLog::new(channel, ShadowProvider::Claude)
+        .binding_history(channel)
+        .unwrap();
+    let [binding] = history.as_slice() else {
+        panic!("missing startup binding")
+    };
+    append_restart_end(harness, &source.path, binding, None);
+    p5::set_test_root(None);
+}
+
+#[tokio::test]
+async fn restart_after_a_physical_end_replays_only_new_answers_once() {
+    const CHANNEL_ID: u64 = 7_651_013_464;
+    let _selected = test_override::force_candidates(&[(CHANNEL_ID, ClaudeTui)]);
+    let (harness, _, source) = switched_over_on(CHANNEL_ID, b"");
+    harness.gate.acquired();
+    bind_retained_source(&harness, &source);
+    let history = b"{\"type\":\"progress\"}\n".repeat(200);
+    capture_more(&harness, &source, &[&history]);
+    let mut bodies = vec![retain_answer(
+        &harness,
+        &source,
+        ("x", "first", "first reply"),
+        false,
+    )];
+    end_retained_answer(&harness, &source);
+    drain_retained_answers(&harness, &bodies).await;
+    drain_retained_answers(&harness, &bodies).await;
+
+    bodies.push(retain_answer(
+        &harness,
+        &source,
+        ("y", "next", "next reply"),
+        true,
+    ));
+    drain_retained_answers(&harness, &bodies).await;
+    assert_retained_deliveries(&harness, &source, &bodies);
+    let replay = boot::events()
+        .into_iter()
+        .find(|event| {
+            event.channel == CHANNEL_ID && event.stage == "resume_replay" && event.status == "ok"
+        })
+        .unwrap();
+    assert_eq!(
+        replay.details.records, 3,
+        "only the new prompt, reply and stop"
+    );
+}
+
 #[tokio::test]
 async fn unpublished_claude_resume_keeps_each_body_at_its_own_source_range() {
     use crate::services::tui_o::shadow::UnitKind;
@@ -1009,29 +1074,13 @@ async fn unpublished_claude_resume_keeps_each_body_at_its_own_source_range() {
         Case::Unreleased,
         Case::Partial,
     ] {
-        let (harness, path, source) = switched_over_on(CHANNEL_ID, b"");
+        let (harness, _, source) = switched_over_on(CHANNEL_ID, b"");
         harness.gate.acquired();
         let runtime = harness._runtime.path();
-        let mut event: p5::BindingEvent = serde_json::from_slice(&p5_event(
-            CHANNEL_ID,
-            "claude",
-            p5::BindingTarget::Source(source.clone()),
-        ))
-        .unwrap();
-        event.execution_nonce = Some("e".repeat(32));
-        let binding_line = serde_json::to_string(&event).unwrap() + "\n";
-        p5_log(runtime, CHANNEL_ID, binding_line.as_bytes());
+        bind_retained_source(&harness, &source);
         let mut bodies = vec![retain_answer(&harness, &source, X, case == Case::Settled)];
         if case == Case::Released {
-            p5::set_test_root(Some(runtime));
-            let history = ChannelBindingLog::new(CHANNEL_ID, ShadowProvider::Claude)
-                .binding_history(CHANNEL_ID)
-                .unwrap();
-            let [binding] = history.as_slice() else {
-                panic!("missing startup binding")
-            };
-            append_restart_end(&harness, &path, binding, None);
-            p5::set_test_root(None);
+            end_retained_answer(&harness, &source);
         }
         let ends = restart_end::read_durable(runtime, CHANNEL_ID).unwrap();
         let boundaries: Vec<_> = ends.iter().map(|end| (&end.source, end.cutoff)).collect();
