@@ -120,8 +120,8 @@ impl Engine {
             return Ok(());
         }
         let owner = decision::asker(config, project);
-        let route = agent::parent_of(&self.pool, owner, None).await?;
-        let to = (route.0.as_str(), route.1);
+        let route = agent::owner_route(&self.pool, owner, Some(project), None).await?;
+        let to = (route.0.as_str(), route.target());
         let (merged, posts): (Vec<_>, Vec<_>) = (pending.iter().filter(|notice| notice.post))
             .partition(|notice| notice.what == "merged");
         if !merged.is_empty()
@@ -150,7 +150,7 @@ impl Engine {
             }
             let lines = notices.iter().map(|by| card(config, project, by).plain());
             let text = lines.collect::<Vec<_>>().join("\n");
-            let woken = self.wake_owner(project, owner, &route, notices, &text);
+            let woken = Box::pin(self.wake_owner(project, owner, &route, notices, &text));
             let woken = tokio::time::timeout(WAKE_LIMIT, woken).await;
             if let Err(error) = woken.map_err(Error::from).flatten() {
                 tracing::warn!(key = %notices[0].key, %error, "project owner not woken");
@@ -189,7 +189,7 @@ impl Engine {
         &self,
         project: &Project,
         owner: &str,
-        route: &(String, u64),
+        route: &agent::OwnerRoute,
         notices: &[&Notice],
         text: &str,
     ) -> Result<()> {
@@ -215,7 +215,7 @@ impl Engine {
                         .iter()
                         .any(|notice| notice.wake && notice.key == key)
                     && decision::asker(&config, &current) == owner
-                    && agent::parent_of(&pool, &owner, None).await? == route
+                    && agent::owner_route(&pool, &owner, Some(&current), None).await? == route
                     && crate::db::global_stop::current(&pool).await?.is_none())
             })
         });
@@ -225,7 +225,7 @@ impl Engine {
         );
         let origin = format!("project-wake:{}", lead.key);
         let (provider, channel) = (route.0.as_str(), route.1);
-        let place = ("", Some(channel), false);
+        let place = ("", Some(route.target()), false);
         decision::review_turn(bots, (provider, channel), place, admission, origin, prompt).await?;
         let mut conn = self.pool.acquire().await?;
         let with: Vec<_> = rest.iter().map(|notice| &notice.key).collect();

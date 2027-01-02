@@ -106,7 +106,8 @@ pub async fn submit(
         || report.get("rule_review").is_some()
         || report.get("decision").is_some()
         || report.get("hold_choice").is_some()
-        || report["choice"] == "retry"
+        || report.get("choice").is_some()
+        || report["forward"] == true
     {
         let saved = project::submit(pool, config, id, &actor, token, report, owner);
         return Ok(json_result(saved.await)?.into_response());

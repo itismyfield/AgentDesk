@@ -93,7 +93,7 @@ impl RoutineInputTarget {
         (self.open)(parent, name.to_owned(), false, true).await
     }
 
-    pub(crate) async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (u16, String)> {
+    pub async fn read_parent(&self, thread: u64) -> Result<Option<u64>, (u16, String)> {
         (self.parent)(thread).await
     }
 }
