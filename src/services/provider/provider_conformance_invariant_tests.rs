@@ -246,6 +246,32 @@ fn provider_exec_registry_conformance_invariant() {
     assert!(!agy.supports_tool_stream);
     assert!(!agy.supports_tui_hosting);
     assert!(agy.context_window_tokens.is_none());
+
+    use crate::domain::provider::{SharedKnowledgePlacement, SkillLayout};
+    for (provider, skill_layout, shared_knowledge_placement) in [
+        (
+            ProviderKind::Claude,
+            Some(SkillLayout::CommandFiles),
+            SharedKnowledgePlacement::SystemPrompt,
+        ),
+        (
+            ProviderKind::Codex,
+            Some(SkillLayout::SkillDirs),
+            SharedKnowledgePlacement::InitialTurnContext,
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some(SkillLayout::SkillDirs),
+            SharedKnowledgePlacement::InitialTurnContext,
+        ),
+    ] {
+        let descriptor = provider.descriptor().unwrap();
+        assert_eq!(descriptor.skill_layout, skill_layout);
+        assert_eq!(
+            descriptor.shared_knowledge_placement,
+            shared_knowledge_placement
+        );
+    }
 }
 
 fn check_registration(
@@ -478,6 +504,11 @@ esac"#,
         let limited = ProviderCatalogEntry::from_descriptor(&LIMITED);
         assert!(!limited.supports_resume);
         assert_eq!(limited.supports_attachments, Some(false));
+        assert_eq!(LIMITED.skill_layout, None);
+        assert_eq!(
+            LIMITED.shared_knowledge_placement,
+            crate::domain::provider::SharedKnowledgePlacement::InitialTurnContext
+        );
         check_cli(LIMITED, &path).await.unwrap();
         for prompt in ["new", "repeat"] {
             assert_eq!(run(cli(), prompt).await.unwrap(), "answer");

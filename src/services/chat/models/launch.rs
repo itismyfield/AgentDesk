@@ -1,6 +1,6 @@
 use super::{
     SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE, effort::LEVELS,
-    effort_capability::for_model, is_default_picker_value,
+    effort_capability::for_model, is_default_picker_value, named_effort,
 };
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
@@ -20,18 +20,12 @@ pub fn same_model_override(current: Option<&str>, next: Option<&str>) -> bool {
     }
 }
 
-fn model_grade<'a>(provider: &ProviderKind, model: Option<&'a str>) -> Option<&'a str> {
-    model
-        .filter(|_| *provider == ProviderKind::Antigravity)
-        .and_then(crate::services::agy_acp::effort_suffix)
-}
-
 pub fn replaces_own_effort(
     provider: &ProviderKind,
     next_override: Option<&str>,
     has_own_effort: bool,
 ) -> bool {
-    has_own_effort && model_grade(provider, next_override).is_some()
+    has_own_effort && next_override.is_some_and(|model| named_effort(provider, model).is_some())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -114,7 +108,8 @@ impl ChannelLaunchSettings {
     }
 
     fn model_grade_wins(&self, provider: &ProviderKind, model: Option<&str>) -> bool {
-        self.model_outranks_effort && model_grade(provider, model).is_some()
+        self.model_outranks_effort
+            && model.is_some_and(|model| named_effort(provider, model).is_some())
     }
 
     pub async fn model_and_effort(

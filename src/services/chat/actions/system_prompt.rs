@@ -1,5 +1,5 @@
 use crate::domain::ids::{ChannelId, UserId};
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderKind, SharedKnowledgePlacement};
 use crate::services::chat::Data;
 use crate::services::chat::Error;
 use crate::services::chat::prompt::PromptProfiles;
@@ -58,12 +58,14 @@ pub async fn build(
         .or(workspace)
         .ok_or("현재 세션의 작업 폴더가 없어요.")?;
     let memory = settings::memory_settings_for_binding(role.as_ref());
-    let shared_knowledge =
-        if profile == DispatchProfile::Full && matches!(provider, ProviderKind::Claude) {
-            crate::services::chat::shared_memory::load_shared_knowledge()
-        } else {
-            None
-        };
+    let shared_knowledge = if profile == DispatchProfile::Full
+        && provider.descriptor().is_ok_and(|entry| {
+            entry.shared_knowledge_placement == SharedKnowledgePlacement::SystemPrompt
+        }) {
+        crate::services::chat::shared_memory::load_shared_knowledge()
+    } else {
+        None
+    };
     let context = ChannelContext::new(name.as_deref(), category.as_deref(), provider, is_dm);
     let built = build_system_prompt_with_manifest(
         context,
