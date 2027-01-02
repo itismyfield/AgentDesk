@@ -168,13 +168,20 @@ pub async fn patch_card(
     kept.map(|row| row.try_get(0)).transpose()
 }
 
-pub async fn release_dedupe_keys(pool: &PgPool, keys: &[String]) -> sqlx::Result<()> {
-    if !keys.is_empty() {
+pub async fn release_dedupe_keys(
+    pool: &PgPool,
+    recovered: Vec<(String, Option<chrono::DateTime<chrono::Utc>>)>,
+) -> sqlx::Result<()> {
+    if !recovered.is_empty() {
+        let (keys, cutoffs): (Vec<_>, Vec<_>) = recovered.into_iter().unzip();
         sqlx::query(
-            "UPDATE message_outbox SET dedupe_key = NULL
-             WHERE dedupe_key = ANY($1) AND status NOT IN ('failed', 'cancelled')",
+            "UPDATE message_outbox m SET dedupe_key = NULL
+             FROM unnest($1::text[], $2::timestamptz[]) AS recovery(key, cutoff)
+             WHERE m.dedupe_key = recovery.key AND m.status NOT IN ('failed', 'cancelled')
+               AND (recovery.cutoff IS NULL OR m.created_at < recovery.cutoff)",
         )
         .bind(keys)
+        .bind(cutoffs)
         .execute(pool)
         .await?;
     }

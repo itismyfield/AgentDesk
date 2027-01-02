@@ -4667,6 +4667,10 @@ async fn a_computer_without_the_login_is_never_chosen_pg() {
         .unwrap();
         plan_with(&world, &config, &both).await;
         assert_eq!(placed(&world, &["four"]).await, [at(other)]);
+        refuse(&mut world, node).await;
+        refuse(&mut world, other).await;
+        plan_with(&world, &config, &both).await;
+        assert_eq!(told(&world).await, before + 2, "{provider}");
         world.site.close().await;
     }
     for provider in ["claude", "codex"] {

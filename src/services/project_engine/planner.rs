@@ -188,6 +188,25 @@ impl Slots {
     }
 }
 
+#[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
+enum LoginEvidence {
+    #[default]
+    Retry,
+    Unrefused,
+    Verified,
+}
+
+type LoginSubject<'a> = (&'a Candidate, &'a str);
+
+#[derive(Default)]
+struct LoginHistory<'a> {
+    missing: Option<LoginSubject<'a>>,
+    latest: Option<(DateTime<Utc>, Option<LoginSubject<'a>>)>,
+    failed_at: Option<DateTime<Utc>>,
+    succeeded_at: Option<DateTime<Utc>>,
+    verified: bool,
+}
+
 #[derive(Default)]
 struct Room {
     next_wake: Option<DateTime<Utc>>,
@@ -553,7 +572,7 @@ impl Room {
         makes: bool,
         stage: Option<&Stage>,
         run: Option<&Run>,
-    ) -> Result<(Vec<String>, bool), W> {
+    ) -> Result<(Vec<String>, LoginEvidence), W> {
         let (agent, provider) = by.subject();
         let profiles = self
             .routes
@@ -561,7 +580,8 @@ impl Room {
             .ok_or(W::NoCandidate)?
             .as_ref()
             .map_err(|why| *why)?;
-        let (mut ready, mut known, mut refused) = (Vec::new(), false, W::NoCandidate);
+        let (mut ready, mut evidence, mut refused) =
+            (Vec::new(), LoginEvidence::Retry, W::NoCandidate);
         let mut retry = Vec::new();
         let board = stage
             .filter(|_| run.is_none() && open.workspace().is_some_and(|by| !by.clouds.is_empty()))
@@ -629,14 +649,20 @@ impl Room {
                     && work::cloud_request(open, stage, by, cloud, run).is_some()
                 {
                     ready.push(node);
-                    known = true;
+                    evidence = LoginEvidence::Verified;
                 }
                 continue;
             }
             match self.login_on(&node, provider, profiles.as_deref(), makes) {
                 Ok(false) if last.is_some() => retry.push(node),
                 Ok(verified) => {
-                    known |= verified && last.is_none();
+                    if last.is_none() {
+                        evidence = if verified {
+                            LoginEvidence::Verified
+                        } else {
+                            evidence.max(LoginEvidence::Unrefused)
+                        };
+                    }
                     ready.push(node);
                 }
                 Err(why) => refused = refused.min(why),
@@ -651,7 +677,7 @@ impl Room {
         if ready.is_empty() {
             Err(refused)
         } else {
-            Ok((ready, known))
+            Ok((ready, evidence))
         }
     }
 
@@ -1061,7 +1087,7 @@ impl Engine {
             .iter()
             .filter(|o| o.project.live() || o.item.eval.is_some())
         {
-            let initial = (&open.project, None, None, false);
+            let initial = || (&open.project, LoginHistory::default());
             let title = open.item.title.as_str();
             for run in &open.case.runs {
                 let Some(by) = run.agent() else { continue };
@@ -1072,13 +1098,21 @@ impl Engine {
                     _ => continue,
                 };
                 let host = run.node_id.as_deref().filter(|n| *n != agent::THREADS);
-                let usable = host.is_some()
-                    && matches!(room.login(open, by, false, None, None), Ok((_, true)));
                 let key = (&open.project.id, &by.provider);
-                let (_, _, latest, verified) = logins.entry(key).or_insert(initial);
-                *verified |= usable;
-                if latest.is_none_or(|(seen, _)| at > seen) {
-                    *latest = Some((at, (failed && !usable).then_some((by, title))));
+                let (_, history) = logins.entry(key).or_insert_with(initial);
+                let evidence = host
+                    .and_then(|_| room.login(open, by, false, None, None).ok())
+                    .map(|(_, evidence)| evidence)
+                    .unwrap_or_default();
+                history.verified |= evidence == LoginEvidence::Verified;
+                if failed {
+                    history.failed_at = history.failed_at.max(Some(at));
+                } else if run.ended(Outcome::Passed) || run.ended(Outcome::Rejected) {
+                    history.succeeded_at = history.succeeded_at.max(Some(at));
+                }
+                if history.latest.is_none_or(|(seen, _)| at > seen) {
+                    let notify = failed && evidence == LoginEvidence::Retry;
+                    history.latest = Some((at, notify.then_some((by, title))));
                 }
             }
             let pipeline = &open.case.definition;
@@ -1099,34 +1133,42 @@ impl Engine {
                     let key = (&open.project.id, &by.provider);
                     let missing = match room.login(open, by, makes, None, None) {
                         Err(W::ProviderLogin) => Some((by, title)),
-                        Ok((_, true)) | Err(W::ProviderLimited) => None,
+                        Ok((_, LoginEvidence::Verified)) | Err(W::ProviderLimited) => None,
                         _ => continue,
                     };
-                    let (_, candidate, _, verified) = logins.entry(key).or_insert(initial);
-                    *verified |= missing.is_none();
-                    *candidate = candidate.or(missing);
+                    let (_, history) = logins.entry(key).or_insert_with(initial);
+                    history.verified |= missing.is_none();
+                    history.missing = history.missing.or(missing);
                 }
             }
         }
         let mut recovered = Vec::new();
-        for ((id, provider), (project, candidate, latest, verified)) in logins {
+        for ((id, provider), (project, history)) in logins {
             let key = format!("project:{id}:login:{provider}");
-            if let Some(subject) = candidate.or(latest.and_then(|(_, failed)| failed)) {
+            if let Some(subject) = history
+                .missing
+                .or(history.latest.and_then(|(_, failed)| failed))
+            {
                 if let Err(error) = self.tell_login(config, project, subject, &key).await {
                     tracing::warn!(%error, "project login notice failed");
                 }
-            } else if verified {
-                recovered.push(key);
+            } else if history.verified {
+                recovered.push((key, None));
+            } else if let (Some(failed), Some(succeeded)) =
+                (history.failed_at, history.succeeded_at)
+                && succeeded > failed
+            {
+                recovered.push((key, Some(succeeded)));
             }
         }
-        crate::db::message_outbox::release_dedupe_keys(&self.pool, &recovered).await
+        crate::db::message_outbox::release_dedupe_keys(&self.pool, recovered).await
     }
 
     async fn tell_login(
         &self,
         config: &Config,
         project: &Project,
-        (by, item): (&Candidate, &str),
+        (by, item): LoginSubject<'_>,
         key: &str,
     ) -> Result<()> {
         let (worker, provider) = by.subject();
